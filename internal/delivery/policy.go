@@ -27,30 +27,38 @@ func DefaultRetryPolicy() api.RetryPolicy {
 	}
 }
 
-// NormalizePolicy fills unset fields with defaults and validates the result.
-func NormalizePolicy(p *api.RetryPolicy) (api.RetryPolicy, error) {
-	d := DefaultRetryPolicy()
-	if p == nil {
-		return d, nil
-	}
-	out := *p
-	if out.MaxAttempts == 0 {
-		out.MaxAttempts = d.MaxAttempts
-	}
-	if out.InitialBackoffMs == 0 {
-		out.InitialBackoffMs = d.InitialBackoffMs
-	}
-	if out.MaxBackoffMs == 0 {
-		out.MaxBackoffMs = d.MaxBackoffMs
-	}
-	if out.Multiplier == 0 {
-		out.Multiplier = d.Multiplier
-	}
-	if out.MaxAgeSeconds == 0 {
-		out.MaxAgeSeconds = d.MaxAgeSeconds
-	}
-	if out.RetryOnStatus == nil {
-		out.RetryOnStatus = d.RetryOnStatus
+// NormalizePolicy applies the given fields on top of base and validates the result.
+// Pass DefaultRetryPolicy() as base for new destinations and the current policy for updates.
+func NormalizePolicy(in *api.RetryPolicyInput, base api.RetryPolicy) (api.RetryPolicy, error) {
+	out := base
+	if in != nil {
+		if in.MaxAttempts != 0 {
+			out.MaxAttempts = in.MaxAttempts
+		}
+		if in.InitialBackoffMs != 0 {
+			out.InitialBackoffMs = in.InitialBackoffMs
+			if in.MaxBackoffMs == 0 && out.MaxBackoffMs < out.InitialBackoffMs {
+				out.MaxBackoffMs = out.InitialBackoffMs
+			}
+		}
+		if in.MaxBackoffMs != 0 {
+			out.MaxBackoffMs = in.MaxBackoffMs
+		}
+		if in.Multiplier != 0 {
+			out.Multiplier = in.Multiplier
+		}
+		if in.Jitter != nil {
+			out.Jitter = *in.Jitter
+		}
+		if in.MaxAgeSeconds != 0 {
+			out.MaxAgeSeconds = in.MaxAgeSeconds
+		}
+		if in.RetryOnStatus != nil {
+			out.RetryOnStatus = in.RetryOnStatus
+		}
+		if in.RetryOnNetwork != nil {
+			out.RetryOnNetwork = *in.RetryOnNetwork
+		}
 	}
 	switch {
 	case out.MaxAttempts < 1 || out.MaxAttempts > 50:

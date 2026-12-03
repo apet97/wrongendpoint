@@ -19,6 +19,10 @@ type Observation struct {
 	Headers    []api.Header
 	Body       []byte
 	DurationMs int
+	// SkipEventAssertions marks assertions about the ingest pipeline (verification,
+	// schema_valid, deliveries) as skipped. Set it when the request went to a service that
+	// is not a WrongEndpoint endpoint, for example a local application under test.
+	SkipEventAssertions bool
 	// The fields below are known only when the target is a WrongEndpoint endpoint.
 	HasEvent     bool
 	Verification string
@@ -124,6 +128,11 @@ func evaluate(a api.Assertion, o Observation) api.AssertionResult {
 		}
 	}
 	needsEvent := func() bool {
+		if o.SkipEventAssertions {
+			res.Passed, res.Skipped = true, true
+			res.Message = "skipped: this assertion applies to WrongEndpoint endpoint targets only"
+			return false
+		}
 		if !o.HasEvent {
 			res.Message = "this assertion requires a WrongEndpoint endpoint as the test target"
 			return false

@@ -404,6 +404,9 @@ func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Perm
 	default:
 		op.Security = []map[string][]string{{"bearerAuth": {}}, {"sessionCookie": {}}}
 		permText = fmt.Sprintf("Requires workspace role `%s` or higher. API tokens need the `%s` scope.", p.Role, p.Scope)
+		if p.Scope == "" {
+			permText = fmt.Sprintf("Requires workspace role `%s` or higher. Any API token of the workspace can call it.", p.Role)
+		}
 		op.Extensions["x-required-role"] = p.Role
 		op.Extensions["x-required-scope"] = p.Scope
 	}

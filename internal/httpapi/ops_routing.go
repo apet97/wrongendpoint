@@ -156,7 +156,7 @@ func (s *Server) registerRouting() {
 			if err := s.checkDestinationURL(ctx, b.URL); err != nil {
 				return nil, err
 			}
-			policy, err := delivery.NormalizePolicy(b.RetryPolicy)
+			policy, err := delivery.NormalizePolicy(b.RetryPolicy, delivery.DefaultRetryPolicy())
 			if err != nil {
 				return nil, errInvalid("retry_policy", err.Error())
 			}
@@ -251,7 +251,7 @@ func (s *Server) registerRouting() {
 				d.RateLimitPerSec = *b.RateLimitPerSec
 			}
 			if b.RetryPolicy != nil {
-				policy, err := delivery.NormalizePolicy(b.RetryPolicy)
+				policy, err := delivery.NormalizePolicy(b.RetryPolicy, d.RetryPolicy)
 				if err != nil {
 					return nil, errInvalid("retry_policy", err.Error())
 				}

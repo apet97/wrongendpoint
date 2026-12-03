@@ -11,20 +11,31 @@ import (
 )
 
 func TestNormalizePolicy(t *testing.T) {
-	p, err := NormalizePolicy(nil)
+	p, err := NormalizePolicy(nil, DefaultRetryPolicy())
 	if err != nil || p.MaxAttempts != 8 || !p.RetryOnNetwork {
 		t.Fatalf("defaults: %+v %v", p, err)
 	}
-	p, err = NormalizePolicy(&api.RetryPolicy{MaxAttempts: 3})
-	if err != nil || p.MaxAttempts != 3 || p.InitialBackoffMs != 5000 {
+	zero, off := 0.0, false
+	p, err = NormalizePolicy(&api.RetryPolicyInput{MaxAttempts: 3, Jitter: &zero, RetryOnNetwork: &off}, DefaultRetryPolicy())
+	if err != nil || p.MaxAttempts != 3 || p.InitialBackoffMs != 5000 || p.Jitter != 0 || p.RetryOnNetwork {
 		t.Fatalf("partial: %+v %v", p, err)
 	}
-	for _, bad := range []api.RetryPolicy{
-		{MaxAttempts: 51}, {InitialBackoffMs: 50}, {InitialBackoffMs: 5000, MaxBackoffMs: 1000}, {Multiplier: 0.5}, {Jitter: 1.5},
+	// An update keeps the fields that are not mentioned.
+	p2, err := NormalizePolicy(&api.RetryPolicyInput{MaxAgeSeconds: 60}, p)
+	if err != nil || p2.MaxAttempts != 3 || p2.MaxAgeSeconds != 60 || p2.RetryOnNetwork {
+		t.Fatalf("update: %+v %v", p2, err)
+	}
+	// A large initial backoff raises the cap instead of producing an inconsistent policy.
+	if p3, err := NormalizePolicy(&api.RetryPolicyInput{InitialBackoffMs: 100, MaxBackoffMs: 400}, DefaultRetryPolicy()); err != nil || p3.MaxBackoffMs != 400 {
+		t.Fatalf("explicit cap: %+v %v", p3, err)
+	}
+	bad := 1.5
+	for _, in := range []api.RetryPolicyInput{
+		{MaxAttempts: 51}, {InitialBackoffMs: 50}, {InitialBackoffMs: 5000, MaxBackoffMs: 1000}, {Multiplier: 0.5}, {Jitter: &bad},
 		{MaxAgeSeconds: 99999999}, {RetryOnStatus: []string{"6xx"}}, {RetryOnStatus: []string{"abc"}}, {RetryOnStatus: []string{"99"}},
 	} {
-		if _, err := NormalizePolicy(&bad); err == nil {
-			t.Errorf("policy must be rejected: %+v", bad)
+		if _, err := NormalizePolicy(&in, DefaultRetryPolicy()); err == nil {
+			t.Errorf("policy must be rejected: %+v", in)
 		}
 	}
 }

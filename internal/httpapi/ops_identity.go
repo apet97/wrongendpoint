@@ -161,7 +161,7 @@ func (s *Server) registerIdentity() {
 			InvitationToken string `json:"invitation_token,omitempty" maxLength:"200" doc:"Required unless registration is open."`
 		}
 	}
-	reg(s, http.MethodPost, "/auth/register", "register", tagAuth, "Create an account", permPublic,
+	reg(s, http.MethodPost, "/auth/register", "register-account", tagAuth, "Create an account", permPublic,
 		func(ctx context.Context, in *registerIn) (*sessionOut, error) {
 			if !s.loginLimiter.Allow("register:" + infoFrom(ctx).IP) {
 				return nil, newError(http.StatusTooManyRequests, "", "Too many attempts. Wait and try again.")
@@ -229,7 +229,7 @@ func (s *Server) registerIdentity() {
 			Password string `json:"password" maxLength:"256"`
 		}
 	}
-	reg(s, http.MethodPost, "/auth/login", "login", tagAuth, "Sign in", permPublic,
+	reg(s, http.MethodPost, "/auth/login", "log-in", tagAuth, "Sign in", permPublic,
 		func(ctx context.Context, in *loginIn) (*sessionOut, error) {
 			email := strings.ToLower(strings.TrimSpace(in.Body.Email))
 			// Limit by client address and by account to slow down guessing from many addresses.
@@ -252,7 +252,7 @@ func (s *Server) registerIdentity() {
 	type logoutOut struct {
 		SetCookie http.Cookie `header:"Set-Cookie"`
 	}
-	reg(s, http.MethodPost, "/auth/logout", "logout", tagAuth, "Sign out", permAccount,
+	reg(s, http.MethodPost, "/auth/logout", "log-out", tagAuth, "Sign out", permAccount,
 		func(ctx context.Context, _ *struct{}) (*logoutOut, error) {
 			p := mustPrincipal(ctx)
 			if err := s.store.DeleteSession(ctx, p.UserID, p.SessionID); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -439,7 +439,7 @@ func (s *Server) registerIdentity() {
 			return out(*ws), nil
 		}, status(http.StatusCreated))
 
-	reg(s, http.MethodGet, "/workspace", "get-workspace", tagWs, "Get the current workspace", perm(api.RoleViewer, "workspace:read"),
+	reg(s, http.MethodGet, "/workspace", "get-workspace", tagWs, "Get the current workspace", perm(api.RoleViewer, ""),
 		func(ctx context.Context, _ *struct{}) (*Out[api.Workspace], error) {
 			p := mustPrincipal(ctx)
 			ws, err := s.store.WorkspaceForUser(ctx, p.WorkspaceID, p.UserID)

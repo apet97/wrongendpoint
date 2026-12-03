@@ -312,6 +312,18 @@ type RetryPolicy struct {
 	RetryOnNetwork   bool     `json:"retry_on_network_error" doc:"Retry DNS, connection, TLS and timeout failures."`
 }
 
+// RetryPolicyInput sets a retry policy. Omitted fields keep their current (or default) value.
+type RetryPolicyInput struct {
+	MaxAttempts      int      `json:"max_attempts,omitempty" minimum:"1" maximum:"50" doc:"Total attempts including the first. Default 8."`
+	InitialBackoffMs int      `json:"initial_backoff_ms,omitempty" minimum:"100" maximum:"3600000" doc:"Default 5000."`
+	MaxBackoffMs     int      `json:"max_backoff_ms,omitempty" minimum:"100" maximum:"86400000" doc:"Default 3600000."`
+	Multiplier       float64  `json:"multiplier,omitempty" minimum:"1" maximum:"10" doc:"Default 2."`
+	Jitter           *float64 `json:"jitter,omitempty" minimum:"0" maximum:"1" doc:"Default 0.2."`
+	MaxAgeSeconds    int      `json:"max_age_seconds,omitempty" minimum:"1" maximum:"2592000" doc:"Default 86400."`
+	RetryOnStatus    []string `json:"retry_on_status,omitempty" maxItems:"30" doc:"Default 408, 425, 429, 5xx."`
+	RetryOnNetwork   *bool    `json:"retry_on_network_error,omitempty" doc:"Default true."`
+}
+
 // DestinationAuth configures how deliveries authenticate to a destination. Secret values
 // are write-only.
 type DestinationAuth struct {
@@ -359,29 +371,29 @@ type Destination struct {
 }
 
 type DestinationInput struct {
-	Name            string           `json:"name" minLength:"1" maxLength:"100"`
-	Description     string           `json:"description,omitempty" maxLength:"1000"`
-	ProjectID       *string          `json:"project_id,omitempty" format:"uuid"`
-	URL             string           `json:"url" minLength:"8" maxLength:"2048" format:"uri"`
-	Auth            *DestinationAuth `json:"auth,omitempty"`
-	TimeoutMs       int              `json:"timeout_ms,omitempty" minimum:"100" maximum:"60000" default:"15000"`
-	MaxConcurrency  int              `json:"max_concurrency,omitempty" minimum:"1" maximum:"100" default:"5"`
-	RateLimitPerSec float64          `json:"rate_limit_per_sec,omitempty" minimum:"0" maximum:"10000"`
-	RetryPolicy     *RetryPolicy     `json:"retry_policy,omitempty"`
+	Name            string            `json:"name" minLength:"1" maxLength:"100"`
+	Description     string            `json:"description,omitempty" maxLength:"1000"`
+	ProjectID       *string           `json:"project_id,omitempty" format:"uuid"`
+	URL             string            `json:"url" minLength:"8" maxLength:"2048" format:"uri"`
+	Auth            *DestinationAuth  `json:"auth,omitempty"`
+	TimeoutMs       int               `json:"timeout_ms,omitempty" minimum:"100" maximum:"60000" default:"15000"`
+	MaxConcurrency  int               `json:"max_concurrency,omitempty" minimum:"1" maximum:"100" default:"5"`
+	RateLimitPerSec float64           `json:"rate_limit_per_sec,omitempty" minimum:"0" maximum:"10000"`
+	RetryPolicy     *RetryPolicyInput `json:"retry_policy,omitempty"`
 }
 
 type DestinationPatch struct {
-	Name            *string          `json:"name,omitempty" minLength:"1" maxLength:"100"`
-	Description     *string          `json:"description,omitempty" maxLength:"1000"`
-	ProjectID       *string          `json:"project_id,omitempty"`
-	URL             *string          `json:"url,omitempty" minLength:"8" maxLength:"2048" doc:"Changing the URL resets ownership verification."`
-	Auth            *DestinationAuth `json:"auth,omitempty"`
-	TimeoutMs       *int             `json:"timeout_ms,omitempty" minimum:"100" maximum:"60000"`
-	MaxConcurrency  *int             `json:"max_concurrency,omitempty" minimum:"1" maximum:"100"`
-	RateLimitPerSec *float64         `json:"rate_limit_per_sec,omitempty" minimum:"0" maximum:"10000"`
-	RetryPolicy     *RetryPolicy     `json:"retry_policy,omitempty"`
-	Paused          *bool            `json:"paused,omitempty"`
-	Archived        *bool            `json:"archived,omitempty"`
+	Name            *string           `json:"name,omitempty" minLength:"1" maxLength:"100"`
+	Description     *string           `json:"description,omitempty" maxLength:"1000"`
+	ProjectID       *string           `json:"project_id,omitempty"`
+	URL             *string           `json:"url,omitempty" minLength:"8" maxLength:"2048" doc:"Changing the URL resets ownership verification."`
+	Auth            *DestinationAuth  `json:"auth,omitempty"`
+	TimeoutMs       *int              `json:"timeout_ms,omitempty" minimum:"100" maximum:"60000"`
+	MaxConcurrency  *int              `json:"max_concurrency,omitempty" minimum:"1" maximum:"100"`
+	RateLimitPerSec *float64          `json:"rate_limit_per_sec,omitempty" minimum:"0" maximum:"10000"`
+	RetryPolicy     *RetryPolicyInput `json:"retry_policy,omitempty"`
+	Paused          *bool             `json:"paused,omitempty"`
+	Archived        *bool             `json:"archived,omitempty"`
 }
 
 type DestinationVerification struct {
@@ -777,6 +789,7 @@ type TestFromEventInput struct {
 type AssertionResult struct {
 	Assertion Assertion `json:"assertion"`
 	Passed    bool      `json:"passed"`
+	Skipped   bool      `json:"skipped,omitempty" doc:"True when the assertion does not apply to the target that was used (it then counts as passed)."`
 	Actual    string    `json:"actual,omitempty"`
 	Message   string    `json:"message,omitempty"`
 }

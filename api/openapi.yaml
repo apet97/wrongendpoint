@@ -145,6 +145,9 @@ components:
           type: string
         passed:
           type: boolean
+        skipped:
+          description: True when the assertion does not apply to the target that was used (it then counts as passed).
+          type: boolean
       required:
         - assertion
         - passed
@@ -759,7 +762,7 @@ components:
           minimum: 0
           type: number
         retry_policy:
-          $ref: "#/components/schemas/RetryPolicy"
+          $ref: "#/components/schemas/RetryPolicyInput"
         timeout_ms:
           default: 15000
           format: int64
@@ -804,7 +807,7 @@ components:
           minimum: 0
           type: number
         retry_policy:
-          $ref: "#/components/schemas/RetryPolicy"
+          $ref: "#/components/schemas/RetryPolicyInput"
         timeout_ms:
           format: int64
           maximum: 60000
@@ -2920,6 +2923,57 @@ components:
         - retry_on_status
         - retry_on_network_error
       type: object
+    RetryPolicyInput:
+      additionalProperties: false
+      properties:
+        initial_backoff_ms:
+          description: Default 5000.
+          format: int64
+          maximum: 3600000
+          minimum: 100
+          type: integer
+        jitter:
+          description: Default 0.2.
+          format: double
+          maximum: 1
+          minimum: 0
+          type: number
+        max_age_seconds:
+          description: Default 86400.
+          format: int64
+          maximum: 2592000
+          minimum: 1
+          type: integer
+        max_attempts:
+          description: Total attempts including the first. Default 8.
+          format: int64
+          maximum: 50
+          minimum: 1
+          type: integer
+        max_backoff_ms:
+          description: Default 3600000.
+          format: int64
+          maximum: 86400000
+          minimum: 100
+          type: integer
+        multiplier:
+          description: Default 2.
+          format: double
+          maximum: 10
+          minimum: 1
+          type: number
+        retry_on_network_error:
+          description: Default true.
+          type: boolean
+        retry_on_status:
+          description: Default 408, 425, 429, 5xx.
+          items:
+            type: string
+          maxItems: 30
+          type:
+            - array
+            - "null"
+      type: object
     Route:
       additionalProperties: false
       properties:
@@ -4046,7 +4100,7 @@ paths:
         - Authentication
   /auth/login:
     post:
-      operationId: login
+      operationId: log-in
       requestBody:
         content:
           application/json:
@@ -4077,7 +4131,7 @@ paths:
   /auth/logout:
     post:
       description: Requires a signed-in user session.
-      operationId: logout
+      operationId: log-out
       responses:
         "204":
           description: No Content
@@ -4147,7 +4201,7 @@ paths:
         - Authentication
   /auth/register:
     post:
-      operationId: register
+      operationId: register-account
       requestBody:
         content:
           application/json:
@@ -5614,7 +5668,7 @@ paths:
   /export:
     get:
       description: |-
-        Streams one JSON object per line. `events` includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The export is written to the audit log.
+        Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The export is written to the audit log.
 
         Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
       operationId: export-data
@@ -6210,6 +6264,21 @@ paths:
     patch:
       description: Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
       operationId: update-mock-rule
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: rule_id
+          required: true
+          schema:
+            format: uuid
+            type: string
       requestBody:
         content:
           application/json:
@@ -7456,7 +7525,7 @@ paths:
       x-required-role: owner
       x-required-scope: workspace:admin
     get:
-      description: Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+      description: Requires workspace role `viewer` or higher. Any API token of the workspace can call it.
       operationId: get-workspace
       responses:
         "200":
@@ -7478,7 +7547,7 @@ paths:
       tags:
         - Workspace
       x-required-role: viewer
-      x-required-scope: workspace:read
+      x-required-scope: ""
     patch:
       description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
       operationId: update-workspace
@@ -7664,6 +7733,13 @@ paths:
     patch:
       description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
       operationId: update-member
+      parameters:
+        - in: path
+          name: user_id
+          required: true
+          schema:
+            format: uuid
+            type: string
       requestBody:
         content:
           application/json:

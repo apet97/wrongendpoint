@@ -1,0 +1,517 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/wrongendpoint/wrongendpoint/internal/cli"
+	"github.com/wrongendpoint/wrongendpoint/internal/mcpserver"
+	"github.com/wrongendpoint/wrongendpoint/internal/signature"
+	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+	"github.com/wrongendpoint/wrongendpoint/pkg/client"
+)
+
+type cliRunner struct {
+	t      testing.TB
+	config string
+	env    *testutil.Env
+}
+
+// run executes the CLI in-process and returns the exit code, stdout and stderr.
+func (r *cliRunner) run(args ...string) (int, string, string) {
+	r.t.Helper()
+	return r.runIn(context.Background(), "", args...)
+}
+
+func (r *cliRunner) runIn(ctx context.Context, stdin string, args ...string) (int, string, string) {
+	var out, errOut bytes.Buffer
+	code := cli.Run(ctx, append([]string{"--config", r.config}, args...), strings.NewReader(stdin), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func (r *cliRunner) ok(args ...string) string {
+	r.t.Helper()
+	code, out, errOut := r.run(args...)
+	if code != 0 {
+		r.t.Fatalf("wrongendpoint %s: exit %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), code, out, errOut)
+	}
+	return out
+}
+
+func (r *cliRunner) jsonOut(v any, args ...string) {
+	r.t.Helper()
+	out := r.ok(append(args, "-o", "json")...)
+	if err := json.Unmarshal([]byte(out), v); err != nil {
+		r.t.Fatalf("output of %v is not JSON: %v\n%s", args, err, out)
+	}
+}
+
+func TestCLI(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	token := f.c.Post("/tokens", map[string]any{"name": "cli", "scopes": []string{"*"}}).Want(201).Str("secret")
+	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "cfg", "config.json")}
+
+	// Not logged in: authentication exit code and a helpful message.
+	if code, _, errOut := r.run("endpoints", "list"); code != cli.ExitAuth || !strings.Contains(errOut, "wrongendpoint login") {
+		t.Fatalf("unauthenticated: exit %d, %s", code, errOut)
+	}
+	// Login validates the token and stores it with owner-only permissions.
+	if code, _, _ := r.run("login", "--url", f.env.BaseURL, "--token", "we_wrong"); code != cli.ExitAuth {
+		t.Fatalf("login with a bad token: exit %d", code)
+	}
+	if code, out, errOut := r.runIn(context.Background(), token+"\n", "login", "--url", f.env.BaseURL, "--token-stdin"); code != 0 || !strings.Contains(out, "Acme") {
+		t.Fatalf("login: exit %d %s %s", code, out, errOut)
+	}
+	if st, err := os.Stat(r.config); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("config file must be 0600: %v %v", st.Mode(), err)
+	}
+	if out := r.ok("whoami"); !strings.Contains(out, "Acme") || !strings.Contains(out, "owner") {
+		t.Fatalf("whoami: %s", out)
+	}
+	if out := r.ok("profiles", "list"); !strings.Contains(out, "default") {
+		t.Fatalf("profiles: %s", out)
+	}
+
+	// Endpoints and payload submission.
+	var ep map[string]any
+	r.jsonOut(&ep, "endpoints", "create", "GitHub CI", "--provider", "github", "--secret", "cli-secret")
+	epID, epURL := ep["id"].(string), ep["url"].(string)
+	if out := r.ok("endpoints", "list"); !strings.Contains(out, "GitHub CI") || !strings.Contains(out, epURL) {
+		t.Fatalf("endpoints list: %s", out)
+	}
+	var sent map[string]any
+	r.jsonOut(&sent, "send", "GitHub CI", "--template", "github.push", "--sign")
+	if sent["verification_status"] != "valid" {
+		t.Fatalf("send --sign: %v", sent)
+	}
+	var sent2 map[string]any
+	code, out, _ := r.runIn(context.Background(), `{"zen":"from stdin"}`, "send", epID, "--data", "-", "-H", "X-GitHub-Event: ping", "--provider", "github", "--secret", "wrong", "-o", "json")
+	json.Unmarshal([]byte(out), &sent2) //nolint:errcheck
+	if code != 0 || sent2["verification_status"] != "invalid" {
+		t.Fatalf("send with a wrong secret: %d %v", code, sent2)
+	}
+	// Local signing matches what the server verifies.
+	var headers []map[string]string
+	code, out, _ = r.runIn(context.Background(), "payload", "sign", "--provider", "github", "--secret", "cli-secret", "-o", "json")
+	json.Unmarshal([]byte(out), &headers) //nolint:errcheck
+	if code != 0 || len(headers) != 1 {
+		t.Fatalf("sign: %d %s", code, out)
+	}
+	if status, eventID := send(t, epURL, "payload", map[string]string{headers[0]["name"]: headers[0]["value"]}); status != 200 ||
+		f.c.Get("/events/"+eventID).Want(200).Str("verification_status") != "valid" {
+		t.Fatal("a locally computed signature must verify on the server")
+	}
+
+	// Event retrieval, inspection, comparison.
+	var events []map[string]any
+	r.jsonOut(&events, "events", "list", "--endpoint", "GitHub CI")
+	if len(events) != 3 {
+		t.Fatalf("events: %d", len(events))
+	}
+	first, second := sent["event_id"].(string), sent2["event_id"].(string)
+	if out := r.ok("events", "get", first); !strings.Contains(out, "refs/heads/main") || !strings.Contains(out, "✓ valid") {
+		t.Fatalf("events get: %s", out)
+	}
+	if out := r.ok("events", "list", "--verification", "invalid"); !strings.Contains(out, second) || strings.Contains(out, first) {
+		t.Fatalf("events list --verification: %s", out)
+	}
+	if out := r.ok("events", "body", second); out != `{"zen":"from stdin"}` {
+		t.Fatalf("events body: %q", out)
+	}
+	if out := r.ok("events", "curl", first, "--base-url", "http://localhost:3000/hook"); !strings.HasPrefix(out, "curl -X 'POST' 'http://localhost:3000/hook'") {
+		t.Fatalf("events curl: %s", out)
+	}
+	if out := r.ok("events", "compare", first, second); !strings.Contains(out, "Body (json)") {
+		t.Fatalf("events compare: %s", out)
+	}
+	if code, _, _ := r.run("events", "get", "01900000-0000-7000-8000-000000000000"); code != cli.ExitNotFound {
+		t.Fatalf("missing event: exit %d", code)
+	}
+
+	// Routing, delivery inspection and replay.
+	sink := newSink(t)
+	r.ok("destinations", "create", "ci-sink", sink.URL, "--max-attempts", "2")
+	r.ok("routes", "create", "GitHub CI", "--to", "ci-sink", "--filter", `headers["x-github-event"] == "push"`, "--body", `{"repo": body.repository.full_name}`)
+	var routed map[string]any
+	r.jsonOut(&routed, "send", "GitHub CI", "--template", "github.push", "--sign")
+	f.waitDeliveries("&event_id="+routed["event_id"].(string), "succeeded", 1, 10*time.Second)
+	if got := string(sink.Requests()[0].Body); got != `{"repo":"acme-example/checkout-service"}` {
+		t.Fatalf("transformed delivery: %s", got)
+	}
+	var deliveries []map[string]any
+	r.jsonOut(&deliveries, "deliveries", "list", "--status", "succeeded")
+	if len(deliveries) != 1 {
+		t.Fatalf("deliveries: %d", len(deliveries))
+	}
+	if out := r.ok("deliveries", "get", deliveries[0]["id"].(string)); !strings.Contains(out, "Attempt 1 — succeeded — HTTP 200") {
+		t.Fatalf("deliveries get: %s", out)
+	}
+	if out := r.ok("replay", "--event", routed["event_id"].(string), "--preview"); !strings.Contains(out, "1 new delivery") || sink.Count() != 1 {
+		t.Fatalf("replay preview: %s", out)
+	}
+	var replay map[string]any
+	r.jsonOut(&replay, "replay", "--event", routed["event_id"].(string), "--to", "ci-sink", "--header", "X-Debug: 1", "--body", `{"edited":true}`)
+	f.waitDeliveries("&replay_id="+replay["id"].(string), "succeeded", 1, 10*time.Second)
+	if last := sink.Requests()[1]; string(last.Body) != `{"edited":true}` || last.Header.Get("X-Debug") != "1" {
+		t.Fatalf("replay with edits: %s", last.Body)
+	}
+	if code, _, _ := r.run("deliveries", "retry", deliveries[0]["id"].(string)); code != cli.ExitFailure {
+		t.Fatalf("retry of a succeeded delivery must fail, exit %d", code)
+	}
+	if out := r.ok("status"); !strings.Contains(out, "Events received") {
+		t.Fatalf("status: %s", out)
+	}
+
+	// Mocks: create, rule, request, verification with exit codes.
+	var mock map[string]any
+	r.jsonOut(&mock, "mocks", "create", "payments")
+	r.ok("mocks", "add-rule", "payments", "--method", "GET", "--path", "/v1/customers/{id}", "--json", `{"id":"{{ params.id }}"}`)
+	resp, body := raw(t, "GET", mock["url"].(string)+"/v1/customers/cus_9", nil, nil)
+	if resp.StatusCode != 200 || string(body) != `{"id":"cus_9"}` {
+		t.Fatalf("mock response: %d %s", resp.StatusCode, body)
+	}
+	if out := r.ok("mocks", "verify", "payments", "--method", "GET", "--path", "/v1/customers/{id}", "--exactly", "1"); !strings.Contains(out, "PASS") {
+		t.Fatalf("mocks verify: %s", out)
+	}
+	if code, out, _ := r.run("mocks", "verify", "payments", "--method", "POST", "--path", "/v1/charges"); code != cli.ExitFailure || !strings.Contains(out, "FAIL") {
+		t.Fatalf("failing verification must exit 1: %d %s", code, out)
+	}
+	spec := filepath.Join(t.TempDir(), "openapi.yaml")
+	os.WriteFile(spec, []byte("openapi: 3.0.0\ninfo: {title: t, version: '1'}\npaths:\n  /ping:\n    get:\n      responses:\n        '200':\n          description: ok\n          content:\n            application/json:\n              example: {pong: true}\n"), 0o600) //nolint:errcheck
+	if out := r.ok("mocks", "import-openapi", "payments", spec); !strings.Contains(out, "Created 1 rule") {
+		t.Fatalf("import: %s", out)
+	}
+	if out := r.ok("mocks", "rules", "payments"); !strings.Contains(out, "/ping") {
+		t.Fatalf("rules: %s", out)
+	}
+
+	// Tests: from a captured event, server-side and local execution, CI formats and exit codes.
+	var tc map[string]any
+	r.jsonOut(&tc, "events", "save-test", first, "--name", "push is accepted")
+	if out := r.ok("test", "run", tc["id"].(string)); !strings.Contains(out, "PASS") || !strings.Contains(out, "1 passed, 0 failed") {
+		t.Fatalf("test run: %s", out)
+	}
+	// The same captured event as a test of a local service: the CLI signs with the supplied secret.
+	var localHits int
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		localHits++
+		b, _ := io.ReadAll(req.Body)
+		out := signature.Verify(signature.Policy{Provider: signature.GitHub}, []signature.Secret{{ID: "s", Value: "cli-secret"}}, signature.Request{Header: req.Header.Get, Body: b}, time.Now())
+		if out.Status != signature.StatusValid {
+			w.WriteHeader(401)
+			return
+		}
+		w.Write([]byte(`{"handled":true}`)) //nolint:errcheck
+	}))
+	defer local.Close()
+	code, out, errOut := r.run("test", "run", tc["id"].(string), "--target-url", local.URL, "--secret", "cli-secret", "--format", "json")
+	var suite map[string]any
+	json.Unmarshal([]byte(out), &suite) //nolint:errcheck
+	if code != 0 || suite["status"] != "passed" || localHits != 1 {
+		t.Fatalf("local run: exit %d, %s %s", code, out, errOut)
+	}
+	if runs := f.c.Get("/test-runs?test_case_id=" + tc["id"].(string)).Want(200).Items(); len(runs) != 2 || runs[0]["runner"] != "cli" {
+		t.Fatalf("the local run must be reported to the server: %v", runs)
+	}
+	// A wrong secret makes the local service answer 401: the test fails with exit code 1 and JUnit output.
+	code, out, _ = r.run("test", "run", "--all", "--target-url", local.URL, "--secret", "wrong", "--format", "junit", "--no-report")
+	var junit struct {
+		Tests    int `xml:"tests,attr"`
+		Failures int `xml:"failures,attr"`
+	}
+	if err := xml.Unmarshal([]byte(out), &junit); err != nil || code != cli.ExitFailure || junit.Tests != 1 || junit.Failures != 1 {
+		t.Fatalf("junit: exit %d, %v, %s", code, err, out)
+	}
+
+	// Usage errors, help and completion.
+	if code, _, errOut := r.run("events", "list", "--nope"); code != cli.ExitUsage || !strings.Contains(errOut, "unknown flag") {
+		t.Fatalf("usage error: exit %d %s", code, errOut)
+	}
+	if code, _, _ := r.run("endpoints", "delete", "GitHub CI"); code != cli.ExitUsage {
+		t.Fatalf("delete without --yes must be refused: %d", code)
+	}
+	if out := r.ok("--help"); !strings.Contains(out, "listen") || !strings.Contains(out, "Exit codes") {
+		t.Fatalf("help: %s", out)
+	}
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
+		if out := r.ok("completion", shell); len(out) < 500 {
+			t.Fatalf("completion %s is too short", shell)
+		}
+	}
+	// JSON errors for automation.
+	code, _, errOut = r.run("endpoints", "get", "does-not-exist", "-o", "json")
+	var e map[string]any
+	if json.Unmarshal([]byte(errOut), &e) != nil || code != cli.ExitNotFound || e["exit_code"] != float64(cli.ExitNotFound) {
+		t.Fatalf("json error: %d %s", code, errOut)
+	}
+	if code, _, _ := r.run("--url", "http://127.0.0.1:1", "--token", "we_x", "endpoints", "list"); code != cli.ExitUnavailable {
+		t.Fatalf("unreachable server: exit %d", code)
+	}
+	r.ok("logout")
+	if code, _, _ := r.run("whoami"); code != cli.ExitAuth {
+		t.Fatalf("after logout: exit %d", code)
+	}
+}
+
+func TestCLIListenForwardsToLocalService(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	token := f.c.Post("/tokens", map[string]any{"name": "listen", "scopes": []string{"events:read", "events:reveal", "endpoints:read"}}).Want(201).Str("secret")
+	epID, epURL := f.endpoint(map[string]any{"name": "stripe", "verification": map[string]any{"provider": "stripe"}, "secret": "whsec_listen"})
+	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "config.json")}
+	r.ok("login", "--url", f.env.BaseURL, "--token", token)
+
+	var mu sync.Mutex
+	var got []received
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		mu.Lock()
+		got = append(got, received{Method: req.Method, Path: req.URL.RequestURI(), Header: req.Header.Clone(), Body: b})
+		mu.Unlock()
+		w.WriteHeader(204)
+	}))
+	defer local.Close()
+
+	// The forwarder refuses targets that are not on this machine.
+	for _, target := range []string{"https://example.com/hook", "http://8.8.8.8/x", "http://10.1.2.3/x", "ftp://localhost/x", "http://user:pw@localhost/x"} {
+		if code, _, errOut := r.run("listen", "stripe", "--forward-to", target); code != cli.ExitUsage {
+			t.Fatalf("listen --forward-to %s must be refused: exit %d %s", target, code, errOut)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var out, errOut bytes.Buffer
+	done := make(chan int)
+	go func() {
+		done <- cli.Run(ctx, []string{"--config", r.config, "listen", epID, "--forward-to", local.URL + "/webhooks/stripe", "--forward-path", "-o", "json"}, strings.NewReader(""), &syncWriter{w: &out}, &syncWriter{w: &errOut})
+	}()
+	// Wait until the stream is connected, then send two signed events.
+	testutil.Eventually(t, 10*time.Second, "listener to connect", func() bool { return f.env.App != nil && hubCount(f) > 0 })
+	body := `{"id":"evt_1","type":"payment_intent.succeeded"}`
+	signed, _ := signature.Sign(signature.Policy{Provider: signature.Stripe}, "whsec_listen", signature.SignInput{Body: []byte(body)})
+	send(t, epURL+"/v1/in?x=1", body, map[string]string{"Stripe-Signature": signed["Stripe-Signature"], "Authorization": "Bearer original-credential"})
+	raw(t, "PUT", epURL, []byte{0, 1, 2, 0xff}, map[string]string{"Content-Type": "application/octet-stream"})
+	testutil.Eventually(t, 10*time.Second, "both events to be forwarded", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 })
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("listen exit code %d: %s", code, errOut.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var first, second received
+	for _, g := range got {
+		if g.Method == "POST" {
+			first = g
+		} else {
+			second = g
+		}
+	}
+	// Original bytes, path, query and headers arrive, so the local service can verify the signature itself.
+	if string(first.Body) != body || first.Path != "/webhooks/stripe/v1/in?x=1" || first.Header.Get("Authorization") != "Bearer original-credential" {
+		t.Fatalf("forwarded request: %s %s %v", first.Path, first.Body, first.Header)
+	}
+	v := signature.Verify(signature.Policy{Provider: signature.Stripe}, []signature.Secret{{ID: "s", Value: "whsec_listen"}}, signature.Request{Header: first.Header.Get, Body: first.Body}, time.Now())
+	if v.Status != signature.StatusValid {
+		t.Fatalf("the forwarded request must still carry a valid signature: %+v", v)
+	}
+	if !bytes.Equal(second.Body, []byte{0, 1, 2, 0xff}) || second.Method != "PUT" {
+		t.Fatalf("binary bodies must be forwarded byte for byte: %v", second.Body)
+	}
+	if lines := strings.Count(out.String(), "forward_status"); lines != 2 {
+		t.Fatalf("listen output: %s", out.String())
+	}
+}
+
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func hubCount(f *fixture) int {
+	// The overview of subscribers is not part of the public API; the Prometheus gauge is.
+	resp, err := http.Get(f.env.BaseURL + "/metrics")
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if strings.Contains(string(b), "wrongendpoint_sse_subscribers 1") {
+		return 1
+	}
+	return 0
+}
+
+func callTool(t testing.TB, cs *mcp.ClientSession, name string, args map[string]any) (map[string]any, string, bool) {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+	text := ""
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text += tc.Text
+		}
+	}
+	var out map[string]any
+	json.Unmarshal([]byte(text), &out) //nolint:errcheck
+	return out, text, res.IsError
+}
+
+func mcpSession(t testing.TB, baseURL, token string) *mcp.ClientSession {
+	t.Helper()
+	server := mcpserver.New(client.New(baseURL, token), "test")
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs
+}
+
+func TestMCPServer(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	sink := newSink(t)
+	full := f.c.Post("/tokens", map[string]any{"name": "mcp", "scopes": []string{"*"}}).Want(201).Str("secret")
+	readonly := f.c.Post("/tokens", map[string]any{"name": "mcp-ro", "scopes": []string{"events:read", "endpoints:read", "deliveries:read", "routes:read", "mocks:read", "tests:read", "workspace:read", "destinations:read"}}).Want(201).Str("secret")
+	epID, epURL := f.endpoint(map[string]any{"name": "orders", "redaction": map[string]any{"json_fields": []string{"card_number"}}})
+	dest := f.destination("warehouse", sink.URL, nil)
+	f.route(epID, []string{dest}, nil)
+	big := `{"order":"ord_1","card_number":"4111111111111111","customer":{"email":"a@example.com"},"padding":"` + strings.Repeat("x", 40_000) + `"}`
+	_, eventID := send(t, epURL, big, map[string]string{"Authorization": "Bearer do-not-leak-me"})
+	f.waitDeliveries("&event_id="+eventID, "succeeded", 1, 10*time.Second)
+	cs := mcpSession(t, f.env.BaseURL, full)
+
+	// Tool surface: compact, described, with read-only and consequence annotations.
+	tools, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(tools.Tools); n < 12 || n > 20 {
+		t.Fatalf("the tool surface should stay compact, got %d tools", n)
+	}
+	byName := map[string]*mcp.Tool{}
+	for _, tool := range tools.Tools {
+		byName[tool.Name] = tool
+		if tool.Description == "" || tool.Annotations == nil {
+			t.Errorf("tool %s lacks a description or annotations", tool.Name)
+		}
+	}
+	for _, name := range []string{"list_endpoints", "list_events", "get_event", "compare_events", "list_deliveries", "get_delivery", "get_mocks", "list_tests", "get_overview"} {
+		if byName[name] == nil || !byName[name].Annotations.ReadOnlyHint {
+			t.Errorf("%s must exist and be marked read-only", name)
+		}
+	}
+	for _, name := range []string{"replay", "retry_delivery", "send_test_event", "run_tests", "create_endpoint", "create_mock", "add_mock_rule"} {
+		if byName[name] == nil || byName[name].Annotations.ReadOnlyHint {
+			t.Errorf("%s must exist and must not be marked read-only", name)
+		}
+	}
+
+	// Discovery and inspection: bounded and redacted.
+	if out, _, isErr := callTool(t, cs, "list_endpoints", nil); isErr || len(out["endpoints"].([]any)) != 1 {
+		t.Fatalf("list_endpoints: %v", out)
+	}
+	if out, _, _ := callTool(t, cs, "list_events", map[string]any{"endpoint_id": epID, "limit": 500}); len(out["items"].([]any)) != 1 {
+		t.Fatalf("list_events: %v", out)
+	}
+	_, text, isErr := callTool(t, cs, "get_event", map[string]any{"event_id": eventID})
+	if isErr || len(text) > 22_000 || !strings.Contains(text, "truncated") {
+		t.Fatalf("get_event output must be bounded: %d characters", len(text))
+	}
+	if strings.Contains(text, "do-not-leak-me") || strings.Contains(text, "4111111111111111") {
+		t.Fatal("get_event leaked a redacted value")
+	}
+	if out, _, _ := callTool(t, cs, "get_event", map[string]any{"event_id": eventID, "json_path": "customer.email"}); out["body_at_path"] != "a@example.com" {
+		t.Fatalf("get_event json_path: %v", out)
+	}
+	deliveries, _, _ := callTool(t, cs, "list_deliveries", map[string]any{"event_id": eventID})
+	deliveryID := deliveries["items"].([]any)[0].(map[string]any)["id"].(string)
+	if out, _, _ := callTool(t, cs, "get_delivery", map[string]any{"delivery_id": deliveryID}); out["status"] != "succeeded" || len(out["attempts"].([]any)) != 1 {
+		t.Fatalf("get_delivery: %v", out)
+	}
+	if out, _, _ := callTool(t, cs, "get_overview", map[string]any{"window": "1h"}); out["events"] != float64(1) || out["succeeded"] != float64(1) {
+		t.Fatalf("get_overview: %v", out)
+	}
+
+	// Externally consequential tools need explicit confirmation.
+	before := sink.Count()
+	out, _, isErr := callTool(t, cs, "replay", map[string]any{"event_ids": []string{eventID}})
+	if isErr || out["executed"] != false || out["confirmation_required"] != true || out["preview"].(map[string]any)["delivery_count"] != float64(1) {
+		t.Fatalf("replay without confirmation must only preview: %v", out)
+	}
+	if out, _, _ := callTool(t, cs, "send_test_event", map[string]any{"endpoint_id": epID, "body": `{"x":1}`}); out["sent"] != false || out["confirmation_required"] != true {
+		t.Fatalf("send_test_event to a routed endpoint must ask for confirmation: %v", out)
+	}
+	if out, _, _ := callTool(t, cs, "retry_delivery", map[string]any{"delivery_id": deliveryID}); out["retried"] != false {
+		t.Fatalf("retry without confirmation: %v", out)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if sink.Count() != before || len(f.c.Get("/replays").Want(200).Items()) != 0 {
+		t.Fatal("unconfirmed tools must not send or record anything")
+	}
+	out, _, _ = callTool(t, cs, "replay", map[string]any{"event_ids": []string{eventID}, "confirm": true, "note": "approved by user"})
+	if out["executed"] != true {
+		t.Fatalf("confirmed replay: %v", out)
+	}
+	testutil.Eventually(t, 10*time.Second, "replayed delivery", func() bool { return sink.Count() == before+1 })
+
+	// Mock management and test execution.
+	mock, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "from assistant"})
+	if _, _, isErr := callTool(t, cs, "add_mock_rule", map[string]any{"mock_id": mock["id"], "method": "GET", "path": "/items/{id}", "json": map[string]any{"id": "{{ params.id }}"}}); isErr {
+		t.Fatal("add_mock_rule failed")
+	}
+	if resp, body := raw(t, "GET", mock["url"].(string)+"/items/7", nil, nil); resp.StatusCode != 200 || string(body) != `{"id":"7"}` {
+		t.Fatalf("mock created through MCP: %d %s", resp.StatusCode, body)
+	}
+	f.c.Post("/test-cases", map[string]any{"name": "mock item", "target": map[string]any{"type": "mock", "id": mock["id"]},
+		"request": map[string]any{"method": "GET", "path": "/items/9"}, "assertions": []map[string]any{{"type": "body_json", "name": "id", "value": "9"}}}).Want(201)
+	run, _, _ := callTool(t, cs, "run_tests", nil)
+	if run["executed"] != true || run["suite"].(map[string]any)["status"] != "passed" {
+		t.Fatalf("run_tests against a mock needs no confirmation: %v", run)
+	}
+
+	// Permissions come from the token: a read-only token cannot mutate, and errors are tool errors.
+	ro := mcpSession(t, f.env.BaseURL, readonly)
+	if _, _, isErr := callTool(t, ro, "list_events", nil); isErr {
+		t.Fatal("read-only token must be able to read")
+	}
+	if _, text, isErr := callTool(t, ro, "create_endpoint", map[string]any{"name": "nope"}); !isErr || !strings.Contains(text, "scope") {
+		t.Fatalf("read-only token must not create endpoints: %s", text)
+	}
+	if _, text, isErr := callTool(t, ro, "replay", map[string]any{"event_ids": []string{eventID}, "confirm": true}); !isErr {
+		t.Fatalf("read-only token must not replay: %s", text)
+	}
+	if _, text, isErr := callTool(t, cs, "get_event", map[string]any{"event_id": "01900000-0000-7000-8000-000000000000"}); !isErr || !strings.Contains(text, "not found") {
+		t.Fatalf("unknown event: %s", text)
+	}
+	bad := mcpSession(t, f.env.BaseURL, "we_invalid")
+	if _, _, isErr := callTool(t, bad, "list_endpoints", nil); !isErr {
+		t.Fatal("an invalid token must produce a tool error")
+	}
+}
