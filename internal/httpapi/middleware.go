@@ -197,7 +197,11 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 		s.writeHumaError(ctx, newError(http.StatusConflict, "idempotency_in_progress", "A request with this Idempotency-Key is still in progress."))
 		return
 	case stored != nil:
-		ctx.SetHeader("Content-Type", "application/json")
+		if *stored.Status >= 400 {
+			ctx.SetHeader("Content-Type", "application/problem+json")
+		} else {
+			ctx.SetHeader("Content-Type", "application/json")
+		}
 		ctx.SetHeader("Idempotent-Replayed", "true")
 		ctx.SetStatus(*stored.Status)
 		ctx.BodyWriter().Write(stored.Response) //nolint:errcheck

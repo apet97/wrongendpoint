@@ -157,8 +157,7 @@ func (s *Server) registerMocks() {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
 			s.configChanged("mock:" + in.ID)
-			_ = s.store.ReconcileUsage(ctx, p.WorkspaceID)
-			s.ingest.Usage.Forget(p.WorkspaceID)
+			s.ingest.Usage.Resync(ctx, p.WorkspaceID)
 			s.audit(ctx, "mock.delete", "mock", in.ID, nil)
 			return nil, nil
 		}, status(http.StatusNoContent))
@@ -220,8 +219,9 @@ func (s *Server) registerMocks() {
 		RuleID string `path:"rule_id" format:"uuid"`
 	}
 	type patchRuleIn struct {
-		ruleIn
-		Body api.MockRulePatch
+		IDIn
+		RuleID string `path:"rule_id" format:"uuid"`
+		Body   api.MockRulePatch
 	}
 	reg(s, http.MethodPatch, "/mocks/{id}/rules/{rule_id}", "update-mock-rule", tag, "Update a mock rule", write,
 		func(ctx context.Context, in *patchRuleIn) (*Out[api.MockRule], error) {

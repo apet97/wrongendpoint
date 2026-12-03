@@ -572,8 +572,8 @@ func (s *Server) registerIdentity() {
 		UserID string `path:"user_id" format:"uuid"`
 	}
 	type patchMemberIn struct {
-		memberIn
-		Body struct {
+		UserID string `path:"user_id" format:"uuid"`
+		Body   struct {
 			Role string `json:"role" enum:"owner,admin,member,viewer"`
 		}
 	}

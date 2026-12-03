@@ -1,0 +1,256 @@
+package integration
+
+import (
+	"bufio"
+	"context"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wrongendpoint/wrongendpoint/internal/ids"
+	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+)
+
+// TestWorkspaceIsolation builds a fully populated workspace A and then attacks it from
+// workspace B through every API operation that takes an identifier, with a session and
+// with an unrestricted API token. No operation may succeed, and A must be unchanged.
+func TestWorkspaceIsolation(t *testing.T) {
+	env := testutil.Start(t, testutil.Options{Config: func(c *testutilConfig) { c.Registration = "open" }})
+	a := env.Setup()
+	fa := &fixture{t: t, env: env, c: a}
+	sink := newSink(t)
+
+	// ---- workspace A: one of everything
+	const marker = "TENANT-A-SECRET-MARKER"
+	project := a.Post("/projects", map[string]any{"name": "A project"}).Want(201).Str("id")
+	epID, epURL := fa.endpoint(map[string]any{"name": "A endpoint", "verification": map[string]any{"provider": "github"}, "secret": "a-secret", "project_id": project})
+	secretID := a.Get("/endpoints/" + epID + "/secrets").Want(200).List()[0]["id"].(string)
+	destID := fa.destination("A destination", sink.URL, nil)
+	routeID := fa.route(epID, []string{destID}, nil)
+	_, eventID := send(t, epURL, `{"marker":"`+marker+`"}`, nil)
+	_, event2 := send(t, epURL, `{"marker":"`+marker+`","n":2}`, nil)
+	delivery := fa.waitDeliveries("&event_id="+eventID, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+	replayID := a.Post("/replays", map[string]any{"event_ids": []string{eventID}, "target": "destination", "destination_id": destID}).Want(201).Str("id")
+	mockID := a.Post("/mocks", map[string]any{"name": "A mock"}).Want(201).Str("id")
+	ruleID := a.Post("/mocks/"+mockID+"/rules", map[string]any{"path": "/x", "responses": []map[string]any{{"status": 200, "body": marker}}}).Want(201).Str("id")
+	testID := a.Post("/test-cases", map[string]any{"name": "A test", "target": map[string]any{"type": "endpoint", "id": epID},
+		"request": map[string]any{"method": "POST", "body": "{}"}, "assertions": []map[string]any{{"type": "status", "value": "200"}}}).Want(201).Str("id")
+	runID := a.Post("/test-cases/"+testID+"/run", map[string]any{}).Want(200).Str("id")
+	tokenA := a.Post("/tokens", map[string]any{"name": "A token", "scopes": []string{"*"}}).Want(201)
+	invID := a.Post("/workspace/invitations", map[string]any{"email": "guest@example.com", "role": "member"}).Want(201).Str("id")
+	ownerA := a.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+	sessionA := a.Get("/auth/sessions").Want(200).List()[0]["id"].(string)
+
+	// ---- workspace B: a different user with their own workspace and an unrestricted token
+	b := env.NewClient()
+	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
+	b.Workspace = me["workspaces"].([]any)[0].(map[string]any)["id"].(string)
+	if b.Workspace == a.Workspace {
+		t.Fatal("users must get separate workspaces")
+	}
+	bTok := b.WithToken(b.Post("/tokens", map[string]any{"name": "B", "scopes": []string{"*"}}).Want(201).Str("secret"))
+	fb := &fixture{t: t, env: env, c: b}
+	bEndpoint, _ := fb.endpoint(nil)
+	bDest := fb.destination("B destination", sink.URL, nil)
+
+	// B selecting A's workspace directly is "not found".
+	spoof := *b
+	spoof.Workspace = a.Workspace
+	spoof.Get("/endpoints").Want(404)
+	spoof.Get("/events").Want(404)
+
+	idFor := func(path, param string) string {
+		switch {
+		case param == "other_id":
+			return event2
+		case param == "secret_id":
+			return secretID
+		case param == "rule_id":
+			return ruleID
+		case param == "user_id":
+			return ownerA
+		case param == "token":
+			return "not-a-valid-invitation-token"
+		case strings.HasPrefix(path, "/endpoints/"):
+			return epID
+		case strings.HasPrefix(path, "/events/"):
+			return eventID
+		case strings.HasPrefix(path, "/destinations/"):
+			return destID
+		case strings.HasPrefix(path, "/routes/"):
+			return routeID
+		case strings.HasPrefix(path, "/deliveries/"):
+			return delivery
+		case strings.HasPrefix(path, "/replays/"):
+			return replayID
+		case strings.HasPrefix(path, "/mocks/"):
+			return mockID
+		case strings.HasPrefix(path, "/test-cases/"):
+			return testID
+		case strings.HasPrefix(path, "/test-runs/"):
+			return runID
+		case strings.HasPrefix(path, "/tokens/"):
+			return tokenA.Str("id")
+		case strings.HasPrefix(path, "/projects/"):
+			return project
+		case strings.HasPrefix(path, "/workspace/invitations/"):
+			return invID
+		case strings.HasPrefix(path, "/auth/sessions/"):
+			return sessionA
+		}
+		t.Fatalf("no identifier mapping for %s {%s}", path, param)
+		return ""
+	}
+	// Bodies that pass validation, so the request reaches the resource lookup.
+	bodies := map[string]any{
+		"update-endpoint": map[string]any{"name": "pwned"}, "add-endpoint-secret": map[string]any{"secret": "x"},
+		"send-to-endpoint": map[string]any{"body": "{}"}, "verify-event": map[string]any{}, "update-destination": map[string]any{"name": "pwned"},
+		"update-route": map[string]any{"name": "pwned"}, "update-mock": map[string]any{"name": "pwned"},
+		"create-mock-rule": map[string]any{"path": "/p", "responses": []map[string]any{{"status": 200}}},
+		"update-mock-rule": map[string]any{"name": "pwned"}, "import-mock-openapi": map[string]any{"document": `{"openapi":"3.0.0","paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}`},
+		"verify-mock-requests": map[string]any{}, "reset-mock": map[string]any{"delete_requests": true}, "update-test-case": map[string]any{"name": "pwned"},
+		"create-test-case-from-event": map[string]any{}, "run-test-case": map[string]any{}, "update-project": map[string]any{"name": "pwned"},
+		"update-member": map[string]any{"role": "viewer"},
+	}
+	param := regexp.MustCompile(`\{([a-z_]+)\}`)
+	attacked := 0
+	for _, op := range env.App.Server.Operations() {
+		if !strings.Contains(op.Path, "{") || op.Perm.Public {
+			continue
+		}
+		path := param.ReplaceAllStringFunc(op.Path, func(m string) string { return idFor(op.Path, m[1:len(m)-1]) })
+		for name, client := range map[string]*testutil.Client{"session": b, "token": bTok} {
+			if op.Perm.Account && name == "token" {
+				continue
+			}
+			var body any
+			if op.Method == "POST" || op.Method == "PATCH" || op.Method == "PUT" {
+				body = bodies[op.ID]
+				if body == nil {
+					body = map[string]any{}
+				}
+			}
+			resp := client.Do(op.Method, path, body)
+			attacked++
+			// 404 is the expected answer. 403 is acceptable only for the account/role rules
+			// that are evaluated before the lookup.
+			if resp.Status != 404 && resp.Status != 403 {
+				t.Errorf("%s (%s %s) as %s from another workspace: status %d, want 404\n%.300s", op.ID, op.Method, path, name, resp.Status, resp.Raw)
+			}
+			if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), "A endpoint") {
+				t.Errorf("%s leaked data of workspace A", op.ID)
+			}
+		}
+	}
+	if attacked < 100 {
+		t.Fatalf("the sweep covered only %d requests; operations are missing", attacked)
+	}
+
+	// Cross-workspace references in request bodies are rejected.
+	b.Post("/routes", map[string]any{"endpoint_id": epID, "name": "x", "destination_ids": []string{bDest}}).Want(422)
+	b.Post("/routes", map[string]any{"endpoint_id": bEndpoint, "name": "x", "destination_ids": []string{destID}}).Want(422)
+	b.Post("/replays", map[string]any{"event_ids": []string{eventID}, "target": "destination", "destination_id": bDest}).Want(404)
+	b.Post("/replays/preview", map[string]any{"event_ids": []string{eventID}}).Want(404)
+	b.Post("/replays", map[string]any{"delivery_ids": []string{delivery}}).Want(404)
+	b.Post("/events/delete", map[string]any{"event_ids": []string{eventID, event2}}).Want(200)
+	b.Post("/test-cases", map[string]any{"name": "x", "target": map[string]any{"type": "endpoint", "id": epID}, "request": map[string]any{"method": "POST"}, "assertions": []any{}}).Want(422)
+	b.Post("/test-runs", map[string]any{"test_case_ids": []string{testID}}).Want(404)
+	b.Post("/test-runs/report", map[string]any{"test_case_id": testID, "status": "passed", "duration_ms": 1, "results": []any{}}).Want(404)
+	b.Post("/routes/preview", map[string]any{"event_id": eventID}).Want(404)
+	b.Post("/schema/validate", map[string]any{"schema": map[string]any{}, "event_id": eventID}).Want(404)
+	b.Post("/endpoints", map[string]any{"name": "x", "project_id": project}).Want(422)
+	b.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github", "secret": "s"}, "endpoint_id": epID, "body": "x"}).Want(404)
+
+	// Listings, search, metrics and export of B contain nothing of A.
+	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases", "/test-runs", "/audit-log?limit=200"} {
+		resp := b.Get(path).Want(200)
+		if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), eventID) || strings.Contains(string(resp.Raw), "A endpoint") {
+			t.Errorf("%s of workspace B contains data of workspace A", path)
+		}
+	}
+	if o := b.Get("/metrics/overview").Want(200).Map(); o["events"] != float64(0) || o["attempts"] != float64(0) {
+		t.Errorf("metrics of B count activity of A: %v", o)
+	}
+	for _, kind := range []string{"events", "deliveries", "audit_log", "configuration"} {
+		resp := b.Get("/export?type=" + kind)
+		if resp.Status == 429 {
+			time.Sleep(11 * time.Second)
+			resp = b.Get("/export?type=" + kind)
+		}
+		if resp.Want(200); strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), "A destination") || strings.Contains(string(resp.Raw), epID) {
+			t.Errorf("export %s of workspace B contains data of workspace A", kind)
+		}
+	}
+
+	// The live stream of B never carries events of A.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", env.BaseURL+"/api/v1/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+bTok.Token)
+	stream, err := http.DefaultClient.Do(req)
+	if err != nil || stream.StatusCode != 200 {
+		t.Fatalf("stream: %v", err)
+	}
+	defer stream.Body.Close()
+	got := make(chan string, 50)
+	go func() {
+		sc := bufio.NewScanner(stream.Body)
+		for sc.Scan() {
+			got <- sc.Text()
+		}
+	}()
+	// Requesting A's endpoint on B's stream is just a filter that never matches.
+	time.Sleep(200 * time.Millisecond)
+	send(t, epURL, `{"marker":"`+marker+`","live":true}`, nil)
+	timeout := time.After(1500 * time.Millisecond)
+loop:
+	for {
+		select {
+		case line := <-got:
+			if strings.Contains(line, "data:") && strings.Contains(line, "method") {
+				t.Fatalf("workspace B received a live event of workspace A: %s", line)
+			}
+		case <-timeout:
+			break loop
+		}
+	}
+
+	// A is unchanged after the sweep.
+	if e := a.Get("/endpoints/" + epID).Want(200).Map(); e["name"] != "A endpoint" || e["secret_count"] != float64(1) {
+		t.Errorf("endpoint of A was modified: %v", e)
+	}
+	if d := a.Get("/destinations/" + destID).Want(200).Map(); d["name"] != "A destination" {
+		t.Errorf("destination of A was modified")
+	}
+	a.Get("/routes/" + routeID).Want(200)
+	a.Get("/events/" + eventID).Want(200)
+	a.Get("/events/" + event2).Want(200)
+	a.Get("/mocks/" + mockID).Want(200)
+	if n := len(a.Get("/mocks/" + mockID + "/rules").Want(200).List()); n != 1 {
+		t.Errorf("mock rules of A changed: %d", n)
+	}
+	a.Get("/test-cases/" + testID).Want(200)
+	a.Get("/projects").Want(200)
+	if n := len(a.Get("/workspace/members").Want(200).List()); n != 1 {
+		t.Errorf("members of A changed: %d", n)
+	}
+	a.WithToken(tokenA.Str("secret")).Get("/endpoints").Want(200)
+
+	// Defense in depth: the database itself rejects cross-workspace references.
+	pool := env.App.Pool
+	_, err = pool.Exec(ctx, `INSERT INTO routes (id, workspace_id, endpoint_id, name) VALUES ($1, $2, $3, 'cross')`, ids.New(), b.Workspace, epID)
+	if err == nil {
+		t.Error("composite foreign key must reject a route of workspace B on an endpoint of workspace A")
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO deliveries (id, workspace_id, event_id, destination_id, trigger, status, max_attempts, next_attempt_at, deadline_at)
+		VALUES ($1, $2, $3, $4, 'replay', 'pending', 1, now(), now())`, ids.New(), b.Workspace, eventID, bDest)
+	if err == nil {
+		t.Error("composite foreign key must reject a delivery of workspace B for an event of workspace A")
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO route_destinations (route_id, destination_id, workspace_id) VALUES ($1, $2, $3)`, routeID, bDest, a.Workspace)
+	if err == nil {
+		t.Error("composite foreign key must reject linking a route of A to a destination of B")
+	}
+}

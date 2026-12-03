@@ -42,6 +42,10 @@ type Policy struct {
 	RequireHTTPS bool
 	// AllowHosts, when non-empty, is an exhaustive list of permitted hostnames.
 	AllowHosts []string
+	// AllowURLPrefixes, when non-empty, is an exhaustive list of permitted destinations:
+	// a URL must have the scheme and host:port of a prefix and a path below its path.
+	// Demo installations use it to restrict forwarding to the built-in sink.
+	AllowURLPrefixes []string
 }
 
 // BlockedError reports a request that the policy refused.
@@ -213,6 +217,9 @@ func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 	if u.Fragment != "" {
 		return nil, &BlockedError{Reason: "the URL must not contain a fragment"}
 	}
+	if len(p.AllowURLPrefixes) > 0 && !p.underAllowedPrefix(u) {
+		return nil, &BlockedError{Reason: "this installation only permits its built-in destinations"}
+	}
 	port := 80
 	if u.Scheme == "https" {
 		port = 443
@@ -238,6 +245,24 @@ func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 		return nil, &BlockedError{Reason: "the URL host is invalid"}
 	}
 	return u, nil
+}
+
+func (p *Policy) underAllowedPrefix(u *url.URL) bool {
+	// Dot segments and encoded separators could step outside the permitted path.
+	raw := strings.ToLower(u.EscapedPath())
+	if strings.Contains(raw, "..") || strings.Contains(raw, "%2e") || strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(raw, "\\") || strings.Contains(raw, "//") {
+		return false
+	}
+	for _, prefix := range p.AllowURLPrefixes {
+		pu, err := url.Parse(prefix)
+		if err != nil {
+			continue
+		}
+		if u.Scheme == pu.Scheme && strings.EqualFold(u.Host, pu.Host) && strings.HasPrefix(u.Path, pu.Path) {
+			return true
+		}
+	}
+	return false
 }
 
 // control runs for every socket immediately before connect, with the resolved address.

@@ -94,6 +94,12 @@ func searchText(body []byte) *string {
 
 // QueueEvent adds the INSERT for an event to a batch.
 func QueueEvent(b *pgx.Batch, e *EventRow) {
+	if e.Headers == nil {
+		e.Headers = []api.Header{}
+	}
+	if e.Body == nil {
+		e.Body = []byte{}
+	}
 	b.Queue(`INSERT INTO events (id, workspace_id, source, endpoint_id, mock_id, mock_rule_id, origin, received_at, method, path, query,
 		headers, body, body_size, body_text, content_type, remote_addr, host, proto, tls, user_agent, request_id, verification_status,
 		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count)

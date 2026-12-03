@@ -50,6 +50,8 @@ type Config struct {
 	CookieSecure        bool
 	ResponseCaptureSize int
 	JanitorInterval     time.Duration
+	LeaseMargin         time.Duration // added to the destination timeout to form the delivery lease
+	WorkerPollInterval  time.Duration
 }
 
 // OutboundConfig is the operator-defined network policy for every outbound request.
@@ -59,7 +61,9 @@ type OutboundConfig struct {
 	DenyCIDRs    []netip.Prefix
 	AllowPorts   []int // empty = any port (trusted) or 80/443 (strict)
 	RequireHTTPS bool
-	AllowHosts   []string // when set, only these hostnames are permitted (demo mode)
+	AllowHosts   []string // when set, only these hostnames are permitted
+	// AllowURLPrefixes, when set, is the exhaustive list of permitted destination URL prefixes (demo mode).
+	AllowURLPrefixes []string
 }
 
 func env(key, def string) string {
@@ -266,17 +270,35 @@ func Load() (*Config, error) {
 	janitor, err := envInt("WE_JANITOR_INTERVAL_SECONDS", 60)
 	fail(err)
 	c.JanitorInterval = time.Duration(janitor) * time.Second
+	lease, err := envInt("WE_LEASE_MARGIN_SECONDS", 30)
+	fail(err)
+	if lease < 1 || lease > 3600 {
+		fail(errors.New("WE_LEASE_MARGIN_SECONDS must be between 1 and 3600"))
+	}
+	c.LeaseMargin = time.Duration(lease) * time.Second
+	poll, err := envInt("WE_WORKER_POLL_INTERVAL_MS", 1000)
+	fail(err)
+	if poll < 50 || poll > 60000 {
+		fail(errors.New("WE_WORKER_POLL_INTERVAL_MS must be between 50 and 60000"))
+	}
+	c.WorkerPollInterval = time.Duration(poll) * time.Millisecond
 
 	if c.Demo {
-		// The demo never forwards to arbitrary hosts: only the instance's own controlled sink.
-		c.Outbound.AllowHosts = []string{strings.ToLower(c.IngestBaseURL.Hostname())}
-		c.Outbound.Mode = "trusted"
-		c.DestinationVerification = "off"
+		c.ApplyDemoPolicy()
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 	return c, nil
+}
+
+// ApplyDemoPolicy restricts forwarding to the built-in sink of this installation. The demo
+// never forwards to arbitrary hosts, ports or paths.
+func (c *Config) ApplyDemoPolicy() {
+	c.Outbound.AllowURLPrefixes = []string{c.IngestBaseURL.String() + "/demo/sink/"}
+	c.Outbound.AllowHosts = nil
+	c.Outbound.Mode = "trusted" // the sink is this server itself, often on a private address
+	c.DestinationVerification = "off"
 }
 
 // SeparateIngestOrigin reports whether ingest and mock traffic uses its own origin.

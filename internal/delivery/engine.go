@@ -79,9 +79,10 @@ type Engine struct {
 
 	// OnAttempt, when set, is called after every recorded attempt (tests and live updates).
 	OnAttempt func(workspaceID, deliveryID, status string)
-	// crashBeforeRecord is a test hook: when it returns true the attempt result is
-	// discarded, which simulates a worker that dies after the destination responded.
-	crashBeforeRecord func(*store.ClaimedDelivery) bool
+	// CrashBeforeRecord is a fault-injection hook for tests: when it returns true the
+	// attempt result is discarded, which simulates a worker that dies after the destination
+	// responded but before the outcome was committed.
+	CrashBeforeRecord func(*store.ClaimedDelivery) bool
 }
 
 // NewEngine builds an engine.
@@ -254,7 +255,8 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 	retryable := false
 	switch errKind {
 	case "":
-		retryable = StatusMatches(p.RetryOnStatus, status)
+		// 508 Loop Detected is deterministic by definition; retrying would only extend the loop.
+		retryable = status != 508 && StatusMatches(p.RetryOnStatus, status)
 	case outbound.KindDNS, outbound.KindConnect, outbound.KindTLS, outbound.KindTimeout, outbound.KindProtocol:
 		retryable = p.RetryOnNetwork
 	case outbound.KindCanceled:
@@ -349,7 +351,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	}
 	o.Duration = time.Since(start)
 
-	if e.crashBeforeRecord != nil && e.crashBeforeRecord(c) {
+	if e.CrashBeforeRecord != nil && e.CrashBeforeRecord(c) {
 		return // simulated crash: nothing is recorded; the lease will expire
 	}
 

@@ -85,9 +85,14 @@ func (t *UsageTracker) Add(workspaceID string, count, bytes int64) {
 	t.mu.Unlock()
 }
 
-// Forget drops the cached usage of a workspace so the next check reads the database.
-func (t *UsageTracker) Forget(workspaceID string) {
-	t.Flush(context.Background())
+// Resync flushes pending deltas, recomputes the counters of a workspace from the events
+// table and drops the cached value. Call it after bulk deletions (cascades) whose size is
+// not known to the caller.
+func (t *UsageTracker) Resync(ctx context.Context, workspaceID string) {
+	t.Flush(ctx)
+	if err := t.store.ReconcileUsage(ctx, workspaceID); err != nil {
+		t.log.Warn("reconcile workspace usage", "error", err, "workspace_id", workspaceID)
+	}
 	t.mu.Lock()
 	delete(t.ws, workspaceID)
 	t.mu.Unlock()

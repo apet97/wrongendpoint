@@ -50,7 +50,8 @@ func NewLogger(cfg *config.Config) *slog.Logger {
 // OutboundPolicy converts configuration into the outbound network policy.
 func OutboundPolicy(cfg *config.Config) outbound.Policy {
 	return outbound.Policy{Mode: cfg.Outbound.Mode, AllowCIDRs: cfg.Outbound.AllowCIDRs, DenyCIDRs: cfg.Outbound.DenyCIDRs,
-		AllowPorts: cfg.Outbound.AllowPorts, RequireHTTPS: cfg.Outbound.RequireHTTPS, AllowHosts: cfg.Outbound.AllowHosts}
+		AllowPorts: cfg.Outbound.AllowPorts, RequireHTTPS: cfg.Outbound.RequireHTTPS, AllowHosts: cfg.Outbound.AllowHosts,
+		AllowURLPrefixes: cfg.Outbound.AllowURLPrefixes}
 }
 
 // App is a running server process.
@@ -129,6 +130,12 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		}
 		if ec.ShutdownGrace == 0 {
 			ec.ShutdownGrace = cfg.ShutdownGrace
+		}
+		if ec.LeaseMargin == 0 {
+			ec.LeaseMargin = cfg.LeaseMargin
+		}
+		if ec.PollInterval == 0 {
+			ec.PollInterval = cfg.WorkerPollInterval
 		}
 		if ec.ResponseCapture == 0 {
 			ec.ResponseCapture = cfg.ResponseCaptureSize

@@ -101,10 +101,11 @@ func (s *Server) registerObservability() {
 					if !in.Until.IsZero() {
 						f.Until = &in.Until
 					}
-					cursor := ""
+					// Oldest first, paging forward by identifier.
+					f.After = "00000000-0000-7000-8000-000000000000"
 					for {
-						pg, err := s.store.ListEvents(c, ws, f, store.PageParams{Cursor: cursor, Limit: 100})
-						if err != nil {
+						pg, err := s.store.ListEvents(c, ws, f, store.PageParams{Limit: 100})
+						if err != nil || len(pg.Items) == 0 {
 							return
 						}
 						idList := make([]string, len(pg.Items))
@@ -115,7 +116,7 @@ func (s *Server) registerObservability() {
 						if err != nil {
 							return
 						}
-						for i := len(full) - 1; i >= 0; i-- {
+						for i := range full {
 							e := &full[i]
 							if !emit(exportEvent{Event: e.Event, Headers: e.Headers, BodyBase64: base64.StdEncoding.EncodeToString(e.Body),
 								Verification: e.Verification, SchemaErrors: e.SchemaErrors}) {
@@ -125,7 +126,7 @@ func (s *Server) registerObservability() {
 						if !pg.HasMore {
 							return
 						}
-						cursor = pg.NextCursor
+						f.After = pg.Items[len(pg.Items)-1].ID
 					}
 				case "deliveries":
 					cursor := ""
@@ -165,7 +166,7 @@ func (s *Server) registerObservability() {
 					s.exportConfiguration(c, ws, emit)
 				}
 			}}, nil
-		}, describe("Streams one JSON object per line. `events` includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The export is written to the audit log."))
+		}, describe("Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The export is written to the audit log."))
 }
 
 // exportConfiguration writes the workspace configuration. Secrets and credentials are not

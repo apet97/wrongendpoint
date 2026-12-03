@@ -210,7 +210,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			obs.Headers = append(obs.Headers, api.Header{Name: h[0], Value: h[1]})
 		}
 	case "url":
-		fail("tests with a url target run on your machine: use `wrongendpoint test run`")
+		fail("tests with a url target run on your machine with the CLI: `wrongendpoint test run`")
 	default:
 		fail("unknown target type")
 	}

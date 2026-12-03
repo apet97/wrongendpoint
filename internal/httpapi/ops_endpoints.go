@@ -303,8 +303,7 @@ func (s *Server) registerEndpoints() {
 				return nil, s.mapStoreErr(err, "The endpoint")
 			}
 			s.configChanged("endpoint:" + in.ID)
-			_ = s.store.ReconcileUsage(ctx, p.WorkspaceID)
-			s.ingest.Usage.Forget(p.WorkspaceID)
+			s.ingest.Usage.Resync(ctx, p.WorkspaceID)
 			s.audit(ctx, "endpoint.delete", "endpoint", in.ID, nil)
 			return nil, nil
 		}, status(http.StatusNoContent), describe("Irreversible. Events, routes and deliveries of the endpoint are removed, including deliveries that are still pending. Archive the endpoint instead to keep its history."))
