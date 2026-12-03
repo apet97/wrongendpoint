@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1.7
+# WrongEndpoint: one static binary that serves the API, the web application and the
+# delivery worker. Build arguments pin the toolchain images.
+ARG GO_IMAGE=golang:1.26.10-bookworm
+ARG NODE_IMAGE=node:26.13.0-bookworm-slim
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
+
+# ---- web application
+FROM ${NODE_IMAGE} AS web
+WORKDIR /src
+RUN npm install -g pnpm@11.1.2
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY sdk/typescript/package.json sdk/typescript/
+COPY web/package.json web/
+COPY e2e/package.json e2e/
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile --filter @wrongendpoint/web... --filter @wrongendpoint/sdk
+COPY api/ api/
+COPY sdk/typescript/ sdk/typescript/
+COPY web/ web/
+RUN mkdir -p internal/web/dist && pnpm --filter @wrongendpoint/web build
+
+# ---- Go binaries
+FROM ${GO_IMAGE} AS build
+WORKDIR /src
+ENV CGO_ENABLED=0 GOFLAGS=-trimpath
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+COPY --from=web /src/internal/web/dist/ internal/web/dist/
+ARG VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go build -ldflags "-s -w -X github.com/wrongendpoint/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint-server ./cmd/wrongendpoint-server && \
+    go build -ldflags "-s -w -X github.com/wrongendpoint/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint ./cmd/wrongendpoint
+
+# ---- runtime: no shell, no package manager, non-root user
+FROM ${RUNTIME_IMAGE}
+LABEL org.opencontainers.image.title="WrongEndpoint" \
+      org.opencontainers.image.description="Webhook engineering and API debugging platform" \
+      org.opencontainers.image.licenses="Apache-2.0"
+COPY --from=build /out/wrongendpoint-server /usr/local/bin/wrongendpoint-server
+COPY --from=build /out/wrongendpoint /usr/local/bin/wrongendpoint
+USER nonroot:nonroot
+EXPOSE 8080
+ENV WE_LISTEN_ADDR=:8080
+HEALTHCHECK --interval=15s --timeout=4s --start-period=20s --retries=3 CMD ["/usr/local/bin/wrongendpoint-server", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/wrongendpoint-server"]
+CMD ["serve"]

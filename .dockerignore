@@ -1,0 +1,14 @@
+.git
+bin
+dist
+node_modules
+**/node_modules
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+web/dist
+sdk/typescript/dist
+e2e/test-results
+e2e/playwright-report
+bench/out
+.env
+*.log

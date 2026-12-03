@@ -1,0 +1,18 @@
+# Reverse proxy with automatic HTTPS for WrongEndpoint.
+# The application and the ingest/mock endpoints use separate hostnames so that
+# user-defined responses can never run in the origin of the web application.
+
+{$WE_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy server:8080 {
+		# Server-sent events: do not buffer.
+		flush_interval -1
+	}
+}
+
+{$WE_INGEST_DOMAIN} {
+	request_body {
+		max_size 33MB
+	}
+	reverse_proxy server:8080
+}

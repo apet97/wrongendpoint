@@ -1,0 +1,28 @@
+# TLS with automatic certificates: overlay for docker-compose.yml.
+#
+#   WE_DOMAIN=hooks.example.com WE_INGEST_DOMAIN=in.hooks.example.com \
+#   docker compose -f docker-compose.yml -f deploy/compose.caddy.yml up -d
+#
+# Set WE_BASE_URL=https://$WE_DOMAIN and WE_INGEST_BASE_URL=https://$WE_INGEST_DOMAIN in .env.
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      WE_DOMAIN: ${WE_DOMAIN:?set WE_DOMAIN}
+      WE_INGEST_DOMAIN: ${WE_INGEST_DOMAIN:?set WE_INGEST_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [server]
+    networks: [internal, egress]
+  server:
+    environment:
+      # Trust X-Forwarded-For only from the proxy network.
+      WE_TRUSTED_PROXIES: ${WE_TRUSTED_PROXIES:-172.16.0.0/12}
+    ports: !reset []
+volumes:
+  caddy_data:

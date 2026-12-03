@@ -1,0 +1,76 @@
+# WrongEndpoint: production-style self-hosted stack (server + PostgreSQL).
+#
+#   docker compose run --rm server init -o /config/.env   # once: generate secrets (see README)
+#   docker compose up -d
+#
+# Configuration comes from .env (created by `init`). TLS is terminated by a reverse proxy;
+# see deploy/compose.caddy.yml for an example with automatic certificates.
+name: wrongendpoint
+
+services:
+  postgres:
+    image: postgres:18.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: wrongendpoint
+      POSTGRES_DB: wrongendpoint
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run "docker compose run --rm server init" first}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wrongendpoint -d wrongendpoint"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Settings for a small server. See docs/operations.md for sizing.
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=60", "-c", "wal_compression=on", "-c", "autovacuum_naptime=20s"]
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    networks: [internal]
+
+  server:
+    image: wrongendpoint:${WE_VERSION:-local}
+    build:
+      context: .
+      args:
+        VERSION: ${WE_VERSION:-local}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WE_DATABASE_URL: postgres://wrongendpoint:${POSTGRES_PASSWORD}@postgres:5432/wrongendpoint?sslmode=disable
+      WE_BASE_URL: ${WE_BASE_URL:-http://localhost:8080}
+      WE_INGEST_BASE_URL: ${WE_INGEST_BASE_URL:-}
+      WE_SECRET_KEY: ${WE_SECRET_KEY:?run "docker compose run --rm server init" first}
+      WE_SETUP_TOKEN: ${WE_SETUP_TOKEN:-}
+      WE_SINGLE_USER: ${WE_SINGLE_USER:-true}
+      WE_REGISTRATION: ${WE_REGISTRATION:-invite}
+      WE_OUTBOUND_MODE: ${WE_OUTBOUND_MODE:-strict}
+      WE_OUTBOUND_ALLOW_CIDRS: ${WE_OUTBOUND_ALLOW_CIDRS:-}
+      WE_TRUSTED_PROXIES: ${WE_TRUSTED_PROXIES:-}
+      WE_METRICS_TOKEN: ${WE_METRICS_TOKEN:-}
+      WE_DEMO: ${WE_DEMO:-false}
+    ports:
+      # Bound to loopback: put a TLS-terminating reverse proxy in front for public access.
+      - "${WE_PUBLISH:-127.0.0.1:8080}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    networks: [internal, egress]
+
+volumes:
+  pgdata:
+
+networks:
+  # PostgreSQL is reachable only from the server container.
+  internal:
+    internal: true
+  egress:
