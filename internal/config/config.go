@@ -52,6 +52,7 @@ type Config struct {
 	JanitorInterval     time.Duration
 	LeaseMargin         time.Duration // added to the destination timeout to form the delivery lease
 	WorkerPollInterval  time.Duration
+	APIRatePerSec       int // API requests per second per client address (burst is four times this)
 }
 
 // OutboundConfig is the operator-defined network policy for every outbound request.
@@ -282,6 +283,11 @@ func Load() (*Config, error) {
 		fail(errors.New("WE_WORKER_POLL_INTERVAL_MS must be between 50 and 60000"))
 	}
 	c.WorkerPollInterval = time.Duration(poll) * time.Millisecond
+	c.APIRatePerSec, err = envInt("WE_API_RATE_PER_SEC", 50)
+	fail(err)
+	if c.APIRatePerSec < 1 || c.APIRatePerSec > 100000 {
+		fail(errors.New("WE_API_RATE_PER_SEC must be between 1 and 100000"))
+	}
 
 	if c.Demo {
 		c.ApplyDemoPolicy()

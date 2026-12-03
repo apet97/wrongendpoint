@@ -4011,7 +4011,7 @@ info:
 
     ## Limits
 
-    API requests are limited to 50 per second per client address (burst 200). Request bodies are limited
+    API requests are limited per client address (default 50 per second, burst 200; operators can change it). Request bodies are limited
     to 1 MiB unless an operation documents otherwise. Rate-limited requests receive `429` with `Retry-After`.
   license:
     identifier: Apache-2.0

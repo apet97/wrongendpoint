@@ -99,7 +99,7 @@ func BaseConfig(dbURL string) *config.Config {
 		DestinationVerification: "off", MaxBodyBytes: 1 << 20, DefaultRetention: 30, DefaultMaxEvents: 1_000_000,
 		DefaultMaxStorage: 1 << 30, DefaultIngestRate: 10_000, WorkerConcurrency: 16, DBMaxConns: 12, ShutdownGrace: 5 * time.Second,
 		LogLevel: "warn", LogFormat: "text", ResponseCaptureSize: 64 << 10, JanitorInterval: time.Hour,
-		LeaseMargin: 2 * time.Second, WorkerPollInterval: 100 * time.Millisecond,
+		LeaseMargin: 2 * time.Second, WorkerPollInterval: 100 * time.Millisecond, APIRatePerSec: 50,
 	}
 }
 

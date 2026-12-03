@@ -69,12 +69,24 @@ type RequestOverride struct {
 
 const searchTextLimit = 64 << 10
 
-// searchText returns the bounded text copy of a body used for search, or nil for binary data.
-func searchText(body []byte) *string {
-	if len(body) == 0 {
-		return nil
+// searchText builds the bounded text used for search: path, query string, headers and
+// the first part of a text body. Binary bodies contribute nothing.
+func searchText(e *EventRow) string {
+	var sb strings.Builder
+	sb.WriteString(e.Path)
+	sb.WriteByte('\n')
+	sb.WriteString(e.Query)
+	sb.WriteByte('\n')
+	for _, h := range e.Headers {
+		sb.WriteString(h.Name)
+		sb.WriteString(": ")
+		sb.WriteString(h.Value)
+		sb.WriteByte('\n')
+		if sb.Len() > 16<<10 {
+			break
+		}
 	}
-	b := body
+	b := e.Body
 	if len(b) > searchTextLimit {
 		b = b[:searchTextLimit]
 		// Do not cut a multi-byte rune in half.
@@ -85,11 +97,11 @@ func searchText(body []byte) *string {
 			b = b[:len(b)-1]
 		}
 	}
-	s := string(b)
-	if strings.IndexByte(s, 0) >= 0 || strings.ToValidUTF8(s, "") != s {
-		return nil
+	if body := string(b); strings.IndexByte(body, 0) < 0 && strings.ToValidUTF8(body, "") == body {
+		sb.WriteString(body)
 	}
-	return &s
+	// Metadata was sanitized by the ingest path; guard anyway, PostgreSQL text rejects NUL.
+	return strings.ToLower(strings.ToValidUTF8(strings.ReplaceAll(sb.String(), "\x00", ""), ""))
 }
 
 // QueueEvent adds the INSERT for an event to a batch.
@@ -101,11 +113,11 @@ func QueueEvent(b *pgx.Batch, e *EventRow) {
 		e.Body = []byte{}
 	}
 	b.Queue(`INSERT INTO events (id, workspace_id, source, endpoint_id, mock_id, mock_rule_id, origin, received_at, method, path, query,
-		headers, body, body_size, body_text, content_type, remote_addr, host, proto, tls, user_agent, request_id, verification_status,
+		headers, body, body_size, search_text, content_type, remote_addr, host, proto, tls, user_agent, request_id, verification_status,
 		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
 		e.ID, e.WorkspaceID, e.Source, e.EndpointID, e.MockID, e.MockRuleID, e.Origin, e.ReceivedAt, e.Method, e.Path, e.Query,
-		e.Headers, e.Body, len(e.Body), searchText(e.Body), e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
+		e.Headers, e.Body, len(e.Body), searchText(e), e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
 		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount)
 }
 
@@ -153,12 +165,28 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 	limit := p.limit()
 	var search *string
 	if q := strings.TrimSpace(f.Search); q != "" {
-		pat := likePattern(q)
+		pat := likePattern(strings.ToLower(q))
 		search = &pat
 	}
 	order := "DESC"
 	if f.After != "" {
 		order = "ASC"
+	}
+	// The search predicate is added only when a search is requested, as a single LIKE on
+	// the lower-cased, trigram-indexed column, so that the planner can choose the index for rare terms
+	// and the time-ordered index for common ones.
+	searchClause := ""
+	if search != nil {
+		searchClause = " AND ev.search_text LIKE $8"
+	} else {
+		searchClause = " AND $8::text IS NULL"
+	}
+	args := []any{ws, nullable(p.Cursor), nullable(f.EndpointID), nullable(f.MockID), f.Source, strings.ToUpper(f.Method), f.Verification, search,
+		f.Since, f.Until, f.Accepted, nullable(f.After), limit + 1}
+	if search != nil {
+		// Plan each search with its actual term. A cached generic plan cannot estimate how
+		// selective an unknown pattern is and may read every event of the workspace.
+		args = append([]any{pgx.QueryExecModeExec}, args...)
 	}
 	rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev
 		WHERE ev.workspace_id = $1
@@ -167,15 +195,13 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 		AND ($4::uuid IS NULL OR ev.mock_id = $4)
 		AND ($5 = '' OR ev.source = $5)
 		AND ($6 = '' OR ev.method = $6)
-		AND ($7 = '' OR ev.verification_status = $7)
-		AND ($8::text IS NULL OR ev.body_text ILIKE $8 OR ev.path ILIKE $8 OR ev.query ILIKE $8 OR ev.headers::text ILIKE $8)
+		AND ($7 = '' OR ev.verification_status = $7)`+searchClause+`
 		AND ($9::timestamptz IS NULL OR ev.received_at >= $9)
 		AND ($10::timestamptz IS NULL OR ev.received_at < $10)
 		AND ($11::boolean IS NULL OR ev.accepted = $11)
 		AND ($12::uuid IS NULL OR ev.id > $12)
 		ORDER BY ev.id `+order+` LIMIT $13`,
-		ws, nullable(p.Cursor), nullable(f.EndpointID), nullable(f.MockID), f.Source, strings.ToUpper(f.Method), f.Verification, search,
-		f.Since, f.Until, f.Accepted, nullable(f.After), limit+1)
+		args...)
 	if err != nil {
 		return api.Page[api.Event]{}, err
 	}

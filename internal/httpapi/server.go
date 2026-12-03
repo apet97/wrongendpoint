@@ -82,8 +82,12 @@ func New(d Deps) *Server {
 		outbound: d.Outbound, log: d.Log.With("component", "http"), static: d.Static,
 		loginLimiter: netutil.NewKeyedLimiter(0.2, 10, 100_000), // 10 attempts, then one per 5 s
 		demoLimiter:  netutil.NewKeyedLimiter(1.0/60, 3, 100_000),
-		apiLimiter:   netutil.NewKeyedLimiter(50, 200, 100_000),
 	}
+	rate := d.Config.APIRatePerSec
+	if rate <= 0 {
+		rate = 50
+	}
+	s.apiLimiter = netutil.NewKeyedLimiter(float64(rate), 4*rate, 100_000)
 	s.ready = func(ctx context.Context) error {
 		cur, want, err := db.SchemaVersion(ctx, s.store.Pool)
 		if err != nil {
@@ -131,7 +135,7 @@ for 24 hours; the same key with a different body is rejected with ` + "`409 idem
 
 ## Limits
 
-API requests are limited to 50 per second per client address (burst 200). Request bodies are limited
+API requests are limited per client address (default 50 per second, burst 200; operators can change it). Request bodies are limited
 to 1 MiB unless an operation documents otherwise. Rate-limited requests receive ` + "`429`" + ` with ` + "`Retry-After`" + `.
 `
 
