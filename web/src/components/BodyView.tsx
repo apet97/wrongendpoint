@@ -63,7 +63,7 @@ export function BodyView({ body, contentType = '', actions, compact }: { body: E
       )}
       {effective === 'pretty' && parsed && <JsonView value={parsed.value} search={!compact} />}
       {effective === 'pretty' && !parsed && isForm && (
-        <div className="pane-scroll">
+        <div className="pane-scroll" tabIndex={0} role="region" aria-label="Form fields">
           <div className="kv">
             {formPairs(body.data).map(([k, v], i) => (
               <FragmentRow key={i} k={k} v={v} />
@@ -72,12 +72,12 @@ export function BodyView({ body, contentType = '', actions, compact }: { body: E
         </div>
       )}
       {effective === 'raw' && (
-        <div className="pane-scroll">
+        <div className="pane-scroll" tabIndex={0} role="region" aria-label="Raw body">
           <pre className="code">{body.data}</pre>
         </div>
       )}
       {effective === 'hex' && (
-        <div className="pane-scroll">
+        <div className="pane-scroll" tabIndex={0} role="region" aria-label="Hex dump">
           <pre className="hex">{hexDump(raw)}</pre>
         </div>
       )}

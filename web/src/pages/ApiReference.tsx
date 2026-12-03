@@ -165,7 +165,7 @@ function TryIt({ method, path, op }: { method: string; path: string; op: Operati
             <span className={`badge ${result.status >= 200 && result.status < 300 ? 'green' : 'red'}`}>{result.status || 'network error'}</span>
             <span className="muted num">{result.ms} ms</span>
           </div>
-          <pre className="code" style={{ maxHeight: 320, overflow: 'auto' }}>
+          <pre className="code" style={{ maxHeight: 320, overflow: 'auto' }} tabIndex={0} aria-label="Response body">
             {result.body || '(empty body)'}
           </pre>
         </div>

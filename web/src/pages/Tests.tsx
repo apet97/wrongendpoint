@@ -412,7 +412,7 @@ function Cases({ selected, canWrite }: { selected?: string; canWrite: boolean })
             </Empty>
           ) : (
             items.map((t) => (
-              <Link key={t.id} to={`/app/tests/cases/${t.id}`} className="list-row" style={{ height: 44 }} aria-selected={t.id === selected}>
+              <Link key={t.id} to={`/app/tests/cases/${t.id}`} className="list-row" style={{ height: 44 }} aria-current={t.id === selected ? 'page' : undefined}>
                 <StatusIcon status={t.last_run?.status} />
                 <span className="col grow" style={{ gap: 0 }}>
                   <span className="truncate">

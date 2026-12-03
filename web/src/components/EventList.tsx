@@ -212,7 +212,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
           </button>
         </div>
       )}
-      <div ref={scrollRef} className="pane-scroll" role="listbox" aria-label="Events" tabIndex={0}>
+      <div ref={scrollRef} className="pane-scroll">
         {query.isPending ? (
           <Loading />
         ) : query.isError ? (
@@ -226,7 +226,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
             empty
           )
         ) : (
-          <div style={{ height: virtual.getTotalSize(), position: 'relative' }}>
+          <div role="list" aria-label="Events" style={{ height: virtual.getTotalSize(), position: 'relative' }}>
             {items.map((item) => {
               const ev = events[item.index];
               if (!ev) {
@@ -237,39 +237,27 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
                 );
               }
               return (
-                <div
-                  key={ev.id}
-                  role="option"
-                  aria-selected={ev.id === selectedId}
-                  className={`list-row event-row ${fresh.has(ev.id) ? 'fresh' : ''}`}
-                  style={{ position: 'absolute', top: 0, left: 0, right: 0, height: item.size, transform: `translateY(${item.start}px)` }}
-                  onClick={() => onSelect(ev.id)}
-                >
-                  <div className="top">
-                    <Method method={ev.method} />
-                    <span className="path truncate grow" title={ev.path + (ev.query ? `?${ev.query}` : '')}>
-                      {ev.path}
-                      {ev.query && <span className="faint">?{ev.query}</span>}
+                <div key={ev.id} role="listitem" className="event-item" style={{ height: item.size, transform: `translateY(${item.start}px)` }}>
+                  <button type="button" aria-current={ev.id === selectedId ? 'true' : undefined} className={`list-row event-row ${fresh.has(ev.id) ? 'fresh' : ''}`} onClick={() => onSelect(ev.id)}>
+                    <span className="top">
+                      <Method method={ev.method} />
+                      <span className="path truncate grow" title={ev.path + (ev.query ? `?${ev.query}` : '')}>
+                        {ev.path}
+                        {ev.query && <span className="faint">?{ev.query}</span>}
+                      </span>
+                      {!ev.accepted && <span className="badge red">rejected</span>}
+                      <VerificationBadge status={ev.verification_status} short />
                     </span>
-                    {!ev.accepted && <span className="badge red">rejected</span>}
-                    <VerificationBadge status={ev.verification_status} short />
-                    <input
-                      type="checkbox"
-                      aria-label={`Select event ${ev.method} ${ev.path}`}
-                      checked={checked.has(ev.id)}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={() => toggle(ev.id)}
-                      style={{ accentColor: 'var(--ink)', margin: 0 }}
-                    />
-                  </div>
-                  <div className="meta">
-                    <span className="num" title={ev.received_at}>
-                      {clock(ev.received_at)}
+                    <span className="meta">
+                      <span className="num" title={ev.received_at}>
+                        {clock(ev.received_at)}
+                      </span>
+                      <span>{ago(ev.received_at)}</span>
+                      <span className="num">{bytes(ev.body_size)}</span>
+                      {mockId ? <HttpStatus code={ev.response_status} /> : ev.route_count > 0 ? <span>→ {ev.route_count}</span> : null}
                     </span>
-                    <span>{ago(ev.received_at)}</span>
-                    <span className="num">{bytes(ev.body_size)}</span>
-                    {mockId ? <HttpStatus code={ev.response_status} /> : ev.route_count > 0 ? <span>→ {ev.route_count}</span> : null}
-                  </div>
+                  </button>
+                  <input type="checkbox" className="event-check" aria-label={`Select event ${ev.method} ${ev.path}`} checked={checked.has(ev.id)} onChange={() => toggle(ev.id)} />
                 </div>
               );
             })}

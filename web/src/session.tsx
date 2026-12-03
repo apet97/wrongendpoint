@@ -54,7 +54,19 @@ export function SessionProvider({ children, fallback }: { children: ReactNode; f
     if (me.data === null) selectWorkspace(undefined);
   }, [me.data]);
 
-  if (instance.isPending || me.isPending) return <>{fallback}</>;
+  if (instance.isPending || me.isPending) {
+    if (instance.fetchStatus === 'paused' || me.fetchStatus === 'paused') {
+      return (
+        <div className="center">
+          <div className="card" role="alert">
+            <h1>You are offline</h1>
+            <p className="muted">WrongEndpoint loads as soon as the network connection returns.</p>
+          </div>
+        </div>
+      );
+    }
+    return <>{fallback}</>;
+  }
   if (instance.isError || !instance.data) {
     return (
       <div className="center">

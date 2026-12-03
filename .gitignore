@@ -17,3 +17,4 @@ coverage.out
 /tmp/
 tla2tools.jar
 /spec/tla/states/
+/e2e/.auth/

@@ -77,7 +77,7 @@ function Side({ event, changed, side }: { event: EventDetail; changed: Map<strin
         </Link>
         <span className="faint">{dateTime(event.received_at)}</span>
       </div>
-      <div className="pane-scroll">
+      <div className="pane-scroll" tabIndex={0} role="region" aria-label={`${side === 'left' ? 'Left' : 'Right'} event body`}>
         {parsed === null ? (
           <pre className="code">{event.body.encoding === 'utf8' ? event.body.data : `[binary body, ${event.body.size} bytes]`}</pre>
         ) : (

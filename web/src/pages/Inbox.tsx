@@ -200,7 +200,7 @@ export default function Inbox() {
   }
 
   const row = (e: Endpoint) => (
-    <Link key={e.id} to={`/app/inbox/${e.id}`} className="list-row endpoint-row" aria-current={e.id === endpointId ? 'page' : undefined} aria-selected={e.id === endpointId}>
+    <Link key={e.id} to={`/app/inbox/${e.id}`} className="list-row endpoint-row" aria-current={e.id === endpointId ? 'page' : undefined}>
       <Webhook size={14} style={{ color: 'var(--text-3)', flex: 'none' }} />
       <span className="name truncate grow">{e.name}</span>
       {e.paused && <Pause size={12} aria-label="Paused" style={{ color: 'var(--amber)' }} />}
@@ -221,7 +221,7 @@ export default function Inbox() {
           )}
         </div>
         <div className="pane-scroll">
-          <Link to="/app/inbox" className="list-row endpoint-row" aria-selected={!endpointId} onClick={() => undefined}>
+          <Link to="/app/inbox" className="list-row endpoint-row" aria-current={!endpointId ? 'page' : undefined}>
             <InboxIcon size={14} style={{ color: 'var(--text-3)', flex: 'none' }} />
             <span className="name grow">All endpoints</span>
           </Link>

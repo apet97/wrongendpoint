@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -121,6 +122,14 @@ func (s *Server) mapStoreErr(err error, what string) error {
 	var apiErr *Error
 	if errors.As(err, &apiErr) {
 		return apiErr
+	}
+	if errors.Is(err, context.Canceled) {
+		// The client went away; nobody reads this response and it is not a server fault.
+		return newError(499, "client_closed_request", "The request was cancelled by the client.")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		s.log.Warn("request timed out", "what", what)
+		return newError(http.StatusGatewayTimeout, "timeout", "The request took too long. Try again.")
 	}
 	s.log.Error("request failed", "error", err, "what", what)
 	return newError(http.StatusInternalServerError, "", "An internal error occurred.")

@@ -1,0 +1,429 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import path from 'node:path';
+
+const AUTH = path.join(import.meta.dirname, '..', '.auth', 'owner.json');
+const SHOTS = process.env.WE_SCREENSHOTS; // directory for README screenshots (optional)
+const state = { endpointUrl: '', endpointId: '', mockUrl: '', firstEvent: '' };
+
+async function shot(page: Page, name: string) {
+  if (!SHOTS) return;
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+}
+
+/** Fails on serious or critical accessibility violations (WCAG 2.1 A and AA rules). */
+async function expectAccessible(page: Page, label: string) {
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  const blocking = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+  expect(blocking.map((v) => `${v.id}: ${v.help} (${v.nodes.length} node(s), e.g. ${v.nodes[0]?.target.join(' ')})`), `accessibility violations on ${label}`).toEqual([]);
+}
+
+/** Rows of the event list (inbox and mock request history). */
+const events = (page: Page) => page.getByRole('list', { name: 'Events' }).getByRole('listitem');
+
+test.describe.configure({ mode: 'serial' });
+
+test.describe('first run', () => {
+  test('landing page presents the product and an interactive synthetic preview', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('See every webhook');
+    const preview = page.getByLabel('Interactive preview with synthetic data');
+    await expect(preview).toContainText('synthetic preview, not real traffic');
+    // The preview is interactive: selecting an event and a tab changes the detail.
+    await preview.getByRole('option').nth(2).click();
+    await preview.getByRole('tab', { name: 'Verification' }).click();
+    await expect(preview).toContainText(/signature|verification policy/i);
+    await preview.getByRole('button', { name: /Pause/ }).click();
+    await expect(preview).toContainText('Paused');
+    await expectAccessible(page, 'landing');
+    await shot(page, 'landing');
+  });
+
+  test('setup creates the first account and requires the setup token', async ({ page }) => {
+    await page.goto('/app/inbox');
+    await expect(page).toHaveURL(/\/setup/);
+    await page.getByLabel('Setup token').fill('wrong-token');
+    await page.getByLabel('Email').fill('owner@example.com');
+    await page.getByLabel('Your name').fill('Olivia Owner');
+    await page.getByLabel('Password').fill('correct horse battery staple');
+    await page.getByLabel('Workspace name').fill('Acme');
+    await expectAccessible(page, 'setup');
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await expect(page.getByRole('alert')).toContainText('setup token is not correct');
+    await page.getByLabel('Setup token').fill('e2e-setup-token');
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await expect(page).toHaveURL(/\/app\/inbox/);
+    await expect(page.getByRole('heading', { name: 'Create your first endpoint' })).toBeVisible();
+    await page.context().storageState({ path: AUTH });
+  });
+
+  test('sign-in rejects bad credentials and accepts good ones', async ({ page }) => {
+    await page.goto('/login');
+    await page.getByLabel('Email').fill('owner@example.com');
+    await page.getByLabel('Password').fill('not the password');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page.getByRole('alert')).toContainText('not correct');
+    await expectAccessible(page, 'login');
+    await page.getByLabel('Password').fill('correct horse battery staple');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page).toHaveURL(/\/app\/inbox/);
+  });
+});
+
+test.describe('signed in', () => {
+  test.use({ storageState: AUTH });
+
+  test('create an endpoint, receive an event live and inspect it', async ({ page, request }) => {
+    await page.goto('/app/inbox');
+    await page.getByRole('button', { name: 'New endpoint' }).click();
+    await page.getByLabel('Name').fill('GitHub staging');
+    await page.getByLabel('Signature verification').selectOption('github');
+    await page.getByLabel('Signing secret').fill('e2e-github-secret');
+    await page.getByRole('button', { name: 'Create endpoint' }).click();
+    await expect(page.getByRole('heading', { name: 'Waiting for the first request' })).toBeVisible();
+    state.endpointId = page.url().split('/').pop()!;
+    state.endpointUrl = (await page.locator('.step code').first().textContent())!.trim();
+    expect(state.endpointUrl).toContain('/in/');
+    await expect(page.getByRole('status').filter({ hasText: 'Live' })).toBeVisible();
+    await expectAccessible(page, 'onboarding');
+    await shot(page, 'onboarding');
+
+    // An unsigned request from outside arrives without a page reload.
+    const res = await request.post(`${state.endpointUrl}/hooks/push?source=e2e&token=supersecret`, {
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer inbound-credential', 'X-GitHub-Event': 'push' },
+      data: { ref: 'refs/heads/main', repository: { full_name: 'acme/checkout' }, commits: [{ id: 'abc123', message: 'Fix tax rounding' }], pusher: { email: 'dev@example.com' } },
+    });
+    expect(res.status()).toBe(200);
+    const row = events(page).filter({ hasText: '/hooks/push' });
+    await expect(row).toBeVisible();
+    await expect(row).toContainText('missing');
+    await row.getByRole('button').click();
+    state.firstEvent = page.url().split('/').pop()!;
+
+    // Payload: formatted JSON, search and JSON path navigation.
+    const inspector = page.getByLabel('Request inspector');
+    await expect(inspector.getByText('"acme/checkout"')).toBeVisible();
+    await inspector.getByLabel('Search in payload').fill('tax');
+    await expect(inspector.getByText('1 match')).toBeVisible();
+    await inspector.getByLabel('Search in payload').fill('');
+    await inspector.getByLabel('Go to JSON path').fill('commits[0].message');
+    await inspector.getByLabel('Go to JSON path').press('Enter');
+    await expect(inspector.locator('.pathbar').first()).toContainText('$.commits[0].message');
+    await inspector.getByRole('button', { name: 'Raw' }).click();
+    await expect(inspector.locator('pre.code')).toContainText('"ref":"refs/heads/main"');
+    await shot(page, 'inspector-payload');
+
+    // Headers: credentials are masked in the display representation.
+    await inspector.getByRole('tab', { name: /Headers/ }).click();
+    await expect(inspector.getByText('[REDACTED]').first()).toBeVisible();
+    await expect(inspector.getByText('inbound-credential')).toHaveCount(0);
+    await inspector.getByRole('tab', { name: /Query/ }).click();
+    await expect(inspector.getByText('supersecret')).toHaveCount(0);
+
+    // Verification explains the outcome.
+    await inspector.getByRole('tab', { name: /Verification/ }).click();
+    await expect(inspector.getByText('Signature missing').first()).toBeVisible();
+    await expect(inspector).toContainText('X-Hub-Signature-256 header is absent');
+    await inspector.getByRole('tab', { name: 'Timeline' }).click();
+    await expect(inspector).toContainText('Request received');
+    await expect(inspector).toContainText('Response sent');
+    await expectAccessible(page, 'inbox with inspector');
+  });
+
+  test('a signed sample event verifies; revealing originals is explicit', async ({ page }) => {
+    await page.goto('/app/tests/send');
+    await page.getByLabel('Sample payload').selectOption('github.push');
+    await page.getByLabel('Send to endpoint').selectOption({ label: 'GitHub staging' });
+    await page.getByLabel('Signature').selectOption('endpoint');
+    await page.getByRole('button', { name: 'Send event' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Event captured' })).toContainText('Verified');
+    await expectAccessible(page, 'send event');
+    await page.getByRole('link', { name: 'Open the event in the inspector' }).click();
+    const inspector = page.locator('.page');
+    await expect(inspector.getByText('Verified').first()).toBeVisible();
+    await inspector.getByRole('tab', { name: /Verification/ }).click();
+    await expect(inspector).toContainText('hmac-sha256');
+    await shot(page, 'inspector-verification');
+
+    // The first event has a masked Authorization header; reveal shows the original and says it is audited.
+    await page.goto(`/app/events/${state.firstEvent}`);
+    await page.getByRole('tab', { name: /Headers/ }).click();
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await page.getByRole('menuitem', { name: 'Reveal original values' }).click();
+    await expect(page.getByText('Bearer inbound-credential')).toBeVisible();
+    await expect(page.getByText('written to the audit log')).toBeVisible();
+  });
+
+  test('mock endpoint: rules, templated responses, verification', async ({ page, request }) => {
+    await page.goto('/app/mocks');
+    await page.getByRole('button', { name: 'New mock' }).first().click();
+    await page.getByLabel('Name').fill('Receiver');
+    await page.getByRole('button', { name: 'Create mock' }).click();
+    await expect(page.getByRole('heading', { name: /Receiver/ })).toBeVisible();
+    state.mockUrl = (await page.locator('.page-head .mono').first().textContent())!.trim();
+
+    const addRule = async (method: string, rulePath: string, status: string, body: string, template = false) => {
+      await page.getByRole('button', { name: 'New rule' }).first().click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('Method').selectOption(method);
+      await dialog.getByLabel('Path', { exact: true }).fill(rulePath);
+      await dialog.getByLabel('Status').fill(status);
+      await dialog.getByLabel('Body', { exact: true }).fill(body);
+      if (template) await dialog.getByLabel(/Template: evaluate/).check();
+      await dialog.getByRole('button', { name: 'Add rule' }).click();
+      await expect(dialog).toBeHidden();
+    };
+    await addRule('POST', '/ok', '200', '{"received": true}');
+    await addRule('POST', '/broken', '500', '{"error": "always fails"}');
+    await addRule('GET', '/users/{id}', '200', '{"id": "{{ params.id }}", "name": "User {{ params.id }}"}', true);
+    await expect(page.getByRole('row').filter({ hasText: '/users/{id}' })).toBeVisible();
+    await expectAccessible(page, 'mock rules');
+    await shot(page, 'mock-rules');
+
+    const user = await request.get(`${state.mockUrl}/users/42`);
+    expect(await user.json()).toEqual({ id: '42', name: 'User 42' });
+    expect((await request.get(`${state.mockUrl}/nothing`)).status()).toBe(404);
+
+    await page.getByRole('tab', { name: 'Requests' }).click();
+    await expect(events(page).filter({ hasText: '/users/42' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Verify' }).click();
+    await page.getByLabel('Method').selectOption('GET');
+    await page.getByLabel('Path pattern').fill('/users/{id}');
+    await page.getByLabel('Expectation').selectOption('exactly');
+    await page.getByLabel('Number of requests').fill('1');
+    await page.getByRole('button', { name: 'Verify requests' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Passed' })).toContainText('1 matching request');
+  });
+
+  test('destinations, a route with a transformation and a dry run, then delivery', async ({ page, request }) => {
+    const createDestination = async (name: string, url: string) => {
+      await page.goto('/app/destinations');
+      await page.getByRole('button', { name: 'New destination' }).first().click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('Name').fill(name);
+      await dialog.getByLabel('URL').fill(url);
+      await dialog.getByLabel('Maximum attempts').fill('2');
+      await dialog.getByLabel('First retry after (ms)').fill('300');
+      await dialog.getByRole('button', { name: 'Create destination' }).click();
+      await expect(page.getByRole('heading', { name })).toBeVisible();
+    };
+    await createDestination('Order service', `${state.mockUrl}/ok`);
+    await page.getByRole('button', { name: 'Send test request' }).click();
+    await expect(page.getByText('Test request')).toBeVisible();
+    await expect(page.getByLabel('Destination detail').getByText('200').first()).toBeVisible();
+    await createDestination('Broken service', `${state.mockUrl}/broken`);
+
+    // Route with a filter and a body transformation, checked with a dry run before saving.
+    await page.goto(`/app/inbox/${state.endpointId}/settings?tab=routes`);
+    await page.getByRole('button', { name: 'New route' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name').fill('Pushes to services');
+    await dialog.getByRole('button', { name: 'Order service' }).click();
+    await dialog.getByRole('button', { name: 'Broken service' }).click();
+    await dialog.getByLabel('Expression (CEL)').fill('headers["x-github-event"] == "push"');
+    await dialog.getByRole('button', { name: 'CEL expression' }).click();
+    await dialog.getByLabel('Body expression').fill('{"repo": body.repository.full_name, "ref": body.ref}');
+    await dialog.getByLabel('Event for the dry run').selectOption({ index: 1 });
+    await dialog.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(dialog.getByText('Matches', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Nothing was sent.')).toBeVisible();
+    await expect(dialog.locator('.json').getByText('"repo"')).toBeVisible();
+    await shot(page, 'route-editor');
+    await dialog.getByRole('button', { name: 'Create route' }).click();
+    await expect(page.getByRole('row').filter({ hasText: 'Pushes to services' })).toBeVisible();
+    await expectAccessible(page, 'endpoint routes');
+
+    // A matching event is delivered to one destination and dead-letters at the other.
+    await request.post(state.endpointUrl, { headers: { 'X-GitHub-Event': 'push' }, data: { ref: 'refs/heads/release', repository: { full_name: 'acme/checkout' } } });
+    await page.goto('/app/deliveries');
+    await expect(page.getByRole('row').filter({ hasText: 'Order service' }).getByText('Delivered')).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: 'Broken service' }).getByText('Dead letter')).toBeVisible({ timeout: 20_000 });
+    await page.getByRole('row').filter({ hasText: 'Broken service' }).click();
+    const detail = page.getByLabel('Delivery detail');
+    await expect(detail.getByText('Attempt 2')).toBeVisible();
+    await expect(detail).toContainText('maximum number of attempts');
+    await expect(detail.getByText('"always fails"').first()).toBeVisible();
+    await expectAccessible(page, 'deliveries');
+    await shot(page, 'delivery-dead-letter');
+
+    // The mock recorded the transformed body.
+    await page.getByRole('row').filter({ hasText: 'Order service' }).click();
+    await detail.getByRole('button', { name: 'Request' }).first().click();
+    await expect(detail.getByText('X-Wrongendpoint-Delivery-Id')).toBeVisible();
+  });
+
+  test('retry a dead letter, replay an event with a preview, see provenance', async ({ page }) => {
+    await page.goto('/app/deliveries?status=dead');
+    await page.getByRole('row').filter({ hasText: 'Broken service' }).click();
+    const detail = page.getByLabel('Delivery detail');
+    await detail.getByRole('button', { name: 'Retry' }).click();
+    await expect(page.getByText('queued again')).toBeVisible();
+    await page.goto('/app/deliveries');
+    await expect(page.getByRole('row').filter({ hasText: 'Broken service' }).filter({ hasText: '4/4' })).toBeVisible({ timeout: 20_000 });
+
+    // Replay from the inspector: preview first, then confirm.
+    await page.goto(`/app/inbox/${state.endpointId}`);
+    await events(page).filter({ hasText: '→ 2' }).first().getByRole('button').click();
+    await page.getByRole('button', { name: 'Replay' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('new deliveries');
+    await expect(dialog.getByText('1 event → 2 deliveries')).toBeVisible();
+    await dialog.getByRole('button', { name: 'One destination' }).click();
+    await dialog.getByLabel('Destination').selectOption({ label: 'Order service' });
+    await expect(dialog.getByText('1 event → 1 delivery')).toBeVisible();
+    await dialog.getByLabel('Edit the request before sending').check();
+    await dialog.getByLabel('Body').fill('{"edited": true}');
+    await dialog.getByLabel(/Note/).fill('e2e replay');
+    await shot(page, 'replay-dialog');
+    await dialog.getByRole('button', { name: /Replay \(1\)/ }).click();
+    await expect(page.getByText('Replay started')).toBeVisible();
+    await page.getByRole('tab', { name: /Deliveries/ }).click();
+    await expect(page.getByLabel('Request inspector').getByText('replay', { exact: true }).first()).toBeVisible();
+
+    await page.goto('/app/replays');
+    const row = page.getByRole('row').filter({ hasText: 'e2e replay' });
+    await expect(row).toContainText('edited');
+    await expect(row).toContainText('Order service');
+    await row.getByRole('link', { name: 'View deliveries' }).click();
+    await expect(page.getByRole('row').filter({ hasText: 'Order service' }).getByText('Delivered')).toBeVisible();
+    await expectAccessible(page, 'replay deliveries');
+  });
+
+  test('compare two events structurally', async ({ page }) => {
+    await page.goto(`/app/inbox/${state.endpointId}`);
+    const boxes = page.getByRole('checkbox', { name: /Select event/ });
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await page.getByRole('button', { name: 'Compare' }).click();
+    await expect(page.getByRole('heading', { name: 'Compare events' })).toBeVisible();
+    await expect(page.getByText(/\d+ body/)).toBeVisible();
+    await expect(page.getByRole('cell', { name: '$.ref' }).first()).toBeVisible();
+    await expectAccessible(page, 'compare');
+    await shot(page, 'compare');
+  });
+
+  test('save a captured event as a test, run it, and run the suite', async ({ page }) => {
+    await page.goto(`/app/events/${state.firstEvent}`);
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await page.getByRole('menuitem', { name: 'Save as test case' }).click();
+    await expect(page).toHaveURL(/\/app\/tests\/cases\//);
+    await expect(page.getByText('endpoint policy, signed on every run')).toBeVisible();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Passed' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: /verification\s+equals valid/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Run all' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Suite passed' })).toBeVisible();
+    await expectAccessible(page, 'tests');
+    await shot(page, 'tests');
+    await page.getByRole('tab', { name: 'Signature & schema tools' }).click();
+    await page.getByLabel('Secret').fill('some-secret');
+    await page.getByRole('button', { name: 'Generate' }).click();
+    await expect(page.getByText('X-Hub-Signature-256: sha256=')).toBeVisible();
+    await page.getByRole('button', { name: 'Validate' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Not valid' })).toContainText('/id');
+  });
+
+  test('operations dashboard, API reference and settings', async ({ page }) => {
+    await page.goto('/app/operations');
+    await expect(page.getByText('Events received')).toBeVisible();
+    await expect(page.getByRole('img', { name: /Events and delivery attempts/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /in the dead-letter queue/ })).toBeVisible();
+    await expectAccessible(page, 'operations');
+    await shot(page, 'operations');
+
+    await page.goto('/app/api');
+    await page.getByLabel('Filter operations').fill('list-endpoints');
+    await page.getByRole('button', { name: /\/endpoints List webhook endpoints/ }).click();
+    await page.getByRole('button', { name: 'Send request' }).click();
+    await expect(page.locator('.codeblock').filter({ hasText: '"has_more"' })).toContainText('GitHub staging');
+    await expectAccessible(page, 'API reference');
+
+    await page.goto('/app/settings/tokens');
+    await page.getByRole('button', { name: 'New token' }).click();
+    await page.getByLabel('Name').fill('ci');
+    await page.getByRole('button', { name: 'Create token' }).click();
+    await expect(page.getByTestId('token-secret')).toContainText(/^we_[a-z2-7]{20,}/);
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page.getByTestId('token-secret')).toHaveCount(0);
+    await expect(page.getByRole('row').filter({ hasText: 'ci' })).toContainText('8 scopes');
+    await expectAccessible(page, 'tokens');
+
+    await page.goto('/app/settings/audit');
+    await expect(page.getByRole('cell', { name: 'replay.create' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'event.reveal' }).first()).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'token.create' })).toBeVisible();
+    await page.goto('/app/settings/workspace');
+    await expect(page.getByText('Events stored')).toBeVisible();
+    await expectAccessible(page, 'settings');
+    await page.goto('/app/settings/members');
+    await page.getByLabel('Email address to invite').fill('teammate@example.com');
+    await page.getByRole('button', { name: 'Create invitation' }).click();
+    await expect(page.locator('.codeblock').filter({ hasText: '/invite/' })).toBeVisible();
+  });
+
+  test('keyboard: command palette and list navigation', async ({ page }) => {
+    await page.goto(`/app/inbox/${state.endpointId}`);
+    await expect(events(page).first()).toBeVisible();
+    await page.keyboard.press('j');
+    await expect(page).toHaveURL(new RegExp(`/app/inbox/${state.endpointId}/[0-9a-f-]{36}$`));
+    const first = page.url();
+    await page.keyboard.press('j');
+    expect(page.url()).not.toBe(first);
+    await page.keyboard.press('/');
+    await expect(page.getByLabel('Search events')).toBeFocused();
+    await page.getByLabel('Search events').fill('release');
+    await expect(events(page)).toHaveCount(1);
+    await page.keyboard.press('ControlOrMeta+k');
+    const palette = page.getByRole('dialog', { name: 'Search and commands' });
+    await palette.getByRole('combobox').fill('dead');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/app\/deliveries\?status=dead/);
+  });
+
+  test('states: offline banner, not-found, error and empty states', async ({ page, context }) => {
+    await page.goto('/app/replays');
+    await expect(page.getByRole('heading', { name: 'Replays' })).toBeVisible();
+    await context.setOffline(true);
+    await expect(page.getByRole('status').filter({ hasText: 'You are offline' })).toBeVisible();
+    await context.setOffline(false);
+    await expect(page.getByText('You are offline')).toHaveCount(0);
+    await page.goto('/app/events/01900000-0000-7000-8000-000000000000');
+    await expect(page.getByRole('alert')).toContainText('was not found');
+    await page.goto('/app/deliveries?status=cancelled');
+    await expect(page.getByRole('heading', { name: 'No deliveries' })).toBeVisible();
+    await page.goto('/nope');
+    await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+    // A failing API produces an error state with a retry, not a blank page.
+    await page.route('**/api/v1/destinations?*', (route) => route.fulfill({ status: 503, contentType: 'application/problem+json', body: JSON.stringify({ status: 503, code: 'unavailable', detail: 'The service is temporarily unavailable.' }) }));
+    await page.goto('/app/destinations');
+    await expect(page.getByRole('alert')).toContainText('temporarily unavailable', { timeout: 20_000 });
+    await page.unroute('**/api/v1/destinations?*');
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('row').filter({ hasText: 'Order service' })).toBeVisible();
+  });
+
+  test('dark theme and mobile layout stay usable and accessible', async ({ browser }) => {
+    const context = await browser.newContext({ storageState: AUTH, viewport: { width: 390, height: 800 }, colorScheme: 'dark' });
+    const page = await context.newPage();
+    await page.goto('/app/inbox');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.getByRole('link', { name: /GitHub staging/ }).click();
+    await events(page).first().getByRole('button').click();
+    await expect(page.getByRole('tab', { name: 'Payload' })).toBeVisible();
+    await expectAccessible(page, 'mobile dark inspector');
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await page.getByRole('link', { name: 'Operations' }).click();
+    await expect(page.getByText('Events received')).toBeVisible();
+    await expectAccessible(page, 'mobile dark operations');
+    await context.close();
+  });
+
+  test('sign out ends the session', async ({ page }) => {
+    await page.goto('/app/settings/account');
+    await page.getByRole('button', { name: 'Sign out' }).last().click();
+    await expect(page).toHaveURL(/\/login/);
+    await page.goto('/app/inbox');
+    await expect(page).toHaveURL(/\/login/);
+  });
+});

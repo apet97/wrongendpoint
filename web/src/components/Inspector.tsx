@@ -402,7 +402,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
         </div>
       )}
       <Tabs label="Event details" value={active} onChange={setTab} tabs={tabs} />
-      <div role="tabpanel" className="col grow" style={{ gap: 0, minHeight: 0, overflow: active === 'payload' ? 'hidden' : 'auto' }}>
+      <div role="tabpanel" aria-label={active} tabIndex={active === 'payload' ? undefined : 0} className="col grow" style={{ gap: 0, minHeight: 0, overflow: active === 'payload' ? 'hidden' : 'auto' }}>
         {active === 'payload' && <BodyView body={ev.body} contentType={ev.content_type} />}
         {active === 'headers' && <KV rows={ev.headers ?? []} />}
         {active === 'query' && ((ev.query_params ?? []).length ? <KV rows={ev.query_params ?? []} /> : <Empty title="No query parameters" />)}

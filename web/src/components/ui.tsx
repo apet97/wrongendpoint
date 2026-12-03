@@ -129,7 +129,9 @@ export function CopyButton({ text, label = 'Copy', className = 'btn ghost sm' }:
 export function CodeBlock({ code, wrap = true }: { code: string; wrap?: boolean }) {
   return (
     <div className="codeblock">
-      <pre className={`code ${wrap ? '' : 'nowrap'}`}>{code}</pre>
+      <pre className={`code ${wrap ? '' : 'nowrap'}`} tabIndex={wrap ? undefined : 0}>
+        {code}
+      </pre>
       <span className="copy">
         <CopyButton text={code} className="btn ghost icon sm" />
       </span>
