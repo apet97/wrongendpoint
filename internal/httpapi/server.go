@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -145,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	hc.Info.Description = apiDescription
 	hc.Info.License = &huma.License{Name: "Apache-2.0", Identifier: "Apache-2.0"}
 	hc.Servers = []*huma.Server{{URL: "/api/v1", Description: "This installation"}}
+	hc.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", schemaNamer)
 	hc.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"bearerAuth":    {Type: "http", Scheme: "bearer", Description: "API token (we_...)."},
 		"sessionCookie": {Type: "apiKey", In: "cookie", Name: sessionCookie, Description: "Browser session. Requires the X-WrongEndpoint-Workspace header for workspace operations."},
@@ -205,6 +207,27 @@ func (s *Server) Handler() http.Handler {
 	}
 	root.Handle("/", s.spaHandler())
 	return s.outer(root)
+}
+
+// schemaNames gives public names to types whose Go names are too generic for an API contract.
+var schemaNames = map[string]string{
+	"Policy": "VerificationPolicy", "Outcome": "VerificationOutcome", "Filter": "RouteFilter", "Transform": "RouteTransform",
+	"Conditions": "MockConditions", "TestOut": "DestinationTestResult", "BulkDeleteOut": "DeleteEventsResult",
+	"CreateWsInBody": "CreateWorkspaceRequest", "PatchWsInBody": "UpdateWorkspaceRequest", "InviteInBody": "CreateInvitationRequest",
+	"PatchMemberInBody": "UpdateMemberRequest", "ProjectInBody": "CreateProjectRequest", "PatchProjectInBody": "UpdateProjectRequest",
+	"BulkDeleteInBody": "DeleteEventsRequest", "VerifyInBody": "VerifyEventRequest", "RunInBody": "RunTestCaseRequest",
+	"ResetInBody": "ResetMockRequest", "AddSecretInBody": "AddEndpointSecretRequest",
+}
+
+func schemaNamer(t reflect.Type, hint string) string {
+	name := huma.DefaultSchemaNamer(t, hint)
+	if renamed, ok := schemaNames[name]; ok {
+		return renamed
+	}
+	if strings.HasSuffix(name, "InBody") {
+		return strings.TrimSuffix(name, "InBody") + "Request"
+	}
+	return name
 }
 
 // metricsHandler serves Prometheus metrics. With WE_METRICS_TOKEN set, the token is

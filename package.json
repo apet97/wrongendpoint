@@ -1,0 +1,11 @@
+{
+  "name": "wrongendpoint-workspace",
+  "private": true,
+  "packageManager": "pnpm@11.1.2",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "pnpm --filter @wrongendpoint/sdk build && pnpm --filter @wrongendpoint/web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @wrongendpoint/sdk test && pnpm --filter @wrongendpoint/web test"
+  }
+}

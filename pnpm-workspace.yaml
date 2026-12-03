@@ -1,0 +1,4 @@
+packages:
+  - sdk/typescript
+  - web
+  - e2e

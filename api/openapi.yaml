@@ -67,7 +67,7 @@ components:
         - succeeded
         - failed
       type: object
-    AddSecretInBody:
+    AddEndpointSecretRequest:
       additionalProperties: false
       properties:
         expire_others_in_hours:
@@ -275,64 +275,36 @@ components:
         - request_id
         - created_at
       type: object
-    BulkDeleteInBody:
+    CreateInvitationRequest:
       additionalProperties: false
       properties:
-        event_ids:
-          items:
-            type: string
-          maxItems: 1000
-          minItems: 1
-          type:
-            - array
-            - "null"
-      required:
-        - event_ids
-      type: object
-    BulkDeleteOut:
-      additionalProperties: false
-      properties:
-        deleted:
-          format: int64
-          type: integer
-        kept:
-          description: Events kept because a delivery is still pending or running.
-          format: int64
-          type: integer
-      required:
-        - deleted
-        - kept
-      type: object
-    Conditions:
-      additionalProperties: false
-      properties:
-        body:
-          items:
-            $ref: "#/components/schemas/FieldMatch"
-          maxItems: 20
-          type:
-            - array
-            - "null"
-        expression:
-          description: "CEL expression that must evaluate to true. Variables: method, path, params, query, headers, body, raw, content_type."
-          maxLength: 4096
+        email:
+          maxLength: 254
           type: string
-        headers:
-          items:
-            $ref: "#/components/schemas/FieldMatch"
-          maxItems: 20
-          type:
-            - array
-            - "null"
-        query:
-          items:
-            $ref: "#/components/schemas/FieldMatch"
-          maxItems: 20
-          type:
-            - array
-            - "null"
+        role:
+          enum:
+            - admin
+            - member
+            - viewer
+          type: string
+      required:
+        - email
+        - role
       type: object
-    CreateTokenInBody:
+    CreateProjectRequest:
+      additionalProperties: false
+      properties:
+        description:
+          maxLength: 1000
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+      required:
+        - name
+      type: object
+    CreateTokenRequest:
       additionalProperties: false
       properties:
         expires_in_days:
@@ -357,7 +329,7 @@ components:
         - name
         - scopes
       type: object
-    CreateWsInBody:
+    CreateWorkspaceRequest:
       additionalProperties: false
       properties:
         name:
@@ -388,6 +360,34 @@ components:
         - command
         - body_omitted
         - include_sensitive
+      type: object
+    DeleteEventsRequest:
+      additionalProperties: false
+      properties:
+        event_ids:
+          items:
+            type: string
+          maxItems: 1000
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - event_ids
+      type: object
+    DeleteEventsResult:
+      additionalProperties: false
+      properties:
+        deleted:
+          format: int64
+          type: integer
+        kept:
+          description: Events kept because a delivery is still pending or running.
+          format: int64
+          type: integer
+      required:
+        - deleted
+        - kept
       type: object
     Delivery:
       additionalProperties: false
@@ -819,6 +819,27 @@ components:
           minLength: 8
           type: string
       type: object
+    DestinationTestResult:
+      additionalProperties: false
+      properties:
+        body:
+          $ref: "#/components/schemas/EventBody"
+        duration_ms:
+          format: int64
+          type: integer
+        error:
+          type: string
+        error_kind:
+          type: string
+        status:
+          description: HTTP status of the destination, or 0 when the request failed.
+          format: int64
+          type: integer
+      required:
+        - status
+        - duration_ms
+        - body
+      type: object
     DestinationVerification:
       additionalProperties: false
       properties:
@@ -916,7 +937,7 @@ components:
           description: Public ingest URL. Any method and any sub-path are accepted.
           type: string
         verification:
-          $ref: "#/components/schemas/Policy"
+          $ref: "#/components/schemas/VerificationPolicy"
       required:
         - id
         - name
@@ -991,7 +1012,7 @@ components:
           maxLength: 1024
           type: string
         verification:
-          $ref: "#/components/schemas/Policy"
+          $ref: "#/components/schemas/VerificationPolicy"
       required:
         - name
       type: object
@@ -1054,7 +1075,7 @@ components:
           minimum: 0
           type: integer
         verification:
-          $ref: "#/components/schemas/Policy"
+          $ref: "#/components/schemas/VerificationPolicy"
       type: object
     EndpointSecret:
       additionalProperties: false
@@ -1417,7 +1438,7 @@ components:
         user_agent:
           type: string
         verification:
-          $ref: "#/components/schemas/Outcome"
+          $ref: "#/components/schemas/VerificationOutcome"
         verification_status:
           enum:
             - none
@@ -1487,53 +1508,6 @@ components:
       required:
         - name
         - op
-      type: object
-    Filter:
-      additionalProperties: false
-      properties:
-        body:
-          description: Conditions on JSON (or form) body fields, addressed by JSON path.
-          items:
-            $ref: "#/components/schemas/FieldMatch"
-          maxItems: 20
-          type:
-            - array
-            - "null"
-        expression:
-          description: "CEL expression that must evaluate to true. Variables: method, path, query, headers, body, raw, content_type, event."
-          maxLength: 4096
-          type: string
-        headers:
-          items:
-            $ref: "#/components/schemas/FieldMatch"
-          maxItems: 20
-          type:
-            - array
-            - "null"
-        methods:
-          description: Accepted HTTP methods. Empty accepts any method.
-          items:
-            type: string
-          maxItems: 10
-          type:
-            - array
-            - "null"
-        path:
-          $ref: "#/components/schemas/StringMatch"
-          description: Condition on the request path below the endpoint URL.
-        query:
-          items:
-            $ref: "#/components/schemas/FieldMatch"
-          maxItems: 20
-          type:
-            - array
-            - "null"
-        verification:
-          description: Set to valid to route only events whose signature was verified.
-          enum:
-            - any
-            - valid
-          type: string
       type: object
     HMACPolicy:
       additionalProperties: false
@@ -1693,22 +1667,6 @@ components:
         - role
         - expires_at
       type: object
-    InviteInBody:
-      additionalProperties: false
-      properties:
-        email:
-          maxLength: 254
-          type: string
-        role:
-          enum:
-            - admin
-            - member
-            - viewer
-          type: string
-      required:
-        - email
-        - role
-      type: object
     LatencyStats:
       additionalProperties: false
       properties:
@@ -1734,7 +1692,7 @@ components:
         - p99_ms
         - max_ms
       type: object
-    LoginInBody:
+    LoginRequest:
       additionalProperties: false
       properties:
         email:
@@ -1847,6 +1805,35 @@ components:
         - created_at
         - updated_at
       type: object
+    MockConditions:
+      additionalProperties: false
+      properties:
+        body:
+          items:
+            $ref: "#/components/schemas/FieldMatch"
+          maxItems: 20
+          type:
+            - array
+            - "null"
+        expression:
+          description: "CEL expression that must evaluate to true. Variables: method, path, params, query, headers, body, raw, content_type."
+          maxLength: 4096
+          type: string
+        headers:
+          items:
+            $ref: "#/components/schemas/FieldMatch"
+          maxItems: 20
+          type:
+            - array
+            - "null"
+        query:
+          items:
+            $ref: "#/components/schemas/FieldMatch"
+          maxItems: 20
+          type:
+            - array
+            - "null"
+      type: object
     MockImportInput:
       additionalProperties: false
       properties:
@@ -1954,7 +1941,7 @@ components:
       additionalProperties: false
       properties:
         conditions:
-          $ref: "#/components/schemas/Conditions"
+          $ref: "#/components/schemas/MockConditions"
         created_at:
           format: date-time
           type: string
@@ -2015,7 +2002,7 @@ components:
       additionalProperties: false
       properties:
         conditions:
-          $ref: "#/components/schemas/Conditions"
+          $ref: "#/components/schemas/MockConditions"
         enabled:
           type: boolean
         method:
@@ -2057,7 +2044,7 @@ components:
       additionalProperties: false
       properties:
         conditions:
-          $ref: "#/components/schemas/Conditions"
+          $ref: "#/components/schemas/MockConditions"
         enabled:
           type: boolean
         method:
@@ -2101,7 +2088,7 @@ components:
           minimum: 0
           type: integer
         conditions:
-          $ref: "#/components/schemas/Conditions"
+          $ref: "#/components/schemas/MockConditions"
         exactly:
           format: int64
           minimum: 0
@@ -2155,49 +2142,6 @@ components:
         - examined
         - incomplete
         - event_ids
-      type: object
-    Outcome:
-      additionalProperties: false
-      properties:
-        age_seconds:
-          description: Age of the signed timestamp at verification time.
-          format: int64
-          type: integer
-        algorithm:
-          type: string
-        header:
-          description: Signature header that was inspected.
-          type: string
-        matched_secret_id:
-          description: Identifier of the secret that produced a matching signature.
-          type: string
-        provider:
-          type: string
-        reason:
-          description: Human-readable explanation of a non-valid outcome.
-          type: string
-        secrets_tried:
-          format: int64
-          type: integer
-        status:
-          enum:
-            - none
-            - valid
-            - invalid
-            - missing
-            - expired
-            - error
-          type: string
-        timestamp:
-          description: Signed Unix timestamp, when the scheme has one.
-          format: int64
-          type: integer
-        tolerance_seconds:
-          format: int64
-          type: integer
-      required:
-        - status
-        - provider
       type: object
     Overview:
       additionalProperties: false
@@ -2452,109 +2396,6 @@ components:
         - items
         - has_more
       type: object
-    PatchMemberInBody:
-      additionalProperties: false
-      properties:
-        role:
-          enum:
-            - owner
-            - admin
-            - member
-            - viewer
-          type: string
-      required:
-        - role
-      type: object
-    PatchProjectInBody:
-      additionalProperties: false
-      properties:
-        description:
-          maxLength: 1000
-          type: string
-        name:
-          maxLength: 100
-          minLength: 1
-          type: string
-      type: object
-    PatchWsInBody:
-      additionalProperties: false
-      properties:
-        ingest_rate_per_sec:
-          description: Instance administrators only.
-          format: int64
-          maximum: 100000
-          minimum: 1
-          type: integer
-        max_body_bytes:
-          description: Instance administrators only.
-          format: int64
-          maximum: 33554432
-          minimum: 1024
-          type: integer
-        max_destinations:
-          description: Instance administrators only.
-          format: int64
-          maximum: 100000
-          minimum: 0
-          type: integer
-        max_endpoints:
-          description: Instance administrators only.
-          format: int64
-          maximum: 100000
-          minimum: 0
-          type: integer
-        max_events:
-          description: Instance administrators only.
-          format: int64
-          minimum: 0
-          type: integer
-        max_mocks:
-          description: Instance administrators only.
-          format: int64
-          maximum: 100000
-          minimum: 0
-          type: integer
-        max_storage_bytes:
-          description: Instance administrators only.
-          format: int64
-          minimum: 0
-          type: integer
-        name:
-          maxLength: 100
-          minLength: 1
-          type: string
-        retention_days:
-          description: Events older than this are deleted.
-          format: int64
-          maximum: 3650
-          minimum: 1
-          type: integer
-      type: object
-    Policy:
-      additionalProperties: false
-      properties:
-        hmac:
-          $ref: "#/components/schemas/HMACPolicy"
-          description: Settings for the generic HMAC scheme.
-        provider:
-          description: Signature scheme.
-          enum:
-            - none
-            - github
-            - stripe
-            - shopify
-            - standard_webhooks
-            - hmac
-          type: string
-        tolerance_seconds:
-          description: Accepted timestamp age. 0 selects the provider default (300 s).
-          format: int64
-          maximum: 86400
-          minimum: 0
-          type: integer
-      required:
-        - provider
-      type: object
     Project:
       additionalProperties: false
       properties:
@@ -2573,19 +2414,6 @@ components:
         - name
         - description
         - created_at
-      type: object
-    ProjectInBody:
-      additionalProperties: false
-      properties:
-        description:
-          maxLength: 1000
-          type: string
-        name:
-          maxLength: 100
-          minLength: 1
-          type: string
-      required:
-        - name
       type: object
     QueueStats:
       additionalProperties: false
@@ -2641,7 +2469,7 @@ components:
             - array
             - "null"
       type: object
-    RegisterInBody:
+    RegisterRequest:
       additionalProperties: false
       properties:
         email:
@@ -2859,7 +2687,7 @@ components:
         - body
         - body_modified
       type: object
-    ResetInBody:
+    ResetMockRequest:
       additionalProperties: false
       properties:
         delete_requests:
@@ -2992,7 +2820,7 @@ components:
           format: uuid
           type: string
         filter:
-          $ref: "#/components/schemas/Filter"
+          $ref: "#/components/schemas/RouteFilter"
         id:
           format: uuid
           type: string
@@ -3003,7 +2831,7 @@ components:
           format: int64
           type: integer
         transform:
-          $ref: "#/components/schemas/Transform"
+          $ref: "#/components/schemas/RouteTransform"
         updated_at:
           format: date-time
           type: string
@@ -3018,6 +2846,53 @@ components:
         - destination_ids
         - created_at
         - updated_at
+      type: object
+    RouteFilter:
+      additionalProperties: false
+      properties:
+        body:
+          description: Conditions on JSON (or form) body fields, addressed by JSON path.
+          items:
+            $ref: "#/components/schemas/FieldMatch"
+          maxItems: 20
+          type:
+            - array
+            - "null"
+        expression:
+          description: "CEL expression that must evaluate to true. Variables: method, path, query, headers, body, raw, content_type, event."
+          maxLength: 4096
+          type: string
+        headers:
+          items:
+            $ref: "#/components/schemas/FieldMatch"
+          maxItems: 20
+          type:
+            - array
+            - "null"
+        methods:
+          description: Accepted HTTP methods. Empty accepts any method.
+          items:
+            type: string
+          maxItems: 10
+          type:
+            - array
+            - "null"
+        path:
+          $ref: "#/components/schemas/StringMatch"
+          description: Condition on the request path below the endpoint URL.
+        query:
+          items:
+            $ref: "#/components/schemas/FieldMatch"
+          maxItems: 20
+          type:
+            - array
+            - "null"
+        verification:
+          description: Set to valid to route only events whose signature was verified.
+          enum:
+            - any
+            - valid
+          type: string
       type: object
     RouteInput:
       additionalProperties: false
@@ -3037,7 +2912,7 @@ components:
           format: uuid
           type: string
         filter:
-          $ref: "#/components/schemas/Filter"
+          $ref: "#/components/schemas/RouteFilter"
         name:
           maxLength: 100
           minLength: 1
@@ -3048,7 +2923,7 @@ components:
           minimum: 0
           type: integer
         transform:
-          $ref: "#/components/schemas/Transform"
+          $ref: "#/components/schemas/RouteTransform"
       required:
         - endpoint_id
         - name
@@ -3065,7 +2940,7 @@ components:
         enabled:
           type: boolean
         filter:
-          $ref: "#/components/schemas/Filter"
+          $ref: "#/components/schemas/RouteFilter"
         name:
           maxLength: 100
           minLength: 1
@@ -3076,7 +2951,7 @@ components:
           minimum: 0
           type: integer
         transform:
-          $ref: "#/components/schemas/Transform"
+          $ref: "#/components/schemas/RouteTransform"
       type: object
     RoutePreview:
       additionalProperties: false
@@ -3112,19 +2987,61 @@ components:
           format: uuid
           type: string
         filter:
-          $ref: "#/components/schemas/Filter"
+          $ref: "#/components/schemas/RouteFilter"
           description: Unsaved filter to evaluate. Overrides the saved route's filter.
         route_id:
           description: Evaluate a saved route.
           format: uuid
           type: string
         transform:
-          $ref: "#/components/schemas/Transform"
+          $ref: "#/components/schemas/RouteTransform"
           description: Unsaved transform to evaluate. Overrides the saved route's transform.
       required:
         - event_id
       type: object
-    RunInBody:
+    RouteTransform:
+      additionalProperties: false
+      properties:
+        body_expression:
+          description: CEL expression whose result becomes the JSON body. Mutually exclusive with body_template.
+          maxLength: 4096
+          type: string
+        body_template:
+          description: JSON document whose string values may contain {{ expression }} placeholders. Mutually exclusive with body_expression.
+        forward_path:
+          description: Append the path the event was received on (below the endpoint URL).
+          type: boolean
+        forward_query:
+          description: Append the query string of the event.
+          type: boolean
+        method:
+          description: Override the HTTP method.
+          enum:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+          type: string
+        path:
+          description: Text appended to the destination URL path. Supports {{ expression }} placeholders.
+          maxLength: 1024
+          type: string
+        remove_headers:
+          description: Headers to drop from the forwarded request.
+          items:
+            type: string
+          maxItems: 50
+          type:
+            - array
+            - "null"
+        set_headers:
+          additionalProperties:
+            type: string
+          description: Headers to add or replace. Values support {{ expression }} placeholders.
+          type: object
+      type: object
+    RunTestCaseRequest:
       additionalProperties: false
       properties:
         secret:
@@ -3247,7 +3164,7 @@ components:
         - expires_at
         - current
       type: object
-    SetupInBody:
+    SetupRequest:
       additionalProperties: false
       properties:
         email:
@@ -3503,27 +3420,6 @@ components:
           $ref: "#/components/schemas/TestTarget"
           description: Defaults to the endpoint that captured the event.
       type: object
-    TestOut:
-      additionalProperties: false
-      properties:
-        body:
-          $ref: "#/components/schemas/EventBody"
-        duration_ms:
-          format: int64
-          type: integer
-        error:
-          type: string
-        error_kind:
-          type: string
-        status:
-          description: HTTP status of the destination, or 0 when the request failed.
-          format: int64
-          type: integer
-      required:
-        - status
-        - duration_ms
-        - body
-      type: object
     TestRequest:
       additionalProperties: false
       properties:
@@ -3770,49 +3666,7 @@ components:
         - failed
         - retries
       type: object
-    Transform:
-      additionalProperties: false
-      properties:
-        body_expression:
-          description: CEL expression whose result becomes the JSON body. Mutually exclusive with body_template.
-          maxLength: 4096
-          type: string
-        body_template:
-          description: JSON document whose string values may contain {{ expression }} placeholders. Mutually exclusive with body_expression.
-        forward_path:
-          description: Append the path the event was received on (below the endpoint URL).
-          type: boolean
-        forward_query:
-          description: Append the query string of the event.
-          type: boolean
-        method:
-          description: Override the HTTP method.
-          enum:
-            - GET
-            - POST
-            - PUT
-            - PATCH
-            - DELETE
-          type: string
-        path:
-          description: Text appended to the destination URL path. Supports {{ expression }} placeholders.
-          maxLength: 1024
-          type: string
-        remove_headers:
-          description: Headers to drop from the forwarded request.
-          items:
-            type: string
-          maxItems: 50
-          type:
-            - array
-            - "null"
-        set_headers:
-          additionalProperties:
-            type: string
-          description: Headers to add or replace. Values support {{ expression }} placeholders.
-          type: object
-      type: object
-    UpdateMeInBody:
+    UpdateMeRequest:
       additionalProperties: false
       properties:
         current_password:
@@ -3825,6 +3679,84 @@ components:
           description: Changing the password signs out every other session.
           maxLength: 256
           type: string
+      type: object
+    UpdateMemberRequest:
+      additionalProperties: false
+      properties:
+        role:
+          enum:
+            - owner
+            - admin
+            - member
+            - viewer
+          type: string
+      required:
+        - role
+      type: object
+    UpdateProjectRequest:
+      additionalProperties: false
+      properties:
+        description:
+          maxLength: 1000
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+      type: object
+    UpdateWorkspaceRequest:
+      additionalProperties: false
+      properties:
+        ingest_rate_per_sec:
+          description: Instance administrators only.
+          format: int64
+          maximum: 100000
+          minimum: 1
+          type: integer
+        max_body_bytes:
+          description: Instance administrators only.
+          format: int64
+          maximum: 33554432
+          minimum: 1024
+          type: integer
+        max_destinations:
+          description: Instance administrators only.
+          format: int64
+          maximum: 100000
+          minimum: 0
+          type: integer
+        max_endpoints:
+          description: Instance administrators only.
+          format: int64
+          maximum: 100000
+          minimum: 0
+          type: integer
+        max_events:
+          description: Instance administrators only.
+          format: int64
+          minimum: 0
+          type: integer
+        max_mocks:
+          description: Instance administrators only.
+          format: int64
+          maximum: 100000
+          minimum: 0
+          type: integer
+        max_storage_bytes:
+          description: Instance administrators only.
+          format: int64
+          minimum: 0
+          type: integer
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        retention_days:
+          description: Events older than this are deleted.
+          format: int64
+          maximum: 3650
+          minimum: 1
+          type: integer
       type: object
     User:
       additionalProperties: false
@@ -3851,14 +3783,82 @@ components:
         - is_demo
         - created_at
       type: object
-    VerifyInBody:
+    VerificationOutcome:
+      additionalProperties: false
+      properties:
+        age_seconds:
+          description: Age of the signed timestamp at verification time.
+          format: int64
+          type: integer
+        algorithm:
+          type: string
+        header:
+          description: Signature header that was inspected.
+          type: string
+        matched_secret_id:
+          description: Identifier of the secret that produced a matching signature.
+          type: string
+        provider:
+          type: string
+        reason:
+          description: Human-readable explanation of a non-valid outcome.
+          type: string
+        secrets_tried:
+          format: int64
+          type: integer
+        status:
+          enum:
+            - none
+            - valid
+            - invalid
+            - missing
+            - expired
+            - error
+          type: string
+        timestamp:
+          description: Signed Unix timestamp, when the scheme has one.
+          format: int64
+          type: integer
+        tolerance_seconds:
+          format: int64
+          type: integer
+      required:
+        - status
+        - provider
+      type: object
+    VerificationPolicy:
+      additionalProperties: false
+      properties:
+        hmac:
+          $ref: "#/components/schemas/HMACPolicy"
+          description: Settings for the generic HMAC scheme.
+        provider:
+          description: Signature scheme.
+          enum:
+            - none
+            - github
+            - stripe
+            - shopify
+            - standard_webhooks
+            - hmac
+          type: string
+        tolerance_seconds:
+          description: Accepted timestamp age. 0 selects the provider default (300 s).
+          format: int64
+          maximum: 86400
+          minimum: 0
+          type: integer
+      required:
+        - provider
+      type: object
+    VerifyEventRequest:
       additionalProperties: false
       properties:
         at_now:
           description: Check the timestamp against the current time instead of the arrival time.
           type: boolean
         policy:
-          $ref: "#/components/schemas/Policy"
+          $ref: "#/components/schemas/VerificationPolicy"
           description: Policy to verify with. Defaults to the endpoint's policy.
         secret:
           description: Secret to verify with. Defaults to the endpoint's active secrets.
@@ -4105,7 +4105,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LoginInBody"
+              $ref: "#/components/schemas/LoginRequest"
         required: true
       responses:
         "200":
@@ -4179,7 +4179,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateMeInBody"
+              $ref: "#/components/schemas/UpdateMeRequest"
         required: true
       responses:
         "200":
@@ -4206,7 +4206,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RegisterInBody"
+              $ref: "#/components/schemas/RegisterRequest"
         required: true
       responses:
         "200":
@@ -4289,7 +4289,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SetupInBody"
+              $ref: "#/components/schemas/SetupRequest"
         required: true
       responses:
         "200":
@@ -4764,7 +4764,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TestOut"
+                $ref: "#/components/schemas/DestinationTestResult"
           description: OK
         default:
           content:
@@ -5109,7 +5109,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/AddSecretInBody"
+              $ref: "#/components/schemas/AddEndpointSecretRequest"
         required: true
       responses:
         "201":
@@ -5355,14 +5355,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/BulkDeleteInBody"
+              $ref: "#/components/schemas/DeleteEventsRequest"
         required: true
       responses:
         "200":
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/BulkDeleteOut"
+                $ref: "#/components/schemas/DeleteEventsResult"
           description: OK
         default:
           content:
@@ -5642,14 +5642,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/VerifyInBody"
+              $ref: "#/components/schemas/VerifyEventRequest"
         required: true
       responses:
         "200":
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Outcome"
+                $ref: "#/components/schemas/VerificationOutcome"
           description: OK
         default:
           content:
@@ -6123,7 +6123,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ResetInBody"
+              $ref: "#/components/schemas/ResetMockRequest"
         required: true
       responses:
         "204":
@@ -6385,7 +6385,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProjectInBody"
+              $ref: "#/components/schemas/CreateProjectRequest"
         required: true
       responses:
         "201":
@@ -6457,7 +6457,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PatchProjectInBody"
+              $ref: "#/components/schemas/UpdateProjectRequest"
         required: true
       responses:
         "200":
@@ -7176,7 +7176,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RunInBody"
+              $ref: "#/components/schemas/RunTestCaseRequest"
         required: true
       responses:
         "200":
@@ -7402,7 +7402,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateTokenInBody"
+              $ref: "#/components/schemas/CreateTokenRequest"
         required: true
       responses:
         "201":
@@ -7555,7 +7555,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PatchWsInBody"
+              $ref: "#/components/schemas/UpdateWorkspaceRequest"
         required: true
       responses:
         "200":
@@ -7617,7 +7617,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/InviteInBody"
+              $ref: "#/components/schemas/CreateInvitationRequest"
         required: true
       responses:
         "201":
@@ -7744,7 +7744,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PatchMemberInBody"
+              $ref: "#/components/schemas/UpdateMemberRequest"
         required: true
       responses:
         "204":
@@ -7821,7 +7821,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateWsInBody"
+              $ref: "#/components/schemas/CreateWorkspaceRequest"
         required: true
       responses:
         "201":

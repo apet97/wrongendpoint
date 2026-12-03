@@ -79,7 +79,7 @@ func TestOpenAPIDocumentShape(t *testing.T) {
 	if n < 90 {
 		t.Fatalf("expected the full API surface, found %d operations", n)
 	}
-	for _, name := range []string{"Endpoint", "EventDetail", "Delivery", "DeliveryDetail", "Replay", "Mock", "MockRule", "TestCase", "TestRun", "Error", "Overview"} {
+	for _, name := range []string{"Endpoint", "EventDetail", "Delivery", "DeliveryDetail", "Replay", "Mock", "MockRule", "TestCase", "TestRun", "Error", "Overview", "VerificationPolicy", "RouteFilter", "RouteTransform"} {
 		if doc.Components.Schemas[name] == nil {
 			t.Errorf("schema %s is missing", name)
 		}
