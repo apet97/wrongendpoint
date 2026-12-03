@@ -1,0 +1,110 @@
+import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { Shell } from './components/Shell';
+import { ErrorState, Loading } from './components/ui';
+import { Login, Register, Setup } from './pages/Auth';
+import { Landing } from './pages/Landing';
+import { matchPath, navigate, useLocation } from './router';
+import { SessionProvider, useSession } from './session';
+
+const Inbox = lazy(() => import('./pages/Inbox'));
+const Compare = lazy(() => import('./pages/Compare'));
+const Deliveries = lazy(() => import('./pages/Deliveries'));
+const Destinations = lazy(() => import('./pages/Destinations'));
+const RoutesPage = lazy(() => import('./pages/Routes'));
+const Replays = lazy(() => import('./pages/Replays'));
+const Mocks = lazy(() => import('./pages/Mocks'));
+const Tests = lazy(() => import('./pages/Tests'));
+const Operations = lazy(() => import('./pages/Operations'));
+const Settings = lazy(() => import('./pages/Settings'));
+const ApiReference = lazy(() => import('./pages/ApiReference'));
+const EventPermalink = lazy(() => import('./pages/EventPermalink'));
+
+class Boundary extends Component<{ children: ReactNode; resetKey: string }, { error: unknown }> {
+  state = { error: null as unknown };
+  static getDerivedStateFromError(error: unknown) {
+    return { error };
+  }
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+  }
+  render() {
+    return this.state.error ? <ErrorState error={this.state.error} retry={() => this.setState({ error: null })} /> : this.props.children;
+  }
+}
+
+function Redirect({ to }: { to: string }) {
+  useEffect(() => navigate(to, { replace: true }), [to]);
+  return null;
+}
+
+const APP_ROUTES: Array<[string, React.ComponentType]> = [
+  ['/app/inbox/:endpoint?/:event?', Inbox],
+  ['/app/events/:event', EventPermalink],
+  ['/app/compare/:left/:right', Compare],
+  ['/app/deliveries/:delivery?', Deliveries],
+  ['/app/destinations/:destination?', Destinations],
+  ['/app/routes/:route?', RoutesPage],
+  ['/app/replays', Replays],
+  ['/app/mocks/:mock?/:tab?/:event?', Mocks],
+  ['/app/tests/:tab?/:id?', Tests],
+  ['/app/operations', Operations],
+  ['/app/settings/:section?', Settings],
+  ['/app/api', ApiReference],
+];
+
+function Routes() {
+  const { path, query } = useLocation();
+  const { me, workspace, instance } = useSession();
+
+  if (path === '/') return <Landing />;
+  if (path === '/login') return me ? <Redirect to={query.get('next')?.startsWith('/') ? query.get('next')! : '/app/inbox'} /> : <Login />;
+  if (path === '/setup') return me ? <Redirect to="/app/inbox" /> : <Setup />;
+  if (path === '/register' || matchPath('/invite/:token', path)) return <Register />;
+
+  if (path.startsWith('/app')) {
+    if (!me) return <Redirect to={instance.setup_required ? '/setup' : `/login?next=${encodeURIComponent(path)}`} />;
+    if (!workspace) {
+      return (
+        <div className="center">
+          <div className="card">
+            <h1>No workspace</h1>
+            <p className="muted">Your account is not a member of any workspace. Ask an administrator to invite you.</p>
+          </div>
+        </div>
+      );
+    }
+    if (path === '/app') return <Redirect to="/app/inbox" />;
+    for (const [pattern, Page] of APP_ROUTES) {
+      if (matchPath(pattern, path)) {
+        return (
+          <Shell>
+            <Boundary resetKey={path}>
+              <Suspense fallback={<Loading />}>
+                <Page />
+              </Suspense>
+            </Boundary>
+          </Shell>
+        );
+      }
+    }
+  }
+  return (
+    <div className="center">
+      <div className="card">
+        <h1>Page not found</h1>
+        <p className="muted">There is nothing at {path}.</p>
+        <a className="btn" href={me ? '/app/inbox' : '/'}>
+          Go back
+        </a>
+      </div>
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <SessionProvider fallback={<Loading />}>
+      <Routes />
+    </SessionProvider>
+  );
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@wrongendpoint/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "screenshots": "playwright test --project=screenshots",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "^24.0.0",
+    "typescript": "5.9.3"
+  }
+}
