@@ -1,0 +1,29 @@
+{
+  "note": "Machine-readable feature checklist. status: todo | wip | done. 'verified' names the test or check that proves it.",
+  "features": [
+    {"id": "1.auth", "name": "Users, sessions, workspaces, roles, invitations, tokens, audit, single-user mode", "status": "wip", "backend": "done", "frontend": "todo", "verified": ""},
+    {"id": "2.inbox", "name": "Webhook endpoints, capture, live stream, search, retention controls, response config", "status": "wip", "backend": "done", "frontend": "todo", "verified": "manual smoke"},
+    {"id": "3.inspect", "name": "Inspector: formatted/raw, headers, JSON path, compare/diff, cURL export, redaction", "status": "wip", "backend": "done", "frontend": "todo", "verified": ""},
+    {"id": "4.signatures", "name": "GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC; rotation; tolerance", "status": "wip", "backend": "done", "frontend": "todo", "verified": "github doc vector via smoke"},
+    {"id": "5.routing", "name": "Destinations, routes, filters, CEL transforms, preview, auth, health", "status": "wip", "backend": "done", "frontend": "todo", "verified": "manual smoke"},
+    {"id": "6.delivery", "name": "Durable queue, leases, backoff, DLQ, cancel, pause, crash recovery, graceful shutdown", "status": "wip", "backend": "done", "frontend": "todo", "verified": "manual smoke"},
+    {"id": "7.replay", "name": "Replay events/deliveries, edits, bulk with confirm, preview, provenance", "status": "wip", "backend": "done", "frontend": "todo", "verified": ""},
+    {"id": "8.mocks", "name": "Mock endpoints: matching, params, conditions, sequences, latency, faults, templates, OpenAPI import, verify", "status": "wip", "backend": "done", "frontend": "todo", "verified": "manual smoke"},
+    {"id": "9.testing", "name": "Templates, signing, schema validation, assertions, saved tests, runs, CI output", "status": "wip", "backend": "done", "frontend": "todo", "verified": ""},
+    {"id": "10.cli", "name": "CLI: auth, endpoints, events, listen/forward, replay, deliveries, mocks, tests, JSON, completion", "status": "todo", "verified": ""},
+    {"id": "11.api-sdk", "name": "REST v1, OpenAPI 3.1, errors, cursors, idempotency, TS SDK, interactive docs", "status": "wip", "backend": "done", "sdk": "todo", "verified": ""},
+    {"id": "12.mcp", "name": "MCP server (stdio) over the public API with confirmations", "status": "todo", "verified": ""},
+    {"id": "13.observability", "name": "Overview metrics, Prometheus, health/ready, structured logs, request ids, dashboard", "status": "wip", "backend": "done", "frontend": "todo", "verified": ""},
+    {"id": "14.lifecycle", "name": "Retention, quotas, cleanup safe for active jobs, export, archive/delete, backup docs, migrations", "status": "wip", "backend": "done", "verified": ""},
+    {"id": "sec", "name": "SSRF policy, isolation (composite FKs + scoped queries), CSRF, CSP, secrets encryption, rate limits", "status": "wip", "verified": ""},
+    {"id": "tests.unit", "name": "Unit tests: signature vectors, rules, outbound policy, retry policy, mock matching, redaction, jsondiff", "status": "todo"},
+    {"id": "tests.integration", "name": "Integration tests on PostgreSQL: API contract, isolation, queue concurrency, crash recovery, retention", "status": "todo"},
+    {"id": "tests.e2e", "name": "Playwright + axe", "status": "todo"},
+    {"id": "tla", "name": "TLA+ model of delivery leases", "status": "todo"},
+    {"id": "bench", "name": "Load and resource benchmarks with measured results", "status": "todo"},
+    {"id": "frontend", "name": "React app: landing, onboarding, explorer, all management pages, API reference", "status": "todo"},
+    {"id": "docs", "name": "README, architecture, threat model, operations, configuration, deployment, contributing, security policy", "status": "todo"},
+    {"id": "deploy", "name": "Dockerfile, compose (prod/dev/demo), CI workflow, release config", "status": "todo"},
+    {"id": "review", "name": "Independent final review and fixes", "status": "todo"}
+  ]
+}

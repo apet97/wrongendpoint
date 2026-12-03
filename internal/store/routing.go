@@ -1,0 +1,249 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/wrongendpoint/wrongendpoint/internal/ids"
+	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+)
+
+// DestinationRow is a destination with its mutable state.
+type DestinationRow struct {
+	api.Destination
+	ConsecutiveFailures int
+	LastSuccessAt       *time.Time
+	LastFailureAt       *time.Time
+	LastError           string
+	Pending             int64
+	Running             int64
+	Dead                int64
+}
+
+const destinationCols = `d.id, d.project_id, d.name, d.description, d.url, d.auth_type, d.auth_hint, d.timeout_ms, d.max_concurrency,
+	d.rate_limit_per_sec, d.retry_policy, d.paused, d.verified_at, d.verification_method, d.verification_code, d.archived_at,
+	d.created_at, d.updated_at, st.consecutive_failures, st.last_success_at, st.last_failure_at, st.last_error,
+	(SELECT count(*) FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'pending') AS pending,
+	(SELECT count(*) FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'running') AS running,
+	(SELECT count(*) FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'dead') AS dead`
+
+const destinationFrom = ` FROM destinations d JOIN destination_state st ON st.destination_id = d.id `
+
+func (r *DestinationRow) finish(requireVerified bool) *api.Destination {
+	d := &r.Destination
+	d.Verified = !requireVerified || d.VerifiedAt != nil
+	h := api.DestinationHealth{
+		ConsecutiveFailures: r.ConsecutiveFailures, LastSuccessAt: r.LastSuccessAt, LastFailureAt: r.LastFailureAt,
+		LastError: r.LastError, Pending: r.Pending, Running: r.Running, Dead: r.Dead,
+	}
+	switch {
+	case d.Paused:
+		h.State = "paused"
+	case r.LastSuccessAt == nil && r.LastFailureAt == nil:
+		h.State = "unknown"
+	case r.ConsecutiveFailures == 0:
+		h.State = "healthy"
+	case r.ConsecutiveFailures < 5:
+		h.State = "degraded"
+	default:
+		h.State = "failing"
+	}
+	d.Health = h
+	return d
+}
+
+// DestinationFilter narrows destination listings.
+type DestinationFilter struct {
+	ProjectID       string
+	IncludeArchived bool
+}
+
+func (s *Store) ListDestinations(ctx context.Context, ws string, f DestinationFilter, requireVerified bool, p PageParams) (api.Page[api.Destination], error) {
+	limit := p.limit()
+	rows, err := queryAll[DestinationRow](ctx, s.Pool, `SELECT `+destinationCols+destinationFrom+`
+		WHERE d.workspace_id = $1 AND ($2::uuid IS NULL OR d.id < $2) AND ($3::uuid IS NULL OR d.project_id = $3)
+		AND ($4 OR d.archived_at IS NULL) ORDER BY d.id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(f.ProjectID), f.IncludeArchived, limit+1)
+	if err != nil {
+		return api.Page[api.Destination]{}, err
+	}
+	out := make([]api.Destination, len(rows))
+	for i := range rows {
+		out[i] = *rows[i].finish(requireVerified)
+	}
+	return page(out, limit, func(d api.Destination) string { return d.ID }), nil
+}
+
+func (s *Store) GetDestination(ctx context.Context, ws, id string, requireVerified bool) (*api.Destination, error) {
+	row, err := queryOne[DestinationRow](ctx, s.Pool, `SELECT `+destinationCols+destinationFrom+` WHERE d.workspace_id = $1 AND d.id = $2`, ws, id)
+	if err != nil {
+		return nil, err
+	}
+	return row.finish(requireVerified), nil
+}
+
+func (s *Store) CountDestinations(ctx context.Context, ws string) (int, error) {
+	var n int
+	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM destinations WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
+	return n, err
+}
+
+func destinationAuthContext(ws, id string) string { return "destination_auth:" + ws + ":" + id }
+
+func (s *Store) sealAuth(ws, id string, auth *api.DestinationAuth) ([]byte, error) {
+	if auth == nil || auth.Type == "" || auth.Type == "none" {
+		return nil, nil
+	}
+	raw, err := json.Marshal(auth)
+	if err != nil {
+		return nil, err
+	}
+	return s.Box.Seal(raw, destinationAuthContext(ws, id))
+}
+
+// CreateDestination inserts a destination and its state row.
+func (s *Store) CreateDestination(ctx context.Context, ws string, d *api.Destination, auth *api.DestinationAuth, verified bool, method string) (string, error) {
+	id := ids.New()
+	ct, err := s.sealAuth(ws, id, auth)
+	if err != nil {
+		return "", err
+	}
+	err = s.Tx(ctx, func(tx pgx.Tx) error {
+		var verifiedAt *time.Time
+		if verified {
+			now := time.Now()
+			verifiedAt = &now
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO destinations (id, workspace_id, project_id, name, description, url, auth_type, auth_ciphertext,
+			auth_hint, timeout_ms, max_concurrency, rate_limit_per_sec, retry_policy, verification_code, verified_at, verification_method)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			id, ws, d.ProjectID, d.Name, d.Description, d.URL, d.AuthType, ct, d.AuthHint, d.TimeoutMs, d.MaxConcurrency,
+			d.RateLimitPerSec, d.RetryPolicy, d.VerificationCode, verifiedAt, method); err != nil {
+			return mapErr(err)
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO destination_state (destination_id, workspace_id) VALUES ($1, $2)`, id, ws)
+		return err
+	})
+	return id, err
+}
+
+// UpdateDestination writes every mutable column. When auth is non-nil the stored
+// credentials are replaced.
+func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destination, auth *api.DestinationAuth) error {
+	if auth != nil {
+		ct, err := s.sealAuth(ws, d.ID, auth)
+		if err != nil {
+			return err
+		}
+		if err := affected(s.Pool.Exec(ctx, `UPDATE destinations SET auth_type = $3, auth_ciphertext = $4, auth_hint = $5 WHERE workspace_id = $1 AND id = $2`,
+			ws, d.ID, d.AuthType, ct, d.AuthHint)); err != nil {
+			return err
+		}
+	}
+	return affected(s.Pool.Exec(ctx, `UPDATE destinations SET project_id = $3, name = $4, description = $5, url = $6, timeout_ms = $7,
+		max_concurrency = $8, rate_limit_per_sec = $9, retry_policy = $10, paused = $11, verified_at = $12, verification_method = $13,
+		archived_at = $14, updated_at = now() WHERE workspace_id = $1 AND id = $2`,
+		ws, d.ID, d.ProjectID, d.Name, d.Description, d.URL, d.TimeoutMs, d.MaxConcurrency, d.RateLimitPerSec, d.RetryPolicy, d.Paused,
+		d.VerifiedAt, d.VerificationMethod, d.ArchivedAt))
+}
+
+func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
+	return affected(s.Pool.Exec(ctx, `DELETE FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id))
+}
+
+// DestinationAuth returns the decrypted credentials of a destination.
+func (s *Store) DestinationAuth(ctx context.Context, ws, id string) (*api.DestinationAuth, error) {
+	var ct []byte
+	var authType string
+	err := s.Pool.QueryRow(ctx, `SELECT auth_type, auth_ciphertext FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&authType, &ct)
+	if err == pgx.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.openAuth(ws, id, authType, ct)
+}
+
+func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAuth, error) {
+	if authType == "none" || len(ct) == 0 {
+		return &api.DestinationAuth{Type: "none"}, nil
+	}
+	raw, err := s.Box.Open(ct, destinationAuthContext(ws, id))
+	if err != nil {
+		return nil, err
+	}
+	var auth api.DestinationAuth
+	if err := json.Unmarshal(raw, &auth); err != nil {
+		return nil, err
+	}
+	return &auth, nil
+}
+
+// ---- routes
+
+const routeCols = `r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at,
+	(SELECT coalesce(array_agg(rd.destination_id::text ORDER BY rd.destination_id), '{}') FROM route_destinations rd WHERE rd.route_id = r.id) AS destination_ids`
+
+func (s *Store) ListRoutes(ctx context.Context, ws, endpointID string, p PageParams) (api.Page[api.Route], error) {
+	limit := p.limit()
+	rows, err := queryAll[api.Route](ctx, s.Pool, `SELECT `+routeCols+` FROM routes r
+		WHERE r.workspace_id = $1 AND ($2::uuid IS NULL OR r.id < $2) AND ($3::uuid IS NULL OR r.endpoint_id = $3)
+		ORDER BY r.id DESC LIMIT $4`, ws, nullable(p.Cursor), nullable(endpointID), limit+1)
+	if err != nil {
+		return api.Page[api.Route]{}, err
+	}
+	return page(rows, limit, func(r api.Route) string { return r.ID }), nil
+}
+
+func (s *Store) GetRoute(ctx context.Context, ws, id string) (*api.Route, error) {
+	return queryOne[api.Route](ctx, s.Pool, `SELECT `+routeCols+` FROM routes r WHERE r.workspace_id = $1 AND r.id = $2`, ws, id)
+}
+
+// SaveRoute inserts (when r.ID is empty) or updates a route and replaces its destination
+// set. Composite foreign keys reject an endpoint or destination of another workspace.
+func (s *Store) SaveRoute(ctx context.Context, ws string, r *api.Route) (string, error) {
+	id := r.ID
+	err := s.Tx(ctx, func(tx pgx.Tx) error {
+		if id == "" {
+			id = ids.New()
+			if _, err := tx.Exec(ctx, `INSERT INTO routes (id, workspace_id, endpoint_id, name, enabled, position, filter, transform)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, id, ws, r.EndpointID, r.Name, r.Enabled, r.Position, r.Filter, r.Transform); err != nil {
+				return mapErr(err)
+			}
+		} else {
+			if err := affected(tx.Exec(ctx, `UPDATE routes SET name = $3, enabled = $4, position = $5, filter = $6, transform = $7, updated_at = now()
+				WHERE workspace_id = $1 AND id = $2`, ws, id, r.Name, r.Enabled, r.Position, r.Filter, r.Transform)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM route_destinations WHERE workspace_id = $1 AND route_id = $2`, ws, id); err != nil {
+				return err
+			}
+		}
+		for _, destID := range r.DestinationIDs {
+			if _, err := tx.Exec(ctx, `INSERT INTO route_destinations (route_id, destination_id, workspace_id) VALUES ($1, $2, $3)
+				ON CONFLICT DO NOTHING`, id, destID, ws); err != nil {
+				return mapErr(err)
+			}
+		}
+		return nil
+	})
+	return id, err
+}
+
+func (s *Store) DeleteRoute(ctx context.Context, ws, id string) error {
+	return affected(s.Pool.Exec(ctx, `DELETE FROM routes WHERE workspace_id = $1 AND id = $2`, ws, id))
+}
+
+// RouteEndpointIDs returns the endpoints that have a route to the destination; used to
+// invalidate cached routing configuration.
+func (s *Store) RouteEndpointIDs(ctx context.Context, ws, destinationID string) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT r.endpoint_id::text FROM routes r JOIN route_destinations rd ON rd.route_id = r.id
+		WHERE r.workspace_id = $1 AND rd.destination_id = $2`, ws, destinationID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

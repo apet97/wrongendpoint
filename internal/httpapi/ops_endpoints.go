@@ -1,0 +1,417 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/base64"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/wrongendpoint/wrongendpoint/internal/ids"
+	"github.com/wrongendpoint/wrongendpoint/internal/ingest"
+	"github.com/wrongendpoint/wrongendpoint/internal/redact"
+	"github.com/wrongendpoint/wrongendpoint/internal/schema"
+	"github.com/wrongendpoint/wrongendpoint/internal/signature"
+	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+)
+
+func (s *Server) finishEndpoint(e *api.Endpoint) *api.Endpoint {
+	e.URL = s.cfg.IngestBaseURL.String() + "/in/" + e.Token
+	if e.ResponseHeaders == nil {
+		e.ResponseHeaders = map[string]string{}
+	}
+	if e.Verification.Provider == "" {
+		e.Verification.Provider = signature.None
+	}
+	return e
+}
+
+func validateEndpoint(e *api.Endpoint) error {
+	if strings.TrimSpace(e.Name) == "" {
+		return errInvalid("name", "The name must not be empty.")
+	}
+	if len(e.ResponseHeaders) > 30 {
+		return errInvalid("response_headers", "At most 30 response headers are allowed.")
+	}
+	for name, value := range e.ResponseHeaders {
+		if !ingest.ResponseHeaderAllowed(name) {
+			return errInvalid("response_headers", "The response header "+name+" cannot be configured.")
+		}
+		if len(value) > 2048 || strings.ContainsAny(value, "\r\n\x00") {
+			return errInvalid("response_headers", "The value of response header "+name+" is not valid.")
+		}
+	}
+	if err := e.Verification.Validate(); err != nil {
+		return errInvalid("verification", err.Error())
+	}
+	if e.RequestSchema != nil {
+		if _, err := schema.Compile(e.RequestSchema); err != nil {
+			return errInvalid("request_schema", err.Error())
+		}
+	}
+	for _, p := range e.Redaction.Patterns {
+		if !redact.ValidPattern(p) {
+			return errInvalid("redaction.patterns", "Unknown redaction pattern "+p+". Use email, credit_card or bearer_token.")
+		}
+	}
+	return nil
+}
+
+// decodeBody decodes the body of an API input ("utf8" text or base64).
+func decodeBody(body, encoding string) ([]byte, error) {
+	if encoding == "base64" {
+		b, err := base64.StdEncoding.DecodeString(body)
+		if err != nil {
+			return nil, errInvalid("body", "The body is not valid base64.")
+		}
+		return b, nil
+	}
+	return []byte(body), nil
+}
+
+const displayLimit = 1 << 20
+
+// displayBody converts bytes to the API representation: UTF-8 text when possible,
+// base64 otherwise, cut at displayLimit.
+func displayBody(body []byte, redacted bool) api.EventBody {
+	out := api.EventBody{Size: len(body), Redacted: redacted}
+	b := body
+	if len(b) > displayLimit {
+		b = b[:displayLimit]
+		out.Truncated = true
+		for i := 0; i < 3 && len(b) > 0 && !utf8.Valid(b); i++ {
+			b = b[:len(b)-1] // do not end in the middle of a multi-byte character
+		}
+	}
+	if utf8.Valid(b) && !strings.ContainsRune(string(b), 0) {
+		out.Encoding, out.Data = "utf8", string(b)
+	} else {
+		out.Encoding, out.Data = "base64", base64.StdEncoding.EncodeToString(b)
+	}
+	return out
+}
+
+func (s *Server) registerEndpoints() {
+	const tag = "Endpoints"
+	read, write := perm(api.RoleViewer, "endpoints:read"), perm(api.RoleMember, "endpoints:write")
+
+	type listIn struct {
+		PageIn
+		ProjectID       string `query:"project_id" format:"uuid"`
+		IncludeArchived bool   `query:"include_archived"`
+	}
+	reg(s, http.MethodGet, "/endpoints", "list-endpoints", tag, "List webhook endpoints", read,
+		func(ctx context.Context, in *listIn) (*Out[api.Page[api.Endpoint]], error) {
+			pg, err := s.store.ListEndpoints(ctx, mustPrincipal(ctx).WorkspaceID, storeEndpointFilter(in.ProjectID, in.IncludeArchived), in.params())
+			if err != nil {
+				return nil, s.mapStoreErr(err, "endpoints")
+			}
+			for i := range pg.Items {
+				s.finishEndpoint(&pg.Items[i])
+			}
+			return out(pg), nil
+		})
+
+	type createIn struct {
+		Body api.EndpointInput
+	}
+	reg(s, http.MethodPost, "/endpoints", "create-endpoint", tag, "Create a webhook endpoint", write,
+		func(ctx context.Context, in *createIn) (*Out[api.Endpoint], error) {
+			p := mustPrincipal(ctx)
+			b := in.Body
+			ws, err := s.store.WorkspaceForUser(ctx, p.WorkspaceID, p.UserID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The workspace")
+			}
+			n, err := s.store.CountEndpoints(ctx, p.WorkspaceID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "endpoints")
+			}
+			if n >= ws.MaxEndpoints {
+				return nil, errLimit("The workspace has reached its limit of endpoints. Archive or delete an endpoint first.")
+			}
+			if err := s.checkProject(ctx, p.WorkspaceID, b.ProjectID); err != nil {
+				return nil, err
+			}
+			e := &api.Endpoint{
+				ProjectID: b.ProjectID, Name: strings.TrimSpace(b.Name), Description: b.Description, Token: ids.Token(16),
+				ResponseStatus: b.ResponseStatus, ResponseHeaders: b.ResponseHeaders, ResponseBody: b.ResponseBody,
+				ResponseDelayMs: b.ResponseDelayMs, RejectInvalid: b.RejectInvalid, RequestSchema: b.RequestSchema,
+				RetentionDays: b.RetentionDays, MaxBodyBytes: b.MaxBodyBytes, RateLimitPerSec: b.RateLimitPerSec,
+				Verification: signature.Policy{Provider: signature.None},
+			}
+			if e.ResponseStatus == 0 {
+				e.ResponseStatus = http.StatusOK
+			}
+			if b.Verification != nil {
+				e.Verification = *b.Verification
+			}
+			if b.Redaction != nil {
+				e.Redaction = *b.Redaction
+			}
+			if err := validateEndpoint(e); err != nil {
+				return nil, err
+			}
+			var created *api.Endpoint
+			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
+				userID := p.UserID
+				if created, err = s.store.CreateEndpoint(ctx, tx, p.WorkspaceID, userID, e); err != nil {
+					return err
+				}
+				if b.Secret != "" {
+					if _, err := s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, created.ID, "initial", b.Secret, nil); err != nil {
+						return err
+					}
+					created.SecretCount = 1
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, s.mapStoreErr(err, "endpoint")
+			}
+			s.audit(ctx, "endpoint.create", "endpoint", created.ID, map[string]any{"name": created.Name})
+			return out(*s.finishEndpoint(created)), nil
+		}, status(http.StatusCreated), idempotent())
+
+	reg(s, http.MethodGet, "/endpoints/{id}", "get-endpoint", tag, "Get a webhook endpoint", read,
+		func(ctx context.Context, in *IDIn) (*Out[api.Endpoint], error) {
+			e, err := s.store.GetEndpoint(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			return out(*s.finishEndpoint(e)), nil
+		})
+
+	type patchIn struct {
+		IDIn
+		Body api.EndpointPatch
+	}
+	reg(s, http.MethodPatch, "/endpoints/{id}", "update-endpoint", tag, "Update a webhook endpoint", write,
+		func(ctx context.Context, in *patchIn) (*Out[api.Endpoint], error) {
+			p := mustPrincipal(ctx)
+			e, err := s.store.GetEndpoint(ctx, p.WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			b := in.Body
+			changed := []string{}
+			mark := func(name string) { changed = append(changed, name) }
+			if b.Name != nil {
+				e.Name = strings.TrimSpace(*b.Name)
+				mark("name")
+			}
+			if b.Description != nil {
+				e.Description = *b.Description
+			}
+			if b.ProjectID != nil {
+				if *b.ProjectID == "" {
+					e.ProjectID = nil
+				} else {
+					if err := s.checkProject(ctx, p.WorkspaceID, b.ProjectID); err != nil {
+						return nil, err
+					}
+					e.ProjectID = b.ProjectID
+				}
+			}
+			if b.ResponseStatus != nil {
+				e.ResponseStatus = *b.ResponseStatus
+				mark("response")
+			}
+			if b.ResponseHeaders != nil {
+				e.ResponseHeaders = *b.ResponseHeaders
+				mark("response")
+			}
+			if b.ResponseBody != nil {
+				e.ResponseBody = *b.ResponseBody
+				mark("response")
+			}
+			if b.ResponseDelayMs != nil {
+				e.ResponseDelayMs = *b.ResponseDelayMs
+				mark("response")
+			}
+			if b.Verification != nil {
+				e.Verification = *b.Verification
+				mark("verification")
+			}
+			if b.RejectInvalid != nil {
+				e.RejectInvalid = *b.RejectInvalid
+				mark("reject_invalid")
+			}
+			if b.RequestSchema != nil {
+				if off, isBool := b.RequestSchema.(bool); isBool && !off {
+					e.RequestSchema = nil
+				} else {
+					e.RequestSchema = b.RequestSchema
+				}
+				mark("request_schema")
+			}
+			if b.Redaction != nil {
+				e.Redaction = *b.Redaction
+				mark("redaction")
+			}
+			clearable := func(v *int) *int {
+				if v != nil && *v == 0 {
+					return nil
+				}
+				return v
+			}
+			if b.RetentionDays != nil {
+				e.RetentionDays = clearable(b.RetentionDays)
+				mark("retention_days")
+			}
+			if b.MaxBodyBytes != nil {
+				if *b.MaxBodyBytes != 0 && *b.MaxBodyBytes < 1024 {
+					return nil, errInvalid("max_body_bytes", "max_body_bytes must be 0 or at least 1024.")
+				}
+				e.MaxBodyBytes = clearable(b.MaxBodyBytes)
+			}
+			if b.RateLimitPerSec != nil {
+				e.RateLimitPerSec = clearable(b.RateLimitPerSec)
+			}
+			if b.Paused != nil {
+				e.Paused = *b.Paused
+				mark("paused")
+			}
+			if b.Archived != nil {
+				if *b.Archived && e.ArchivedAt == nil {
+					now := time.Now()
+					e.ArchivedAt = &now
+				} else if !*b.Archived {
+					e.ArchivedAt = nil
+				}
+				mark("archived")
+			}
+			if err := validateEndpoint(e); err != nil {
+				return nil, err
+			}
+			updated, err := s.store.UpdateEndpoint(ctx, p.WorkspaceID, e)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			s.configChanged("endpoint:" + e.ID)
+			s.audit(ctx, "endpoint.update", "endpoint", e.ID, map[string]any{"changed": changed})
+			return out(*s.finishEndpoint(updated)), nil
+		})
+
+	reg(s, http.MethodDelete, "/endpoints/{id}", "delete-endpoint", tag, "Delete a webhook endpoint and its events", perm(api.RoleAdmin, "endpoints:write"),
+		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+			p := mustPrincipal(ctx)
+			if err := s.store.DeleteEndpoint(ctx, p.WorkspaceID, in.ID); err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			s.configChanged("endpoint:" + in.ID)
+			_ = s.store.ReconcileUsage(ctx, p.WorkspaceID)
+			s.ingest.Usage.Forget(p.WorkspaceID)
+			s.audit(ctx, "endpoint.delete", "endpoint", in.ID, nil)
+			return nil, nil
+		}, status(http.StatusNoContent), describe("Irreversible. Events, routes and deliveries of the endpoint are removed, including deliveries that are still pending. Archive the endpoint instead to keep its history."))
+
+	reg(s, http.MethodPost, "/endpoints/{id}/rotate-url", "rotate-endpoint-url", tag, "Replace the ingest URL of an endpoint", write,
+		func(ctx context.Context, in *IDIn) (*Out[api.Endpoint], error) {
+			e, err := s.store.RotateEndpointToken(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, ids.Token(16))
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			s.configChanged("endpoint:" + in.ID)
+			s.audit(ctx, "endpoint.rotate_url", "endpoint", in.ID, nil)
+			return out(*s.finishEndpoint(e)), nil
+		}, describe("The previous URL stops accepting requests immediately."))
+
+	// ---- signing secrets
+
+	reg(s, http.MethodGet, "/endpoints/{id}/secrets", "list-endpoint-secrets", tag, "List signing secrets (metadata only)", read,
+		func(ctx context.Context, in *IDIn) (*Out[[]api.EndpointSecret], error) {
+			p := mustPrincipal(ctx)
+			if _, err := s.store.GetEndpoint(ctx, p.WorkspaceID, in.ID); err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			list, err := s.store.ListEndpointSecrets(ctx, p.WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "secrets")
+			}
+			return out(list), nil
+		})
+
+	type addSecretIn struct {
+		IDIn
+		Body struct {
+			Secret              string `json:"secret" minLength:"1" maxLength:"1024" doc:"Signing secret as issued by the provider. Stored encrypted; never returned."`
+			Label               string `json:"label,omitempty" maxLength:"100"`
+			ExpireOthersInHours *int   `json:"expire_others_in_hours,omitempty" minimum:"0" maximum:"8760" doc:"Rotation: expire every other secret after this many hours. 0 expires them immediately."`
+		}
+	}
+	reg(s, http.MethodPost, "/endpoints/{id}/secrets", "add-endpoint-secret", tag, "Add a signing secret", write,
+		func(ctx context.Context, in *addSecretIn) (*Out[api.EndpointSecret], error) {
+			p := mustPrincipal(ctx)
+			e, err := s.store.GetEndpoint(ctx, p.WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			if e.SecretCount >= 5 && in.Body.ExpireOthersInHours == nil {
+				return nil, errLimit("An endpoint can have at most 5 active secrets. Remove one or rotate with expire_others_in_hours.")
+			}
+			if e.Verification.Provider == signature.StandardWebhooks {
+				if _, err := signature.Sign(e.Verification, in.Body.Secret, signature.SignInput{MessageID: "probe"}); err != nil {
+					return nil, errInvalid("secret", "Standard Webhooks secrets must be base64, usually with a whsec_ prefix.")
+				}
+			}
+			var sec *api.EndpointSecret
+			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
+				if sec, err = s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, nil); err != nil {
+					return err
+				}
+				if h := in.Body.ExpireOthersInHours; h != nil {
+					return s.store.ExpireOtherEndpointSecrets(ctx, tx, p.WorkspaceID, in.ID, sec.ID, time.Now().Add(time.Duration(*h)*time.Hour))
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The secret")
+			}
+			s.configChanged("endpoint:" + in.ID)
+			s.audit(ctx, "endpoint.secret.add", "endpoint", in.ID, map[string]any{"secret_id": sec.ID, "rotation": in.Body.ExpireOthersInHours != nil})
+			return out(*sec), nil
+		}, status(http.StatusCreated), describe("During rotation several secrets are active at once; a request is valid when any of them matches."))
+
+	type delSecretIn struct {
+		IDIn
+		SecretID string `path:"secret_id" format:"uuid"`
+	}
+	reg(s, http.MethodDelete, "/endpoints/{id}/secrets/{secret_id}", "delete-endpoint-secret", tag, "Remove a signing secret", write,
+		func(ctx context.Context, in *delSecretIn) (*struct{}, error) {
+			if err := s.store.DeleteEndpointSecret(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.SecretID); err != nil {
+				return nil, s.mapStoreErr(err, "The secret")
+			}
+			s.configChanged("endpoint:" + in.ID)
+			s.audit(ctx, "endpoint.secret.remove", "endpoint", in.ID, map[string]any{"secret_id": in.SecretID})
+			return nil, nil
+		}, status(http.StatusNoContent))
+
+	// ---- payload submission
+
+	type sendIn struct {
+		IDIn
+		Body api.SendInput
+	}
+	reg(s, http.MethodPost, "/endpoints/{id}/send", "send-to-endpoint", tag, "Submit a request to an endpoint", perm(api.RoleMember, "events:write"),
+		func(ctx context.Context, in *sendIn) (*Out[api.SendResult], error) {
+			p := mustPrincipal(ctx)
+			e, err := s.store.GetEndpoint(ctx, p.WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The endpoint")
+			}
+			req, err := s.buildSend(ctx, p.WorkspaceID, e, in.Body, "api")
+			if err != nil {
+				return nil, err
+			}
+			res := s.ingest.Capture(ctx, e.Token, req)
+			if res.ErrorCode != "" {
+				return nil, newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
+			}
+			return out(api.SendResult{EventID: res.EventID, ResponseStatus: res.Status, VerificationStatus: res.Verification,
+				SchemaStatus: res.SchemaStatus, Accepted: res.Accepted, RouteCount: res.RouteCount}), nil
+		}, maxBody(48<<20), idempotent(), describe("Runs the complete ingest pipeline in-process: verification, schema validation, routing and durable storage. The optional signing block attaches a provider signature so that verification can be tested end to end."))
+}
