@@ -33,3 +33,4 @@ echo "$out" | grep -q "Invariant AtMostOnce is violated" || { echo "$out"; echo 
 echo "$out" | grep -E "Invariant AtMostOnce is violated|^State [0-9]+: " | head -12
 echo "OK: the model holds, and duplicates are possible as documented."
 rm -rf .cache/states
+rm -f ./*_TTrace_*
