@@ -51,8 +51,10 @@ for the application and one for ingest and mock endpoints.
      docker compose -f docker-compose.yml -f deploy/compose.caddy.yml up -d
    ```
 
-The overlay sets `WE_TRUSTED_PROXIES` so that the server reads the client address from
-the proxy. With a different proxy, set `WE_TRUSTED_PROXIES` to the address range of that
+The overlay sets `WE_TRUSTED_PROXIES` to `172.16.0.0/12`, the default address range of
+Docker networks, so that the server reads the client address from the proxy. For a
+tighter setting, use the exact address of the proxy container. Every address in this
+range can set the client address that the server records. With a different proxy, set `WE_TRUSTED_PROXIES` to the address range of that
 proxy. Disable response buffering for `/api/v1/stream`.
 
 ## Install on a small VPS

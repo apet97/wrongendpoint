@@ -36,7 +36,7 @@
       "id": "6.delivery",
       "name": "Durable queue, leases, backoff, DLQ, cancel, pause, crash recovery, limits, graceful shutdown",
       "status": "done",
-      "verified": "internal/integration/delivery_test.go (11 tests), TestWorkerProcessKilledMidDelivery, TLA+ model"
+      "verified": "internal/integration/delivery_test.go (12 tests), TestWorkerProcessKilledMidDelivery, TLA+ model (1,165,786 states), failure test with 14 invariants under process and PostgreSQL kills (bench/results/CHAOS.md)"
     },
     {
       "id": "7.replay",
@@ -114,13 +114,13 @@
       "id": "tests.e2e",
       "name": "Playwright + axe",
       "status": "done",
-      "verified": "make e2e: 15 passed"
+      "verified": "make e2e-all: 15 passed in each of Chromium, Firefox and WebKit"
     },
     {
       "id": "tla",
       "name": "TLA+ model of the delivery state machine",
       "status": "done",
-      "verified": "make tla: 1,112,650 distinct states, no error"
+      "verified": "make tla: 1,165,786 distinct states, no error; mutation of the fence is detected"
     },
     {
       "id": "bench",
@@ -135,28 +135,34 @@
       "verified": "files present; SDK README examples type-checked"
     },
     {
+      "id": "failure",
+      "name": "Correctness under failure: fault injection on real processes, invariants, mutation checks",
+      "status": "done",
+      "verified": "bench/cmd/chaos: 5-minute run, 106 faults, 0 violations of 14 invariants; 4 of 4 seeded defects detected; docs/failure-testing.md"
+    },
+    {
       "id": "deploy.image",
       "name": "Dockerfile and Compose (prod, dev, demo, Caddy)",
       "status": "partial",
-      "verified": "Image built and fresh-clone install verified at an earlier commit. NOT rebuilt after the last changes (disk space). Caddy overlay not run against a real domain"
+      "verified": "Fresh-clone Compose install and the Caddy TLS overlay (internal CA) verified with the final binaries in the final image stage. The two build stages of the Dockerfile were not re-run after the last changes (disk space); they passed at an earlier commit"
     },
     {
       "id": "deploy.ci",
       "name": "CI workflow and release workflow",
       "status": "partial",
-      "verified": "Workflows written; never executed (no GitHub repository). Underlying make targets pass locally"
+      "verified": "actionlint clean; every command of the workflows was run locally except docker build. Never executed on GitHub (no repository)"
     },
     {
       "id": "deploy.release",
       "name": "Release script",
-      "status": "partial",
-      "verified": "Archive built and run for darwin/arm64; windows/amd64 and linux/arm64 compile; other targets not built"
+      "status": "done",
+      "verified": "5 archives built; binaries executed on darwin/arm64, darwin/amd64, linux/arm64, linux/amd64. Windows binaries built, not executed"
     },
     {
       "id": "review",
       "name": "Final review and fixes",
       "status": "partial",
-      "verified": "Self-review by the same author, not an independent third party. 9 findings fixed; see docs/verification.md"
+      "verified": "Self-review by the same author, not an independent third party. 12 findings fixed; see docs/verification.md"
     }
   ]
 }

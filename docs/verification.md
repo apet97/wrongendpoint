@@ -2,23 +2,30 @@
 
 This document maps each requirement to the check that proves it. It also lists what was
 **not** verified. All results were measured on 2026-12-04 on the development machine
-(macOS arm64, 8 CPUs, Go 1.26.11, PostgreSQL 18.6 in Docker).
+(macOS arm64, 8 CPUs, Go 1.26.11, PostgreSQL 18.6 in Docker), on the final code unless a
+row says otherwise.
 
 ## Results of the last full run
 
 | Suite | Command | Result |
 |---|---|---|
-| Go unit and integration tests with the race detector | `make test-race` | 93 test functions in 12 packages. All passed. The integration package took 108 s |
+| Go unit and integration tests | `make test` | 95 test functions in 13 packages. All passed. The integration package took 77 s |
+| The same with the race detector | `go test ./... -race -short` | All passed. Short mode skips 2 tests that start extra processes (`TestTypeScriptSDK`, `TestWorkerProcessKilledMidDelivery`). Both passed in the run above |
 | SDK unit tests | `pnpm --filter @wrongendpoint/sdk test` | 15 passed. 3 live tests are skipped here and run in `TestTypeScriptSDK` |
 | Web unit tests | `pnpm --filter @wrongendpoint/web test` | 18 passed |
-| End-to-end and accessibility | `make e2e` | 15 passed (Chromium, about 70 s) |
+| End-to-end and accessibility | `make e2e-all` | 15 passed in each of Chromium, Firefox 159 and WebKit 27.2 |
+| Failure test | `go run ./bench/cmd/chaos -duration 5m` | 106 injected faults, 35,990 requests, 14 invariants, 0 violations. See [failure-testing.md](failure-testing.md) |
 | Fuzz targets | `make fuzz` | 3 targets, 20 s each, about 2.5 million executions in total. No failure |
-| TLA+ model | `make tla` | 1,112,650 distinct states. No error. The expected duplicate trace was found |
-| Static checks | `make lint` | `gofmt`, `go vet`, TypeScript: clean |
+| TLA+ model | `make tla` | 1,165,786 distinct states. No error. The expected duplicate trace was found |
+| Static checks | `make lint`, `actionlint` | `gofmt`, `go vet`, TypeScript, workflow files: clean |
 | Known vulnerabilities | `govulncheck ./...`, `pnpm audit --prod` | None found |
 | Benchmark | `make bench` | [bench/results/RESULTS.md](../bench/results/RESULTS.md) |
 
 The integration tests use a real PostgreSQL server. They do not mock the database.
+
+The full race-detector run without short mode was last done one commit series earlier
+(93 tests). The development machine had about 1 GB of free disk space at the end of this
+work, which is not enough for that build.
 
 ## Acceptance matrix
 
@@ -46,7 +53,8 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | 6 | Pause, concurrency limit, rate limit | `TestPauseResumeAndConcurrencyLimit`, `TestDestinationRateLimit` |
 | 6 | Several workers, no duplicate claim | `TestConcurrentEnginesDoNotDuplicate` |
 | 6 | Crash recovery | `TestWorkerCrashAfterDestinationProcessedRequest`, `TestWorkerProcessKilledMidDelivery` (a real process, `SIGKILL`), `TestPendingDeliveriesSurviveRestart` |
-| 6 | Fencing of stale workers | `TestStaleWorkerCannotOverwriteDelivery`, TLA+ `FenceUnique` |
+| 6 | Fencing of stale workers | `TestStaleWorkerCannotOverwriteDelivery`, `TestLateSuccessFromStaleWorkerIsFinal`, TLA+ `FenceUnique` and `StaleOnlySucceeds`, failure test I13 and I14 |
+| 6 | Correctness under process and database kills | The failure test, invariants I1 to I14. See [failure-testing.md](failure-testing.md) |
 | 6 | Poison deliveries, graceful shutdown | `TestPoisonDeliveryDeadLetters`, `TestGracefulShutdownFinishesInFlight` |
 | 7 | Replay, edits, provenance | `TestReplaySemantics`, e2e "retry a dead letter, replay an event with a preview" |
 | 7 | Bulk replay with confirmation | `TestBulkReplayRequiresConfirmationAndRespectsDestinationState` |
@@ -79,7 +87,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | CSRF | `TestCrossOriginProtection` |
 | Secret encryption, context binding | `TestSealOpen` |
 | Password hashing | `TestPassword` |
-| Proxy trust | `TestClientAddressAndProxyTrust` |
+| Proxy trust | `TestClientAddressAndProxyTrust`, `TestClientIP`, and a run behind Caddy: a spoofed `X-Forwarded-For` header was ignored |
 | Forwarding loops | `TestForwardingLoopProtection` |
 | Demo isolation | `TestDemoMode` |
 | Masked values do not leak through lists, the stream or search | `TestCaptureFidelity`, `TestLiveStream`, `TestListFilterSearchAndPagination`. Each was confirmed to fail without the fix |
@@ -120,6 +128,34 @@ third-party review. It found these defects, and all were fixed:
 | Muted text on a selected row was below 4.5:1 contrast in the dark theme | Token changed. The dark desktop view is now in the accessibility test |
 | The API rate limit was not configurable | `WE_API_RATE_PER_SEC` |
 | Install instructions in two places named a command that was not the tested path | Corrected to `scripts/init-env.sh` |
+| A delivery could end `dead` although the destination had accepted it, when the success came from a worker that had lost its lease | A late success now finishes every open delivery. Model properties and a regression test added |
+| An attempt row could stay `running` for ever when its worker died after the delivery finished by another path | Such rows are closed. Failure test invariant I9 |
+| Behind a proxy, a client inside the trusted network was recorded with the address of the proxy | The first address of a fully trusted chain is used. `TestClientIP` |
+
+## Deployment checks
+
+These were run by hand on 2026-12-04 from a fresh clone, with Docker Compose.
+
+| Check | Result |
+|---|---|
+| `scripts/init-env.sh`, `docker compose up -d` | Both services healthy. `/readyz` ready. Schema version 2 |
+| Setup, endpoint, ingest, restart of the server | The event is still there after the restart. Search works |
+| Hardening of the container | User `nonroot`, read-only root file system, all capabilities dropped, health check passes |
+| Memory when idle | Server 36 MiB, PostgreSQL 79 MiB |
+| `/metrics` from outside the container without a token | `403` |
+| Caddy overlay (`deploy/compose.caddy.yml`) with the internal certificate authority of Caddy and the names `hooks.localhost` and `in.localhost` | TLS verified against the Caddy root certificate, HTTP/2. Port 80 redirects with `308` |
+| Session cookie behind TLS | `Secure` and `HttpOnly` |
+| Host separation | An ingest path on the application host answers `404`. The API on the ingest host answers `404` |
+| Live stream through the proxy | The event arrived on the stream within 1.5 s. No buffering |
+| Client address behind the proxy | The address that Caddy saw was recorded. A spoofed `X-Forwarded-For: 203.0.113.99` was ignored |
+| Release archives | Built for 5 targets. The binaries ran on `darwin/arm64`, `darwin/amd64` (Rosetta), `linux/arm64` and `linux/amd64` (in a container) |
+
+**How the image for these checks was made.** The image used the final stage of the
+`Dockerfile` unchanged, with the `linux/arm64` binaries from `scripts/release.sh`. The two
+build stages of the `Dockerfile` (Node.js and Go inside Docker) were **not** run again,
+because they need about 3 GB of disk space. They last ran successfully at an earlier
+commit. Since then only the Go image tag changed, to `golang:1.26.11-bookworm`. That tag
+exists.
 
 ## Known gaps
 
@@ -127,24 +163,22 @@ Read this section before you depend on the project.
 
 ### Not verified
 
-- **The CI and release workflows have never run.** There is no GitHub repository yet.
-  The commands that they call were run locally.
-- **The container image was not rebuilt after the last changes.** The image was built and
-  a fresh-clone install was verified at an earlier commit (53.6 MB image, server about
-  31 MiB idle). The development machine then ran out of disk space, so the build was not
-  repeated. The later changes are a second migration, the search change, the masking
-  fixes and Go 1.26.11. The base image tag `golang:1.26.11-bookworm` exists.
-- **Release archives:** `scripts/release.sh` was run for `darwin/arm64` only. Both
-  binaries also compile for `windows/amd64` and `linux/arm64`. The binaries for other
-  systems were not executed.
-- **The Caddy TLS overlay** (`deploy/compose.caddy.yml`) was not run against a real
-  domain.
-- **Browsers:** the end-to-end tests use Chromium only.
-- **Accessibility:** automated checks only. No test with a screen reader was done.
-- **Load:** the benchmark is short (6000 requests per scenario) and shares one laptop
-  with the database and the load generator. No soak test and no test with a large
-  database were done.
-- **No external security audit.**
+- **The CI and release workflows have never run on GitHub.** There is no GitHub
+  repository yet. `actionlint` reports no problem. The commands that the workflows call
+  were run locally, except `docker build` (see above).
+- **The complete `docker build`** was not repeated after the last changes. See
+  "Deployment checks".
+- **Certificates from a public authority.** The Caddy overlay was run with the internal
+  authority of Caddy. Automatic certificates for a real domain need a public server.
+- **Windows.** The Windows binaries are built. They were not executed.
+- **Accessibility:** automated checks in three browser engines. No test with a screen
+  reader was done. An automated test cannot replace it.
+- **Large databases.** The largest database in any test had about 34,000 events and
+  49,000 attempts (the failure test). No test with millions of events was done. The
+  development machine did not have the disk space.
+- **Long runs.** The longest run under load was 5 minutes.
+- **No external security audit**, and no independent review. The same author wrote and
+  reviewed the code.
 
 ### Not built
 
@@ -163,4 +197,6 @@ Read this section before you depend on the project.
   slower than a rare term.
 - Configured body redaction is a display filter. Search still matches the original text.
 - The TLA+ model covers one delivery. It does not model rate limits or pause.
+- PostgreSQL replication and failover were not tested. See
+  [failure-testing.md](failure-testing.md).
 - The project has not been used in production.

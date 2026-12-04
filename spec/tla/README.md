@@ -24,6 +24,8 @@ retry. TLC explores the complete state graph.
 | `OwnerIffRunning` | invariant | The lease owner is set exactly while the delivery runs. |
 | `PendingHasBudget`, `WithinBudget` | invariant | A claim never exceeds the attempt budget. |
 | `EveryRequestIsAnAttempt` | invariant | Each request to the destination belongs to a claimed attempt. |
+| `StaleOnlySucceeds` | action property | A task without the lease can change the delivery only by reporting a real success. |
+| `OpenSuccessIsRecorded` | action property | A 2xx answer that reaches the database while the delivery is open always finishes it. |
 | `SucceededIsFinal` | action property | No action can change `succeeded`. |
 | `AttemptMonotonic` | action property | The attempt counter never decreases. |
 | `EventuallyFinal` | liveness | With fair workers, the delivery reaches a final state and stays there. |
@@ -36,7 +38,7 @@ at-least-once behavior. Destinations must deduplicate on the `X-Wrongendpoint-De
 
 Measured on 2026-12-04 with TLC 2 (tla2tools v1.8.0), Java 21:
 
-- `MCDelivery.cfg`: 6,735,607 states generated, 1,112,650 distinct states, depth 31. No error.
+- `MCDelivery.cfg`: 6,966,367 states generated, 1,165,786 distinct states, depth 31. No error.
 - `MCDuplicates.cfg`: `AtMostOnce` is violated in 7 states (claim, lease expiry, reap, second
   claim, both tasks get 2xx), as expected.
 - Mutation check: with `attempt = tattempt[t]` removed from `Fence`, TLC reports that

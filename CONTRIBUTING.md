@@ -31,6 +31,8 @@ with hot reload and sends API calls to the server on port 8480.
 | `make test-race` | The same with the race detector | `make db` |
 | `make test-js` | SDK and web unit tests | |
 | `make e2e` | Playwright end-to-end and accessibility tests | `make db` |
+| `make e2e-all` | The same in Chromium, Firefox and WebKit | `make db`, `playwright install firefox webkit` |
+| `make chaos` | Failure test. **Kills the development PostgreSQL container** | `make db` |
 | `make fuzz` | Each fuzz target for 20 s | |
 | `make tla` | TLC on the delivery model | Java |
 | `make bench` | Load test. Writes `bench/results` | `make db` |
@@ -53,8 +55,8 @@ development database.
    defined. Do not use `http.DefaultClient`.
 5. **Permissions.** Every API operation declares the role and the scope that it needs. A
    test fails if one does not.
-6. **Delivery engine.** If you change a state transition, update `spec/tla/Delivery.tla`
-   and run `make tla`.
+6. **Delivery engine.** If you change a state transition, update `spec/tla/Delivery.tla`,
+   run `make tla`, and run `make chaos`.
 7. **Tests.** A fix needs a test that fails without it.
 8. **User interface.** Check both themes, a narrow window and keyboard use. `make e2e`
    runs accessibility checks.

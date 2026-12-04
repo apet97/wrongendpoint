@@ -126,6 +126,11 @@ See [docs/architecture.md](docs/architecture.md).
 - **No ordering guarantee** between deliveries.
 - **Not exactly-once.** No system that calls an external HTTP endpoint can give that.
 
+These guarantees were tested with injected failures: killed and frozen worker processes,
+a killed API process, a killed PostgreSQL server and a misbehaving destination. No
+acknowledged event was lost and no delivery was stuck. See
+[docs/failure-testing.md](docs/failure-testing.md).
+
 ## Security
 
 - SSRF protection on every outbound request, checked on the resolved address at
@@ -149,9 +154,10 @@ See [docs/threat-model.md](docs/threat-model.md) and [SECURITY.md](SECURITY.md).
 |---|---|---|
 | Go unit and integration tests, race detector, real PostgreSQL | `make test-race` | See [docs/verification.md](docs/verification.md) |
 | SDK and web unit tests | `make test-js` | |
-| End-to-end and accessibility tests (Playwright, axe) | `make e2e` | |
+| End-to-end and accessibility tests (Playwright, axe; Chromium, Firefox, WebKit) | `make e2e-all` | |
 | Fuzz targets | `make fuzz` | |
 | TLA+ model of the delivery state machine | `make tla` | |
+| Failure test: process and PostgreSQL kills under load | `make chaos` | [bench/results/CHAOS.md](bench/results/CHAOS.md): 106 faults, 14 invariants, 0 violations |
 | Load benchmark | `make bench` | [bench/results/RESULTS.md](bench/results/RESULTS.md) |
 
 [docs/verification.md](docs/verification.md) maps each requirement to the test that
@@ -167,6 +173,7 @@ checks it, with the measured results and the known gaps.
 | [docs/configuration.md](docs/configuration.md) | Every `WE_*` variable |
 | [docs/cli.md](docs/cli.md) | Command-line client |
 | [docs/mcp.md](docs/mcp.md) | MCP server and client configuration |
+| [docs/failure-testing.md](docs/failure-testing.md) | Guarantees under failure, fault injection, invariants |
 | [docs/verification.md](docs/verification.md) | Acceptance matrix and test results |
 | [spec/tla/README.md](spec/tla/README.md) | TLA+ model |
 | [bench/README.md](bench/README.md) | Benchmark method |
