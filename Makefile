@@ -76,6 +76,10 @@ fuzz: ## Run each fuzz target for 20 seconds
 bench: build ## Run the load and resource benchmark (see bench/README.md)
 	go run ./bench/cmd/loadtest -out bench/results
 
+.PHONY: chaos
+chaos: build ## Failure test: kill and freeze processes and PostgreSQL under load, then check invariants
+	go run ./bench/cmd/chaos -out bench/results
+
 .PHONY: tla
 tla: ## Model-check the delivery state machine with TLC (needs Java; downloads tla2tools.jar)
 	./spec/tla/check.sh

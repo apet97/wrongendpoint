@@ -493,4 +493,139 @@ func TestStaleWorkerCannotOverwriteDelivery(t *testing.T) {
 	}
 }
 
+// A stale worker that got a 2xx from the destination reports it after its lease was
+// reaped and while a newer attempt is already in flight. The success is a fact: the
+// delivery must become succeeded, the newer attempt must not be able to requeue or
+// dead-letter it, and a late success must never re-open a dead or cancelled delivery.
+func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	sink := newSink(t)
+	epID, epURL := f.endpoint(nil)
+	destID := f.destination("d", sink.URL, map[string]any{"timeout_ms": 100, "retry_policy": fastRetry(2)})
+	f.route(epID, []string{destID}, nil)
+	ctx := context.Background()
+	st := f.env.App.Store
+	pool := f.env.App.Pool
+	ok := 200
+	state := func(eventID string) (status string, attempts int, owner *string) {
+		if err := pool.QueryRow(ctx, `SELECT status, attempt_count, lease_owner FROM deliveries WHERE event_id = $1`, eventID).Scan(&status, &attempts, &owner); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	// staleClaim returns worker A's claim of attempt 1 after the lease was reaped.
+	staleClaim := func(eventID string) store.ClaimedDelivery {
+		t.Helper()
+		claim, err := st.ClaimForDestination(ctx, destID, "worker-a", 1, 50*time.Millisecond)
+		if err != nil || len(claim) != 1 {
+			t.Fatalf("claim a: %v %d", err, len(claim))
+		}
+		time.Sleep(300 * time.Millisecond)
+		if reaped, err := st.ReapExpiredLeases(ctx, 10); err != nil || len(reaped) != 1 {
+			t.Fatalf("reap: %v %+v", err, reaped)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE deliveries SET next_attempt_at = now() WHERE event_id = $1`, eventID); err != nil {
+			t.Fatal(err)
+		}
+		return claim[0]
+	}
+
+	// Case 1: a newer attempt is running when the late success arrives.
+	_, ev1 := send(t, epURL, `{"case":1}`, nil)
+	a := staleClaim(ev1)
+	b, err := st.ClaimForDestination(ctx, destID, "worker-b", 1, 10*time.Second)
+	if err != nil || len(b) != 1 || b[0].Attempt != 2 {
+		t.Fatalf("claim b: %v %+v", err, b)
+	}
+	applied, err := st.CompleteAttempt(ctx, &a, "worker-a", store.AttemptOutcome{Status: "succeeded", NextStatus: "succeeded", ResponseStatus: &ok})
+	if err != nil || applied {
+		t.Fatalf("the stale worker does not hold the lease: applied=%v err=%v", applied, err)
+	}
+	if status, _, owner := state(ev1); status != "succeeded" || owner != nil {
+		t.Fatalf("a late success must finish the delivery and drop the lease: %s %v", status, owner)
+	}
+	// Worker B fails afterwards. It must not requeue or dead-letter a succeeded delivery.
+	applied, err = st.CompleteAttempt(ctx, &b[0], "worker-b", store.AttemptOutcome{Status: "failed", NextStatus: "dead", ErrorKind: "timeout", ErrorMessage: "late failure"})
+	if err != nil || applied {
+		t.Fatalf("the newer attempt lost its lease to the success: applied=%v err=%v", applied, err)
+	}
+	if status, attempts, _ := state(ev1); status != "succeeded" || attempts != 2 {
+		t.Fatalf("succeeded is final: %s after %d attempts", status, attempts)
+	}
+	if again, _ := st.ClaimForDestination(ctx, destID, "worker-c", 5, time.Second); len(again) != 0 {
+		t.Fatal("a succeeded delivery was claimed again")
+	}
+	var a1, a2 string
+	pool.QueryRow(ctx, `SELECT (SELECT status FROM delivery_attempts WHERE delivery_id = $1 AND attempt = 1),
+		(SELECT status FROM delivery_attempts WHERE delivery_id = $1 AND attempt = 2)`, a.ID).Scan(&a1, &a2) //nolint:errcheck
+	if a1 != "succeeded" || a2 != "failed" {
+		t.Fatalf("each attempt row keeps its own outcome: %s %s", a1, a2)
+	}
+
+	// Case 1b: the newer attempt never reports, because its worker is gone. Its attempt row
+	// must not stay 'running' for ever: the reaper only looks at running deliveries.
+	_, ev1b := send(t, epURL, `{"case":"1b"}`, nil)
+	a = staleClaim(ev1b)
+	if b, err = st.ClaimForDestination(ctx, destID, "worker-b", 1, 10*time.Second); err != nil || len(b) != 1 {
+		t.Fatalf("claim b: %v %+v", err, b)
+	}
+	if _, err := st.CompleteAttempt(ctx, &a, "worker-a", store.AttemptOutcome{Status: "succeeded", NextStatus: "succeeded", ResponseStatus: &ok}); err != nil {
+		t.Fatal(err)
+	}
+	pool.QueryRow(ctx, `SELECT status FROM delivery_attempts WHERE delivery_id = $1 AND attempt = 2`, a.ID).Scan(&a2) //nolint:errcheck
+	if status, _, _ := state(ev1b); status != "succeeded" || a2 != "lost" {
+		t.Fatalf("the abandoned attempt must be closed: delivery %s, attempt 2 %s", status, a2)
+	}
+
+	// Case 2: the delivery was dead-lettered before the late success arrives. It stays dead.
+	_, ev2 := send(t, epURL, `{"case":2}`, nil)
+	a = staleClaim(ev2)
+	b, err = st.ClaimForDestination(ctx, destID, "worker-b", 1, 10*time.Second)
+	if err != nil || len(b) != 1 {
+		t.Fatalf("claim b: %v %+v", err, b)
+	}
+	if applied, err := st.CompleteAttempt(ctx, &b[0], "worker-b", store.AttemptOutcome{Status: "failed", NextStatus: "dead", ErrorKind: "http", ErrorMessage: "500"}); err != nil || !applied {
+		t.Fatalf("owner completion: %v %v", applied, err)
+	}
+	if _, err := st.CompleteAttempt(ctx, &a, "worker-a", store.AttemptOutcome{Status: "succeeded", NextStatus: "succeeded", ResponseStatus: &ok}); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := state(ev2); status != "dead" {
+		t.Fatalf("a late success must not re-open a dead delivery: %s", status)
+	}
+
+	// Case 3: the delivery was cancelled by a user. It stays cancelled.
+	_, ev3 := send(t, epURL, `{"case":3}`, nil)
+	a = staleClaim(ev3)
+	var ws string
+	if err := pool.QueryRow(ctx, `SELECT workspace_id FROM deliveries WHERE id = $1`, a.ID).Scan(&ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CancelDelivery(ctx, ws, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CompleteAttempt(ctx, &a, "worker-a", store.AttemptOutcome{Status: "succeeded", NextStatus: "succeeded", ResponseStatus: &ok}); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := state(ev3); status != "cancelled" {
+		t.Fatalf("a late success must not re-open a cancelled delivery: %s", status)
+	}
+
+	// Case 4: a delivery is cancelled while an attempt is in flight and the worker never
+	// reports. No attempt row may stay 'running'.
+	_, ev4 := send(t, epURL, `{"case":4}`, nil)
+	c4, err := st.ClaimForDestination(ctx, destID, "worker-a", 1, 10*time.Second)
+	if err != nil || len(c4) != 1 {
+		t.Fatalf("claim: %v %d", err, len(c4))
+	}
+	if err := st.CancelDelivery(ctx, ws, c4[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	pool.QueryRow(ctx, `SELECT count(*) FROM delivery_attempts WHERE status = 'running'`).Scan(&open) //nolint:errcheck
+	if status, _, _ := state(ev4); status != "cancelled" || open != 0 {
+		t.Fatalf("cancel must close the open attempt: delivery %s, %d attempt rows still running", status, open)
+	}
+}
+
 var _ = delivery.MaxHops

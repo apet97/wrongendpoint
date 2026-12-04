@@ -107,20 +107,49 @@ func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
 	return affected(tag, err)
 }
 
+// supersedeAttempts closes attempt rows that are still 'running' although their delivery
+// has left the running state. Callers append a condition that selects the deliveries.
+// The reaper never sees such rows, because it looks only at running deliveries. If the
+// worker of the attempt is still alive, its completion overwrites the row afterwards.
+const supersedeAttempts = `UPDATE delivery_attempts a SET status = 'lost', finished_at = now(), error_kind = 'lost', will_retry = false,
+	error_message = 'the delivery finished before this attempt reported an outcome; the destination may have received this request'
+	WHERE a.status = 'running'`
+
 // CancelDelivery stops a pending or running delivery. A request that is already in
 // flight cannot be recalled; its outcome is still recorded on the attempt.
 func (s *Store) CancelDelivery(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `UPDATE deliveries SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL,
-		completed_at = now(), updated_at = now(), last_error = 'cancelled by user', last_error_kind = 'cancelled'
-		WHERE workspace_id = $1 AND id = $2 AND status IN ('pending', 'running')`, ws, id))
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		if err := affected(tx.Exec(ctx, `UPDATE deliveries SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL,
+			completed_at = now(), updated_at = now(), last_error = 'cancelled by user', last_error_kind = 'cancelled'
+			WHERE workspace_id = $1 AND id = $2 AND status IN ('pending', 'running')`, ws, id)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, supersedeAttempts+` AND a.workspace_id = $1 AND a.delivery_id = $2`, ws, id)
+		return err
+	})
 }
 
 // CancelPendingForDestination cancels every queued delivery of a destination.
-func (s *Store) CancelPendingForDestination(ctx context.Context, ws, destinationID, reason string) (int64, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE deliveries SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL,
-		completed_at = now(), updated_at = now(), last_error = $3, last_error_kind = 'cancelled'
-		WHERE workspace_id = $1 AND destination_id = $2 AND status IN ('pending', 'running')`, ws, destinationID, reason)
-	return tag.RowsAffected(), err
+func (s *Store) CancelPendingForDestination(ctx context.Context, ws, destinationID, reason string) (cancelled int64, err error) {
+	err = s.Tx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE deliveries SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL,
+			completed_at = now(), updated_at = now(), last_error = $3, last_error_kind = 'cancelled'
+			WHERE workspace_id = $1 AND destination_id = $2 AND status IN ('pending', 'running') RETURNING id::text`, ws, destinationID, reason)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		cancelled = int64(len(ids))
+		if cancelled == 0 {
+			return nil
+		}
+		_, err = tx.Exec(ctx, supersedeAttempts+` AND a.workspace_id = $1 AND a.delivery_id = ANY($2::uuid[])`, ws, ids)
+		return err
+	})
+	return cancelled, err
 }
 
 // ---------------------------------------------------------------- queue operations
@@ -302,8 +331,10 @@ type AttemptOutcome struct {
 //
 // The delivery update is fenced on (status = running, lease_owner, attempt_count). When
 // the fence does not match, the lease was lost: the delivery was reaped or cancelled in
-// the meantime, and only the attempt row is updated. A late success on a reaped delivery
-// that has not started another attempt is still honored, which avoids a needless duplicate.
+// the meantime, and only the attempt row is updated. One exception: a late success is
+// honored while the delivery is still pending or running, because a 2xx answer from the
+// destination is a fact that no later attempt can change. This avoids needless duplicates
+// and prevents a delivery from ending dead although the destination accepted it.
 //
 // It returns applied = false when the fence did not match.
 func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerID string, o AttemptOutcome) (applied bool, err error) {
@@ -337,8 +368,21 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		}
 		applied = tag.RowsAffected() == 1
 		if !applied && o.Status == "succeeded" {
-			if _, err := tx.Exec(ctx, `UPDATE deliveries SET status = 'succeeded', last_status_code = $3, last_error = '', last_error_kind = '',
-				completed_at = now(), updated_at = now() WHERE id = $1 AND status = 'pending' AND attempt_count = $2`, c.ID, c.Attempt, o.ResponseStatus); err != nil {
+			// Late success. The lease was lost, but the destination accepted this delivery.
+			// That fact is final, whatever happened since: the delivery may wait for a retry
+			// or a newer attempt may be in flight. Mark it succeeded and drop the lease. A
+			// newer attempt then fails its own fence and records only its attempt row.
+			// Dead and cancelled deliveries are left as they are; the attempt row still shows
+			// the success.
+			if _, err := tx.Exec(ctx, `UPDATE deliveries SET status = 'succeeded', lease_owner = NULL, lease_expires_at = NULL,
+				last_status_code = $2, last_error = '', last_error_kind = '', completed_at = now(), updated_at = now()
+				WHERE id = $1 AND status IN ('pending', 'running')`, c.ID, o.ResponseStatus); err != nil {
+				return err
+			}
+			// A newer attempt may never report (its worker can be gone), and the reaper only
+			// looks at running deliveries. Close its row now. If that worker is alive, its own
+			// completion overwrites the row with the real outcome.
+			if _, err := tx.Exec(ctx, supersedeAttempts+` AND a.delivery_id = $1 AND a.id <> $2`, c.ID, c.AttemptID); err != nil {
 				return err
 			}
 		}

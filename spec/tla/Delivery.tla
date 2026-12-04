@@ -117,9 +117,10 @@ Complete(t) ==
                              [] OTHER -> "dead"
               /\ owner' = None
               /\ leaseExpired' = FALSE
-         ELSE IF tresult[t] = "ok" /\ status = "pending" /\ attempt = tattempt[t]
-                \* Late success: the lease was reaped, but no newer attempt started.
-                THEN status' = "succeeded" /\ UNCHANGED <<owner, leaseExpired>>
+         ELSE IF tresult[t] = "ok" /\ status \in {"pending", "running"}
+                \* Late success: the lease was lost, but the destination accepted the
+                \* delivery. This holds even if a newer attempt is in flight.
+                THEN status' = "succeeded" /\ owner' = None /\ leaseExpired' = FALSE
                 ELSE UNCHANGED <<status, owner, leaseExpired>>
     /\ tstate' = [tstate EXCEPT ![t] = "idle"]
     /\ tresult' = [tresult EXCEPT ![t] = "none"]
@@ -203,6 +204,20 @@ WithinBudget == attempt <= maxAttempts
 (* The destination never receives more requests than attempts were         *)
 (* claimed. Every request is accounted for by an attempt.                  *)
 EveryRequestIsAnAttempt == received <= attempt
+
+(* A stale task never moves the delivery to any state except "succeeded". *)
+(* It cannot requeue, dead-letter or re-open a delivery that it lost.      *)
+StaleOnlySucceeds ==
+    [][\A t \in Tasks :
+          (Complete(t) /\ ~Fence(t) /\ status' # status)
+              => (tresult[t] = "ok" /\ status' = "succeeded")]_vars
+
+(* A success that reaches the database while the delivery is still open is *)
+(* never lost: the delivery becomes "succeeded" in that step.              *)
+OpenSuccessIsRecorded ==
+    [][\A t \in Tasks :
+          (Complete(t) /\ tresult[t] = "ok" /\ status \in {"pending", "running"})
+              => status' = "succeeded"]_vars
 
 (* "succeeded" is final. No action, including a stale completion, a reap,  *)
 (* a cancel or an operator retry, can change it.                           *)
