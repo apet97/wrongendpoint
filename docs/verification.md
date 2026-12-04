@@ -59,7 +59,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | 11 | Every response matches the contract | The integration test client validates each API response against the OpenAPI schema |
 | 11 | Idempotency keys | `TestIdempotencyKeys` |
 | 11 | TypeScript SDK | 15 unit tests, `TestTypeScriptSDK` (3 tests against a real server), README examples are type-checked |
-| 12 | MCP server | `TestMCPServer` (a real MCP client over stdio, including the confirmation flow) |
+| 12 | MCP server | `TestMCPServer` (an MCP client session over an in-memory transport, including scopes and the confirmation flow). The stdio transport was checked by hand: `initialize` and `tools/list` return 18 tools |
 | 13 | Metrics, health endpoints | `TestOperationalEndpointsAndHostSeparation`, e2e "operations dashboard" |
 | 14 | Retention, safe for active deliveries | `TestRetentionCleanup` |
 | 14 | Export, deletion | `TestExportAndEndpointDeletion` |
