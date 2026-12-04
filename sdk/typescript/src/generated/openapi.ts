@@ -536,7 +536,7 @@ export interface paths {
         };
         /**
          * List captured events
-         * @description Events are ordered newest first. Summaries never contain bodies or headers.
+         * @description Events are ordered newest first. Summaries never contain bodies or headers. Credential-like query parameters are masked.
          *
          *     Requires workspace role `viewer` or higher. API tokens need the `events:read` scope.
          */
