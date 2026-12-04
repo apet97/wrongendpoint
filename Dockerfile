@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # WrongEndpoint: one static binary that serves the API, the web application and the
 # delivery worker. Build arguments pin the toolchain images.
-ARG GO_IMAGE=golang:1.26.10-bookworm
+ARG GO_IMAGE=golang:1.26.11-bookworm
 ARG NODE_IMAGE=node:26.13.0-bookworm-slim
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
 

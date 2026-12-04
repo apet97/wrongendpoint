@@ -1,0 +1,181 @@
+# WrongEndpoint
+
+WrongEndpoint is a self-hosted platform for webhook engineering and API debugging.
+It captures HTTP requests, shows exactly what arrived, verifies signatures, forwards
+events to your services with durable retries, replays them, and mocks the APIs that you
+depend on.
+
+One server binary. One PostgreSQL database. Apache-2.0.
+
+![Inbox with a captured GitHub webhook, dark theme](docs/screenshots/inbox-dark.png)
+
+## What you can do with it
+
+| Area | Capabilities |
+|---|---|
+| **Inbox** | Capture any HTTP request. Live stream. Search. Retention. Configurable response |
+| **Inspection** | Formatted and raw views, hex view, JSON path, structural diff of two events, cURL export, redaction of credentials |
+| **Signatures** | GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC. Secret rotation. Timestamp tolerance. An explanation when verification fails |
+| **Routing** | Filters and transformations in CEL. Several destinations. Dry run on a captured event. Destination credentials and health |
+| **Delivery** | At-least-once delivery. Backoff with jitter. Dead letters. Leases and crash recovery. Concurrency and rate limits. Pause and cancel |
+| **Replay** | Original or edited. Bulk with confirmation. Preview. Provenance |
+| **Mocks** | Path parameters, conditions, response sequences, latency, faults, templates, OpenAPI import, request verification |
+| **Testing** | Sample payloads, signing, JSON Schema validation, saved tests, JUnit output for CI |
+| **Access** | Workspaces, four roles, invitations, scoped API tokens, audit log, single-user mode |
+| **Interfaces** | Web application, REST API with OpenAPI 3.1, CLI, TypeScript SDK, Go client, MCP server |
+| **Operations** | Prometheus metrics, health endpoints, dashboard, quotas, export |
+
+## Screenshots
+
+All screenshots come from the real application. The end-to-end test suite captures them
+(`WE_SCREENSHOTS=docs/screenshots make e2e`). The data is synthetic.
+
+| | |
+|---|---|
+| ![Signature verification](docs/screenshots/inspector-verification.png) Signature verification with the reason for the result | ![Dead letter](docs/screenshots/delivery-dead-letter.png) A dead-lettered delivery with each attempt |
+| ![Route editor](docs/screenshots/route-editor.png) Route with a filter, a transformation and a dry run | ![Replay](docs/screenshots/replay-dialog.png) Replay with a preview |
+| ![Compare](docs/screenshots/compare.png) Structural comparison of two events | ![Mock rules](docs/screenshots/mock-rules.png) Mock endpoint rules |
+| ![Tests](docs/screenshots/tests.png) Saved tests | ![Operations](docs/screenshots/operations.png) Operations dashboard |
+| ![Landing page](docs/screenshots/landing.png) Landing page | ![Mobile](docs/screenshots/mobile-dark-inspector.png) Narrow window, dark theme |
+
+## Quick start
+
+Requirements: Docker with the Compose plugin, and `openssl`.
+
+```sh
+git clone https://github.com/wrongendpoint/wrongendpoint.git
+cd wrongendpoint
+scripts/init-env.sh              # writes .env with generated secrets
+docker compose up -d --build
+```
+
+Open <http://localhost:8080/setup>. Enter the setup token that the script printed.
+
+Then:
+
+1. Create an endpoint. Copy its URL.
+2. Send a request:
+   ```sh
+   curl -X POST -H 'Content-Type: application/json' -d '{"hello":"world"}' <endpoint URL>
+   ```
+3. The event appears in the inbox.
+
+For TLS, a public hostname, backup and upgrade, see [docs/operations.md](docs/operations.md).
+
+### Run from source
+
+```sh
+make setup && make db && make dev     # http://localhost:8480
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Command line
+
+```sh
+wrongendpoint login --url http://localhost:8080
+wrongendpoint listen "Stripe test" --forward-to http://localhost:3000/webhooks/stripe
+wrongendpoint replay --event <event-id> --preview
+wrongendpoint test run --all --format junit > results.xml
+```
+
+`listen` forwards each event to your machine with the original method, headers and body
+bytes. Your machine opens an outbound connection. No inbound port is needed.
+See [docs/cli.md](docs/cli.md).
+
+## API and SDK
+
+The API is at `/api/v1`. The OpenAPI 3.1 document is at `/api/v1/openapi.json` and in
+[api/openapi.yaml](api/openapi.yaml). The application has an interactive API reference.
+
+```ts
+import { WrongEndpoint } from '@wrongendpoint/sdk';
+
+const we = new WrongEndpoint({ baseUrl: 'http://localhost:8080', token: process.env.WRONGENDPOINT_TOKEN });
+const endpoint = await we.endpoints.create({ name: 'GitHub', verification: { provider: 'github' }, secret: 's3cret' });
+for await (const event of we.events.iterate({ endpoint_id: endpoint.id })) {
+  console.log(event.method, event.path, event.verification_status);
+}
+```
+
+See [sdk/typescript/README.md](sdk/typescript/README.md). The package is not published to
+a registry yet.
+
+## MCP server
+
+`wrongendpoint mcp` lets an AI assistant inspect events, diagnose deliveries and run
+tests with the permissions of an API token. Tools that send requests to other systems
+need an explicit confirmation. See [docs/mcp.md](docs/mcp.md).
+
+## How it works
+
+- A modular monolith in Go. `WE_ROLE` selects `all`, `api` or `worker`.
+- PostgreSQL holds all state. The `deliveries` table is the queue.
+- An event and its deliveries are committed in one transaction before the sender gets its
+  answer. An acknowledged event is not lost.
+- Workers claim deliveries with a lease. A fenced update records the outcome. A reaper
+  recovers work from workers that stopped.
+- All requests to user-defined URLs go through one guarded HTTP client.
+
+See [docs/architecture.md](docs/architecture.md).
+
+### Delivery guarantees
+
+- **At-least-once.** A destination can receive the same delivery more than once.
+  Deduplicate on the `X-Wrongendpoint-Delivery-Id` header.
+- **No ordering guarantee** between deliveries.
+- **Not exactly-once.** No system that calls an external HTTP endpoint can give that.
+
+## Security
+
+- SSRF protection on every outbound request, checked on the resolved address at
+  connection time. This also covers DNS rebinding and redirects.
+- Workspace isolation in every query and in the schema (composite foreign keys).
+- Signing secrets and destination credentials are encrypted with AES-256-GCM.
+- Credentials are masked in every view. A reveal needs a permission and is audited.
+- CSRF protection, a strict Content-Security-Policy, sandboxed user-defined responses.
+
+Limits that you must know:
+
+- Event payloads are stored in clear text in PostgreSQL. Use disk encryption.
+- There is no multi-factor authentication and no single sign-on.
+- No external security audit has been done.
+
+See [docs/threat-model.md](docs/threat-model.md) and [SECURITY.md](SECURITY.md).
+
+## Verification
+
+| Check | Command | Last result |
+|---|---|---|
+| Go unit and integration tests, race detector, real PostgreSQL | `make test-race` | See [docs/verification.md](docs/verification.md) |
+| SDK and web unit tests | `make test-js` | |
+| End-to-end and accessibility tests (Playwright, axe) | `make e2e` | |
+| Fuzz targets | `make fuzz` | |
+| TLA+ model of the delivery state machine | `make tla` | |
+| Load benchmark | `make bench` | [bench/results/RESULTS.md](bench/results/RESULTS.md) |
+
+[docs/verification.md](docs/verification.md) maps each requirement to the test that
+checks it, with the measured results and the known gaps.
+
+## Documentation
+
+| Document | Content |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Design, data flow, delivery engine, tradeoffs |
+| [docs/threat-model.md](docs/threat-model.md) | Threats, controls, residual risks, limitations |
+| [docs/operations.md](docs/operations.md) | Install, TLS, backup, restore, upgrade, monitoring |
+| [docs/configuration.md](docs/configuration.md) | Every `WE_*` variable |
+| [docs/cli.md](docs/cli.md) | Command-line client |
+| [docs/mcp.md](docs/mcp.md) | MCP server and client configuration |
+| [docs/verification.md](docs/verification.md) | Acceptance matrix and test results |
+| [spec/tla/README.md](spec/tla/README.md) | TLA+ model |
+| [bench/README.md](bench/README.md) | Benchmark method |
+
+## Status
+
+Version 0.1. The project has not been used in production. Read the "Known gaps" section
+of [docs/verification.md](docs/verification.md) before you depend on it.
+
+## License
+
+[Apache License 2.0](LICENSE)
