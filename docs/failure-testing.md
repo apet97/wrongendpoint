@@ -1,0 +1,206 @@
+# Correctness under failure
+
+This document states what WrongEndpoint guarantees when things fail, and the evidence for
+each guarantee. Three independent techniques are used. Each covers what the others cannot.
+
+| Technique | What it shows | Limit |
+|---|---|---|
+| Model checking (TLA+, `make tla`) | The design of the delivery state machine is correct for **every** interleaving of the modelled actions | A model of the design, not the code. One delivery, bounded |
+| Fault injection on real processes (`make chaos`) | The implementation keeps its invariants when processes and PostgreSQL are killed under load | Random. It shows the absence of violations in the runs that were made |
+| Deterministic integration tests (`make test-race`) | Each failure case, one at a time, on the real SQL | Only the cases that were written |
+
+A test cannot prove that software is correct. The claim here is narrower: the design is
+checked exhaustively inside the bounds of the model, the implementation was attacked with
+the faults listed below and did not break an invariant, and each check was shown to detect
+a deliberately broken implementation.
+
+## The guarantees
+
+| # | Guarantee |
+|---|---|
+| G1 | **Durable acknowledgement.** If a sender gets a 2xx answer, the event is stored. A crash of the server or of PostgreSQL after the answer does not lose it |
+| G2 | **Atomic routing.** An event and its deliveries are stored together or not at all |
+| G3 | **At-least-once delivery.** Every delivery reaches the destination until the destination accepts it, the retry budget is used, or a user cancels it |
+| G4 | **Truthful success.** A delivery is `succeeded` only if the destination answered 2xx |
+| G5 | **No early loss.** A delivery is dead-lettered only after its complete budget |
+| G6 | **Exclusive ownership.** Only the holder of the lease acts on a delivery. A worker that lost its lease cannot requeue, dead-letter or re-open it |
+| G7 | **Self-recovery.** After any of the faults below, the system continues without a manual step |
+
+What is **not** guaranteed: exactly-once delivery and ordering. If the answer of a
+destination is lost, the delivery is sent again. Destinations must deduplicate on
+`X-Wrongendpoint-Delivery-Id`.
+
+## 1. Model checking
+
+`spec/tla/Delivery.tla` models claim, send, fenced completion, crash, lease expiry, reaping,
+cancellation and operator retry. Tasks of the same worker process share one lease owner,
+so the fence is also checked between two goroutines of one process.
+
+TLC explores the complete state graph: **1,165,786 distinct states**, no error.
+
+| Property | Guarantee |
+|---|---|
+| `FenceUnique`: at most one task can pass the fence | G6 |
+| `StaleOnlySucceeds`: a task without the lease can change the delivery only by reporting a real success | G6 |
+| `SuccessIsReal`: `succeeded` implies a 2xx answer | G4 |
+| `OpenSuccessIsRecorded`: a 2xx answer that reaches the database while the delivery is open always finishes it | G3, G4 |
+| `PendingHasBudget`, `WithinBudget`: the attempt budget is never exceeded | G5 |
+| `SucceededIsFinal`: nothing changes `succeeded` | G4 |
+| `EventuallyFinal` (liveness): with fair workers the delivery reaches a final state | G3, G7 |
+
+Two checks show that the model is not vacuous:
+
+- With the attempt number removed from the fence, TLC reports a violation of `FenceUnique`.
+- The formula "the destination accepts a delivery at most once" **must** fail. TLC finds
+  the trace: claim, lease expiry, reap, second claim, both attempts get 2xx. This is the
+  at-least-once behavior, shown and not hidden.
+
+## 2. Fault injection
+
+`bench/cmd/chaos` starts the real server binary as four processes (one API process, three
+worker processes) on a real PostgreSQL server. It sends events at a fixed rate and
+injects faults at random moments. The fault schedule comes from a seed that the report
+prints.
+
+### Faults
+
+| Fault | What it simulates |
+|---|---|
+| `SIGKILL` of a worker process | A crash or an out-of-memory kill during deliveries |
+| `SIGSTOP` of a worker for 4 s, then `SIGCONT` (the lease is 2 s) | A long pause or a network partition. The worker continues with leases that it no longer holds |
+| `SIGKILL` of the API process | A crash during ingest, also between the commit and the answer |
+| `SIGKILL` of PostgreSQL | A database crash. Recovery from the write-ahead log |
+| Destination answers 500 | A failing destination |
+| Destination answers 200 after the timeout | The destination did its work, the sender cannot know |
+| Destination processes the request, then closes the connection | The same, with a connection error |
+| Destination closes the connection before it processes the request | A destination that is down |
+| Destination answers 200 slowly, inside the timeout | A healthy slow destination, to make overlaps visible |
+
+Every run injects each process fault at least once. A supervisor restarts killed processes,
+as a container restart policy does.
+
+One scenario is directed and not random, because random faults rarely hit this race: a
+worker is frozen with attempt 1 in flight, a second worker takes the delivery over, and
+the first worker is resumed exactly while attempt 2 is in flight. It then reports the
+failure of attempt 1.
+
+### Invariants
+
+When the load ends, the faults stop and the queue drains. The tool then compares three
+independent records: what the senders saw, what the database holds, and what the
+destination received.
+
+| | Invariant | Guarantee |
+|---|---|---|
+| I1 | Every acknowledged request is stored exactly once, under the event identifier in the acknowledgement | G1 |
+| I2 | Every stored event belongs to exactly one sent request | G1 |
+| I3 | Every stored event has exactly one delivery | G2 |
+| I4 | Every delivery reaches `succeeded` or `dead`. None is stuck | G3, G7 |
+| I5 | Every `succeeded` delivery was accepted by the destination, by the destination's own record | G4 |
+| I6 | Every `dead` delivery used its complete budget | G5 |
+| I7 | Every request at the destination belongs to an attempt that the database recorded first | G6 |
+| I8 | No attempt is sent twice | G6 |
+| I9 | The attempt history is complete and closed: no gap, no attempt left `running` | G7 |
+| I10 | A delivery is never received more often than it has attempts | G3 |
+| I11 | After the faults, 25 new events are accepted and delivered without a manual step | G7 |
+| I12 | No delivery has more attempts than its budget | G5, G6 |
+| I13 | A new attempt never reaches the destination while the previous one is still in flight inside its timeout | G6 |
+| I14 | In the directed scenario, the stale report changes nothing: the destination sees attempts 1 and 2 only | G6 |
+
+### Result
+
+The last run is in [bench/results/CHAOS.md](../bench/results/CHAOS.md). Run of 2026-12-04:
+
+- 5 minutes at 120 events per second: 35,990 requests.
+- 106 faults: 53 worker kills, 33 worker freezes, 14 API kills, 6 PostgreSQL kills.
+- 33,710 requests were acknowledged. All 33,710 are stored. **No acknowledged event was lost.**
+- 33,712 deliveries: 33,678 succeeded, 34 dead after 6 attempts each. None stuck.
+- The queue drained 16.7 s after the faults stopped.
+- **All 14 invariants hold. 0 violations.**
+
+Costs that the run makes visible:
+
+- 2,280 requests got no acknowledgement (connection error or `503` during an outage). The
+  sender must retry them. 2 of them were stored: the process died between the commit and
+  the answer.
+- 6,252 deliveries were accepted by the destination more than once, at most 6 times. This
+  is the at-least-once behavior: about 15 % of the requests that the destination received
+  were of a kind where the destination did its work and the sender could not learn it.
+- The 34 dead deliveries had all been accepted by the destination, but each time the
+  answer was lost. The sender cannot know this. An operator sees them as dead letters.
+
+### Does the test detect a broken implementation?
+
+A test that always passes proves nothing. Four defects were introduced one at a time, and
+the same tool was run against each:
+
+| Mutation | Detected by |
+|---|---|
+| M1. The reaper never runs | I4 (31 deliveries stuck in `running`), I9 |
+| M2. Completion is not fenced on owner and attempt number | I14 in 3 of 3 rounds (the destination received a third attempt). Also `TestStaleWorkerCannotOverwriteDelivery` and `TestLateSuccessFromStaleWorkerIsFinal` |
+| M3. The acknowledgement is sent before the commit | I1 (371 acknowledged events were not stored) |
+| M4. A claim ignores the lease of a running delivery | I12, I13 (1,713 overlapping attempts), I9 |
+
+M2 was **not** detected by the random faults alone in a 60 s run. The race needs a stale
+report to arrive during the short flight of a newer attempt. This is why the directed
+scenario I14 exists, and why the fence is also covered by the model and by two
+deterministic tests.
+
+### Reproduce
+
+```sh
+make db
+make chaos                                            # 90 s
+go run ./bench/cmd/chaos -duration 5m -out bench/results
+go run ./bench/cmd/chaos -seed 1796395356785561000    # the same fault schedule
+```
+
+The tool kills the PostgreSQL container named by `-pg-container` (default
+`wrongendpoint-dev-pg`). Do not point it at a database that you need. The same seed gives
+the same schedule of faults, but not the same timing, so a run is not bit-for-bit
+repeatable.
+
+## 3. Deterministic tests
+
+Each test uses a real PostgreSQL server. All are in `internal/integration`.
+
+| Failure | Test |
+|---|---|
+| A worker process is killed with `SIGKILL` during a delivery | `TestWorkerProcessKilledMidDelivery` |
+| A worker crashes after the destination processed the request | `TestWorkerCrashAfterDestinationProcessedRequest` |
+| A stale worker reports a failure | `TestStaleWorkerCannotOverwriteDelivery` |
+| A stale worker reports a success while a newer attempt runs, after a dead letter, after a cancel | `TestLateSuccessFromStaleWorkerIsFinal` |
+| Several engines claim at the same time | `TestConcurrentEnginesDoNotDuplicate` |
+| The server restarts with pending deliveries | `TestPendingDeliveriesSurviveRestart` |
+| Shutdown with deliveries in flight | `TestGracefulShutdownFinishesInFlight` |
+| A destination fails, then recovers | `TestRetryBackoffThenSuccess` |
+| A destination never recovers | `TestDeadLetterManualRetryAndCancel`, `TestPoisonDeliveryDeadLetters` |
+| A destination is blocked by policy after it was saved (DNS rebinding) | `TestOutboundPolicyEnforcedAtDeliveryTime` |
+| Retention runs while deliveries are pending | `TestRetentionCleanup` |
+| A client repeats a request after a lost answer | `TestIdempotencyKeys` |
+| A forwarding loop | `TestForwardingLoopProtection` |
+
+## A defect that this work found
+
+The first version of the completion rule accepted a late success only if no newer attempt
+had started. The analysis for this document showed the consequence: a delivery could end
+`dead` although the destination had accepted it and the database held the proof. The rule
+now is: a 2xx answer that reaches the database while the delivery is `pending` or
+`running` always finishes the delivery. The model has the properties
+`StaleOnlySucceeds` and `OpenSuccessIsRecorded` for this, and
+`TestLateSuccessFromStaleWorkerIsFinal` was confirmed to fail on the old code.
+
+The same work found that an attempt row could stay `running` for ever if its worker died
+after the delivery had finished through another path. Such rows are now closed (I9).
+
+## Limits of this evidence
+
+- The fault tests ran on one machine. Network faults between hosts (packet loss, slow
+  links, asymmetric partitions) were simulated only by freezing processes.
+- PostgreSQL was killed, not corrupted. Disk-full, corrupted storage and clock jumps were
+  not tested. The design relies on PostgreSQL for durability (`fsync` and
+  `synchronous_commit` are on).
+- Replication and failover of PostgreSQL were not tested. After a failover to a replica
+  that lags, acknowledged events can be lost unless replication is synchronous.
+- The longest fault run was 5 minutes.
+- The model covers one delivery. Rate limits, pause and ordering are not in the model.
