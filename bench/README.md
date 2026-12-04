@@ -13,7 +13,7 @@
 ## Run it
 
 ```sh
-make dev-db     # PostgreSQL on 127.0.0.1:55440
+make db         # PostgreSQL on 127.0.0.1:55440
 make bench
 ```
 

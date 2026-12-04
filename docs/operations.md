@@ -1,0 +1,226 @@
+# Operations
+
+This guide is for the person who runs a WrongEndpoint installation.
+
+## Install with Docker Compose
+
+Requirements: Docker with the Compose plugin, `openssl`, 1 GB of free memory.
+
+```sh
+git clone https://github.com/wrongendpoint/wrongendpoint.git
+cd wrongendpoint
+scripts/init-env.sh                # writes .env with generated secrets
+docker compose up -d --build
+```
+
+Open `http://localhost:8080/setup`. Enter the setup token that the script printed. It is
+also in `.env` as `WE_SETUP_TOKEN`.
+
+The server is published on `127.0.0.1:8080` only. To reach it from other machines, put a
+reverse proxy with TLS in front of it.
+
+### Verify the installation
+
+```sh
+curl -fsS http://localhost:8080/readyz        # {"status":"ready"}
+docker compose ps                             # both services "healthy"
+```
+
+Then create an endpoint in the application and send a request to its URL:
+
+```sh
+curl -X POST -H 'Content-Type: application/json' -d '{"hello":"world"}' <endpoint URL>
+```
+
+The event appears in the inbox without a page reload.
+
+## TLS and a public hostname
+
+`deploy/compose.caddy.yml` adds Caddy with automatic certificates. Use two hostnames: one
+for the application and one for ingest and mock endpoints.
+
+1. Point both DNS names at the server.
+2. In `.env`, set:
+   ```
+   WE_BASE_URL=https://hooks.example.com
+   WE_INGEST_BASE_URL=https://in.hooks.example.com
+   ```
+3. Start:
+   ```sh
+   WE_DOMAIN=hooks.example.com WE_INGEST_DOMAIN=in.hooks.example.com \
+     docker compose -f docker-compose.yml -f deploy/compose.caddy.yml up -d
+   ```
+
+The overlay sets `WE_TRUSTED_PROXIES` so that the server reads the client address from
+the proxy. With a different proxy, set `WE_TRUSTED_PROXIES` to the address range of that
+proxy. Disable response buffering for `/api/v1/stream`.
+
+## Install on a small VPS
+
+A server with 1 vCPU and 2 GB of memory is enough to start. Steps:
+
+1. Install Docker.
+2. Follow "Install with Docker Compose".
+3. Follow "TLS and a public hostname".
+4. Open only ports 80 and 443 in the firewall.
+5. Set up the backup below.
+6. Keep `WE_OUTBOUND_MODE=strict`.
+
+## Resource limits
+
+`docker-compose.yml` limits the server to 512 MB and PostgreSQL to 1 GB.
+
+Measured on the development machine (see [bench/results/RESULTS.md](../bench/results/RESULTS.md)):
+
+- Server, idle, in the container: about 31 MiB resident memory.
+- Server, under the benchmark load: below 90 MiB.
+- PostgreSQL, idle, empty database: about 50 MiB.
+
+Sizing rules:
+
+- Memory of the server grows with `WE_WORKER_CONCURRENCY` × body size and with
+  concurrent ingest requests × body size.
+- Disk use is dominated by event bodies. Estimate: events per day × average size ×
+  retention days × 2 (indexes and search text).
+- Give PostgreSQL `shared_buffers` of about 25 % of its memory.
+
+## Backup
+
+All state is in PostgreSQL. The secret key is in `.env`.
+
+Back up both:
+
+```sh
+# 1. Database (custom format, compressed, consistent snapshot)
+docker compose exec -T postgres pg_dump -U wrongendpoint -Fc wrongendpoint > wrongendpoint-$(date +%F).dump
+
+# 2. Configuration, including WE_SECRET_KEY. Store it apart from the dump.
+cp .env /secure/location/wrongendpoint.env
+```
+
+A dump contains event payloads in clear text. Encrypt it and restrict access.
+
+Run the dump from cron or a systemd timer. Copy the files to another machine. A backup on
+the same disk is not a backup.
+
+## Restore
+
+```sh
+docker compose stop server
+docker compose exec -T postgres psql -U wrongendpoint -d postgres \
+  -c 'DROP DATABASE wrongendpoint' -c 'CREATE DATABASE wrongendpoint'
+docker compose exec -T postgres pg_restore -U wrongendpoint -d wrongendpoint --no-owner < wrongendpoint-2026-01-31.dump
+docker compose start server
+```
+
+Use the `.env` file that belongs to the dump. With a different `WE_SECRET_KEY` the server
+starts, but stored signing secrets and destination credentials cannot be decrypted. Then
+signature verification reports an error and deliveries that need credentials fail. Enter
+the secrets again to repair this.
+
+After a restore:
+
+- Deliveries that were `pending` or `running` at the time of the dump are sent again.
+  Destinations can receive duplicates. This is the at-least-once guarantee.
+- Check `/readyz` and the operations page.
+
+**Test your restore.** The procedure above was tested on PostgreSQL 18.6 with a dump and
+a restore into an empty database: row counts and a hash over all event bodies were equal.
+
+## Upgrade
+
+1. Read the release notes.
+2. Make a backup.
+3. Get the new version and start it:
+   ```sh
+   git pull
+   docker compose up -d --build
+   ```
+
+The server applies database migrations at start. Each migration runs in a transaction.
+An advisory lock makes concurrent starts safe. If a migration fails, the server stops and
+the database keeps the previous schema version.
+
+To apply migrations without starting the server: `wrongendpoint-server migrate`.
+
+Rollback: migrations are forward-only. To go back to an older version, restore the backup
+that you made in step 2.
+
+With more than one server process, stop all processes, start one process of the new
+version, wait until it is ready, then start the others.
+
+## Health and monitoring
+
+| Endpoint | Meaning |
+|---|---|
+| `GET /healthz` | The process is running |
+| `GET /readyz` | The process can reach the database and the schema is current |
+| `GET /metrics` | Prometheus metrics. From loopback only, or with `WE_METRICS_TOKEN` |
+
+Prometheus scrape configuration:
+
+```yaml
+scrape_configs:
+  - job_name: wrongendpoint
+    authorization:
+      credentials: <WE_METRICS_TOKEN>
+    static_configs:
+      - targets: ['hooks.example.com']
+    scheme: https
+```
+
+Metrics to alert on:
+
+| Metric | Alert when |
+|---|---|
+| `wrongendpoint_queue_oldest_due_seconds` | High for several minutes. Workers do not keep up, or a destination is down |
+| `wrongendpoint_queue_deliveries{state="dead"}` | It grows. Deliveries need attention |
+| `wrongendpoint_delivery_leases_reaped_total` | It grows. Workers stop during deliveries |
+| `wrongendpoint_ingest_requests_total{result!="accepted"}` | It grows. Senders are rejected |
+| `wrongendpoint_outbound_blocked_total` | It grows. A destination points at a refused address |
+
+The operations page of the application shows the same data for one workspace.
+
+Logs are JSON on standard output. Each API response has an `X-Request-Id` header, and the
+same identifier is in the log line and in the error body.
+
+## Data lifecycle
+
+- **Retention.** A janitor deletes events that are older than the retention of the
+  workspace or of the endpoint. It deletes in batches. It never deletes an event that has
+  a pending or running delivery.
+- **Quotas.** When a workspace reaches its event or storage quota, ingest answers `507`
+  and stores nothing. Delete events or raise the quota.
+- **Housekeeping.** The janitor also removes expired sessions, old invitations, old
+  idempotency keys, test runs older than 90 days, and audit entries older than 365 days.
+- **Export.** `GET /api/v1/export?type=events|deliveries|audit_log|configuration` streams
+  JSON lines. It needs the admin role.
+- **Deletion.** Deleting an endpoint deletes its events. Deleting a workspace deletes all
+  its data.
+
+Run one pass by hand: `docker compose exec server wrongendpoint-server cleanup`.
+
+After large deletions PostgreSQL reuses the space but does not return it to the operating
+system. This is normal. Use `VACUUM FULL` or `pg_repack` in a maintenance window if you
+need the disk space back.
+
+## Scaling out
+
+- Set `WE_ROLE=api` on processes behind the load balancer and `WE_ROLE=worker` on
+  delivery processes. Any number of each.
+- The sum of `WE_DB_MAX_CONNS` over all processes must stay below `max_connections` of
+  PostgreSQL.
+- Rate limits for ingest and for the API are per process.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| The server does not start | Read the log. Configuration errors are listed with the variable name |
+| `/readyz` answers 503 | The database is not reachable, or migrations are not applied |
+| Events arrive, deliveries stay `pending` | Is a process with `WE_ROLE=all` or `worker` running? Is the destination paused? Is it unverified? |
+| A delivery fails with `blocked` | The outbound policy refused the address. See `WE_OUTBOUND_MODE` |
+| The inbox does not update live | The reverse proxy buffers `/api/v1/stream` |
+| Wrong client addresses in events | Set `WE_TRUSTED_PROXIES` |
+| Signature verification reports a decryption error | `WE_SECRET_KEY` changed |
+| Login fails after a move to HTTPS | Set `WE_BASE_URL` to the https URL |

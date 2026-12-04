@@ -23,6 +23,7 @@ import (
 	"github.com/wrongendpoint/wrongendpoint/internal/ids"
 	"github.com/wrongendpoint/wrongendpoint/internal/live"
 	"github.com/wrongendpoint/wrongendpoint/internal/metrics"
+	"github.com/wrongendpoint/wrongendpoint/internal/redact"
 	"github.com/wrongendpoint/wrongendpoint/internal/rules"
 	"github.com/wrongendpoint/wrongendpoint/internal/schema"
 	"github.com/wrongendpoint/wrongendpoint/internal/signature"
@@ -385,6 +386,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	res.Verification, res.SchemaStatus, res.RouteCount = ev.VerificationStatus, ev.SchemaStatus, len(deliveries)
 
 	// 4. Durable commit: event and deliveries in one transaction.
+	ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 	if err := s.store.InsertEventWithDeliveries(ctx, ev, deliveries); err != nil {
 		s.log.Error("store event", "error", err, "endpoint_id", c.ID, "workspace_id", c.WorkspaceID)
 		r := refuse(http.StatusServiceUnavailable, "unavailable", "The event could not be stored. Retry the request.")

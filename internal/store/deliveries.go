@@ -391,25 +391,6 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 		SELECT id, workspace_id, status FROM upd`, limit)
 }
 
-// ReleaseLeases returns deliveries leased by a worker to the queue. It is used during
-// graceful shutdown for claims that were never started.
-func (s *Store) ReleaseLeases(ctx context.Context, workerID string, deliveryIDs []string) error {
-	if len(deliveryIDs) == 0 {
-		return nil
-	}
-	return s.Tx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM delivery_attempts a USING deliveries d
-			WHERE a.delivery_id = d.id AND a.attempt = d.attempt_count AND a.status = 'running'
-			AND d.id = ANY($2::uuid[]) AND d.status = 'running' AND d.lease_owner = $1`, workerID, deliveryIDs); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE deliveries SET status = 'pending', attempt_count = attempt_count - 1, lease_owner = NULL,
-			lease_expires_at = NULL, next_attempt_at = now(), updated_at = now()
-			WHERE id = ANY($2::uuid[]) AND status = 'running' AND lease_owner = $1`, workerID, deliveryIDs)
-		return err
-	})
-}
-
 // QueueDepth is the instance-wide queue state for metrics.
 type QueueDepth struct {
 	Pending          int64

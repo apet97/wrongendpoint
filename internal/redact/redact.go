@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/wrongendpoint/wrongendpoint/internal/delivery"
 	"github.com/wrongendpoint/wrongendpoint/internal/rules"
@@ -304,4 +305,49 @@ func itoa(n int) string {
 // ValidPattern reports whether name is a built-in detector.
 func ValidPattern(name string) bool {
 	return name == "email" || name == "credit_card" || name == "bearer_token"
+}
+
+// searchBodyLimit bounds the part of a body that is searchable.
+const searchBodyLimit = 64 << 10
+
+// SearchText builds the lower-case text that event search matches: the path, the query
+// string, the headers and the first part of a text body.
+//
+// Values that are always masked for display (credential headers and credential-like
+// query parameters) are left out. Otherwise a user without the reveal permission could
+// test guesses about a secret with substring searches, and the secret would be stored a
+// second time in clear text. Header names stay searchable.
+//
+// Body text is included as received. Fields that an endpoint masks by configuration are
+// therefore still matched by search; see docs/threat-model.md.
+func SearchText(path, rawQuery string, headers []api.Header, body []byte) string {
+	var sb strings.Builder
+	sb.WriteString(path)
+	sb.WriteByte('\n')
+	sb.WriteString(RawQuery(rawQuery))
+	sb.WriteByte('\n')
+	for _, h := range headers {
+		if sb.Len() > 16<<10 {
+			break
+		}
+		sb.WriteString(h.Name)
+		if !delivery.IsSensitiveHeader(h.Name) {
+			sb.WriteString(": ")
+			sb.WriteString(h.Value)
+		}
+		sb.WriteByte('\n')
+	}
+	b := body
+	if len(b) > searchBodyLimit {
+		b = b[:searchBodyLimit]
+		// Do not end inside a multi-byte character.
+		for i := 0; i < 4 && len(b) > 0 && !utf8.Valid(b); i++ {
+			b = b[:len(b)-1]
+		}
+	}
+	if utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 {
+		sb.Write(b)
+	}
+	// PostgreSQL text accepts neither NUL nor invalid UTF-8.
+	return strings.ToLower(strings.ToValidUTF8(strings.ReplaceAll(sb.String(), "\x00", ""), ""))
 }

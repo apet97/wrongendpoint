@@ -337,8 +337,13 @@ func (s *Server) registerEvents() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "events")
 			}
+			// Summaries carry the query string; credential-like parameters are masked here as
+			// in the event detail. Originals are available only through an audited reveal.
+			for i := range pg.Items {
+				pg.Items[i].Query = redact.RawQuery(pg.Items[i].Query)
+			}
 			return out(pg), nil
-		}, describe("Events are ordered newest first. Summaries never contain bodies or headers."))
+		}, describe("Events are ordered newest first. Summaries never contain bodies or headers. Credential-like query parameters are masked."))
 
 	type getIn struct {
 		IDIn

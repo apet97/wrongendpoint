@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wrongendpoint/wrongendpoint/internal/redact"
 	"github.com/wrongendpoint/wrongendpoint/internal/store"
 )
 
@@ -248,6 +249,8 @@ func (n *Notifier) fanOutEvents(ctx context.Context, payload string) {
 		return
 	}
 	for _, ev := range events {
+		// The stream goes to every subscriber with events:read. Mask what the API masks.
+		ev.Query = redact.RawQuery(ev.Query)
 		data, err := json.Marshal(ev)
 		if err != nil {
 			continue

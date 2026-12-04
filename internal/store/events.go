@@ -24,6 +24,8 @@ type EventRow struct {
 	Body         []byte
 	Verification *signature.Outcome
 	SchemaErrors []string
+	// SearchText is the lower-case text that search matches (see redact.SearchText).
+	SearchText string
 }
 
 // Input converts the event to rule-evaluation input.
@@ -67,43 +69,6 @@ type RequestOverride struct {
 	HasBody       bool         `json:"has_body,omitempty"`
 }
 
-const searchTextLimit = 64 << 10
-
-// searchText builds the bounded text used for search: path, query string, headers and
-// the first part of a text body. Binary bodies contribute nothing.
-func searchText(e *EventRow) string {
-	var sb strings.Builder
-	sb.WriteString(e.Path)
-	sb.WriteByte('\n')
-	sb.WriteString(e.Query)
-	sb.WriteByte('\n')
-	for _, h := range e.Headers {
-		sb.WriteString(h.Name)
-		sb.WriteString(": ")
-		sb.WriteString(h.Value)
-		sb.WriteByte('\n')
-		if sb.Len() > 16<<10 {
-			break
-		}
-	}
-	b := e.Body
-	if len(b) > searchTextLimit {
-		b = b[:searchTextLimit]
-		// Do not cut a multi-byte rune in half.
-		for i := 0; i < 4 && len(b) > 0 && b[len(b)-1]&0xC0 == 0x80; i++ {
-			b = b[:len(b)-1]
-		}
-		if len(b) > 0 && b[len(b)-1]&0xC0 == 0xC0 {
-			b = b[:len(b)-1]
-		}
-	}
-	if body := string(b); strings.IndexByte(body, 0) < 0 && strings.ToValidUTF8(body, "") == body {
-		sb.WriteString(body)
-	}
-	// Metadata was sanitized by the ingest path; guard anyway, PostgreSQL text rejects NUL.
-	return strings.ToLower(strings.ToValidUTF8(strings.ReplaceAll(sb.String(), "\x00", ""), ""))
-}
-
 // QueueEvent adds the INSERT for an event to a batch.
 func QueueEvent(b *pgx.Batch, e *EventRow) {
 	if e.Headers == nil {
@@ -117,7 +82,7 @@ func QueueEvent(b *pgx.Batch, e *EventRow) {
 		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
 		e.ID, e.WorkspaceID, e.Source, e.EndpointID, e.MockID, e.MockRuleID, e.Origin, e.ReceivedAt, e.Method, e.Path, e.Query,
-		e.Headers, e.Body, len(e.Body), searchText(e), e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
+		e.Headers, e.Body, len(e.Body), e.SearchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
 		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount)
 }
 

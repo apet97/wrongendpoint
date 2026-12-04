@@ -56,7 +56,7 @@
   --border-strong: #3b3b37;
   --text: #ecebe8;
   --text-2: #aeaba5;
-  --text-3: #918e88;
+  --text-3: #9d9a94; /* 4.5:1 or better on --bg-active, the darkest surface it appears on */
   --ink: #ecebe8;
   --ink-contrast: #121211;
   --accent: #fb923c;

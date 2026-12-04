@@ -110,9 +110,9 @@ test.describe('signed in', () => {
     await inspector.getByLabel('Go to JSON path').fill('commits[0].message');
     await inspector.getByLabel('Go to JSON path').press('Enter');
     await expect(inspector.locator('.pathbar').first()).toContainText('$.commits[0].message');
+    await shot(page, 'inspector-payload');
     await inspector.getByRole('button', { name: 'Raw' }).click();
     await expect(inspector.locator('pre.code')).toContainText('"ref":"refs/heads/main"');
-    await shot(page, 'inspector-payload');
 
     // Headers: credentials are masked in the display representation.
     await inspector.getByRole('tab', { name: /Headers/ }).click();
@@ -412,11 +412,23 @@ test.describe('signed in', () => {
     await events(page).first().getByRole('button').click();
     await expect(page.getByRole('tab', { name: 'Payload' })).toBeVisible();
     await expectAccessible(page, 'mobile dark inspector');
+    await shot(page, 'mobile-dark-inspector');
     await page.getByRole('button', { name: 'Open navigation' }).click();
     await page.getByRole('link', { name: 'Operations' }).click();
     await expect(page.getByText('Events received')).toBeVisible();
     await expectAccessible(page, 'mobile dark operations');
     await context.close();
+
+    // The same inbox on a desktop viewport in the dark theme.
+    const wide = await browser.newContext({ storageState: AUTH, viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
+    const desktop = await wide.newPage();
+    await desktop.goto('/app/inbox');
+    await desktop.getByRole('link', { name: /GitHub staging/ }).click();
+    await events(desktop).first().getByRole('button').click();
+    await expect(desktop.getByRole('tab', { name: 'Payload' })).toBeVisible();
+    await expectAccessible(desktop, 'desktop dark inspector');
+    await shot(desktop, 'inbox-dark');
+    await wide.close();
   });
 
   test('sign out ends the session', async ({ page }) => {

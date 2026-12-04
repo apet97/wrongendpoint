@@ -72,6 +72,10 @@ func TestCaptureFidelity(t *testing.T) {
 	if !strings.Contains(ev["query"].(string), "x=1&x=2") || strings.Contains(ev["query"].(string), "s3cret") {
 		t.Fatalf("query redaction: %v", ev["query"])
 	}
+	// The list returns the same masked query string as the detail.
+	if list := string(f.c.Get("/events?limit=100").Want(200).Raw); strings.Contains(list, "s3cret") || !strings.Contains(list, "x=1&x=2") {
+		t.Fatalf("the event list leaks a masked query parameter: %s", list)
+	}
 	revealed := f.c.Get("/events/" + eventID + "?reveal=true").Want(200).Map()
 	if !strings.Contains(revealed["query"].(string), "token=s3cret") || revealed["redacted"] != false {
 		t.Fatalf("reveal: %v", revealed["query"])
@@ -239,7 +243,7 @@ func TestListFilterSearchAndPagination(t *testing.T) {
 		}
 		raw(t, method, fmt.Sprintf("%s/orders/%d", urlA, i), []byte(fmt.Sprintf(`{"order":%d,"marker":"needle-%03d","pct":"100%%_done"}`, i, i)), map[string]string{"Content-Type": "application/json"})
 	}
-	raw(t, "POST", urlB, []byte(`{"other":true}`), map[string]string{"X-Special": "findme"})
+	raw(t, "POST", urlB+"?api_key=QuerySecret77", []byte(`{"other":true}`), map[string]string{"X-Special": "findme", "Authorization": "Bearer HeaderSecret99"})
 
 	// Cursor pagination: newest first, no duplicates, no gaps.
 	seen := map[string]bool{}
@@ -286,6 +290,16 @@ func TestListFilterSearchAndPagination(t *testing.T) {
 	}
 	if n := count("&q=findme"); n != 1 {
 		t.Errorf("header search: %d", n)
+	}
+	// Values that are always masked are not searchable: search must not confirm guesses
+	// about a credential to a user who cannot reveal it.
+	for _, secret := range []string{"HeaderSecret99", "headersecret", "QuerySecret77"} {
+		if n := count("&q=" + secret); n != 0 {
+			t.Errorf("search matched the credential %q in %d events", secret, n)
+		}
+	}
+	if n := count("&q=FINDME"); n != 1 {
+		t.Errorf("search must ignore case: %d", n)
 	}
 	// LIKE wildcards in the query are literals.
 	if n := count("&q=100%25_done"); n != 25 {
@@ -547,7 +561,7 @@ func TestLiveStream(t *testing.T) {
 		}
 	})
 	send(t, urlB, `{"for":"b"}`, nil) // filtered out
-	_, eventID := send(t, urlA+"/live", `{"for":"a"}`, nil)
+	_, eventID := send(t, urlA+"/live?mode=x&api_key=StreamSecret42", `{"for":"a"}`, nil)
 	deadline := time.After(5 * time.Second)
 	var data string
 	for data == "" {
@@ -565,5 +579,9 @@ func TestLiveStream(t *testing.T) {
 	}
 	if !strings.Contains(data, eventID) || !strings.Contains(data, `"path":"/live"`) || strings.Contains(data, `"for"`) {
 		t.Fatalf("stream payload must be the event summary of endpoint a: %s", data)
+	}
+	// The token has no events:reveal scope: the stream must mask what the API masks.
+	if strings.Contains(data, "StreamSecret42") || !strings.Contains(data, "mode=x") {
+		t.Fatalf("the live stream leaks a masked query parameter: %s", data)
 	}
 }

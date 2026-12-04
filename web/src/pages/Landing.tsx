@@ -269,7 +269,7 @@ export function Landing() {
           </div>
           <div className="col">
             <strong>Self-host in a minute</strong>
-            <CodeBlock wrap={false} code={`$ docker compose run --rm server init\n$ docker compose up -d\n# open http://localhost:8080/setup`} />
+            <CodeBlock wrap={false} code={`$ scripts/init-env.sh\n$ docker compose up -d --build\n# open http://localhost:8080/setup`} />
             <span className="muted">Secrets are generated for you; the first account needs the setup token.</span>
           </div>
         </div>

@@ -77,3 +77,32 @@ func TestBody(t *testing.T) {
 		t.Errorf("non-Luhn digits were redacted: %s", out)
 	}
 }
+
+func TestSearchText(t *testing.T) {
+	headers := []api.Header{{Name: "Authorization", Value: "Bearer SuperSecretToken"}, {Name: "X-GitHub-Event", Value: "Push"},
+		{Name: "Cookie", Value: "sid=CookieSecret"}, {Name: "X-Api-Key", Value: "KeySecret"}}
+	got := SearchText("/Hooks/Push", "source=Web&token=QuerySecret", headers, []byte(`{"Ref":"refs/heads/Main"}`))
+	for _, want := range []string{"/hooks/push", "source=web", "x-github-event: push", `"ref":"refs/heads/main"`, "authorization", "token="} {
+		if !strings.Contains(got, want) {
+			t.Errorf("search text lacks %q:\n%s", want, got)
+		}
+	}
+	for _, secret := range []string{"supersecrettoken", "cookiesecret", "keysecret", "querysecret"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("search text contains the credential %q:\n%s", secret, got)
+		}
+	}
+	if got != strings.ToLower(got) {
+		t.Error("search text is not lower case")
+	}
+	// Binary bodies contribute nothing; the rest stays valid.
+	bin := SearchText("/b", "", nil, []byte{0xff, 0x00, 0x01})
+	if strings.ContainsRune(bin, 0) || strings.TrimSpace(bin) != "/b" {
+		t.Errorf("binary body leaked into the search text: %q", bin)
+	}
+	// A long body is cut on a character boundary.
+	long := SearchText("/l", "", nil, []byte(strings.Repeat("é", 40<<10)))
+	if !strings.HasSuffix(long, "é") || len(long) > 70<<10 {
+		t.Errorf("long body was not cut cleanly: %d bytes", len(long))
+	}
+}

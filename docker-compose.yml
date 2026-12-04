@@ -1,9 +1,9 @@
 # WrongEndpoint: production-style self-hosted stack (server + PostgreSQL).
 #
-#   docker compose run --rm server init -o /config/.env   # once: generate secrets (see README)
-#   docker compose up -d
+#   scripts/init-env.sh          # once: writes .env with generated secrets
+#   docker compose up -d --build
 #
-# Configuration comes from .env (created by `init`). TLS is terminated by a reverse proxy;
+# Configuration comes from .env. TLS is terminated by a reverse proxy;
 # see deploy/compose.caddy.yml for an example with automatic certificates.
 name: wrongendpoint
 
@@ -14,7 +14,7 @@ services:
     environment:
       POSTGRES_USER: wrongendpoint
       POSTGRES_DB: wrongendpoint
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run "docker compose run --rm server init" first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.sh first}
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -44,7 +44,7 @@ services:
       WE_DATABASE_URL: postgres://wrongendpoint:${POSTGRES_PASSWORD}@postgres:5432/wrongendpoint?sslmode=disable
       WE_BASE_URL: ${WE_BASE_URL:-http://localhost:8080}
       WE_INGEST_BASE_URL: ${WE_INGEST_BASE_URL:-}
-      WE_SECRET_KEY: ${WE_SECRET_KEY:?run "docker compose run --rm server init" first}
+      WE_SECRET_KEY: ${WE_SECRET_KEY:?run scripts/init-env.sh first}
       WE_SETUP_TOKEN: ${WE_SETUP_TOKEN:-}
       WE_SINGLE_USER: ${WE_SINGLE_USER:-true}
       WE_REGISTRATION: ${WE_REGISTRATION:-invite}

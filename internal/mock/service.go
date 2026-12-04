@@ -21,6 +21,7 @@ import (
 	"github.com/wrongendpoint/wrongendpoint/internal/live"
 	"github.com/wrongendpoint/wrongendpoint/internal/metrics"
 	"github.com/wrongendpoint/wrongendpoint/internal/netutil"
+	"github.com/wrongendpoint/wrongendpoint/internal/redact"
 	"github.com/wrongendpoint/wrongendpoint/internal/rules"
 	"github.com/wrongendpoint/wrongendpoint/internal/store"
 	"github.com/wrongendpoint/wrongendpoint/pkg/api"
@@ -229,6 +230,7 @@ func (s *Service) serve(ctx context.Context, token string, req *ingest.Request) 
 	resp.EventID = ev.ID
 
 	if c.RecordRequests && s.usage.Allow(ctx, c.WorkspaceID, c.WsMaxEvents, c.WsMaxStorage, len(req.Body)) {
+		ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 		if err := s.store.InsertEventWithDeliveries(ctx, ev, nil); err != nil {
 			// A mock keeps answering even when history cannot be written.
 			s.log.Error("record mock request", "error", err, "mock_id", c.ID)
