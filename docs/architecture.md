@@ -120,8 +120,16 @@ A worker claims work for one destination at a time:
 
 The worker records the outcome with an update that is fenced on
 `(status = 'running', lease_owner, attempt_count)`. If the fence does not match, the
-worker lost its lease. Its result does not change the delivery. One exception: a late 2xx
-is accepted if no newer attempt has started. This prevents a needless duplicate.
+worker lost its lease. Its result does not change the delivery.
+
+One exception: a late 2xx. If the destination accepted the delivery, that is a fact that
+no later attempt can change. A late success therefore finishes the delivery while it is
+`pending` or `running`, also when a newer attempt is in flight. That attempt then fails
+its own fence and records only its attempt row. A late success never re-opens a `dead` or
+`cancelled` delivery.
+
+A worker without the lease can thus do one thing only: report a real success. It cannot
+requeue or dead-letter a delivery.
 
 ### Crash recovery
 
@@ -142,7 +150,8 @@ destination timeout plus `WE_LEASE_MARGIN_SECONDS`.
 
 The TLA+ model in [spec/tla](../spec/tla/README.md) checks the fence, the budget and the
 liveness of this state machine. The integration tests check the same properties on the
-real SQL, including a test that kills a worker process.
+real SQL. A fault-injection test kills and freezes real processes and PostgreSQL under
+load and then checks 14 invariants. See [failure-testing.md](failure-testing.md).
 
 ### Retry policy
 

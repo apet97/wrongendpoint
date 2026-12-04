@@ -23,6 +23,11 @@ row says otherwise.
 
 The integration tests use a real PostgreSQL server. They do not mock the database.
 
+Three rows are older than the final commit. The failure test, the Firefox and WebKit runs
+and the deployment checks ran before the last code change, which touches one function
+(the client address behind a proxy). The benchmark and the fuzz run are from the first
+pass; the benchmark was not repeated after the change to the completion rule.
+
 The full race-detector run without short mode was last done one commit series earlier
 (93 tests). The development machine had about 1 GB of free disk space at the end of this
 work, which is not enough for that build.
