@@ -130,6 +130,8 @@ type seen struct {
 	Attempt  int
 	Accepted bool // the destination processed the request (it would have applied its side effect)
 	Fault    string
+	Arrived  time.Time
+	Done     time.Time // when the destination finished handling the request
 }
 
 // sink is the destination. It keeps its own record of every request, independent of the
@@ -153,8 +155,10 @@ func (s *sink) pick() string {
 	x := s.rnd.Float64()
 	s.rndMu.Unlock()
 	switch {
-	case x < 0.58:
+	case x < 0.48:
 		return "ok"
+	case x < 0.58:
+		return "ok_slow"
 	case x < 0.70:
 		return "http_500"
 	case x < 0.80:
@@ -167,6 +171,7 @@ func (s *sink) pick() string {
 }
 
 func (s *sink) record(id string, r seen) {
+	r.Done = time.Now()
 	s.mu.Lock()
 	s.byID[id] = append(s.byID[id], r)
 	s.faults[r.Fault]++
@@ -174,6 +179,7 @@ func (s *sink) record(id string, r seen) {
 }
 
 func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	arrived := time.Now()
 	io.Copy(io.Discard, r.Body) //nolint:errcheck
 	s.requests.Add(1)
 	id := r.Header.Get("X-Wrongendpoint-Delivery-Id")
@@ -187,22 +193,27 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch fault := s.pick(); fault {
 	case "ok":
-		s.record(id, seen{attempt, true, fault})
 		w.WriteHeader(http.StatusOK)
+		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
+	case "ok_slow":
+		// A healthy but slow destination: it answers 200 inside the timeout.
+		time.Sleep(s.timeout * 7 / 10)
+		w.WriteHeader(http.StatusOK)
+		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
 	case "http_500":
-		s.record(id, seen{attempt, false, fault})
 		w.WriteHeader(http.StatusInternalServerError)
+		s.record(id, seen{attempt, false, fault, arrived, time.Time{}})
 	case "answer_after_timeout":
 		// The destination does its work and answers 200, but too late for the sender.
-		s.record(id, seen{attempt, true, fault})
 		time.Sleep(s.timeout + 500*time.Millisecond)
 		w.WriteHeader(http.StatusOK)
+		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
 	case "process_then_drop_connection":
-		s.record(id, seen{attempt, true, fault})
 		drop()
+		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
 	default:
-		s.record(id, seen{attempt, false, fault})
 		drop()
+		s.record(id, seen{attempt, false, fault, arrived, time.Time{}})
 	}
 }
 
@@ -729,6 +740,34 @@ faults:
 	}
 	add("I8", "No attempt is sent twice. Two workers never send the same attempt of the same delivery, also not after a worker was frozen for longer than its lease.", n, bad)
 	sk.mu.Unlock()
+
+	// I13: attempts of one delivery do not overlap inside the timeout.
+	bad, n = nil, 0
+	sk.mu.Lock()
+	for id, list := range sk.byID {
+		if deliveries[id] == nil || len(list) < 2 {
+			continue
+		}
+		sorted := append([]seen(nil), list...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].Arrived.Before(sorted[j].Arrived) })
+		for i := 1; i < len(sorted); i++ {
+			n++
+			prev, cur := sorted[i-1], sorted[i]
+			// The sender of the previous attempt knows an outcome when the destination has
+			// finished, or when its own timeout has passed, whichever is first. Before that
+			// moment only the lease holder may act, and the lease is longer than the timeout.
+			release := prev.Done
+			if limit := prev.Arrived.Add(destTimeout); limit.Before(release) {
+				release = limit
+			}
+			if cur.Arrived.Before(release.Add(-20 * time.Millisecond)) {
+				bad = append(bad, fmt.Sprintf("delivery %s: attempt %d arrived %d ms after attempt %d (%s), which was still in flight",
+					id, cur.Attempt, cur.Arrived.Sub(prev.Arrived).Milliseconds(), prev.Attempt, prev.Fault))
+			}
+		}
+	}
+	sk.mu.Unlock()
+	add("I13", "Mutual exclusion: a new attempt of a delivery never reaches the destination while the previous attempt is still in flight inside its timeout. Only the holder of the lease acts on a delivery.", n, bad)
 
 	// I9: the attempt history is complete and closed.
 	bad = nil
