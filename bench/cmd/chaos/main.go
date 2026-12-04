@@ -145,6 +145,7 @@ type sink struct {
 	rndMu    sync.Mutex
 	faults   map[string]int
 	requests atomic.Int64
+	stage    chan int // attempt numbers of the scripted scenario
 }
 
 func (s *sink) pick() string {
@@ -180,10 +181,31 @@ func (s *sink) record(id string, r seen) {
 
 func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	arrived := time.Now()
-	io.Copy(io.Discard, r.Body) //nolint:errcheck
+	body, _ := io.ReadAll(r.Body)
 	s.requests.Add(1)
 	id := r.Header.Get("X-Wrongendpoint-Delivery-Id")
 	attempt, _ := strconv.Atoi(r.Header.Get("X-Wrongendpoint-Attempt"))
+	if bytes.Contains(body, []byte(`"stale"`)) {
+		// Scripted behaviour for the stale-worker scenario (see staleWorkerScenario).
+		select {
+		case s.stage <- attempt:
+		default:
+		}
+		switch attempt {
+		case 1:
+			time.Sleep(300 * time.Millisecond)
+			w.WriteHeader(http.StatusInternalServerError)
+			s.record(id, seen{attempt, false, "scripted_500", arrived, time.Time{}})
+		case 2:
+			time.Sleep(s.timeout * 9 / 10)
+			w.WriteHeader(http.StatusOK)
+			s.record(id, seen{attempt, true, "scripted_ok_slow", arrived, time.Time{}})
+		default:
+			w.WriteHeader(http.StatusOK)
+			s.record(id, seen{attempt, true, "scripted_extra_attempt", arrived, time.Time{}})
+		}
+		return
+	}
 	drop := func() {
 		if hj, ok := w.(http.Hijacker); ok {
 			if conn, _, err := hj.Hijack(); err == nil {
@@ -296,6 +318,7 @@ func main() {
 	rate := flag.Int("rate", 120, "events per second")
 	workers := flag.Int("workers", 3, "worker processes")
 	seedFlag := flag.Uint64("seed", 0, "seed of the fault schedule (0: from the clock)")
+	staleRoundsFlag := flag.Int("stale-rounds", 3, "rounds of the directed stale-worker scenario")
 	flag.Parse()
 	seed := *seedFlag
 	if seed == 0 {
@@ -362,7 +385,7 @@ func main() {
 	}
 
 	// Destination.
-	sk := &sink{byID: map[string][]seen{}, timeout: destTimeout, rnd: rand.New(rand.NewPCG(seed, 7)), faults: map[string]int{}}
+	sk := &sink{byID: map[string][]seen{}, timeout: destTimeout, rnd: rand.New(rand.NewPCG(seed, 7)), faults: map[string]int{}, stage: make(chan int, 16)}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
 	go http.Serve(ln, sk) //nolint:errcheck
@@ -542,6 +565,65 @@ faults:
 		}
 	}
 	rep.Recovery = fmt.Sprintf("%d of %d events sent after the faults were accepted and delivered", probeOK, probes)
+	time.Sleep(time.Second)
+
+	// ---------------------------------------------------------------- stale worker
+	// A directed scenario for the race that random faults rarely hit: a worker is frozen
+	// with an attempt in flight, another worker takes the delivery over, and the first
+	// worker wakes up and reports its old failure exactly while the new attempt is in
+	// flight. The report must not change the delivery.
+	type staleRound struct{ eventID, note string }
+	var staleRounds []staleRound
+	waitStage := func(want int, d time.Duration) bool {
+		deadline := time.After(d)
+		for {
+			select {
+			case got := <-sk.stage:
+				if got == want {
+					return true
+				}
+			case <-deadline:
+				return false
+			}
+		}
+	}
+	for round := 0; round < *staleRoundsFlag; round++ {
+		wa, wb := procs[1], procs[2]
+		for _, p := range procs[1:] {
+			p.signal(syscall.SIGSTOP)
+		}
+		wa.signal(syscall.SIGCONT)
+		time.Sleep(300 * time.Millisecond)
+		for len(sk.stage) > 0 {
+			<-sk.stage
+		}
+		req, _ := http.NewRequest("POST", ep.URL, strings.NewReader(fmt.Sprintf(`{"stale":%d,"seed":%d}`, round, seed)))
+		resp, err := sender.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			staleRounds = append(staleRounds, staleRound{"", fmt.Sprintf("round %d: the event was not accepted", round)})
+			continue
+		}
+		resp.Body.Close()
+		sr := staleRound{eventID: resp.Header.Get("X-Wrongendpoint-Event-Id")}
+		switch {
+		case !waitStage(1, 15*time.Second):
+			sr.note = "attempt 1 did not reach the destination"
+		default:
+			wa.signal(syscall.SIGSTOP) // frozen with attempt 1 in flight
+			wb.signal(syscall.SIGCONT)
+			if !waitStage(2, 30*time.Second) {
+				sr.note = "the second worker did not take the delivery over"
+			} else {
+				wa.signal(syscall.SIGCONT) // wakes up and reports attempt 1 while attempt 2 is in flight
+				fmt.Printf("  stale-worker round %d: worker-1 resumed while attempt 2 was in flight\n", round+1)
+			}
+		}
+		time.Sleep(destTimeout + 2500*time.Millisecond) // attempt 2 finishes; room for a wrong attempt 3
+		staleRounds = append(staleRounds, sr)
+	}
+	for _, p := range procs[1:] {
+		p.signal(syscall.SIGCONT)
+	}
 	time.Sleep(time.Second)
 
 	// ---------------------------------------------------------------- verify
@@ -801,6 +883,37 @@ faults:
 	}
 	sk.mu.Unlock()
 	add("I10", "Duplicates stay inside the at-least-once bound: a delivery is never accepted more often than it has recorded attempts.", n, bad)
+
+	// I14: the directed stale-worker scenario.
+	bad = nil
+	for i, sr := range staleRounds {
+		if sr.note != "" {
+			bad = append(bad, fmt.Sprintf("round %d could not be set up: %s", i+1, sr.note))
+			continue
+		}
+		var id, status string
+		var attempts int
+		var rowsStatus []string
+		if err := db.QueryRow(ctx, `SELECT d.id::text, d.status, d.attempt_count,
+			ARRAY(SELECT a.status FROM delivery_attempts a WHERE a.delivery_id = d.id ORDER BY a.attempt)
+			FROM deliveries d WHERE d.event_id = $1`, sr.eventID).Scan(&id, &status, &attempts, &rowsStatus); err != nil {
+			bad = append(bad, fmt.Sprintf("round %d: %v", i+1, err))
+			continue
+		}
+		sk.mu.Lock()
+		var got []string
+		for _, s := range sk.byID[id] {
+			got = append(got, fmt.Sprintf("%d:%s", s.Attempt, s.Fault))
+		}
+		sk.mu.Unlock()
+		sort.Strings(got)
+		want := "1:scripted_500 2:scripted_ok_slow"
+		if status != "succeeded" || attempts != 2 || strings.Join(got, " ") != want || len(rowsStatus) != 2 || rowsStatus[1] != "succeeded" || rowsStatus[0] == "running" {
+			bad = append(bad, fmt.Sprintf("round %d: delivery %s is %s after %d attempts, attempt rows %v, the destination saw [%s], expected [%s]",
+				i+1, id, status, attempts, rowsStatus, strings.Join(got, " "), want))
+		}
+	}
+	add("I14", "Fencing: a worker that was frozen with an attempt in flight wakes up and reports its old failure while another worker has a newer attempt in flight. The report does not requeue the delivery: the destination sees exactly attempts 1 and 2, and the delivery succeeds with 2 attempts.", len(staleRounds), bad)
 
 	// I11: the system recovers by itself.
 	bad = nil
