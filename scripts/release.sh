@@ -17,7 +17,9 @@ if [ ! -f internal/web/dist/index.html ]; then
   exit 1
 fi
 
-rm -rf dist
+# KEEP_DIST=1 adds to an existing dist/ directory. Use it to build one target at a time
+# on a machine with little disk space.
+[ "${KEEP_DIST:-}" = 1 ] || rm -rf dist
 mkdir -p dist
 for target in ${TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64}; do
   os="${target%/*}"

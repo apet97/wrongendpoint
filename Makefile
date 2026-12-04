@@ -66,6 +66,12 @@ test-js: ## SDK unit tests and web unit tests
 e2e: build ## Playwright end-to-end and accessibility tests against a fresh server
 	pnpm --filter @wrongendpoint/e2e test
 
+.PHONY: e2e-all
+e2e-all: build ## The end-to-end tests in Chromium, Firefox and WebKit (needs `playwright install firefox webkit`)
+	WE_BROWSER=chromium pnpm --filter @wrongendpoint/e2e test
+	WE_BROWSER=firefox pnpm --filter @wrongendpoint/e2e test
+	WE_BROWSER=webkit pnpm --filter @wrongendpoint/e2e test
+
 .PHONY: fuzz
 fuzz: ## Run each fuzz target for 20 seconds
 	go test ./internal/signature/ -run '^$$' -fuzz FuzzVerifyNeverPanics -fuzztime 20s
