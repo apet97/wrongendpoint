@@ -178,14 +178,28 @@ export function Tabs<T extends string>({ value, onChange, tabs, label }: { value
   );
 }
 
+export function focusActivatedButton(e: MouseEvent) {
+  if (e.detail === 0 || !(e.target instanceof Element)) return;
+  const button = e.target.closest('button:not(:disabled)');
+  if (button instanceof HTMLButtonElement && button !== document.activeElement) button.focus({ preventScroll: true });
+}
+
+const openDialogs = new Map<HTMLDialogElement, HTMLElement | null>();
+
 export function useModalDialog(onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const d = ref.current;
-    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-    if (d && !d.open) d.showModal();
+    if (!d) return;
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : [...openDialogs.values()].at(-1);
+    const rememberFocus = (e: FocusEvent) => { if (e.target instanceof HTMLElement) openDialogs.set(d, e.target); };
+    openDialogs.set(d, null);
+    d.addEventListener('focusin', rememberFocus);
+    if (!d.open) d.showModal();
     return () => {
-      d?.close();
+      d.removeEventListener('focusin', rememberFocus);
+      openDialogs.delete(d);
+      d.close();
       if (opener?.isConnected) opener.focus();
     };
   }, []);

@@ -419,14 +419,14 @@ export function RouteList({ endpointId, canWrite }: { endpointId?: string; canWr
                 <th>When</th>
                 <th>Destinations</th>
                 <th className="tight">Enabled</th>
-                <th className="tight" />
+                <th className="tight"><span className="sr-only">Route actions</span></th>
               </tr>
             </thead>
             <tbody>
               {list.map((r) => (
                 <tr key={r.id} className={canWrite ? 'clickable' : ''} onClick={() => canWrite && setEditing(r)}>
                   <td>
-                    <strong>{r.name}</strong>
+                    {canWrite ? <button className="btn ghost sm" aria-label={`Edit route ${r.name}`} onClick={(e) => { e.stopPropagation(); setEditing(r); }}>{r.name}</button> : <strong>{r.name}</strong>}
                     {!r.transform || Object.keys(r.transform).length === 0 ? null : <span className="badge violet" style={{ marginLeft: 6 }}>transforms</span>}
                   </td>
                   {!endpointId && <td className="muted">{epName(r.endpoint_id)}</td>}

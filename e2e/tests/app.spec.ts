@@ -37,6 +37,15 @@ test.describe('first run', () => {
     await shot(page, 'landing');
   });
 
+  test('public pages place their content in landmarks', async ({ page }) => {
+    for (const path of ['/', '/setup', '/login', '/register', '/not-found']) {
+      await page.goto(path);
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      const result = await new AxeBuilder({ page }).withRules(['landmark-one-main', 'region']).analyze();
+      expect.soft(result.violations.map(v => v.id), path).toEqual([]);
+    }
+  });
+
   test('setup creates the first account and requires the setup token', async ({ page }) => {
     await page.goto('/app/inbox');
     await expect(page).toHaveURL(/\/setup/);
@@ -98,6 +107,7 @@ test.describe('signed in', () => {
     state.firstEvent = page.url().split('/').pop()!;
 
     const inspector = page.getByLabel('Request inspector');
+    await expect(inspector.getByRole('group', { name: 'JSON document' })).toBeVisible();
     await expect(inspector.getByText('"acme/checkout"')).toBeVisible();
     await inspector.getByLabel('Search in payload').fill('tax');
     await expect(inspector.getByText('1 match')).toBeVisible();
@@ -122,6 +132,41 @@ test.describe('signed in', () => {
     await expect(inspector).toContainText('Request received');
     await expect(inspector).toContainText('Response sent');
     await expectAccessible(page, 'inbox with inspector');
+  });
+
+  test('a project deletion dialog can be dismissed without removing the project', async ({ page }) => {
+    await page.goto('/app/settings/projects');
+    await page.getByRole('textbox', { name: 'Project name' }).fill('Walkthrough project');
+    await page.getByRole('button', { name: 'Add project' }).click();
+    const opener = page.getByRole('button', { name: 'Delete project Walkthrough project' });
+    await opener.click();
+    await expect(page.getByRole('dialog')).toContainText('Its resources are kept');
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+  });
+
+  test('closed mobile navigation has no offscreen tab stops and Escape returns focus', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto('/app/inbox');
+    const opener = page.getByRole('button', { name: 'Open navigation' });
+    await expect(opener).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    const nav = page.getByRole('dialog', { name: 'Navigation' });
+    await expect(nav.getByRole('button', { name: 'Close navigation' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(nav).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+
+  test('the event permalink has a page heading', async ({ page }) => {
+    await page.goto(`/app/events/${state.firstEvent}`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Event details');
+    await page.getByRole('tab', { name: 'Verification' }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Verification details' })).toBeVisible();
+    const outline = await new AxeBuilder({ page }).withRules(['heading-order']).analyze();
+    expect(outline.violations).toEqual([]);
   });
 
   test('a signed sample event verifies; revealing originals is explicit', async ({ page }) => {
@@ -297,6 +342,7 @@ test.describe('signed in', () => {
     const conflict = page.getByRole('dialog', { name: 'Changed by someone else' });
     await expect(conflict).toBeVisible();
     await conflict.getByRole('button', { name: 'Keep draft' }).click();
+    await expect(form.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
     await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Unsent draft');
     await form.getByRole('button', { name: 'Save', exact: true }).click();
     await conflict.getByRole('button', { name: 'Reload' }).click();
@@ -430,7 +476,7 @@ test.describe('signed in', () => {
     await expect(page).toHaveURL(/\/app\/deliveries\?status=dead/);
   });
 
-  test('keyboard and screen readers: menus, focus return from dialogs, announcements', async ({ page, request }) => {
+  test('keyboard and accessibility tree: menus, focus return from dialogs, announcements', async ({ page, request }) => {
     await page.goto(`/app/events/${state.firstEvent}`);
     const more = page.getByRole('button', { name: 'More actions' });
     await more.focus();
@@ -525,6 +571,21 @@ test.describe('signed in', () => {
     await expectAccessible(desktop, 'desktop dark inspector');
     await shot(desktop, 'inbox-dark');
     await wide.close();
+  });
+
+  test('page landmarks, headings, table headers and scrolling regions survive a narrow viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    for (const path of ['/app/inbox', '/app/routes', '/app/replays', '/app/deliveries', '/app/mocks', '/app/destinations', '/app/tests/cases', '/app/tests/runs', '/app/settings/workspace', '/app/settings/members', '/app/settings/tokens', '/app/settings/account']) {
+      await page.goto(path);
+      await expect(page.locator('main').getByRole('heading').first()).toBeVisible();
+      const audit = await new AxeBuilder({ page }).withRules(['page-has-heading-one', 'heading-order', 'empty-table-header', 'region', 'scrollable-region-focusable']).analyze();
+      expect.soft(audit.violations.map(v => v.id), path).toEqual([]);
+    }
+    await page.goto('/app/destinations');
+    const link = page.getByRole('link', { name: 'Order service' });
+    await link.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Order service' })).toBeVisible();
   });
 
   test('sign out ends the session', async ({ page }) => {

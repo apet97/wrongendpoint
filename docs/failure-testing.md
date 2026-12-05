@@ -121,7 +121,7 @@ destination received.
 | I13 | A new attempt never reaches the destination while the previous one is still in flight inside its timeout | G6 |
 | I14 | In the stale-failure scenario, the stale report changes nothing: the destination sees attempts 1 and 2 only | G6 |
 | I15 | In the late-success scenario, the delivery is `succeeded` after 2 attempts and the destination sees no attempt 3 | G3, G6 |
-| I16 | A destination with `max_concurrency` 1 never has two requests in flight at the destination inside the timeout, also across a cancel and a retry | G6 |
+| I16 | Every sink arrival is counted per destination until completion or its timeout. Observed concurrency stays within each configured limit, including across cancel and retry. | G6 |
 
 ### Result
 
@@ -231,6 +231,19 @@ now is: a 2xx answer that reaches the database while the delivery is `pending` o
 The same work found that an attempt row could stay `running` for ever if its worker died
 after the delivery had finished through another path. Such rows are now closed (I9).
 
+## Streaming replica and promotion
+
+From the repository root, run `make build`, then `go run ./bench/cmd/chaos -failover sync` and `go run ./bench/cmd/chaos -failover async`. Docker Compose starts a fresh pair from `deploy/compose.replica.yml`, on random loopback ports. The harness generates a password, verifies each container's project, service, name and ID, and removes only those resources. It does not use the ordinary chaos database.
+
+The API process starts once. Its pgx connection string lists both hosts and ports with `target_session_attrs=read-write`. The harness checks each acknowledgement against its stored UUID and sequence number. After a forced primary kill it calls `pg_promote()` on the standby and verifies another write, without restarting the API. `synchronous_standby_names='FIRST 1 (we_replica)'` requires one synchronous standby after it begins streaming. Set it only once the standby is ready: a synchronous commit can wait indefinitely without a suitable standby.
+
+| Mode | Acknowledged before kill | Survived | Lost | Kill to new acknowledged write |
+|---|---:|---:|---:|---:|
+| [Synchronous](../bench/results/failover-sync.json) | 48 | 48 | 0 | 1.066 s |
+| [Asynchronous](../bench/results/failover-async.json) | 48 | 16 | 32 | 0.923 s |
+
+The async test deliberately disconnected the WAL receiver after 16 replayed commits, then acknowledged 32 writes on the primary. Loss here is evidence of the durability boundary, not a prediction of typical loss. These runs test one host with two PostgreSQL processes. They do not test automated leader election, split brain or production recovery times.
+
 ## Limits of this evidence
 
 - The fault tests ran on one machine. Network faults between hosts (packet loss, slow
@@ -238,14 +251,10 @@ after the delivery had finished through another path. Such rows are now closed (
 - PostgreSQL was killed, not corrupted. Disk-full, corrupted storage and clock jumps were
   not tested. The design relies on PostgreSQL for durability (`fsync` and
   `synchronous_commit` are on).
-- Replication and failover of PostgreSQL were not tested. After a failover to a replica
-  that lags, acknowledged events can be lost unless replication is synchronous.
+- The replication test covers a directed primary loss and manual promotion. An asynchronous replica can lose acknowledged events.
 - The longest fault run was 20 minutes, before the review. After the review the longest
   run was 5 minutes.
-- The model covers one delivery. Rate limits, pause and ordering are not in the model.
-- No invariant checks the destination concurrency limit. The limit counts `running`
-  deliveries. A cancel, a late success or an expired lease frees a slot while the request of
-  that attempt can still be in flight, so the destination can briefly see more concurrent
-  requests than the limit.
+- The lifecycle model covers one delivery. The capacity model checks three deliveries across two destinations. Neither covers rate limits, pause or ordering.
+- The current I16 checks every arrival at all three sink paths, with limits 32, 4 and 1. `bench/check-chaos-coverage.py` reconciles the per-path totals with all requests received. The separate directed one-slot check remains. Earlier reports checked only the one-slot destination. These measurements do not bound processing that continues on a remote system past the request timeout.
 - Pause, rate limits, cancellation by archiving, and retention are not part of the fault
   test. Retention and operator retry are covered by a deterministic test only.

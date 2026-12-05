@@ -13,6 +13,7 @@ export default function EventPermalink() {
   return (
     <div className="page">
       <div className="pane-head">
+        <h1 className="sr-only">Event details</h1>
         <Link to={back} className="btn ghost sm">
           <ArrowLeft /> {q.data.mock_id ? 'Mock requests' : 'Inbox'}
         </Link>

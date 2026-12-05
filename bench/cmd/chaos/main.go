@@ -115,6 +115,7 @@ type sink struct {
 	mu       sync.Mutex
 	byID     map[string][]seen
 	c1       []seen
+	meters   map[string]*flightMeter
 	healthy  atomic.Bool
 	timeout  time.Duration
 	rnd      *rand.Rand
@@ -157,6 +158,10 @@ func (s *sink) record(id string, r seen) {
 
 func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	arrived := time.Now()
+	if meter := s.meters[r.URL.Path]; meter != nil {
+		leave := meter.enter(arrived)
+		defer leave()
+	}
 	body, _ := io.ReadAll(r.Body)
 	s.requests.Add(1)
 	id := r.Header.Get("X-Wrongendpoint-Delivery-Id")
@@ -288,29 +293,30 @@ type check struct {
 }
 
 type report struct {
-	Date        string         `json:"date"`
-	Seed        uint64         `json:"seed"`
-	Duration    string         `json:"load_duration"`
-	Workers     int            `json:"worker_processes"`
-	Postgres    string         `json:"postgres"`
-	Faults      map[string]int `json:"faults_injected"`
-	SinkFaults  map[string]int `json:"destination_behaviour"`
-	Sent        int            `json:"requests_sent"`
-	Acked       int            `json:"requests_acknowledged"`
-	NotAcked    int            `json:"requests_not_acknowledged"`
-	Stored      int            `json:"events_stored"`
-	StoredNoAck int            `json:"events_stored_without_acknowledgement"`
-	Deliveries  map[string]int `json:"deliveries_by_final_status"`
-	Attempts    map[string]int `json:"attempts_by_final_status"`
-	SinkReqs    int64          `json:"requests_received_by_destination"`
-	Duplicates  int            `json:"deliveries_accepted_more_than_once"`
-	MaxAccepted int            `json:"max_acceptances_of_one_delivery"`
-	DeadButSeen int            `json:"dead_deliveries_the_destination_had_accepted"`
-	SettleSecs  float64        `json:"seconds_to_settle_after_faults_stopped"`
-	Recovery    string         `json:"recovery_probe"`
-	Restarts    map[string]int `json:"process_starts"`
-	Checks      []check        `json:"invariants"`
-	Pass        bool           `json:"pass"`
+	Date        string                       `json:"date"`
+	Seed        uint64                       `json:"seed"`
+	Duration    string                       `json:"load_duration"`
+	Workers     int                          `json:"worker_processes"`
+	Postgres    string                       `json:"postgres"`
+	Faults      map[string]int               `json:"faults_injected"`
+	SinkFaults  map[string]int               `json:"destination_behaviour"`
+	Sent        int                          `json:"requests_sent"`
+	Acked       int                          `json:"requests_acknowledged"`
+	NotAcked    int                          `json:"requests_not_acknowledged"`
+	Stored      int                          `json:"events_stored"`
+	StoredNoAck int                          `json:"events_stored_without_acknowledgement"`
+	Deliveries  map[string]int               `json:"deliveries_by_final_status"`
+	Attempts    map[string]int               `json:"attempts_by_final_status"`
+	SinkReqs    int64                        `json:"requests_received_by_destination"`
+	Duplicates  int                          `json:"deliveries_accepted_more_than_once"`
+	MaxAccepted int                          `json:"max_acceptances_of_one_delivery"`
+	DeadButSeen int                          `json:"dead_deliveries_the_destination_had_accepted"`
+	SettleSecs  float64                      `json:"seconds_to_settle_after_faults_stopped"`
+	Recovery    string                       `json:"recovery_probe"`
+	Restarts    map[string]int               `json:"process_starts"`
+	Concurrency map[string]concurrencySample `json:"destination_concurrency"`
+	Checks      []check                      `json:"invariants"`
+	Pass        bool                         `json:"pass"`
 }
 
 func main() {
@@ -323,7 +329,21 @@ func main() {
 	workers := flag.Int("workers", 3, "worker processes")
 	seedFlag := flag.Uint64("seed", 0, "seed of the fault schedule (0: from the clock)")
 	staleRoundsFlag := flag.Int("stale-rounds", 3, "rounds of the directed stale-worker scenario")
+	failover := flag.String("failover", "", "run the isolated primary/standby test instead: sync or async")
 	flag.Parse()
+	if *failover != "" {
+		if *failover != "sync" && *failover != "async" {
+			must(fmt.Errorf("-failover must be sync or async"))
+		}
+		c := exec.Command("python3", "bench/failover.py", *failover, *bin, *out)
+		c.Stdout = os.Stdout
+		c.Stderr = os.Stderr
+		must(c.Run())
+		return
+	}
+	if *pgContainer != "" && *pgContainer != "wrongendpoint-dev-pg" {
+		must(fmt.Errorf("ordinary chaos can kill only wrongendpoint-dev-pg"))
+	}
 	seed := *seedFlag
 	if seed == 0 {
 		seed = uint64(time.Now().UnixNano())
@@ -332,23 +352,25 @@ func main() {
 	ctx := context.Background()
 	must(os.MkdirAll(*out, 0o755))
 
+	if *pgContainer != "" {
+		must(checkContainerServes(*pgContainer, *admin))
+	}
 	conn, err := pgx.Connect(ctx, *admin)
 	must(err)
-	_, _ = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_chaos WITH (FORCE)")
+	_, err = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_chaos WITH (FORCE)")
+	must(err)
 	_, err = conn.Exec(ctx, "CREATE DATABASE we_chaos")
 	must(err)
 	var pgVersion string
 	_ = conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion)
 	conn.Close(ctx)
 	dbURL := (*admin)[:strings.LastIndex(*admin, "/")] + "/we_chaos?sslmode=disable"
-	if *pgContainer != "" {
-		must(checkContainerServes(*pgContainer, *admin))
-	}
 
 	logf, err := os.CreateTemp("", "we-chaos-*.log")
 	must(err)
 	defer os.Remove(logf.Name())
 
+	const loadSlots, lateSlots, cancelSlots = 32, 4, 1
 	const destTimeout = time.Second
 	const leaseDuration = destTimeout + time.Second
 	const frozenWorkerPause = leaseDuration + 2*time.Second
@@ -393,9 +415,12 @@ func main() {
 	}
 
 	sk := &sink{byID: map[string][]seen{}, timeout: destTimeout, rnd: rand.New(rand.NewPCG(seed, 7)), faults: map[string]int{}, stage: make(chan int, 16)}
+	sk.meters = map[string]*flightMeter{"/hook": newFlightMeter(loadSlots, destTimeout), "/late": newFlightMeter(lateSlots, timeoutThatOutlastsAFrozenWorker), "/c1": newFlightMeter(cancelSlots, destTimeout)}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
-	go http.Serve(ln, sk) //nolint:errcheck
+	sinkServer := &http.Server{Handler: sk, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: time.Minute, IdleTimeout: time.Minute}
+	go sinkServer.Serve(ln) //nolint:errcheck
+	defer sinkServer.Close()
 
 	jar, _ := cookiejar.New(nil)
 	a := &api{base: base, http: &http.Client{Jar: jar, Timeout: 20 * time.Second}}
@@ -410,21 +435,21 @@ func main() {
 	var dest struct{ ID string }
 	const maxAttempts = 6
 	must(a.call("POST", "/destinations", map[string]any{"name": "sink", "url": "http://" + ln.Addr().String() + "/hook", "timeout_ms": int(destTimeout.Milliseconds()),
-		"max_concurrency": 32, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
+		"max_concurrency": loadSlots, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &dest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": ep.ID, "name": "all", "destination_ids": []string{dest.ID}}, nil))
 	var lateEp struct{ ID, URL string }
 	must(a.call("POST", "/endpoints", map[string]any{"name": "late success"}, &lateEp))
 	var lateDest struct{ ID string }
 	must(a.call("POST", "/destinations", map[string]any{"name": "sink, long timeout", "url": "http://" + ln.Addr().String() + "/late", "timeout_ms": int(timeoutThatOutlastsAFrozenWorker.Milliseconds()),
-		"max_concurrency": 4, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
+		"max_concurrency": lateSlots, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &lateDest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": lateEp.ID, "name": "all", "destination_ids": []string{lateDest.ID}}, nil))
 	var c1Ep struct{ ID, URL string }
 	must(a.call("POST", "/endpoints", map[string]any{"name": "cancel in flight"}, &c1Ep))
 	var c1Dest struct{ ID string }
 	must(a.call("POST", "/destinations", map[string]any{"name": "sink, one slot", "url": "http://" + ln.Addr().String() + "/c1", "timeout_ms": int(destTimeout.Milliseconds()),
-		"max_concurrency": 1, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
+		"max_concurrency": cancelSlots, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &c1Dest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": c1Ep.ID, "name": "all", "destination_ids": []string{c1Dest.ID}}, nil))
 
@@ -1058,7 +1083,17 @@ faults:
 				cur.Arrived.Sub(prev.Arrived).Milliseconds()))
 		}
 	}
-	add("I16", "Concurrency limit counts requests in flight: a destination with max_concurrency 1 never has two requests in flight at the sink inside the timeout, also when a delivery is cancelled and retried while its request is in flight.", len(cancelRounds)+max(0, len(c1)-1), bad)
+	checked := len(cancelRounds) + max(0, len(c1)-1)
+	rep.Concurrency = map[string]concurrencySample{}
+	for path, meter := range sk.meters {
+		sample := meter.snapshot()
+		rep.Concurrency[path] = sample
+		checked += sample.Requests
+		if sample.Requests == 0 || sample.OverLimit != 0 {
+			bad = append(bad, fmt.Sprintf("%s: %d requests, peak %d (limit %d), %d arrivals over limit", path, sample.Requests, sample.Peak, sample.Limit, sample.OverLimit))
+		}
+	}
+	add("I16", "Every destination stays within its max_concurrency at the sink until response completion or timeout, including the directed cancel/retry scenario.", checked, bad)
 
 	bad = nil
 	if probeOK != probes {
@@ -1154,11 +1189,7 @@ faults:
 		}
 	}
 	if !rep.Pass {
-		keep := filepath.Join(os.TempDir(), "we-chaos-failed.log")
-		if data, err := os.ReadFile(logf.Name()); err == nil {
-			os.WriteFile(keep, data, 0o644) //nolint:errcheck
-			fmt.Println("server log:", keep)
-		}
+		fmt.Println("server log:", logf.Name())
 		for _, p := range procs {
 			p.stop()
 		}
@@ -1172,6 +1203,9 @@ func checkContainerServes(container, dbURL string) error {
 	u, err := url.Parse(dbURL)
 	if err != nil {
 		return fmt.Errorf("parse database URL: %w", err)
+	}
+	if ip := net.ParseIP(u.Hostname()); !strings.EqualFold(u.Hostname(), "localhost") && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("ordinary chaos requires a loopback database host")
 	}
 	out, err := exec.Command("docker", "port", container, "5432/tcp").Output()
 	if err != nil {

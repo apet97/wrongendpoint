@@ -215,6 +215,12 @@ need the disk space back.
   PostgreSQL.
 - Rate limits for ingest and for the API are per process.
 
+## PostgreSQL failover
+
+For a multi-host pgx connection, set `WE_DATABASE_URL` to a DSN with a comma-separated `host` list, corresponding `port` list and `target_session_attrs=read-write`. Keep TLS and password settings appropriate for your installation. Only a promoted writable server is eligible for new connections. A request on an old connection can still fail. Retry safely; do not assume a failed response means a write was not committed.
+
+The [replication test](failure-testing.md#streaming-replica-and-promotion) includes a local primary/standby Compose example and the synchronous standby setting. It does not implement production fencing, election, backups or monitoring.
+
 ## Troubleshooting
 
 | Symptom | Check |

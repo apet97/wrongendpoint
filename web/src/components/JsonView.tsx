@@ -159,7 +159,7 @@ export function JsonView({ value, search = true }: { value: unknown; search?: bo
           </button>
         </div>
       )}
-      <div ref={scrollRef} className="pane-scroll" tabIndex={0} aria-label="JSON document">
+      <div ref={scrollRef} className="pane-scroll" tabIndex={0} role="group" aria-label="JSON document">
         <div className="json" style={{ height: virtual.getTotalSize() + 16, position: 'relative' }}>
           {virtual.getVirtualItems().map((item) => {
             const line = lines[item.index]!;

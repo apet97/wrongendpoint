@@ -23,9 +23,10 @@ func Connect(ctx context.Context, url string, maxConns int) (*pgxpool.Pool, erro
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
-	if maxConns > 0 {
-		cfg.MaxConns = int32(maxConns)
+	if maxConns < 1 || maxConns > 1<<31-1 {
+		return nil, fmt.Errorf("invalid pool size %d", maxConns)
 	}
+	cfg.MaxConns = int32(maxConns)
 	cfg.MinConns = 1
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.MaxConnLifetime = time.Hour

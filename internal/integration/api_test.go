@@ -230,6 +230,26 @@ func TestCrossOriginProtection(t *testing.T) {
 	}
 }
 
+func TestTrustedPageIsolationHeaders(t *testing.T) {
+	env := testutil.Start(t, testutil.Options{})
+	for _, path := range []string{"/", "/api/v1/instance"} {
+		r, err := http.Get(env.BaseURL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		for k, v := range map[string]string{"Cross-Origin-Embedder-Policy": "require-corp", "Cross-Origin-Resource-Policy": "same-origin", "Permissions-Policy": "camera=(), microphone=(), geolocation=()"} {
+			if r.Header.Get(k) != v {
+				t.Errorf("%s: %s=%q", path, k, r.Header.Get(k))
+			}
+		}
+		csp := r.Header.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "style-src 'self';") || strings.Contains(csp, "'unsafe-inline'") {
+			t.Errorf("%s allows inline content", path)
+		}
+	}
+}
+
 func TestIdempotencyKeys(t *testing.T) {
 	env := testutil.Start(t, testutil.Options{})
 	c := env.Setup()

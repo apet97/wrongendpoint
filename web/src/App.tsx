@@ -65,12 +65,12 @@ function Routes() {
     if (!me) return <Redirect to={instance.setup_required ? '/setup' : `/login?next=${encodeURIComponent(path)}`} />;
     if (!workspace) {
       return (
-        <div className="center">
+        <main className="center">
           <div className="card">
             <h1>No workspace</h1>
             <p className="muted">Your account is not a member of any workspace. Ask an administrator to invite you.</p>
           </div>
-        </div>
+        </main>
       );
     }
     if (path === '/app') return <Redirect to="/app/inbox" />;
@@ -89,7 +89,7 @@ function Routes() {
     }
   }
   return (
-    <div className="center">
+    <main className="center">
       <div className="card">
         <h1>Page not found</h1>
         <p className="muted">There is nothing at {path}.</p>
@@ -97,7 +97,7 @@ function Routes() {
           Go back
         </a>
       </div>
-    </div>
+    </main>
   );
 }
 

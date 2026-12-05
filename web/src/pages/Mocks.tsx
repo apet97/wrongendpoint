@@ -344,7 +344,7 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
                 <th className="tight">Priority</th>
                 <th className="tight">Hits</th>
                 <th className="tight">On</th>
-                <th className="tight" />
+                <th className="tight"><span className="sr-only">Rule actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -354,7 +354,7 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
                   <td>
                     <span className="row">
                       <Method method={r.method === '*' ? 'ANY' : r.method} />
-                      <span className="mono">{r.path}</span>
+                      {canWrite ? <button className="btn ghost sm mono" aria-label={`Edit rule ${r.method} ${r.path}`} onClick={(e) => { e.stopPropagation(); setEditing(r); }}>{r.path}</button> : <span className="mono">{r.path}</span>}
                       {r.name && <span className="muted truncate">{r.name}</span>}
                     </span>
                   </td>
@@ -648,7 +648,7 @@ export default function Mocks() {
               {items.map((m) => (
                 <tr key={m.id} className="clickable" onClick={() => navigate(`/app/mocks/${m.id}`)}>
                   <td>
-                    <strong>{m.name}</strong>
+                    <Link to={`/app/mocks/${m.id}`} onClick={(e) => e.stopPropagation()}><strong>{m.name}</strong></Link>
                   </td>
                   <td className="mono muted">{m.url}</td>
                   <td className="num">{m.rule_count}</td>

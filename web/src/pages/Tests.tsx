@@ -191,7 +191,7 @@ function CaseEditor({ testCase: initial, onClose }: { testCase?: TestCase; onClo
           )}
         </Field>
         <Field label="Path">{(id) => <input id={id} className="input mono" placeholder="/" value={path} onChange={(e) => setPath(e.target.value)} />}</Field>
-        <Field label="Query string">{(id) => <input id={id} className="input mono" placeholder="a=1&b=2" value={query} onChange={(e) => setQuery(e.target.value)} />}</Field>
+        <Field label="Query string">{(id) => <input id={id} className="input mono" placeholder={'a=1&b=2'} value={query} onChange={(e) => setQuery(e.target.value)} />}</Field>
       </div>
       <Field label="Headers" hint="One per line, Name: value.">{(id) => <textarea id={id} className="textarea mono" rows={2} spellCheck={false} value={headers} onChange={(e) => setHeaders(e.target.value)} />}</Field>
       <Field label="Body">{(id) => <textarea id={id} className="textarea mono" rows={6} spellCheck={false} value={body} onChange={(e) => setBody(e.target.value)} />}</Field>
@@ -343,7 +343,7 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
                   <td className="tight">
                     <StatusIcon status={r.status} />
                   </td>
-                  <td>{r.status}</td>
+                  <td><button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); setLatest(r); }}>{r.status}</button></td>
                   <td className="muted">{r.runner}</td>
                   <td className="muted num">{ms(r.duration_ms)}</td>
                   <td className="muted">{r.actor_label}</td>
@@ -429,7 +429,7 @@ function Cases({ selected, canWrite }: { selected?: string; canWrite: boolean })
         </div>
       </section>
       <section className="pane" aria-label="Test case">
-        <div className="pane-scroll">{selected ? <CaseDetail key={selected} id={selected} canWrite={canWrite} /> : <Empty title="Select a test case">Choose a test to see its request, assertions and results.</Empty>}</div>
+        <div className="pane-scroll" tabIndex={0} role="region" aria-label="Test case detail">{selected ? <CaseDetail key={selected} id={selected} canWrite={canWrite} /> : <Empty title="Select a test case">Choose a test to see its request, assertions and results.</Empty>}</div>
       </section>
       {creating && <CaseEditor onClose={() => setCreating(false)} />}
     </div>
@@ -704,7 +704,7 @@ function Runs() {
         <table className="table">
           <thead>
             <tr>
-              <th className="tight" />
+              <th className="tight"><span className="sr-only">Result</span></th>
               <th>Test</th>
               <th>Target</th>
               <th>Runner</th>
@@ -720,7 +720,7 @@ function Runs() {
                   <StatusIcon status={r.status} />
                 </td>
                 <td>
-                  <strong>{r.test_name}</strong>
+                  {r.test_case_id ? <Link to={`/app/tests/cases/${r.test_case_id}`} onClick={(e) => e.stopPropagation()}><strong>{r.test_name}</strong></Link> : <strong>{r.test_name}</strong>}
                   {r.error && <div className="muted truncate" style={{ maxWidth: 360 }}>{r.error}</div>}
                 </td>
                 <td className="muted">{r.target_label}</td>

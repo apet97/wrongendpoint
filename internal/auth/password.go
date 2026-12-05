@@ -52,6 +52,9 @@ func VerifyPassword(encoded, pw string) bool {
 	if !real {
 		encoded = dummyHash
 	}
+	if len(encoded) > 256 {
+		return false
+	}
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false
@@ -65,19 +68,19 @@ func VerifyPassword(encoded, pw string) bool {
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &time, &threads); err != nil {
 		return false
 	}
-	if memory > 1<<20 || time > 10 || threads > 8 {
+	if memory < 8*uint32(threads) || memory > 1<<20 || time == 0 || time > 10 || threads == 0 || threads > 8 {
 		return false
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil {
+	if err != nil || len(salt) != argonSaltLen {
 		return false
 	}
 	want, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil {
+	if err != nil || len(want) != argonKeyLen {
 		return false
 	}
 	hashSlots <- struct{}{}
-	got := argon2.IDKey([]byte(pw), salt, time, memory, threads, uint32(len(want)))
+	got := argon2.IDKey([]byte(pw), salt, time, memory, threads, argonKeyLen)
 	<-hashSlots
 	return subtle.ConstantTimeCompare(got, want) == 1 && real
 }

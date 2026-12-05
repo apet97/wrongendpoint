@@ -11,6 +11,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestDestinationURLChangeRequiresAuthForNewOrigin(t *testing.T) {
@@ -175,6 +176,38 @@ func TestTestCaseCredentialHeadersAreEncrypted(t *testing.T) {
 		t.Fatalf("reveal must return the original body and headers: %.400s", r.Raw)
 	}
 	_ = epID
+}
+
+func TestSavedRequestDisplayIsConsistentAcrossResponses(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	ep, url := f.endpoint(map[string]any{"redaction": map[string]any{"json_fields": []string{"private"}}})
+	d := f.destination("target", newSink(t).URL, nil)
+	_, id := send(t, url, `{"private":"original-body"}`, nil)
+	tc := f.c.Post("/events/"+id+"/test-case", map[string]any{"target": map[string]any{"type": "destination", "id": d}}).Want(201)
+	path := "/test-cases/" + tc.Str("id")
+	for label, r := range map[string][]byte{"create from capture": tc.Raw, "detail": f.c.Get(path).Want(200).Raw, "configuration export": f.c.Get("/export?type=configuration").Want(200).Raw} {
+		if strings.Contains(string(r), "original-body") {
+			t.Errorf("%s returned the private body", label)
+		}
+	}
+	direct := f.c.Post("/test-cases", map[string]any{"name": "direct", "target": map[string]any{"type": "endpoint", "id": ep}, "request": map[string]any{"method": "POST", "path": "/", "body": `{"private":"original-body"}`, "query": "token=original-query"}, "assertions": []map[string]any{{"type": "status", "op": "equals", "value": "2xx"}}}).Want(201)
+	if strings.Contains(string(direct.Raw), "original-") {
+		t.Error("direct create returned unmasked values")
+	}
+	var rep api.TestCase
+	if err := json.Unmarshal(direct.Raw, &rep); err != nil {
+		t.Fatal(err)
+	}
+	rep.Request.Path = "/new"
+	f.c.Patch("/test-cases/"+rep.ID, map[string]any{"request": rep.Request}).Want(200)
+	revealed := f.c.Get("/test-cases/" + rep.ID + "?reveal=true").Want(200)
+	if !strings.Contains(string(revealed.Raw), "original-body") || !strings.Contains(string(revealed.Raw), "original-query") {
+		t.Error("editing the masked representation destroyed originals")
+	}
+	f.c.Delete("/endpoints/" + ep).Want(204)
+	if strings.Contains(string(f.c.Get(path).Want(200).Raw), "original-body") {
+		t.Error("missing source policy disclosed the original")
+	}
 }
 
 func TestTestCaseSensitiveHeaderBackfill(t *testing.T) {

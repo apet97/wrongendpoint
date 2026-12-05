@@ -189,6 +189,7 @@ export function Landing() {
         </Link>
       </header>
 
+      <main>
       <section className="landing-hero">
         <div>
           <h1>See every webhook. Prove what happened. Send it again.</h1>
@@ -274,6 +275,7 @@ export function Landing() {
         </div>
       </section>
 
+      </main>
       <footer className="landing-section row wrap muted">
         <span className="grow">WrongEndpoint {instance.version} · Apache-2.0</span>
         <a className="link" href="/api/v1/openapi.yaml">

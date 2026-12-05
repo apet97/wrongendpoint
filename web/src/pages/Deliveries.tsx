@@ -5,7 +5,7 @@ import { DeliveryDetail } from '../components/DeliveryDetail';
 import { ReplayDialog, type ReplayRequest } from '../components/ReplayDialog';
 import { DeliveryBadge, Empty, ErrorState, HttpStatus, Loading, Tabs } from '../components/ui';
 import { ago } from '../lib/format';
-import { navigate, useLocation, useParams } from '../router';
+import { Link, navigate, useLocation, useParams } from '../router';
 import { useWorkspace } from '../session';
 
 type Status = '' | 'pending' | 'running' | 'succeeded' | 'dead' | 'cancelled';
@@ -33,7 +33,8 @@ export default function Deliveries() {
     setChecked(new Set());
     navigate(`/app/deliveries${delivery ? `/${delivery}` : ''}${p.size ? `?${p}` : ''}`, { replace: true });
   };
-  const open = (id?: string) => navigate(`/app/deliveries${id ? `/${id}` : ''}${query.size ? `?${query}` : ''}`);
+  const detailPath = (id?: string) => `/app/deliveries${id ? `/${id}` : ''}${query.size ? `?${query}` : ''}`;
+  const open = (id?: string) => navigate(detailPath(id));
   const items = q.data?.items ?? [];
   const toggle = (id: string) =>
     setChecked((prev) => {
@@ -113,7 +114,7 @@ export default function Deliveries() {
               <table className="table">
                 <thead>
                   <tr>
-                    {canWrite && <th className="tight" />}
+                    {canWrite && <th className="tight"><span className="sr-only">Select delivery</span></th>}
                     <th>Status</th>
                     <th>Destination</th>
                     <th>Attempts</th>
@@ -134,7 +135,7 @@ export default function Deliveries() {
                         <DeliveryBadge status={d.status} />
                       </td>
                       <td>
-                        <strong>{d.destination_name}</strong> {d.trigger === 'replay' && <span className="badge outline">replay</span>}
+                        <Link to={detailPath(d.id)} onClick={(e) => e.stopPropagation()}><strong>{d.destination_name}</strong></Link> {d.trigger === 'replay' && <span className="badge outline">replay</span>}
                       </td>
                       <td className="num">
                         {d.attempt_count}/{d.max_attempts}

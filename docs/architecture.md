@@ -166,7 +166,7 @@ retry and a deletion of the same event cannot overlap.
 The TLA+ model in [spec/tla](../spec/tla/README.md) checks the fence, the budget and the
 liveness of this state machine. The integration tests check the same properties on the
 real SQL. A fault-injection test kills and freezes real processes and PostgreSQL under
-load and then checks 15 invariants. See [failure-testing.md](failure-testing.md).
+load and then checks 16 invariants. See [failure-testing.md](failure-testing.md).
 
 ### Retry policy
 

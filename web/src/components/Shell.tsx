@@ -8,7 +8,7 @@ import { useSession } from '../session';
 import { useTheme } from '../lib/theme';
 import { CommandPalette } from './CommandPalette';
 import { Logo } from './Logo';
-import { Menu } from './ui';
+import { Menu, useModalDialog } from './ui';
 
 const NAV = [
   { to: '/app/inbox', label: 'Inbox', icon: Inbox },
@@ -34,6 +34,21 @@ function useOnline() {
     };
   }, []);
   return online;
+}
+
+function MobileNavigation({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+  const modal = useModalDialog(onClose);
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 861px)');
+    const closeIfWide = () => { if (wide.matches) onClose(); };
+    wide.addEventListener('change', closeIfWide);
+    return () => wide.removeEventListener('change', closeIfWide);
+  }, [onClose]);
+  return <dialog {...modal} className="mobile-navigation" aria-label="Navigation"><div className="rail"><button className="btn sm" onClick={onClose}>Close navigation</button>{children}</div></dialog>;
+}
+
+function NavigationPanel({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
+  return open ? <MobileNavigation onClose={onClose}>{children}</MobileNavigation> : <aside className="rail">{children}</aside>;
 }
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -63,8 +78,8 @@ export function Shell({ children }: { children: ReactNode }) {
 
   return (
     <div className="shell">
-      <div className="mobile-bar">
-        <button className="btn ghost icon" aria-label="Open navigation" onClick={() => setOpen(true)}>
+      <header className="mobile-bar">
+        <button className="btn ghost icon" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
           <MenuIcon />
         </button>
         <Link to="/app/inbox" className="brand">
@@ -74,9 +89,8 @@ export function Shell({ children }: { children: ReactNode }) {
         <button className="btn ghost icon" aria-label="Search and commands" onClick={() => setPalette(true)}>
           <Search />
         </button>
-      </div>
-      {open && <div className="scrim" onClick={() => setOpen(false)} />}
-      <aside className={`rail ${open ? 'open' : ''}`}>
+      </header>
+      <NavigationPanel open={open} onClose={() => setOpen(false)}>
         <div className="rail-head col gap-4">
           <Link to="/app/inbox" className="brand" style={{ padding: '4px 6px' }}>
             <Logo /> WrongEndpoint
@@ -177,7 +191,7 @@ export function Shell({ children }: { children: ReactNode }) {
             )}
           </Menu>
         </div>
-      </aside>
+      </NavigationPanel>
       <main className="main">
         {!online && (
           <div className="banner red" role="status">

@@ -252,6 +252,9 @@ func Load() (*Config, error) {
 	}
 	c.DBMaxConns, err = envInt("WE_DB_MAX_CONNS", 20)
 	fail(err)
+	if c.DBMaxConns < 1 || c.DBMaxConns > 1<<31-1 {
+		fail(errors.New("WE_DB_MAX_CONNS must be between 1 and 2147483647"))
+	}
 	grace, err := envInt("WE_SHUTDOWN_GRACE_SECONDS", 25)
 	fail(err)
 	c.ShutdownGrace = time.Duration(grace) * time.Second

@@ -147,8 +147,7 @@ Limits that you must know:
 
 - Event payloads are stored in clear text in PostgreSQL. Use disk encryption.
 - There is no multi-factor authentication and no single sign-on.
-- No external security audit has been done. One independent code review was made; see
-  [docs/verification.md](docs/verification.md).
+- No external security audit has been done. See the [tool results and finding dispositions](docs/security-review.md) and the [independent review findings](docs/verification.md#findings-of-the-independent-review).
 
 See [docs/threat-model.md](docs/threat-model.md) and [SECURITY.md](SECURITY.md).
 
@@ -161,15 +160,17 @@ CI runs on every push: <https://github.com/apet97/wrongendpoint/actions>.
 | Go unit and integration tests, race detector, real PostgreSQL | `make test-race` | Yes |
 | SDK and web unit tests | `make test-js` | Yes |
 | End-to-end and accessibility tests in Chromium, Firefox and WebKit | `make e2e-all` | Yes |
-| Failure test: process and PostgreSQL kills under load, 15 invariants | `make chaos` | Yes |
+| Failure test: process and PostgreSQL kills under load, 16 invariants | `make chaos` | Yes |
 | Fuzz targets, TLA+ model of the delivery state machine | `make fuzz`, `make tla` | Yes |
 | Windows build, unit tests and integration tests, container image build | | Yes |
-| Benchmark with one million events, 20-minute failure test | `Scale` workflow | By hand |
+| Large event table and configurable failure-test duration | `Scale` workflow | By hand |
 
 Measured results:
 
+- [Accessibility](docs/verification.md#design-and-accessibility): 318 signed-in and 24 public states. No axe violations; no screen-reader test.
+- [Replica promotion](docs/failure-testing.md#streaming-replica-and-promotion): synchronous replication preserved 48/48 acknowledgements. The disconnected asynchronous standby lost 32/48.
 - [bench/results/RESULTS.md](bench/results/RESULTS.md): load benchmark on a laptop.
-- [bench/results/SCALE.md](bench/results/SCALE.md): one million events on a GitHub runner.
+- [bench/results/SCALE.md](bench/results/SCALE.md): 3,021,520 events on a GitHub runner; zero load errors.
 - [bench/results/SOAK.md](bench/results/SOAK.md): 20 minutes with 427 injected faults, 0 violations.
 
 [docs/verification.md](docs/verification.md) maps each requirement to the test that

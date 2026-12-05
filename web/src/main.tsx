@@ -3,14 +3,16 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { queryClient } from './api';
-import { ConfirmHost, Toasts } from './components/ui';
+import { ConfirmHost, focusActivatedButton, Toasts } from './components/ui';
 import { initTheme } from './lib/theme';
 import { RouterProvider } from './router';
 import './styles.css';
 
 initTheme();
 
-createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')!;
+root.addEventListener('click', focusActivatedButton, true);
+createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <RouterProvider>

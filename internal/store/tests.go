@@ -11,6 +11,12 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
+func (s *Store) CapturedTestRedaction(ctx context.Context, ws, event string) (api.Redaction, error) {
+	var r api.Redaction
+	err := s.DB(ctx).QueryRow(ctx, `SELECT coalesce(p.redaction,'{}') FROM events e LEFT JOIN endpoints p ON p.workspace_id=e.workspace_id AND p.id=e.endpoint_id WHERE e.workspace_id=$1 AND e.id=$2`, ws, event).Scan(&r)
+	return r, err
+}
+
 func testCaseSensitiveContext(ws, id string) string { return "test_case_sensitive:" + ws + ":" + id }
 
 func (s *Store) sealTestCaseHeaders(ws, id string, headers []api.Header) ([]byte, error) {

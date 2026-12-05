@@ -352,7 +352,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                   {(deliveries.data?.items ?? []).map((x) => (
                     <tr key={x.id} className="clickable" onClick={() => navigate(`/app/deliveries/${x.id}?destination_id=${d.id}`)}>
                       <td className="tight"><span className={`dot ${{ succeeded: 'green', dead: 'red', pending: 'amber', running: 'blue' }[x.status as string] ?? ''}`} /></td>
-                      <td>{x.status}</td>
+                      <td><Link to={`/app/deliveries/${x.id}?destination_id=${d.id}`} onClick={(e) => e.stopPropagation()}>{x.status}</Link></td>
                       <td><HttpStatus code={x.last_status_code} /></td>
                       <td className="num muted">{x.attempt_count} attempt{x.attempt_count === 1 ? '' : 's'}</td>
                       <td className="muted tight">{ago(x.created_at)}</td>
@@ -402,7 +402,7 @@ export default function Destinations() {
             </button>
           )}
         </header>
-        <div className="pane-scroll">
+        <div className="pane-scroll" tabIndex={0} role="region" aria-label="Destination list">
           {q.isPending ? (
             <Loading />
           ) : q.isError ? (
@@ -427,7 +427,7 @@ export default function Destinations() {
                 {items.map((d) => (
                   <tr key={d.id} className="clickable" aria-selected={d.id === destination} onClick={() => navigate(`/app/destinations/${d.id}`)}>
                     <td>
-                      <strong>{d.name}</strong> {d.archived_at && <span className="badge">archived</span>} {!d.verified && <span className="badge amber">unverified</span>}
+                      <Link to={`/app/destinations/${d.id}`} onClick={(e) => e.stopPropagation()}><strong>{d.name}</strong></Link> {d.archived_at && <span className="badge">archived</span>} {!d.verified && <span className="badge amber">unverified</span>}
                     </td>
                     <td><HealthBadge state={d.health.state} /></td>
                     <td className="mono muted truncate" style={{ maxWidth: 320 }}>{d.url}</td>

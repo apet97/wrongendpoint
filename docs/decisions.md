@@ -28,7 +28,7 @@ return focus.
 open, close, unmount, cancel, and backdrop click. Both components use it.
 
 **Consequence.** The focus-return rule lives in one place and needs no comment. The
-end-to-end test "keyboard and screen readers" keeps proving the behavior.
+end-to-end test "keyboard and accessibility tree" keeps proving the behavior.
 
 ## Phase 0: search strategy comment deleted, redesign deferred
 
@@ -87,7 +87,7 @@ created from an event without `include_sensitive_headers` already stores the red
 query.
 
 **Consequence.** One encryption boundary (headers), one display boundary (body). A
-manually saved query is what the author typed and stays readable.
+manually saved query stays original in storage. The [Phase 3 display correction](#phase-3-apply-saved-request-display-policy-to-every-representation) supersedes the initial decision to return it unchanged.
 
 ## Phase 1: legacy test-case credentials are encrypted at startup, not in SQL
 
@@ -204,3 +204,61 @@ window), so this is safe.
 **Decision.** Allow four hours per job, within the six-hour runner limit. Push the locally checked timeout change before dispatching the measured run on `main`. Record the workflow run separately from ordinary CI.
 
 **Consequence.** This verification checkpoint is not a completed phase. A dispatch, or an uploaded artifact from a failed job, is not evidence that its checks passed.
+
+## Phase 3: separate failover from routine chaos
+
+**Context.** Testing replica promotion must not repurpose the development database or kill another project's container.
+
+**Decision.** Create a randomly named Compose pair with loopback ports, verify ownership, kill only the captured primary ID, and promote the captured replica. Use one API process with two pgx hosts and `target_session_attrs=read-write`. Disconnect only the async test's WAL receiver before its final burst. Wait for both WAL streaming and SQL readiness: a standby can stream while it still rejects SQL connections during startup.
+
+**Consequence.** The sync result checks identity and durability. The async result quantifies a known lag window. Neither run proves automatic leader election or protects a real deployment from split brain.
+
+## Phase 3: check unnamed controls and moderate axe findings too
+
+**Context.** Existing WCAG tests passed but the accessibility tree lacked some page headings, several table headers were empty, and some scrollable areas had no keyboard entry point.
+
+**Decision.** Walk the synthetic authenticated fixture with agent-browser, a fresh browser configuration, two viewport sizes and two themes. Record snapshot digests and outcomes instead of cookies or captured payloads. Use real links for navigation and label table actions. Keep the existing Playwright live-region and keyboard tests.
+
+**Consequence.** The separate walk covers 36 page states and 10 inspector tabs per layout, plus 33 desktop or 34 mobile dialog openings, including the nested stale-edit dialog. A missing opener, failed focus return, unnamed checked control or axe violation fails the walk. This is not a screen-reader evaluation.
+
+**Browser difference.** WebKit did not focus a mouse-activated button before opening a dialog. The dialog then had no button to restore. Focus the enabled native button during pointer-click capture inside the app root; leave keyboard focus and scroll position alone. The mobile drawer also uses the native modal primitive; a closed, offscreen navigation must not remain in the tab order. A temporarily disabled Save button can also lose focus before a conflict opens. Keep the last focus target for the lifetime of each open dialog.
+
+## Phase 3: restrict trusted browser responses and change the runtime base
+
+**Context.** The passive scan flagged inline styles and absent isolation headers. Trivy identified four fixable advisories in two runtime packages.
+
+**Decision.** Restrict trusted responses to same-origin resources, remove the inline style source and disable unused device capabilities. Keep custom mock responses separate. Use the scanned Debian 13 nonroot multi-architecture manifest.
+
+**Consequence.** The browser suite still works. ZAP's remaining alerts are informational; the repeated image scan had no findings. Pinning a manifest makes future base updates explicit.
+
+## Phase 3: validate size conversions at the storage boundary
+
+**Context.** Password verification accepted digest lengths that the hash writer never emits. A configured database pool size could also exceed the signed 32-bit pool field.
+
+**Decision.** Validate the stored Argon2 record before deriving its fixed-size key. Reject invalid pool sizes in both configuration and connection setup. Use the private temporary chaos log directly on failure and set HTTP timeouts on the local sink.
+
+**Consequence.** Records produced by the password writer are unchanged; invalid records and settings fail closed. Failure diagnostics no longer create a predictable copy. The [security review](security-review.md) records accepted tool alerts separately.
+
+## Phase 3: apply saved-request display policy to every representation
+
+**Context.** Configuration export and create responses bypassed the normal display filter. A copied event can target a different resource, and the original endpoint can disappear.
+
+**Decision.** Apply source and target rules to the saved request. Mask credential query values. If the policy cannot be read, mask the body and headers rather than returning them. Keep the underlying body and query when an editor resubmits their unchanged masked representation.
+
+**Consequence.** Retention can make a saved request less informative in ordinary views. Authorized, audited reveal and execution still use originals. This is display protection, not payload encryption at rest.
+
+## Deferred product work
+
+**Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.
+
+**Decision.** Defer event partitioning until the references can include the partition key. Do not promise FIFO: retries would need an ordering and blocking policy. Defer WebAuthn and SCIM rather than presenting TOTP or OIDC as substitutes for them.
+
+**Consequence.** Retention still deletes batches. Delivery can arrive out of order. There is no passkey authentication or directory provisioning.
+
+## Phase 3: count concurrency at every test destination
+
+**Context.** The original directed I16 check used one single-slot sink. It could not detect a fault isolated to another destination. The original transition model used attempts of one delivery.
+
+**Decision.** Meter all arrivals at all three paths until completion or timeout. Keep the directed check as well. Reconcile the path totals with the total sink count. Add a small, separate TLA+ model for three deliveries competing at two destinations, without changing the claim code.
+
+**Consequence.** The previous report fails the coverage check. The current local run checked limits 32, 4 and 1. Removing the superseded slot from the model's count violates `InFlightWithinLimit`. The two-hour run at `978eb46` uses the earlier directed I16 and must not be reported as the all-destination measurement.

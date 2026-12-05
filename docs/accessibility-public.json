@@ -1,0 +1,194 @@
+[
+  {
+    "width": 390,
+    "theme": "dark",
+    "path": "/",
+    "heading": "Capture everything",
+    "snapshot_sha256": "af87779bbf51e63b37c222fa639cdf90c7f1639f16f349d2b91ecdd09d1f3ca9",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "path": "/setup",
+    "heading": "Set up WrongEndpoint",
+    "snapshot_sha256": "21ef99362bbcf4ef1c15fb7fd596cbdc1af6dede51e88168a68ae083b5455246",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "path": "/login",
+    "heading": "Sign in",
+    "snapshot_sha256": "19e1a6be95a969e9657c24ead52e4f4cd35586c23219f803e7af0ff0c683c1d3",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "path": "/register",
+    "heading": "Create an account",
+    "snapshot_sha256": "aa8d3735987a43913c882d955987502162730236c8cfd0e35e269f8fc7c327f8",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "path": "/invite/invalid-local-fixture",
+    "heading": "Invitation not valid",
+    "snapshot_sha256": "312e6e98dae0ae2f035bfe1fdff4a2da808829cc7d9b34ca7bc0749f2349e3cb",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "path": "/not-found",
+    "heading": "Page not found",
+    "snapshot_sha256": "76fd7c9a8acec7ae7d63dd8896486481636f0d087c3d58daaab0e5c37553a667",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "path": "/",
+    "heading": "Deliver reliably",
+    "snapshot_sha256": "6f612738aec97a3acdfa36b10123cb3bb12135cb17377a4a8eae8e79f17d7dd4",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "path": "/setup",
+    "heading": "Set up WrongEndpoint",
+    "snapshot_sha256": "679b749a8e341211738593c2e02f5fd426600875acaa9cf27fdd41b08a96a83f",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "path": "/login",
+    "heading": "Sign in",
+    "snapshot_sha256": "e207d2e785c8ab4abe025d6387673960ef2279a1f29733e3890d5c4180bde5b8",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "path": "/register",
+    "heading": "Create an account",
+    "snapshot_sha256": "30133b0d63e0e63387f90b3b54c2fec3a3730fc7d82ab8e440cedeed9eb8d378",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "path": "/invite/invalid-local-fixture",
+    "heading": "Invitation not valid",
+    "snapshot_sha256": "fec544abafa5f5b637c1e82ee16895fcf9426dd17af526c26a3c8862f7cffdfb",
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "path": "/not-found",
+    "heading": "Page not found",
+    "snapshot_sha256": "4f08470b100b17339a89337adef61c9bf4c9a535094b5cd72ff61400c04bd383",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "path": "/",
+    "heading": "See every webhook. Prove what happened. Send it again.",
+    "snapshot_sha256": "d936373b282ac60f17f2a58bb53cc9c94fe5f910d2136b79d2cb0525bd054c6f",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "path": "/setup",
+    "heading": "Set up WrongEndpoint",
+    "snapshot_sha256": "ebfd0f2038f1733a4990a447560bdc2dd8ed61bbafe5465ba48b92412a3c83af",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "path": "/login",
+    "heading": "Sign in",
+    "snapshot_sha256": "7f03994602a53bfaec4f63217a6f952687ca4cbd8510f43fc867881b30af4d87",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "path": "/register",
+    "heading": "Create an account",
+    "snapshot_sha256": "5e53bf85eaaf34ce7cca4dfc61043ce32537eb7ef620fd8062342c14fd4bea39",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "path": "/invite/invalid-local-fixture",
+    "heading": "Invitation not valid",
+    "snapshot_sha256": "5089df8c50d1ba8fcff28797e034687220748af18d5f8a6e9d78fac21f968192",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "path": "/not-found",
+    "heading": "Page not found",
+    "snapshot_sha256": "b1a615b020381ff88576607263a9375ef487424b243139449f84258b07d6a8e4",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "path": "/",
+    "heading": "See every webhook. Prove what happened. Send it again.",
+    "snapshot_sha256": "dfb513478b5506fd0c110a444079505e642c750763f12deee7c19653abbbdae9",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "path": "/setup",
+    "heading": "Set up WrongEndpoint",
+    "snapshot_sha256": "39a0304e4e0e44dce6ab25ab12b2f158278d6d191eda49526ec5a6da92391ad8",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "path": "/login",
+    "heading": "Sign in",
+    "snapshot_sha256": "d219395f765d2d5c32e3715779abebb7f0a47f62810229a929d7f1fff2c40876",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "path": "/register",
+    "heading": "Create an account",
+    "snapshot_sha256": "830788e8f9f9f58a8a65d314af9d713a62ce47f046e3fde8afab38786fa836ca",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "path": "/invite/invalid-local-fixture",
+    "heading": "Invitation not valid",
+    "snapshot_sha256": "8b31f05a61a23f23afa65bfd7424529104e59a141963c221b1b6e86f7a1503a7",
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "path": "/not-found",
+    "heading": "Page not found",
+    "snapshot_sha256": "994cf71aa3d834ffbc6a18724b027aefe6bb40ed0c0911e9e979202f084e5ca7",
+    "violations": {}
+  }
+]

@@ -101,11 +101,7 @@ Controls:
 Residual risk: with verification `off`, a member can send requests to any public URL.
 This is the same capability as `curl`. Turn verification on for shared installations.
 
-Residual risk: when a member changes the URL of a destination, the stored credentials
-stay and are sent to the new URL. A member can thus obtain a credential that an
-administrator stored, by pointing the destination at their own server (with
-verification `required`, after proving that they own it). Give destination credentials
-only to destinations in workspaces whose members may use them.
+Changing a destination's origin requires an explicit credential choice. Send new credentials or `auth: {"type":"none"}` to clear them. Only an administrator can keep the old credentials with `keep_auth: true`; the audit entry records both hosts. A path-only change keeps the credentials. See `TestDestinationURLChangeRequiresAuthForNewOrigin`.
 
 ### T3. Forwarding loops
 

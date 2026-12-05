@@ -1,0 +1,4450 @@
+[
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inbox",
+    "state": "page",
+    "snapshot_sha256": "a6b135989eb14e729d67da60ec3d53bf688238a19766d361023e7f2e19335c00",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inbox",
+    "state": "New endpoint",
+    "snapshot_sha256": "91e8cf11e7c50b3b7ce1a82cd6812063efe987acf07c63fc0d98b8a2259d49b3",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inbox",
+    "state": "Search \u2318K|Search and commands",
+    "snapshot_sha256": "c97edd650ea80c759e9df9acbfc242b9eb2cdbab1d81a07c7fee9bfb9e038691",
+    "headings": [],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "page",
+    "snapshot_sha256": "7e92f57a41e3f8bee5c7347d6626a805c7c4a1d93439dfc2e0235e1550015c54",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "734f5fe9e1e04872db71a380c6193647d0c8bc2a641a56a91ecb325e90468403",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "a0e72ac439e7c85acc441cb61f048a95ba8585b04a177c3c0309421a11fe168f",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Verification",
+    "snapshot_sha256": "25e5e84074b98a3b692563ec57287eb7418eb404db7cf71b41e2942af9224a37",
+    "headings": [
+      1,
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Deliveries",
+    "snapshot_sha256": "01aa0b351fc896aad228c83428c91c37c16a456d644a64beeeb60ab08b6c3b06",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "912c6f8cb4deff46256de2cd30f1a5206495db96ff85bd33026dab44091528c0",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "9f1698d62d53f79d143c30348ee760a64c2378d381035d2aeb4025710a8cf34c",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "Replay",
+    "snapshot_sha256": "972069bfbe240c5f0ed05c94faf6b318f35b4e105d1bc6661ab4caf98e3c1393",
+    "headings": [
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "More actions > Compare with\u2026",
+    "snapshot_sha256": "dba1127d4bd3ace9c543f2362870c73db32cc0f723c7226ba56d6160412e411e",
+    "headings": [
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inspector",
+    "state": "More actions > Delete event",
+    "snapshot_sha256": "719ccbb6f99fa2970c6b597943828ed9f8401b27098ad115b982a867166362a0",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "inbox-inspector",
+    "state": "page",
+    "snapshot_sha256": "9fb9c70b5595533e1c0cc74bf66cf3de998acb90632abd6ae7a744390c4adc56",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "page",
+    "snapshot_sha256": "e38bdc426f3ff33fe93d32955e41a0dda714d0dd5587629e8108f09eb99351eb",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "b4c2e881babe945a3fc329f811c4e74c3757239d12a11d29eeb4181b6f043f13",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "093c0b6d846a4b01d231a6c6753eeacbb31581d5a12787775aa73fdde6191ad6",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "cff25edd5fac2cddb7f67790b45bd8c3d3bcb2ccfb069c8f5e7987f5feb4ed2d",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "2cc4b066348a9c2563c78e390b887da32d8b55dc782c820ac698a7dadcbb9f7b",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "compare",
+    "state": "page",
+    "snapshot_sha256": "9854bfdb93ecc74e1ef1bf6b9f9cb547d3bc6ee643c1fc9891d6568bfd279d4d",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "deliveries",
+    "state": "page",
+    "snapshot_sha256": "f63d7db77d65db404d1646ed581137eb0ddc9ac49baa65d7198456755cd8fdd3",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "delivery",
+    "state": "page",
+    "snapshot_sha256": "34d3c04ac2b6e7bb71d2541e744923742fcd20baffb1037b02c4eadea6a8974b",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "destinations",
+    "state": "page",
+    "snapshot_sha256": "782400c89cb5b2d680eb711d9ae41a2198ae0374d30185494f13094d976e1e2a",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "destinations",
+    "state": "New destination",
+    "snapshot_sha256": "9699537e6b1c22f2e2290ada2040c7db410271e11928623936366d3ff0a8d922",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "destination",
+    "state": "page",
+    "snapshot_sha256": "d54d801b9aee9e76cfc1f740b8779b024053280eb3eef8a105048af14fda5bbb",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "destination",
+    "state": "Edit",
+    "snapshot_sha256": "e01d898e42a250d24867e5d4f2b3ef5fd0770dd6910306b98b1859b659f3d975",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "destination",
+    "state": "Archive",
+    "snapshot_sha256": "5033b98872765592af9fd8b2778994c0fe26c5d289697be2e42d2a39bce4158c",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "destination",
+    "state": "Delete",
+    "snapshot_sha256": "ec0ab7b6de7d80cb6b92ee0510bf70e286e07883deaef87e21b60ab36cab6ee4",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "routes",
+    "state": "page",
+    "snapshot_sha256": "923913f1f0ace1177db7efcdf5f6452aeb875cd3cb5b29201626d3fbce867a06",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "routes",
+    "state": "Edit route .+",
+    "snapshot_sha256": "9bf4cab78ec95c9ace0de1b0adc6932f6a981bd91f2d0d9709d2c0752bcbc8c0",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "routes",
+    "state": "Delete route .+",
+    "snapshot_sha256": "52a9a556595ee390239497f4caa448e015e2b4ad58e023892d97d26d961c4143",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "replays",
+    "state": "page",
+    "snapshot_sha256": "cbcf93369426bed4d46e1f586db571df0ca63db629f48e5757d7f2cd109eb04b",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mocks",
+    "state": "page",
+    "snapshot_sha256": "505822dd7f94dcdc397cf95981cbc016817be79c0d9c1b672d331bad101f226a",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mocks",
+    "state": "New mock",
+    "snapshot_sha256": "7d590b2722d07bb68bba7269f8d9b05126c78fbe5e3af09ec31c6bb0fea3c364",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "test-case",
+    "state": "page",
+    "snapshot_sha256": "72c8a3b904cf73d138a6634530cc05448df641c5b4e74b20a6dcd3422871ede6",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "test-case",
+    "state": "Edit",
+    "snapshot_sha256": "d519a72ad1a1ee52e16d84833fe6cb11edf0f2fc5f118108d4af22e7b72d8dde",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "test-case",
+    "state": "Delete test case",
+    "snapshot_sha256": "a0335078a850ea94c87d4b9e7e91e871ed5a9d456137cd2f9dd64f8821275bbe",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "operations",
+    "state": "page",
+    "snapshot_sha256": "321f6c84264b7c1e052c5b87f4506b88b52e719a1aaca91abeedf5958ff0b866",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "api",
+    "state": "page",
+    "snapshot_sha256": "cdf40e884a4e4adc3555446d66887c67eaf4489cd7ffc95ae2c7d6f011abe8ab",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "stale-destination",
+    "state": "page",
+    "snapshot_sha256": "78af5a22158bfd7bc4b7eb072c360199b4e19d8622457bb5f6b8d363871e5abd",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "stale-destination",
+    "state": "Edit",
+    "snapshot_sha256": "0853ac5321f534c598fa43131ae8b6c5e96414e6d16ebb4477994d0df6a64edf",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "stale-destination",
+    "state": "Changed by someone else",
+    "snapshot_sha256": "741cfca4d3a6311f041c33c310f070b0415b6d6e1dffc1cafddd9384d8cb44f9",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-general",
+    "state": "page",
+    "snapshot_sha256": "a7021287d8be639742d6b1c3a870619df0d82ba6fe732375ac6a3043069922f7",
+    "headings": [
+      1,
+      2,
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-general",
+    "state": "Replace URL",
+    "snapshot_sha256": "70188de85c24f5e04bdbddd5ee58bac6da6d51c8c374e8b69391497d4727db13",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-general",
+    "state": "Delete endpoint",
+    "snapshot_sha256": "d0d59a6cf554a90edf70f49643ab21132aa9b60f7fa1775bd5667070ee709ae3",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-routes",
+    "state": "page",
+    "snapshot_sha256": "a986ac67b6d225caa78c4d4fc283db49bbd0033412e26b48b2c31700523aa299",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-routes",
+    "state": "New route",
+    "snapshot_sha256": "58464949adb3622f2e56be1d345bc42a9040220106e3ff0d9ae50e360e776c11",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-verification",
+    "state": "page",
+    "snapshot_sha256": "db818a4e5485dc9c6df6f670af26e9825228544acaf5364bd8c9470cd8b18fde",
+    "headings": [
+      1,
+      2,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-verification",
+    "state": "Remove secret",
+    "snapshot_sha256": "0d66bfc2c3874a1cc77b72573e18eeec06ec3228687f5cf69bed18f6255122ea",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-response",
+    "state": "page",
+    "snapshot_sha256": "ab1e3696fbcf4bb1bb3319078a75330d51970268caab6342489adcb74e8eb105",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-validation",
+    "state": "page",
+    "snapshot_sha256": "cc8d3d1bb5315dc0dffd5fbe131a32b229fd98033050af49b18710d9f36b4741",
+    "headings": [
+      1,
+      2,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "endpoint-limits",
+    "state": "page",
+    "snapshot_sha256": "85ed3ec990fff57e61ea57e6c6ed39c25b4a432e7e84051df02c24800be184ff",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "page",
+    "snapshot_sha256": "23a77badd2e588e8584f2254ce8d10b3db35372845767359fc913fb3f4c07147",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "New rule",
+    "snapshot_sha256": "2fe43145b2a5f3af7b1ba89c7ff449c3097d3640daff07d421f3ea077b46ffb8",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "Import OpenAPI",
+    "snapshot_sha256": "1147542ef4f341c94aa9b4251bdf2951d4c9a88c3100c86241e4d9a34a9f182a",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "Edit rule .+",
+    "snapshot_sha256": "b0e74137b84ae485441f085fccdc04e36436aa5da4bc0dae46c46c86981db0f2",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "Delete rule .+",
+    "snapshot_sha256": "f6856e9ff1340f3e07b2fc2c0a1b79ef26fad4288f2f38f9fb4badeca408cd1f",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-requests",
+    "state": "page",
+    "snapshot_sha256": "f396ef5f73faf07635ac067735e4a46ddaa60fdb56eb11d0a6fe6422a3f8c917",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-verify",
+    "state": "page",
+    "snapshot_sha256": "0f9c6ae9cc245ab16f5a70f653310c4238dc68d0828447f6833f7462db4866ab",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-settings",
+    "state": "page",
+    "snapshot_sha256": "47ee55d9d97f2447aeff0943d06393e2ad01f7f5208382dfb94926029cc166eb",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-settings",
+    "state": "Delete mock",
+    "snapshot_sha256": "2e5d8e042a0b782a34deb4a763dbf82b6fd77f44d4e86ce47a9b4d0d072aa249",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "mock-settings",
+    "state": "Clear request history",
+    "snapshot_sha256": "06976b171f25830eb9566f305fa177012d1e5a4fb79cb4b5c53a9779f51c6ea9",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "tests-cases",
+    "state": "page",
+    "snapshot_sha256": "133026b3f5b74a989755ddb09720cd74fb9a5b05a872e919c38f0e576466237e",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "tests-cases",
+    "state": "New",
+    "snapshot_sha256": "3ba1d229f3fbd46d7905a193b0089bc0437a205480d878c54d071bc5287c8db2",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "tests-send",
+    "state": "page",
+    "snapshot_sha256": "c5ce79697b20a0241a1c91d838b13dbb02216cf7de5c6f934c4211153c4fadb2",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "tests-runs",
+    "state": "page",
+    "snapshot_sha256": "95f93702e98321db82e8f86d06a3714d6a60757f68e2d6ca0c14b10d6f2500c2",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "tests-tools",
+    "state": "page",
+    "snapshot_sha256": "5318f0b65610487073f83627bfc2f2c296df17b1bfcdacbfd2056ad86a68e09b",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-workspace",
+    "state": "page",
+    "snapshot_sha256": "ace2da9ecc2d4fd5da4ee907fa310cddf35bef27168d05805459399fa5e432b0",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-workspace",
+    "state": "Delete this workspace",
+    "snapshot_sha256": "7a7a83139735bdeaa3d74ed3c445ca00b64fcae1e5222358dcdd9abb9d7e7746",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-members",
+    "state": "page",
+    "snapshot_sha256": "b596dfd29e4582126f0886d98ad56d6edc4cdb68ae3cc7dc781fd9e769b29291",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-members",
+    "state": "Leave",
+    "snapshot_sha256": "7b54afbd53c2b01abf16b7a07498f4423bd2c5aace6d16a4103e8f51fb0e1657",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "page",
+    "snapshot_sha256": "7a8abad5ae850196d6c14e782967e008851b54a4df6e96485f4ae77900f5c8f4",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "New token",
+    "snapshot_sha256": "d8cac1c5471d59565f42406d6496672b5e7c3267200403d44d59beed4c7b5f67",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "Rotate ci",
+    "snapshot_sha256": "4e061b7ab3e4d679a85467c0c492949ac0408e32c6a9063f7d2212fabe88027b",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "Revoke ci",
+    "snapshot_sha256": "0618b76d74a6228a6e66101b028c7c05acb53090ccc1e5672b864a62cd00ddec",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-projects",
+    "state": "page",
+    "snapshot_sha256": "2e81cebc0312ed14ac88d36d339514232ed81eedfb4dd9f140313da74e546084",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-projects",
+    "state": "Delete project Walkthrough project",
+    "snapshot_sha256": "fbe24cdd0601df1fba4a697b6000e84bfa7249dd12fa1b2984dbee1ba05446aa",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-audit",
+    "state": "page",
+    "snapshot_sha256": "b578debfccb1dbec809a23569688a02ae5fc5ed3765d24e9dbf907c4f8f90588",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "page": "settings-account",
+    "state": "page",
+    "snapshot_sha256": "6694c47fa9ea67ba3e3aa0b1383b5efac383afc7b40c636006c80df3b4108ed3",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inbox",
+    "state": "page",
+    "snapshot_sha256": "73ec683e80058cba1628ff61a37bd23bdbb9a9bbeb50ab4c774b49253316f80a",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inbox",
+    "state": "New endpoint",
+    "snapshot_sha256": "4126ebb18ec026ebdfcd3b6db6d143ac8c5f51a030fa5ac97551700f52006288",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inbox",
+    "state": "Search \u2318K|Search and commands",
+    "snapshot_sha256": "c0c6de9149f7137bb5b344bb83240cee19df0fca34147b4a1121042bcee5b0b2",
+    "headings": [],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "page",
+    "snapshot_sha256": "c999c4766460fa8d3ae8aab1a7d909fbf5adbdddbdb945d994afc0374f3bead6",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "bf14e983e9fcc000e52c34fa89b9e3dd2ad94e0ea5167c6adb56cb4c6ef59b47",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "7878ea6e490cf99f9d5b428a2d14eb02657ec96275026e9ceeffe97c6c93140f",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Verification",
+    "snapshot_sha256": "db17aa6a6125bc37d745f41f0eaa0f9c09612553daedae74332e4db176481798",
+    "headings": [
+      1,
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Deliveries",
+    "snapshot_sha256": "f545e5b7bb79a3a50c0b2b0735a3f4cfbc7991a15a0d7e23b32884c946e2f125",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "c31d5ae5fa7e9f851b2a9c1214d2d7941bad67f8e32730df53b3b84d47ffcf29",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "cd099988d1135f2c015ea28d30951f7763346fdf7fd9f811d8ac16a2644c5cd1",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "Replay",
+    "snapshot_sha256": "27bd06f4f036c0a4f144a3a37b511400a88d957d5ddde1f8e3b6dbe95a263e97",
+    "headings": [
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "More actions > Compare with\u2026",
+    "snapshot_sha256": "b2bf2de54d7307f9fd80736e74e6c805e1c75eca2300aed121863295b869a3ce",
+    "headings": [
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "More actions > Delete event",
+    "snapshot_sha256": "4cfa3ed2ec67ea462e1514d9385a9b816e22aebe2160590ef1b0ff1183b0136b",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "inbox-inspector",
+    "state": "page",
+    "snapshot_sha256": "ae9dfdcae319bbc091ee1daa2f139736d903c8f3243f94bfd7631f500c8f17ca",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "page",
+    "snapshot_sha256": "b7e5abc463e534c80f0a5a1a19167098666d9645a2320e07a4386c13d5826f52",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "8ffc03286748b75afccc67b0c89a9b8e8749dd80f29d62da736c2a31dfc9b0de",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "a3afeda701f088dc88b271ecb0d3ad11e3bd7109a2db009788390e7aa6553233",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "8266a338875c31fed37fd949ed30fd47c9162462127e90f73cf51ce1a49b90e7",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "88386b49933331309de96d277fb45eb704bcacac4a75a4058cae89358baddfbb",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "compare",
+    "state": "page",
+    "snapshot_sha256": "90cd28db1ae17f5798f68312cf3c54cf41827a86a75a72caffbaef96c9e029c9",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "deliveries",
+    "state": "page",
+    "snapshot_sha256": "145ea8588489b239989fcfff2c231b1b7ca38e253b54cd168eb6161abbb963bb",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "delivery",
+    "state": "page",
+    "snapshot_sha256": "d90b0029dc16d20c8dd928e10219e7f3134dd9a2ef110b11a64a70a3586f5a28",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "destinations",
+    "state": "page",
+    "snapshot_sha256": "fa78c17a5a6260f2191f979933a75a92b80a8500f5ae241747cccf1fe3e8a820",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "destinations",
+    "state": "New destination",
+    "snapshot_sha256": "2e9c7c3a84182a6fb3b0eff2028f59421fc4767494fb4c5de4bfc647c61a346c",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "destination",
+    "state": "page",
+    "snapshot_sha256": "53910fdda09d9fc9652a2fe8548c5da57e7b2fa933bc3484f7100de00a09a2ce",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "destination",
+    "state": "Edit",
+    "snapshot_sha256": "a1b692bcecabef5a076bad4ebf135e6fe5473722641eda83b2f8897a8cf1786a",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "destination",
+    "state": "Archive",
+    "snapshot_sha256": "21a193c1b143821fd9180a3347a73d5c5d1e85260b06d06e7eef8b97f332b365",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "destination",
+    "state": "Delete",
+    "snapshot_sha256": "f2d1614764e19fb34c2deb74f2de43ec243f5b1a9f78df0101a267020e2401a6",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "routes",
+    "state": "page",
+    "snapshot_sha256": "436b951fee4c8f544f55ef6653991d9b2d4cfac5448c598677092317a22d60dd",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "routes",
+    "state": "Edit route .+",
+    "snapshot_sha256": "310539542156fa124f6749eb29314671d396f4f948a7fce0ee3b3549d44b0ef6",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "routes",
+    "state": "Delete route .+",
+    "snapshot_sha256": "f998c128aab318da8573a13bb011aa85dca0747ddec0f8ed7ca0c1b2f3eddacc",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "replays",
+    "state": "page",
+    "snapshot_sha256": "33b1c843ddac616b2a1c4acff3066fd11d69ed862dad9595aba1ae88d76de4f2",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mocks",
+    "state": "page",
+    "snapshot_sha256": "0a2199485b2f8893cb5668c02ff18f31246716ccc9b3accde6105d85575d300b",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mocks",
+    "state": "New mock",
+    "snapshot_sha256": "a1a15430f970134fb954a952195e93d7cd0757c319770cb5dffb40a5dcaba170",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "test-case",
+    "state": "page",
+    "snapshot_sha256": "0c3036c636e2f6e9dc1eb08eaf59650a6128c7cd1a9ebb01ff629a35207220cb",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "test-case",
+    "state": "Edit",
+    "snapshot_sha256": "43456a4925c2b4d27ca9e5457dc13023dded8e21ec86eeab4bd1423ccf47d6e4",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "test-case",
+    "state": "Delete test case",
+    "snapshot_sha256": "e32988578adb786ce9aee0147c7e6de8b54925da83704ad46fa28ea008c28631",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "operations",
+    "state": "page",
+    "snapshot_sha256": "ac85cedd584e488ea9cc6ea5bb5f22023992111a088f24a84bfbaacf7e8207c0",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "api",
+    "state": "page",
+    "snapshot_sha256": "266cefae77c06939173a4cd93dc4aa7e45312b49cf7ab083c5d8f29667fff621",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "stale-destination",
+    "state": "page",
+    "snapshot_sha256": "5dbd2c8096b970e5bfc71547b327ca83fc24938cf8aa2d1b58c058fd520e220f",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "stale-destination",
+    "state": "Edit",
+    "snapshot_sha256": "6bcba0a48db0167d7617a7ca8dc52410410aab53f04d9e6eef11064521f415bc",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "stale-destination",
+    "state": "Changed by someone else",
+    "snapshot_sha256": "4bb2dfb05df38648dd9575267589e72a27d0c2c5fa6946e2c2aa56a46101aac4",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-general",
+    "state": "page",
+    "snapshot_sha256": "c42032df54c6069c0c1c80695512237dda1881ea469e15097637a9e9020f1c03",
+    "headings": [
+      1,
+      2,
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-general",
+    "state": "Replace URL",
+    "snapshot_sha256": "3d64efce3a8fb4bd39afdf4062ed0593e5fe043375c28994018cf34f17d29700",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-general",
+    "state": "Delete endpoint",
+    "snapshot_sha256": "f24ab636dfdc8744ff82fc04510210e3567df29bb7596bfa23e7dde73a28a928",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-routes",
+    "state": "page",
+    "snapshot_sha256": "b0e03a7c54dbd58317eba26fc2ab91675c37766bf93b89c1fde79e529c9d124b",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-routes",
+    "state": "New route",
+    "snapshot_sha256": "6d20b0a7c21fb38f218a3f615445c740e86db6833bc67070e4544d7c3a63feee",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-verification",
+    "state": "page",
+    "snapshot_sha256": "7e0f05b2800a78fdd82731ecf0e9dd14a6021fc95a15197be66a94f9d37103b1",
+    "headings": [
+      1,
+      2,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-verification",
+    "state": "Remove secret",
+    "snapshot_sha256": "7b08997d39741da97b7f07bcebdb96c4f3ca8cd50d561b0e7d6ec30c9d90caca",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-response",
+    "state": "page",
+    "snapshot_sha256": "89aad07a010478f09360a1caf0b3d3003c32e1d44ed93a66f60334572149502e",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-validation",
+    "state": "page",
+    "snapshot_sha256": "70144574eb10c99bb63591fd43616338e6d7fc49fe59f0d91f5a255101fe50e9",
+    "headings": [
+      1,
+      2,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "endpoint-limits",
+    "state": "page",
+    "snapshot_sha256": "650d4c1d6a2318327e86788addb0388a7fc55fbeb646fe58bfa5ab6bdc3d58bc",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "page",
+    "snapshot_sha256": "d46d6dbeae0ff0419cec1d135bbb7ad00e35de5824af7020cf260c5b8ae1f5e4",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "New rule",
+    "snapshot_sha256": "aeab0e4e3c0022936d09bac01c984c678b824e71a81faf89a5be737ff5c28952",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "Import OpenAPI",
+    "snapshot_sha256": "d282864992abf1b63e525f15f0cc7788eb7bb5cf168182e634186a329e9363c0",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "Edit rule .+",
+    "snapshot_sha256": "0f363dc2b04f2c7b4eaf95d06aa0255e4bdc334775ac4353562ebbd67695cf07",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "Delete rule .+",
+    "snapshot_sha256": "a6ae9a73277d6731e1eb24bd240abbebfd46ea950e363d03568bbc7bdb928e7b",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-requests",
+    "state": "page",
+    "snapshot_sha256": "466c0303301da3b40764abf751844169d178e0b92209064342e0c434642afb42",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-verify",
+    "state": "page",
+    "snapshot_sha256": "d7564ddd8801d6a84d7e5c5b4d0a211c8dbfed1f905d2c544eacbc8f4175729f",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-settings",
+    "state": "page",
+    "snapshot_sha256": "74bb4214940b4182e84ab04264fbaffd6164c4b6179d228c240de30430ca44e1",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-settings",
+    "state": "Delete mock",
+    "snapshot_sha256": "649382622989ff87bbd24a2410bf6425f87b5bca8e8550d378a597aa38ad9a77",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "mock-settings",
+    "state": "Clear request history",
+    "snapshot_sha256": "8cf3646c6e4980bd829cf8c45db67c1d9be2da054c19abb177f9968acddecf89",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "tests-cases",
+    "state": "page",
+    "snapshot_sha256": "4450c9cf5e2645ed3eaceeddee2793bb85379071d2e4bdefc8623a7c665ee8f6",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "tests-cases",
+    "state": "New",
+    "snapshot_sha256": "977a63de699ae8eeb4ae1e930c4a3e4cb4d265852847222a0fb2a9cf55d76299",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "tests-send",
+    "state": "page",
+    "snapshot_sha256": "79b2061de075d000b91510b0251eb655db4f46dd45e937e08c2ecd77507113c3",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "tests-runs",
+    "state": "page",
+    "snapshot_sha256": "e4e3fd6c0f17da40f4395b7d19c6e195b1e34f9804dca6900d980b5efb6207ff",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "tests-tools",
+    "state": "page",
+    "snapshot_sha256": "fcabafe974ecce79056cb6bc1c92dca80e5ae61b4da269ae07a643382fe836e5",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-workspace",
+    "state": "page",
+    "snapshot_sha256": "68870f4b0f04734d2953fd17a3b5a71b208a7b54a37ab640106e5ed3dc8db678",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-workspace",
+    "state": "Delete this workspace",
+    "snapshot_sha256": "ae4f04c088c7b84acc2037ed9053f3d3a309cfac7c9e009b8cf347a40998e796",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-members",
+    "state": "page",
+    "snapshot_sha256": "2472ec7808b9a87966b84c626576032dbfb258e0d9d0489c2e3d24bd8a446a64",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-members",
+    "state": "Leave",
+    "snapshot_sha256": "90b160cca81592767df218a508dad7031a6c2ce807b8ed9f4d281c82c3f474a7",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "page",
+    "snapshot_sha256": "510a351baf16b5beb24bc83dbb2a63c78a1cb6233a8cc7a2898553ddbdd7eaeb",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "New token",
+    "snapshot_sha256": "8b4cc8240865dda6d3a4b8c999b645b031433d9e4d8f6703acbb8d22654532ba",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "Rotate ci",
+    "snapshot_sha256": "1cf0f0e64d638edb1acabdfee0a486dcc52a6699cf8c7885c664fbe12140f519",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "Revoke ci",
+    "snapshot_sha256": "8be9bd56e697adb4789a32f07e4e78f3d9181223288b35e178383adad04bca12",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-projects",
+    "state": "page",
+    "snapshot_sha256": "39404c4e8fd2198ab9bc70826ff2c4ce33aa6c72fbe9e4c4295f5dccdcb081ea",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-projects",
+    "state": "Delete project Walkthrough project",
+    "snapshot_sha256": "2312aac9ace7db31a05c10bd5af986947c2e2aa9de6784fc83b2d74c4264feec",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-audit",
+    "state": "page",
+    "snapshot_sha256": "093fda499936e40f44c5e90be1a7277c95de336aec388285176b1eb54327d057",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "page": "settings-account",
+    "state": "page",
+    "snapshot_sha256": "fc0f7ae792e6083358d5d990aac7c34674652b3d799002c78cb35d0ef2e2a13a",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inbox",
+    "state": "page",
+    "snapshot_sha256": "cafac01bcf5bdfc47340b58d78de24386bf9f991b5a01959982d1df0410c2d81",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inbox",
+    "state": "New endpoint",
+    "snapshot_sha256": "28b908f7265c509e592d69259997a2c2712dd325f1155683430aa0f4695be484",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inbox",
+    "state": "Search \u2318K|Search and commands",
+    "snapshot_sha256": "9811be1ec914b537c1dbc9b309ce95e481982ffb195bb5727129d86c34983aa7",
+    "headings": [],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inbox",
+    "state": "Open navigation",
+    "snapshot_sha256": "eb06acb79e2b7212f121be47e6f2afa5c36c1c2ff4ea8efd35f978da2870afbb",
+    "headings": [],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "page",
+    "snapshot_sha256": "a12e677dc5d7ebfb5526cb600cbb29aa9839e991cb484a0da82d23c7149e8baf",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "a815c538e0383d9c29e48e935a9b5f1fc63c71195754dec77c326a56473459ee",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "59552f8d4dad183d68c842ccb3ce25ca745f94189d5d3144d0a05810b13eaa55",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Verification",
+    "snapshot_sha256": "a0a9dcfc837cd5909bd6e98cec37da56f90eaa302fc0660b67af36f72e3b3788",
+    "headings": [
+      1,
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Deliveries",
+    "snapshot_sha256": "da5ecc8f9ddba54e6d42e044c91986a69abd36d0c84d214f5ed0dd3c6cdd3963",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "dd170883fb3a29e3c5562e016cde87e1a96e00bbb2f037d1cbbf2b4d7bfb0aad",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "cfbedd460dd95ba6e83ba290f0a8d4e1ad5d33b7dc9a3d1b5aeb315c59b25d79",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "Replay",
+    "snapshot_sha256": "283eadd82130cd2afaa737785dd943c9038b3aabd965343aa20b3edf8a4613ed",
+    "headings": [
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "More actions > Compare with\u2026",
+    "snapshot_sha256": "6e1f16a40e52652c5c87f08b30b410cabcb9578a124fb0b02cbec7dec2cfc3be",
+    "headings": [
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inspector",
+    "state": "More actions > Delete event",
+    "snapshot_sha256": "c06622af35b8649b3d9a9758b13eda622f179d35e3307f1247eea7221e85b916",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "inbox-inspector",
+    "state": "page",
+    "snapshot_sha256": "00e936a6c81f0dd4273a2ff898dc1d0fabd38c019e3167aadd4da13ac75e4667",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "page",
+    "snapshot_sha256": "902df549abbf82b0e3762cd648447e6980f84060bc02ed1d90005eba4e119d46",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "a41f526db8724a5d29651f019b228f2d938bb2ec6d4d13ee3cb47204a7120899",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "58e6de7f925e486b8d75f5e5bb388a13f1d5a3e73cbacd8d1d4696523ee8d5d9",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "9b830ab1478e45d41140ba7ec81d7f9ed3a14da44942f6076b78ac15d50802c7",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "7450b275dda243c5744cf398a9835a5223a322afc7f5104b4c08bf733fe80e5c",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "compare",
+    "state": "page",
+    "snapshot_sha256": "44743321cab0b44f90bd44eb60408c897096be079444cf31c96449948a1cfda5",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "deliveries",
+    "state": "page",
+    "snapshot_sha256": "8b807032d6386dd7687235502f8804532ef9048b9b38fa177a4430a7a7d40066",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "delivery",
+    "state": "page",
+    "snapshot_sha256": "b050a9f67518fc27d0cc377f99d7c5a3d5e57a96d9887867ed8835b250e24774",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "destinations",
+    "state": "page",
+    "snapshot_sha256": "0152ed6d5315dcdd7c2e7854d13c7bcf4a874b42fda733691ac2586d12f4794c",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "destinations",
+    "state": "New destination",
+    "snapshot_sha256": "607804ddd3e57ae47d5002e54c5f3178ab91079c5b580efcfa65663336ce00a6",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "destination",
+    "state": "page",
+    "snapshot_sha256": "8493d869c5df7a534a60bdcc1cd714acb76acf12e5f56be1e75c1496771edf9f",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "destination",
+    "state": "Edit",
+    "snapshot_sha256": "81df0630c0d5ded1361a7c6d91318eb2a35d92c26cb3fa09cd0e936da1fe4aa8",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "destination",
+    "state": "Archive",
+    "snapshot_sha256": "eeadcc6a71d50eec6f5a7e0858dbe604340c874515ab110e07bc241f609606c8",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "destination",
+    "state": "Delete",
+    "snapshot_sha256": "2c422b7d56c2d47027e619cdf51626d8c4a69467d115c6ac84dc251b5a6d62ad",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "routes",
+    "state": "page",
+    "snapshot_sha256": "6456e71fea3c7565fa5f244646ef5e241c36f3142df67cf8c89384ca17d2f811",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "routes",
+    "state": "Edit route .+",
+    "snapshot_sha256": "a0af414d653cbe526e202bba189b16191e8d1347147552178a7138590c0b40d6",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "routes",
+    "state": "Delete route .+",
+    "snapshot_sha256": "b22678d94e47789b23935221208b8acea26a593cb0ec6e53f969b1fe3eb2099d",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "replays",
+    "state": "page",
+    "snapshot_sha256": "2ff8849819242372ec87bab2d00a72310241f5c8d40d6a319a724750632aa828",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mocks",
+    "state": "page",
+    "snapshot_sha256": "47fcda9ed92aeadf2d4f04ce36ba85bb500cee886d863f9fe400438094c069f6",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mocks",
+    "state": "New mock",
+    "snapshot_sha256": "aad884bbdab2b41c09dca0783cdb52a562e1f24d1fda4483717efe5fe77ff504",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "test-case",
+    "state": "page",
+    "snapshot_sha256": "10aa4f95eeaf0cb915f92e08afbc8543bb2b21fa1c8e81d7e9d451b251a75443",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "test-case",
+    "state": "Edit",
+    "snapshot_sha256": "9c72d2adf0f3f8cb608949f40de62346e08c6cb356687f29b9468f2455889341",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "test-case",
+    "state": "Delete test case",
+    "snapshot_sha256": "bebd4377afae0a24a9cbc039083c6d96a210dc9759734e7f6d0241e61204878c",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "operations",
+    "state": "page",
+    "snapshot_sha256": "46f5607faae1f55a4bee87169b462e0ad6a22d514889350b5f5735f7d96f4d97",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "api",
+    "state": "page",
+    "snapshot_sha256": "ebcc68d776f0a882b0caf3d586bc89ba0be0963670f8d8c460ef67edf4f69348",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "stale-destination",
+    "state": "page",
+    "snapshot_sha256": "cdf713f6e841dcff7c8776e7f44c3d212b93d3d7fc744e77744892b36a4f88cc",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "stale-destination",
+    "state": "Edit",
+    "snapshot_sha256": "d8999f5d6d4f524f083e6f19a0c8dca558f10541178b4df3c3e304fdef3bb32e",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "stale-destination",
+    "state": "Changed by someone else",
+    "snapshot_sha256": "fe4eebf5d14b8409a02b389356b416dc9126f57dae2e041206a30b19eb176e6c",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-general",
+    "state": "page",
+    "snapshot_sha256": "c5fe4bd7ab5837b09d86312945dce2fe3ffceb4fcd106e9dc85cceb4f5d623b7",
+    "headings": [
+      1,
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-general",
+    "state": "Replace URL",
+    "snapshot_sha256": "8b13020af198b71e5bd24d17264dd6b189383968b20b5d7f65bb774c541f1180",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-general",
+    "state": "Delete endpoint",
+    "snapshot_sha256": "f394a4b1c3e5c15d7602c7909c3b61f3216117b188cd2fcd2537195783f4eb32",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-routes",
+    "state": "page",
+    "snapshot_sha256": "a0b3213e795350a393b6aca5a45019af427bd893c31e70c5aab8fc862d85dd58",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-routes",
+    "state": "New route",
+    "snapshot_sha256": "e0878b8360ae3a9bacde4d9ec5c9dec8b8da7b175637ec2e779c6681a4c1d933",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-verification",
+    "state": "page",
+    "snapshot_sha256": "dbebc5b7a72b857781b7f1912ac0144d0367c357a082c46a2b95107d125ba8ba",
+    "headings": [
+      1,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-verification",
+    "state": "Remove secret",
+    "snapshot_sha256": "ed477a8203f979438c93ee03eaf4ed1d3ab2ab62a32de64a461430af5d5eb210",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-response",
+    "state": "page",
+    "snapshot_sha256": "a36458631e43d4b5d10cdba4fa48860baba926d3fb3ac90ef42cb7ace8f68616",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-validation",
+    "state": "page",
+    "snapshot_sha256": "23c9b6a7af65f39f47c497ced5d4a091149d5a84f0c6241a47e310f0df0ae711",
+    "headings": [
+      1,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "endpoint-limits",
+    "state": "page",
+    "snapshot_sha256": "1bbbbf128a126c406d3a99263bc95cbf7bc05bfa47f0cbad8af9a29b78f72b1d",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "page",
+    "snapshot_sha256": "17d4144011b6e47d6bad217e7ce66b35fea73f0627fd20fc5ba95fec312c437e",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "New rule",
+    "snapshot_sha256": "75ba3face70cd44cd7aec3f64d8fb0e5d79906512f0350ef32cbc65475a0d219",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "Import OpenAPI",
+    "snapshot_sha256": "ee7a72396e7fedadce7ac5988e6934c5bbf2710c661b497dd8f057a90c2adebc",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "Edit rule .+",
+    "snapshot_sha256": "f0050280059175a2551024033a75b02910592d8bfc6a806281649ba5d7d0385f",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-rules",
+    "state": "Delete rule .+",
+    "snapshot_sha256": "13d223a832fc9d1fc1115ab18c809723d9aa2c18a367c5a5f1572dfe1f701e8f",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-requests",
+    "state": "page",
+    "snapshot_sha256": "ddd88ba91172b036f97e49dea36a2c687659617379af80f0c1a1ca55a3be2d68",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-verify",
+    "state": "page",
+    "snapshot_sha256": "bb0315c2783b8a9e13cd15afe33053a35d9a0f1db5790e8d7e7261792aa46464",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-settings",
+    "state": "page",
+    "snapshot_sha256": "e33ec83b5f11d6fa98f0b63f1adee7a8234e8d0e09f1481f62d297a37a85857f",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-settings",
+    "state": "Delete mock",
+    "snapshot_sha256": "6dbcfb81b18e5d3007099ce4439b63c3917452f8379c1ed5f857a086b6459340",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "mock-settings",
+    "state": "Clear request history",
+    "snapshot_sha256": "c26322ee2188ddd3046ace4eb4fd17015703738d5bfafe95a7cf4eb2e525a0a6",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "tests-cases",
+    "state": "page",
+    "snapshot_sha256": "5a3ef8a7880daa6b99fd59e245df4ecaad417308b900831dfe815229ce4bbba0",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "tests-cases",
+    "state": "New",
+    "snapshot_sha256": "38274e33197d6b57cf505b0f22205481c65a2217289e596dda67de334250339b",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "tests-send",
+    "state": "page",
+    "snapshot_sha256": "2e73002000961452426ffcb279ecf2e4101af51e45316fd2bef1041e5e7194a5",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "tests-runs",
+    "state": "page",
+    "snapshot_sha256": "af77273abb9fe6a05b45ffa9360f8e8cd97ecf8e5c9775e2a39f0a08ba8699e5",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "tests-tools",
+    "state": "page",
+    "snapshot_sha256": "9a310219a58a6291c4c024f63009a0b21f6cd41b6070f0d4e9835ce0754b8ba4",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-workspace",
+    "state": "page",
+    "snapshot_sha256": "aeb27f5fe0b4bdfdf6cd14dc3d450a9538d58ecb5665f9ad6a95639f8a13fb17",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-workspace",
+    "state": "Delete this workspace",
+    "snapshot_sha256": "1acc65dbecc91dce29c2002bc5c694b4bf63cddf46661a44c48f782b4863df89",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-members",
+    "state": "page",
+    "snapshot_sha256": "8e6fd5e4f7b6b67b12cdcb02513a861c426dbf1edcf665b22815bcadfa39f888",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-members",
+    "state": "Leave",
+    "snapshot_sha256": "234e64ccac5ebdc97283254ced3b828b957bd4349c9d03d19013840f8182067d",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "page",
+    "snapshot_sha256": "a677f8058b23e038764481f74956bf5b9c7c29a291ecb44744174909640917f2",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "New token",
+    "snapshot_sha256": "f699324e5e149020dbcd9ce7f6f6f1b296328d5e5cac969962d3ef2f9a0a4bd0",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "Rotate ci",
+    "snapshot_sha256": "bf0a0c1e34b1ac6a42503cdff0450a87a032cc66dec95be75b1aebe203f1ab00",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-tokens",
+    "state": "Revoke ci",
+    "snapshot_sha256": "a4152b9ec97eb69a6c4410dfbc94518893ee07820277c439294517e312bf3c32",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-projects",
+    "state": "page",
+    "snapshot_sha256": "5ca2adbd82dd27624855afeadbe00022d62c7c3b5092cff8080de921b5526e27",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-projects",
+    "state": "Delete project Walkthrough project",
+    "snapshot_sha256": "0e9398023004dda2c27a724da5307d5b34442fde5814a4d6bef4961794549dcb",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-audit",
+    "state": "page",
+    "snapshot_sha256": "223acbf78e7a8382efa2f729c2d347aa83009a4ef0caa438ccab8291bd903dca",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "light",
+    "page": "settings-account",
+    "state": "page",
+    "snapshot_sha256": "4b07c3c36c6745739b8f89e63dc4f14bda9402c546793d7df0280bf72735f9d4",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inbox",
+    "state": "page",
+    "snapshot_sha256": "77fdbabc9f6b38918ac40dbd200452f39d83b5164dafdad5b1005d9fd4d0c9bb",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inbox",
+    "state": "New endpoint",
+    "snapshot_sha256": "5647fa6f74641cd09448c9e70c24d5a673e89f6ac52bfe3d0e3b0b4f596db1f8",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inbox",
+    "state": "Search \u2318K|Search and commands",
+    "snapshot_sha256": "32a558a4c2ebd9ec14fa3dd40b4d678b4176693410a32bc7be7940c93fccdba3",
+    "headings": [],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inbox",
+    "state": "Open navigation",
+    "snapshot_sha256": "334b8bf41b4e9a7be83fe18310c536d8bf00a5b786d944fedffe31e80bf06cb4",
+    "headings": [],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "page",
+    "snapshot_sha256": "72837655703d988e140f1d1138da0ed814093c8a141b2842189f44203860d1e3",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "dd03a526fbbb8830a075bb25279cba4cc20380a556e5a4b70d0da8b62ff4b2a4",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "0311929db19d1a58343252b1bf2bfae2673bbbd4c004abd7014889e68a80f92d",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Verification",
+    "snapshot_sha256": "a3941afa26772cacc3d7813c95b3ec23cd04e8f715797ce805f1c3831857a416",
+    "headings": [
+      1,
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Deliveries",
+    "snapshot_sha256": "14995f1892c75873cd739fd46d11d50e94e762abf67bc9889eca9acb549032ca",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "78984fd248a0f99880ed3e63ec4e490f30fe4c4f0a8079d89671c61059b02fda",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "0070f3496ef00179ffef8acf114557d5db52cfa1be66fb0e2ad179bb05e34ac8",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "Replay",
+    "snapshot_sha256": "cfade2d6f42d354e4c3288cc50a83a6eadd0a5d608592cf0ae5d7a4098f78af7",
+    "headings": [
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "More actions > Compare with\u2026",
+    "snapshot_sha256": "0296e8da0e839687d2846021710fc686fc6c9315bb95426081e5e08226b360af",
+    "headings": [
+      2,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inspector",
+    "state": "More actions > Delete event",
+    "snapshot_sha256": "271a742d80402dd3eca1ee3c908e78390b3ab1b21e2dbad8aee8836c17090f04",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "inbox-inspector",
+    "state": "page",
+    "snapshot_sha256": "8576ad2e440cfe2d0f072a3ca7b1c24e1dd68fea4525a49849bacc5221f66c55",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "page",
+    "snapshot_sha256": "410d0092bbee93d0137c4a126d014539e08fae26f265703dace0d338c238b889",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Headers",
+    "snapshot_sha256": "9d2d1e406c21b22d948f774347fe50ceaa4ebe3383b83430523c5e428d899768",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Query",
+    "snapshot_sha256": "b612403bcf5d23a9be82c4738c828ceceb432cacea00dfda10475acdfbafd990",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Timeline",
+    "snapshot_sha256": "33351a82a1a9b9afd2ee92ed22b6d167f9f8ba07bcb1bbd31608353821bcbf3d",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-inspector",
+    "state": "tab: Payload",
+    "snapshot_sha256": "7b6bd41db32a3d070f4d1700e6d23441065602d35c2c88b0d17899b799daf589",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "compare",
+    "state": "page",
+    "snapshot_sha256": "0b82bf6c03b0ef2826c4fc75d1b64e7f5bad0a31d469d8003fc2d8097daaa242",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "deliveries",
+    "state": "page",
+    "snapshot_sha256": "6b9cd22da05ca2fe8ef567c5287b57cf27967d759a1d80d43cf0362c15da0d35",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "delivery",
+    "state": "page",
+    "snapshot_sha256": "ee1ced918eba64d45c213a2bc91814d091c3374012e1a77f94b6db5d2f6359eb",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "destinations",
+    "state": "page",
+    "snapshot_sha256": "54ceff8d11092cf568863728edfb4d76c7ce57c06ddc28d189c3147078f22acd",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "destinations",
+    "state": "New destination",
+    "snapshot_sha256": "c837557b653e88ad03a867e94969c67a5be8295998c604d65c409bcf5b1057f3",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "destination",
+    "state": "page",
+    "snapshot_sha256": "b1580cde12a2b17994e7798d31f24c752826aecea9cc8cc499476ce698ea1d78",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "destination",
+    "state": "Edit",
+    "snapshot_sha256": "475521ea51d4fdb0a706e2dd299cdfcc08d1bccb862eb1440b347dfa187f6955",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "destination",
+    "state": "Archive",
+    "snapshot_sha256": "5608687db0ae85dbdd1ad12b108bb41baf689f2ab34a79efc585c932093a8335",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "destination",
+    "state": "Delete",
+    "snapshot_sha256": "a96742ee23b0bb11c0addc5c16a5b65bb760119943ce1eee218cda77064f4a76",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "routes",
+    "state": "page",
+    "snapshot_sha256": "dc1397cf3ffbc2a49c6e95de29dddc09d122260d0ce977db2217f6d0a1f8a0b0",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "routes",
+    "state": "Edit route .+",
+    "snapshot_sha256": "78440dff6fbe92b18b28d859ebcebcee8cc9fd1cc1573dedfc36d0610a0b2a33",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "routes",
+    "state": "Delete route .+",
+    "snapshot_sha256": "a307b9156f20aac9395491c9d819d824ce695413a07a1f87cd0afbc12e355060",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "replays",
+    "state": "page",
+    "snapshot_sha256": "5a3311b965c344fb17da6b29c495653c9001b9c5ec75652a4f950b4037fdaa8c",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mocks",
+    "state": "page",
+    "snapshot_sha256": "084e50d29016152120a5c28592f8a53b6ec89fd261174f5ee158bc34d4716f77",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mocks",
+    "state": "New mock",
+    "snapshot_sha256": "ec16ce6bc1be25aa3ab37cb012f88b26abaf79cb59afeffc9ba2f60bc4885bf4",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "test-case",
+    "state": "page",
+    "snapshot_sha256": "e0f420228b745f793dbd1284647cc4d456154763b53e0f27c25f3d002972d361",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "test-case",
+    "state": "Edit",
+    "snapshot_sha256": "a96c6c96ff8ffdf26868f6da0ea8e3b9cd137a4869dc79ceb09e8ee44cb62da5",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "test-case",
+    "state": "Delete test case",
+    "snapshot_sha256": "ec1755b26b5e4eb7f91cb75ac31f3e15ca8d0966f7619beef7c3263a0f44c112",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "operations",
+    "state": "page",
+    "snapshot_sha256": "5074276a3236e308ef11ac07557b1d1857908fcb96bb5d0aa45c81605c8f1b30",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "api",
+    "state": "page",
+    "snapshot_sha256": "ebf3e78586e137e9721eeb0cdd5df8e2672954f340e5c2f3e0d5b87a3036742a",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "stale-destination",
+    "state": "page",
+    "snapshot_sha256": "52175dde57937e6177c0886b8ef3446bd36dfa84f7e707b2cf182ef048844e25",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "stale-destination",
+    "state": "Edit",
+    "snapshot_sha256": "adb0d8065e37a841b9f008eb39131be8343cbd857d240dce5fe649951283d0c4",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "stale-destination",
+    "state": "Changed by someone else",
+    "snapshot_sha256": "5d4ef6425fa9fb20e4296a364881e22f083832759e573085fd7c7dd0aaa7e9ef",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-general",
+    "state": "page",
+    "snapshot_sha256": "1eb698beb1cc11598a1031241387e2f2aaec046189acd3d4d9f753f1f972afcd",
+    "headings": [
+      1,
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-general",
+    "state": "Replace URL",
+    "snapshot_sha256": "41fc2bbe3c0fd320c4925c0c9e127c87b7129a9195195b240a035c0852d634b0",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-general",
+    "state": "Delete endpoint",
+    "snapshot_sha256": "e4eb2f05b299518cc5e6f0fd7954e6880aef3c23f8bf81658739555b5c5ef555",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-routes",
+    "state": "page",
+    "snapshot_sha256": "1bf315f247b9df5f3f230bb2aca3907900bf9f992406567fd082c9c20d8b864f",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-routes",
+    "state": "New route",
+    "snapshot_sha256": "96464fbaf4c67f235ffa4f22eafbc180345c95647a92f643d8315126bf975b12",
+    "headings": [
+      2,
+      3,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-verification",
+    "state": "page",
+    "snapshot_sha256": "ee42d6965fb5e1e259d1de38b3888365cb618b37fd37d9127affc19d9b9892fa",
+    "headings": [
+      1,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-verification",
+    "state": "Remove secret",
+    "snapshot_sha256": "fef40cc61eb2cf85a0d2ae77004b62ea30ee0708b05f6b1d47ab763f247c2b54",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-response",
+    "state": "page",
+    "snapshot_sha256": "a4b31159cead65d4d44305607eb0078501e1293ff712e936881c52934ada7d4b",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-validation",
+    "state": "page",
+    "snapshot_sha256": "5f32094a50c950aa612343d671fbfc8466b1d50e9d31399e79f5e4cbae4cb379",
+    "headings": [
+      1,
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "endpoint-limits",
+    "state": "page",
+    "snapshot_sha256": "b61c1bca2669ad0c9077ac8970a90e6f8cb2593b81aaff94f2e5effe300e767a",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "page",
+    "snapshot_sha256": "859239748b4c6f1f1c3be903b61d0bfd58e0a4b80b0898938cf15310ed92d549",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "New rule",
+    "snapshot_sha256": "25ea4d2490b4c84d7f2f8ce397a4cfa206cae820b56d151771f31e20b7692965",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "Import OpenAPI",
+    "snapshot_sha256": "162deaa01e8edac93d9ad1f571dbc427076039168dcbe0c5786bf05fbcc18381",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "Edit rule .+",
+    "snapshot_sha256": "4529dfd70f0afb9797af7705812bf81c32477f8d41229a30f5e0bf6f33e24e55",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-rules",
+    "state": "Delete rule .+",
+    "snapshot_sha256": "289c37242d31cab64c9ae578a3d56278424284368e5288dc7b25d376ca1cdd95",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-requests",
+    "state": "page",
+    "snapshot_sha256": "2ce9e82fc14dd3bc41c6d5134d661d61f11b0b820a316bc4847b707f3209935d",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-verify",
+    "state": "page",
+    "snapshot_sha256": "3e9600deedc2d19138396e3c2f31d52fe195ee0b7f648785138e945cb1ba1423",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-settings",
+    "state": "page",
+    "snapshot_sha256": "219e1c6f800281e990889d5f5df680b1b41c560dce8c251b89e2d5b63b776521",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-settings",
+    "state": "Delete mock",
+    "snapshot_sha256": "97e65763fb011a91e02be8c4d9c086697b72392d34660601119ae79e5a8dbdf4",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "mock-settings",
+    "state": "Clear request history",
+    "snapshot_sha256": "06db96a223e006f8dce22907da3da6a7a4c01e3ed10ad36ea8a4f9e1c5b88701",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "tests-cases",
+    "state": "page",
+    "snapshot_sha256": "93d21e6ed014117f77df3ed7e7e0701909308cd4974ec5952cff1b69e2d56a3a",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "tests-cases",
+    "state": "New",
+    "snapshot_sha256": "daeefaef5cc81f8ecb65e9e24c0c0a2456a8af8d6d7ad10010533da980fdb442",
+    "headings": [
+      2,
+      3,
+      3
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "tests-send",
+    "state": "page",
+    "snapshot_sha256": "b9c4b22a7948a7256034d31345c2336103d466552d3d163634e28939bc098858",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "tests-runs",
+    "state": "page",
+    "snapshot_sha256": "cf1507ed9a4ca9a6135f52788c395e100a5970eae110a5830cea5824b43d48d6",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "tests-tools",
+    "state": "page",
+    "snapshot_sha256": "d1a1f5e3734b62afd023c98bd5734203d9c2a0751275e5a5d412d80be493f1fa",
+    "headings": [
+      1,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-workspace",
+    "state": "page",
+    "snapshot_sha256": "9c9778ea75490dea82e3e1260c713540a24e60a1fc0791715adc2469d084c276",
+    "headings": [
+      1,
+      2,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-workspace",
+    "state": "Delete this workspace",
+    "snapshot_sha256": "63808c9678d2678141d714bbea47214ef0b3adb951b734e445f01d24acb5316e",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-members",
+    "state": "page",
+    "snapshot_sha256": "455c8eb90684052e3e9acfaa6d0362f1a4df2f9690f9f587ae15bd9543118a25",
+    "headings": [
+      1,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-members",
+    "state": "Leave",
+    "snapshot_sha256": "1a311816cb764d67c845c4bed7f0b533af2e17de604a5588f1cee7dae39814a6",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "page",
+    "snapshot_sha256": "5368d29bdf7852e7953d4a886091ed8cc5f067dbbcbe3d0c14a6d61ba6db9e0e",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "New token",
+    "snapshot_sha256": "28dd0a67ca8927b54f5db3cb589f49a4a84797cd9ab4d015a69a705b48238ab4",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "Rotate ci",
+    "snapshot_sha256": "62a6785ac3bb1c6646c79e43cbdb7dc0762ef1b794828af55ecb63217bf2e9c4",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-tokens",
+    "state": "Revoke ci",
+    "snapshot_sha256": "da401d5cc187c827332b046c7e457e0d5cb574fb0bfd5218d5ce10898bdd1d9e",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-projects",
+    "state": "page",
+    "snapshot_sha256": "e3efa5d81d3b28a5af09dfe192a74d3ebcd8abe4c8752e27ff447246e845222b",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-projects",
+    "state": "Delete project Walkthrough project",
+    "snapshot_sha256": "905a2007d91be8f222ea088f09c87329444bebf680cf2e8d58a1f77be78c2c10",
+    "headings": [
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {},
+    "focus_inside": true,
+    "focus_returned": true
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-audit",
+    "state": "page",
+    "snapshot_sha256": "fed82d4511881543bc0b9521b057dd973bcf71d66fa29aee494b767b39ec1619",
+    "headings": [
+      1
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "page": "settings-account",
+    "state": "page",
+    "snapshot_sha256": "cf027c901eb00899da122458f785436b26c30b8a940832b4c5c137f43afd6f55",
+    "headings": [
+      1,
+      2,
+      2,
+      2
+    ],
+    "unnamed_controls": [],
+    "violations": {}
+  }
+]

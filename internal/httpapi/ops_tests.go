@@ -91,13 +91,25 @@ func (s *Server) validateTestCase(ctx context.Context, ws string, t *api.TestCas
 	return nil
 }
 
-func (s *Server) testCaseEndpointRedaction(ctx context.Context, ws string, t *api.TestCase) api.Redaction {
-	if t.Target.Type == "endpoint" && t.Target.ID != "" {
-		if e, err := s.store.GetEndpoint(ctx, ws, t.Target.ID); err == nil {
-			return e.Redaction
+func (s *Server) testCaseEndpointRedaction(ctx context.Context, ws string, t *api.TestCase) (api.Redaction, error) {
+	var red api.Redaction
+	if t.SourceEventID != nil {
+		var err error
+		red, err = s.store.CapturedTestRedaction(ctx, ws, *t.SourceEventID)
+		if err != nil {
+			return red, err
 		}
 	}
-	return api.Redaction{}
+	if t.Target.Type == "endpoint" {
+		e, err := s.store.GetEndpoint(ctx, ws, t.Target.ID)
+		if err != nil {
+			return red, err
+		}
+		red.Headers = append(red.Headers, e.Redaction.Headers...)
+		red.Patterns = append(red.Patterns, e.Redaction.Patterns...)
+		red.JSONFields = append(red.JSONFields, e.Redaction.JSONFields...)
+	}
+	return red, nil
 }
 
 func sensitiveTestHeader(red api.Redaction, name string) bool {
@@ -114,7 +126,7 @@ func sensitiveTestHeader(red api.Redaction, name string) bool {
 }
 
 func (s *Server) splitSensitiveTestHeaders(ctx context.Context, ws string, t *api.TestCase, prior []api.Header) ([]api.Header, error) {
-	red := s.testCaseEndpointRedaction(ctx, ws, t)
+	red, missing := s.testCaseEndpointRedaction(ctx, ws, t)
 	stored := map[string][]string{}
 	for _, h := range prior {
 		canon := http.CanonicalHeaderKey(h.Name)
@@ -122,7 +134,7 @@ func (s *Server) splitSensitiveTestHeaders(ctx context.Context, ws string, t *ap
 	}
 	var sensitive []api.Header
 	for i, h := range t.Request.Headers {
-		if !sensitiveTestHeader(red, h.Name) {
+		if missing == nil && !sensitiveTestHeader(red, h.Name) && len(stored[http.CanonicalHeaderKey(h.Name)]) == 0 {
 			if h.Value == api.SensitiveValueMask {
 				return nil, errInvalid("request.headers", "The value of "+h.Name+" is masked. Send the real value.")
 			}
@@ -188,7 +200,21 @@ func (s *Server) lastTestRun(ctx context.Context, ws string, t *api.TestCase) er
 }
 
 func (s *Server) displayTestCase(ctx context.Context, ws string, t *api.TestCase) {
-	red := s.testCaseEndpointRedaction(ctx, ws, t)
+	red, missing := s.testCaseEndpointRedaction(ctx, ws, t)
+	t.Request.Query = redact.RawQuery(t.Request.Query)
+	for i, h := range t.Request.Headers {
+		if missing != nil || sensitiveTestHeader(red, h.Name) {
+			t.Request.Headers[i] = api.Header{Name: h.Name, Value: api.SensitiveValueMask, Sensitive: true}
+		}
+	}
+	if missing != nil {
+		if t.Request.Body != "" {
+			t.Request.Body = redact.Mask
+			t.Request.BodyEncoding = ""
+			t.BodyRedacted = true
+		}
+		return
+	}
 	if len(red.JSONFields) == 0 && len(red.Patterns) == 0 {
 		return
 	}
@@ -490,6 +516,7 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test case")
 			}
+			s.displayTestCase(ctx, ws, created)
 			return out(*created), nil
 		}, status(http.StatusCreated), maxBody(8<<20), idempotent(), describe("Credential headers and the headers that the target endpoint redacts are stored encrypted and are returned masked, with sensitive true."))
 
@@ -534,6 +561,24 @@ func (s *Server) registerTests() {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
 			b := in.Body
+			var displayedHeaders []api.Header
+			if b.Request != nil {
+				shown := *t
+				shown.Request.Headers = append([]api.Header(nil), t.Request.Headers...)
+				s.displayTestCase(ctx, ws, &shown)
+				if shown.BodyRedacted && b.Request.Body == shown.Request.Body && b.Request.BodyEncoding == shown.Request.BodyEncoding {
+					b.Request.Body = t.Request.Body
+					b.Request.BodyEncoding = t.Request.BodyEncoding
+				}
+				if b.Request.Query == shown.Request.Query {
+					b.Request.Query = t.Request.Query
+				}
+				for i, h := range shown.Request.Headers {
+					if h.Sensitive && !t.Request.Headers[i].Sensitive {
+						displayedHeaders = append(displayedHeaders, t.Request.Headers[i])
+					}
+				}
+			}
 			if b.Name != nil {
 				t.Name = strings.TrimSpace(*b.Name)
 			}
@@ -562,7 +607,7 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			sensitive, err := s.splitSensitiveTestHeaders(ctx, ws, t, prior)
+			sensitive, err := s.splitSensitiveTestHeaders(ctx, ws, t, append(prior, displayedHeaders...))
 			if err != nil {
 				return nil, err
 			}
@@ -673,6 +718,10 @@ func (s *Server) registerTests() {
 			if err := s.validateTestCase(ctx, ws, t); err != nil {
 				return nil, err
 			}
+			sensitive, err = s.splitSensitiveTestHeaders(ctx, ws, t, sensitive)
+			if err != nil {
+				return nil, err
+			}
 			created, err := s.store.CreateTestCase(ctx, ws, t, sensitive)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test case")
@@ -680,6 +729,7 @@ func (s *Server) registerTests() {
 			if in.Body.IncludeSensitiveHeaders {
 				s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "test_case", "test_case_id": created.ID})
 			}
+			s.displayTestCase(ctx, ws, created)
 			return out(*created), nil
 		}, status(http.StatusCreated), describe("Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked."))
 

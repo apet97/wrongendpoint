@@ -8,34 +8,36 @@ This document maps each requirement to the check that proves it. It also lists w
 Continuous integration runs on GitHub for every push:
 <https://github.com/apet97/wrongendpoint/actions>. The table describes the jobs. The run
 for a commit is linked from the commit on GitHub. The last verified push is
-[`e510f51`, Phase 1](https://github.com/apet97/wrongendpoint/actions/runs/47545231044).
-Local Phase 2 checks below do not imply a green Phase 2 CI run.
+[`978eb46`, Scale timeout checkpoint](https://github.com/apet97/wrongendpoint/actions/runs/47558127685). All eight jobs also passed on [Phase 2, `7cc07e9`](https://github.com/apet97/wrongendpoint/actions/runs/47556971514).
 
 | CI job (GitHub-hosted runners) | What it runs | Result |
 |---|---|---|
-| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | Passed on `e510f51` |
-| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | 17 passed in each engine |
+| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | Passed on `978eb46` |
+| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | 18 passed in each engine on `978eb46` |
 | Failure test | `make chaos`: 90 s of load with process and PostgreSQL kills, directed scenarios, 16 invariants | 0 violations |
-| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | 1,165,786 core; 226,158 retention; 2,940,592 concurrency; expected duplicate counterexample. The whole job took 5 min 8 s |
-| Windows build and tests | Both binaries are built and run on `windows-latest`. Unit tests. Integration tests against the PostgreSQL server of the runner image | |
+| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | 1,165,786 core; 226,158 retention; 2,940,592 concurrency; expected duplicate counterexample. The whole job took 7 min 55 s on `978eb46` |
+| Windows build and tests | Both binaries are built and run on `windows-latest`. Unit tests. Integration tests against the PostgreSQL server of the runner image | Passed |
 | Container image builds | `docker build` of the complete `Dockerfile`, then `docker run … version` | Pass |
 
 The `Scale` workflow is started by hand. Its last runs:
 
 | Job | Result |
 |---|---|
-| Benchmark with 1,016,520 events in the table (2.6 GB) | [bench/results/SCALE.md](../bench/results/SCALE.md). Ingest stayed at 3,700 to 7,200 events per second over one million events with 0 errors. List: 7 ms. Search: 9 ms for a rare term, 1.3 ms for a common term |
+| Benchmark with 3,021,520 events (7,686 MiB) | [Scale job result](../bench/results/SCALE.md). The worst search p95 was 5.7 ms (2% term); all requests succeeded. |
+| Earlier benchmark with 1,016,520 events in the table (2.6 GB) | [bench/results/SCALE.md](../bench/results/SCALE.md). Ingest stayed at 3,700 to 7,200 events per second over one million events with 0 errors. List: 7 ms. Search: 9 ms for a rare term, 1.3 ms for a common term |
 | Failure test for 20 minutes (before the review) | [bench/results/SOAK.md](../bench/results/SOAK.md). 427 faults, 143,998 requests, 14 invariants, 0 violations |
 
 Results from the development machine (macOS arm64, 8 CPUs):
 
 | Check | Result |
 |---|---|
-| Failure test for 5 minutes | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 108 faults, 15 invariants, 0 violations (2026-12-05). See [failure-testing.md](failure-testing.md) |
+| Failure test, 90 seconds | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 9,051 acknowledged and 9,056 stored; 16 invariants reported no violation. I6 had no dead letters to check in this run. The 12,437 sink arrivals included 12,419 at limit 32, six at limit 4, and 12 at limit 1. I16 made 12,449 checks and detected no excess. `TestFlightMeterMeasuresEachArrivalUntilCompletionOrExactTimeout` and `bench/check-chaos-coverage.py` check the meter and its coverage. |
 | Benchmark | [bench/results/RESULTS.md](../bench/results/RESULTS.md). Measured on the code of the review (2026-12-05) |
 | Known vulnerabilities | `govulncheck ./...`, `pnpm audit --prod`: none found |
 | Workflow files | `actionlint`: clean. Phase 2: 37 action references use full commit SHAs (0 on the parent); weekly Dependabot checks configured |
 | Third-party notices | `make check-notices` checks the Go and web licenses. Missing and stale notice files both failed the check. Byte comparisons passed for the runtime image filesystem, a local darwin/arm64 tar.gz and a local windows/amd64 zip. No image or archive was published |
+
+Local Phase 3 gates: `make openapi lint test-race test-js check-notices`, 23 Playwright tests per engine, `actionlint`, TLC, 90-second chaos, synchronous and asynchronous promotion. The hosted two-hour run uses `978eb46`, not the expanded sink meter. Its completion is tracked separately.
 
 The integration tests use a real PostgreSQL server. They do not mock the database.
 
@@ -44,6 +46,8 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 ### Credential regression checks
 
 `TestCLILocalTestAlwaysRequiresReveal` verifies that a token without `events:reveal` never sends a local test request. `TestTestCaseSensitiveHeaderBackfill` checks built-in and custom endpoint headers. `TestDestinationURLChangeRequiresAuthForNewOrigin` checks explicit `auth` even when the old destination had none. All three failed on `7d61f2c`. The destination edit browser test failed there on the required basic-auth inputs; it also checks header and signing-secret inputs.
+
+`TestSavedRequestDisplayIsConsistentAcrossResponses` checks direct creation, capture with a different target, detail, configuration export, editing a masked request, reveal and missing source policy. Five display assertions failed on `978eb46`.
 
 ### Conditional edits
 
@@ -101,6 +105,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 
 | Requirement | Verified by |
 |---|---|
+| Local source, image and passive HTTP review | [Commands, findings, dispositions and limits](security-review.md); `TestTrustedPageIsolationHeaders`, `TestPoolSizeMustFitPostgresPoolType`, `TestPasswordOnlyAcceptsFullLengthDigest`, `TestChaosRejectsOtherContainerBeforeConnecting`, `TestOrdinaryChaosRequiresLocalDatabaseBeforePortLookup` |
 | SSRF policy, address classes, IPv6 forms (mapped, compatible, translated, NAT64, 6to4, outside 2000::/3) | `TestCheckAddrStrict`, `TestCheckAddrTrustedAndLists`, `TestCheckURL` |
 | DNS rebinding (check at connection time) | `TestDialTimeEnforcement`, `TestOutboundPolicyEnforcedAtDeliveryTime` |
 | No redirects, no environment proxy | `TestRedirectsAreNotFollowed`, `TestEnvironmentProxyIsIgnored` |
@@ -121,8 +126,12 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | Requirement | Verified by |
 |---|---|
 | No serious or critical axe violation (WCAG 2.1 A and AA rules) | e2e: the main pages in the light theme at 1440 px, and the inspector and operations pages in the dark theme at 390 px and 1440 px |
+| Public page landmarks | `scripts/a11y-public.py`, [24 states](accessibility-public.json): landing, setup, sign-in, registration, invalid invitation and missing page. The public-landmark Playwright test failed on `978eb46`. |
+| Accessible names, focus and heading structure in both themes and viewports | `scripts/a11y-walk.py`, [318 state summaries](accessibility-results.json); agent-browser 0.43.0 snapshots and axe 4.12.0. Focus moved inside on all 134 dialog openings and returned to the opener on Escape. No unnamed controls in the checked roles and no axe violations. e2e “the event permalink has a page heading” and “page landmarks, headings, table headers and scrolling regions survive a narrow viewport” both failed on the pre-fix UI. |
+| Keyboard navigation, nested dialogs and inspector states | Playwright: “closed mobile navigation has no offscreen tab stops and Escape returns focus”, “a project deletion dialog can be dismissed without removing the project”, and the two-editor stale conflict. Each failed on `978eb46`. The inspector tests check the JSON group name and the verification outline. The snapshot walk includes 40 inspector tabs and a nested conflict at each size and theme. |
+| MFA and SSO accessibility | Not yet verified. The Phase 3 fixture has neither flow. Check their screens when implemented; the 318-state result does not cover them. |
 | Keyboard use | e2e "keyboard: command palette and list navigation" |
-| Menus, focus return from dialogs, live announcements | e2e "keyboard and screen readers: menus, focus return from dialogs, announcements". Every assertion failed on commit 3dd81b5 |
+| Menus, focus return from dialogs, live announcements | e2e "keyboard and accessibility tree: menus, focus return from dialogs, announcements". Every assertion failed on commit 3dd81b5 |
 | Offline, error, empty and not-found states | e2e "states" |
 | Landing page with synthetic preview, onboarding | e2e "landing page", "setup" |
 
@@ -155,7 +164,7 @@ review with tests. It is not a security audit. Each fix has a test that failed o
 | The configuration export contained at most 200 resources of each kind | Every page is exported. `TestConfigurationExportIsComplete` |
 | Release archives did not contain the `NOTICE` file | Added to `scripts/release.sh`. Checked by running the script; no automated test |
 | Removing the late-success rule passed all 14 invariants of the failure test | Directed scenario and invariant I15. Mutation M5 in [failure-testing.md](failure-testing.md) |
-| Accessibility: menus had no arrow-key navigation and did not move focus; closing a dialog sent focus to the page body; new live events and error messages were not announced; token buttons had the same name in every row | Fixed. End-to-end test "keyboard and screen readers" |
+| Accessibility: menus had no arrow-key navigation and did not move focus; closing a dialog sent focus to the page body; new live events and error messages were not announced; token buttons had the same name in every row | Fixed. End-to-end test "keyboard and accessibility tree" |
 
 ## Findings of the author's own review
 
@@ -216,9 +225,9 @@ Read this section before you depend on the project.
   image cross-compiles instead of building under emulation. The workflow passes
   `actionlint`. `scripts/release.sh` and the multi-platform image build were run locally.
 - **Accessibility:** automated checks in three browser engines, and end-to-end tests for
-  menus, focus return and live regions. No test with a screen reader was done. An
+  menus, focus return and live regions. A screen-reader test is explicitly out of scope and was not done. An
   automated test cannot replace it.
-- **Larger and longer.** The largest database in any test had one million events. The
+- **Larger and longer.** The largest database in any test had 3,021,520 events. The
   longest run under faults was 20 minutes. Nothing was run for days.
 - **No external security audit.** One independent code review was made (see above). It
   did not cover every area; its report lists what it did not review.
@@ -255,8 +264,7 @@ Read this section before you depend on the project.
 - Export completion is explicit. `TestExportEndMarker` checks all 150 records on success and an incomplete end record after a read error on page two. A client must validate the end record even after HTTP 200.
 - Without `events:reveal`, `listen` omits masked values. `TestCLIListenWithoutRevealScopeOmitsMaskedValues` sends eight concurrent events and checks the forwarded headers, query parameters and single notice.
 - Configured body redaction is a display filter. Search still matches the original text.
-- The TLA+ model covers one delivery. It does not model rate limits or pause. These only
+- The full TLA+ model covers one delivery. A separate 5,336-state model checks three competing deliveries at two destinations with different limits. Neither models rate limits or pause. These only
   delay a claim.
-- PostgreSQL replication and failover were not tested. See
-  [failure-testing.md](failure-testing.md).
+- [Directed failover](failure-testing.md#streaming-replica-and-promotion) preserved 48/48 synchronous acknowledgements. With the async receiver disconnected, 32/48 were lost. Both modes accepted a new write after promotion without restarting the API. No external failover manager was tested.
 - The project has not been used in production.

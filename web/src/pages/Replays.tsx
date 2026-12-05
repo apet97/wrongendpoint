@@ -30,7 +30,7 @@ export default function Replays() {
                 <th>Target</th>
                 <th>Deliveries</th>
                 <th>Note</th>
-                <th className="tight" />
+                <th className="tight"><span className="sr-only">Replay actions</span></th>
               </tr>
             </thead>
             <tbody>

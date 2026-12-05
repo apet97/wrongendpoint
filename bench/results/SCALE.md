@@ -1,4 +1,17 @@
-# Benchmark with one million events
+# Scale benchmark
+
+[Scale run 47557873561](https://github.com/apet97/wrongendpoint/actions/runs/47557873561), commit `978eb46`: the large-database job passed. The runner stored **3,021,520 events** in a **7,686 MiB** database. The three-million-event preload sustained 7,010 requests/s with zero errors. Every 50th preload request included the 2% search term. The events relation including indexes occupied 7,671 MB; the trigram index accounted for 1,238 MB of that total.
+
+| API workload | Requests | Concurrency | p50 | p95 | Errors |
+|---|---:|---:|---:|---:|---:|
+| List, 100 per page | 2,000 | 16 | 6.36 ms | 12.13 ms | 0 |
+| Rare search | 400 | 8 | 2.1 ms | 4.5 ms | 0 |
+| 2% search | 200 | 4 | 3.8 ms | 5.7 ms | 0 |
+| Common search | 100 | 4 | 1.4 ms | 2.4 ms | 0 |
+
+[Full measurements](scale-3000000.json). The artifact and job result establish the scale result, not the result of the separate soak job.
+
+## Earlier benchmark with one million events
 
 Generated on a GitHub-hosted runner (`ubuntu-24.04`) by the `Scale` workflow (`go run ./bench/cmd/loadtest -preload 1000000`) on 2026-12-05T02:04:21Z. Every number below was measured in that run.
 

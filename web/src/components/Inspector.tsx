@@ -63,6 +63,7 @@ function VerificationPanel({ event }: { event: EventDetail }) {
   };
   return (
     <div className="pad col gap-16">
+      <h2 className="sr-only">Verification details</h2>
       <div className={`notice ${tone}`}>
         {outcomeIcon(event.verification_status)}
         <div className="col gap-4">

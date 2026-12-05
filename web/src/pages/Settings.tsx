@@ -47,7 +47,7 @@ function WorkspaceTab() {
   return (
     <div className="content">
       <div className="col">
-        <h3>General</h3>
+        <h2>General</h2>
         <div className="form-grid">
           <Field label="Workspace name">{(id) => <input id={id} className="input" disabled={!admin} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
           <Field label="Event retention (days)" hint="Older events are deleted with their delivery history. Events with pending deliveries are kept until those finish. Endpoints can set a shorter period.">
@@ -63,7 +63,7 @@ function WorkspaceTab() {
         )}
       </div>
       <div className="col">
-        <h3>Usage and quotas</h3>
+        <h2>Usage and quotas</h2>
         {u && (
           <div className="stats">
             <div className="stat"><div className="label">Events stored</div><div className="value">{num(u.event_count)}</div><div className="foot">of {num(u.max_events)}</div></div>
@@ -94,7 +94,7 @@ function WorkspaceTab() {
       </div>
       {admin && (
         <div className="col">
-          <h3>Export</h3>
+          <h2>Export</h2>
           <p className="muted">Download workspace data as newline-delimited JSON. Event exports contain headers and original bodies, unredacted. Each export is recorded in the audit log.</p>
           <div className="row wrap">
             {[
@@ -112,7 +112,7 @@ function WorkspaceTab() {
       )}
       {ws.role === 'owner' && !ws.is_demo && (
         <div className="col">
-          <h3>Danger zone</h3>
+          <h2>Danger zone</h2>
           <div>
             <button className="btn danger" onClick={() => void remove()}>
               <Trash2 /> Delete this workspace
@@ -185,7 +185,7 @@ function MembersTab() {
                 <th>Member</th>
                 <th>Role</th>
                 <th>Joined</th>
-                <th className="tight" />
+                <th className="tight"><span className="sr-only">Member actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -226,7 +226,7 @@ function MembersTab() {
       ) : (
         admin && (
           <div className="col">
-            <h3>Invite</h3>
+            <h2>Invite</h2>
             <p className="muted">WrongEndpoint does not send email. Create an invitation and share the link; it is valid for 7 days and bound to the email address.</p>
             <div className="row wrap">
               <input className="input" style={{ maxWidth: 280 }} type="email" placeholder="colleague@example.com" aria-label="Email address to invite" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -366,7 +366,7 @@ function TokensTab() {
                 <th>Scopes</th>
                 <th>Last used</th>
                 <th>Expires</th>
-                <th className="tight" />
+                <th className="tight"><span className="sr-only">Token actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -612,7 +612,7 @@ function AccountTab() {
   return (
     <div className="content">
       <div className="col">
-        <h3>Profile</h3>
+        <h2>Profile</h2>
         <div className="form-grid">
           <Field label="Email">{(id) => <input id={id} className="input" readOnly value={me?.user.email ?? ''} />}</Field>
           <Field label="Name">{(id) => <input id={id} className="input" disabled={demo} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
@@ -631,7 +631,7 @@ function AccountTab() {
             void update({ current_password: current, new_password: next }, 'Password changed. Other sessions were signed out.');
           }}
         >
-          <h3>Password</h3>
+          <h2>Password</h2>
           <div className="form-grid">
             <Field label="Current password">{(id) => <input id={id} className="input" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />}</Field>
             <Field label="New password" hint="At least 10 characters. Changing it signs out your other sessions.">
@@ -646,7 +646,7 @@ function AccountTab() {
         </form>
       )}
       <div className="col">
-        <h3>Sessions</h3>
+        <h2>Sessions</h2>
         <div className="panel">
           <table className="table">
             <tbody>

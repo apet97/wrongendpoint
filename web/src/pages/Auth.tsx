@@ -8,7 +8,7 @@ import { useSession } from '../session';
 
 function AuthCard({ title, lede, children, footer }: { title: string; lede?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   return (
-    <div className="center">
+    <main className="center">
       <div className="col gap-16" style={{ alignItems: 'center', width: '100%' }}>
         <Link to="/" className="brand">
           <Logo size={24} /> WrongEndpoint
@@ -22,7 +22,7 @@ function AuthCard({ title, lede, children, footer }: { title: string; lede?: Rea
         </div>
         {footer && <div className="muted">{footer}</div>}
       </div>
-    </div>
+    </main>
   );
 }
 

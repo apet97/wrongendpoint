@@ -3,7 +3,7 @@
 # delivery worker. Build arguments pin the toolchain images.
 ARG GO_IMAGE=golang:1.26.11-bookworm
 ARG NODE_IMAGE=node:26.13.0-bookworm-slim
-ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 # The web and Go stages run on the build platform and cross-compile, so a multi-platform
 # build (linux/amd64 and linux/arm64) needs no emulation. The web bundle is the same for

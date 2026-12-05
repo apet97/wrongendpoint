@@ -376,10 +376,11 @@ mark { background: color-mix(in srgb, var(--amber) 35%, transparent); color: inh
 }
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .rail { position: fixed; z-index: 40; inset: 0 auto 0 0; width: 240px; transform: translateX(-100%); box-shadow: var(--shadow); }
-  .rail.open { transform: none; }
+  .shell > .rail { display: none; }
+  dialog.mobile-navigation { position: fixed; inset: 0 auto 0 0; margin: 0; padding: 0; border: 0; width: 240px; height: 100dvh; max-height: 100dvh; background: var(--bg-subtle); color: var(--text); box-shadow: var(--shadow); }
+  dialog.mobile-navigation .rail { height: 100%; }
+  dialog.mobile-navigation::backdrop { background: rgb(0 0 0 / 35%); }
   .mobile-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); }
-  .scrim { position: fixed; inset: 0; z-index: 39; background: rgb(0 0 0 / 35%); }
   .inbox { grid-template-columns: minmax(0, 1fr); }
   .inbox > .pane { display: none; border-right: 0; }
   .inbox[data-view="endpoints"] > .pane.endpoints, .inbox[data-view="events"] > .pane.events, .inbox[data-view="event"] > .pane.inspector { display: flex; }

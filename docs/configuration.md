@@ -42,7 +42,7 @@ separately from the database.
 | `WE_WORKER_POLL_INTERVAL_MS` | `1000` | Fallback poll interval of the delivery engine. 50 to 60000 |
 | `WE_LEASE_MARGIN_SECONDS` | `30` | Added to the destination timeout to form the lease. 1 to 3600 |
 | `WE_SHUTDOWN_GRACE_SECONDS` | `25` | Time that in-flight deliveries get to finish at shutdown |
-| `WE_DB_MAX_CONNS` | `20` | Size of the database connection pool |
+| `WE_DB_MAX_CONNS` | `20` | Size of the database connection pool; must fit a positive signed 32-bit integer |
 | `WE_JANITOR_INTERVAL_SECONDS` | `60` | Interval of retention and housekeeping |
 
 ## Outbound network policy

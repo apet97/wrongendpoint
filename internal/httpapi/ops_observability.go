@@ -254,6 +254,7 @@ func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(a
 	each(func(p store.PageParams) (string, bool, error) {
 		pg, err := s.store.ListTestCases(ctx, ws, "", p)
 		for i := 0; ok && err == nil && i < len(pg.Items); i++ {
+			s.displayTestCase(ctx, ws, &pg.Items[i])
 			ok = line("test_case", pg.Items[i])
 		}
 		return pg.NextCursor, ok && pg.HasMore, err

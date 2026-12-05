@@ -1,0 +1,1493 @@
+{
+  "gosec": [
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "71",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "82",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "91",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "101",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "102",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "222",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "329",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G404",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "336",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G301",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "338",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "347",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "384",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G404",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "400",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G114",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "403",
+      "status": "fixed",
+      "reason": "Set request-header, body, write and idle deadlines on the loopback chaos sink."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "468",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "469",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "479",
+      "status": "accepted",
+      "reason": "Harness-only Docker CLI. The ordinary kill target is now checked before any database connection; failover verifies generated project, name, service and ID."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "573",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "618",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "662",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "711",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1083",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1139",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1155",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1157",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1158",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1164",
+      "status": "fixed",
+      "reason": "Use the original private log. Do not copy it to a predictable path."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1164",
+      "status": "fixed",
+      "reason": "Do not create a predictable or publicly readable failure log."
+    },
+    {
+      "rule": "G703",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1164",
+      "status": "fixed",
+      "reason": "Do not create a predictable or publicly readable failure log."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1181",
+      "status": "accepted",
+      "reason": "Harness-only Docker CLI. The ordinary kill target is now checked before any database connection; failover verifies generated project, name, service and ID."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "68",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "220",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "226",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "229",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "237",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "238",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "244",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "292",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "293",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "321",
+      "status": "accepted",
+      "reason": "Input is a generated constant benchmark body, not user-controlled. Never use this pipeline for request input."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "331",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "379",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "389",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G301",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "392",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "394",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "415",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G301",
+      "file": "bench/cmd/loadtest/search_unix.go",
+      "line": "100",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/loadtest/search_unix.go",
+      "line": "107",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G704",
+      "file": "cmd/wrongendpoint-server/main.go",
+      "line": "234",
+      "status": "accepted",
+      "reason": "Local healthcheck command uses operator configuration, not an HTTP request parameter. It checks readiness and does not expose fetched response bodies."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/app/app.go",
+      "line": "198",
+      "status": "false positive",
+      "reason": "Engine.Run returns nil on exit; work/claim errors are handled inside the loop."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/app/app.go",
+      "line": "214",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G115",
+      "file": "internal/auth/password.go",
+      "line": "80",
+      "status": "fixed",
+      "reason": "Validate the credential storage format and use the fixed Argon2 digest size."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/devtools.go",
+      "line": "347",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/devtools.go",
+      "line": "419",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/resources.go",
+      "line": "229",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G304",
+      "file": "internal/cli/resources.go",
+      "line": "720",
+      "status": "accepted",
+      "reason": "Explicit --body-file input on the operator machine, not an API-supplied path."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/resources.go",
+      "line": "762",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/root.go",
+      "line": "270",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G115",
+      "file": "internal/db/db.go",
+      "line": "27",
+      "status": "fixed",
+      "reason": "Reject unrepresentable pool sizes before narrowing."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/db/db.go",
+      "line": "128",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/db/db.go",
+      "line": "132",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/delivery/engine.go",
+      "line": "316",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/demo.go",
+      "line": "36-37",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/httpapi/demo.go",
+      "line": "43",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/httpapi/demo.go",
+      "line": "116",
+      "status": "accepted",
+      "reason": "Synthetic demo fixture, not a production credential; demo egress is restricted."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/httpapi/demo.go",
+      "line": "180",
+      "status": "accepted",
+      "reason": "Synthetic demo fixture, not a production credential; demo egress is restricted."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/middleware.go",
+      "line": "92",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/middleware.go",
+      "line": "194",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/ops_events.go",
+      "line": "375",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G124",
+      "file": "internal/httpapi/ops_identity.go",
+      "line": "43",
+      "status": "false positive",
+      "reason": "HttpOnly and SameSite=Lax are explicit. Secure defaults on for an HTTPS base URL. Plain HTTP local development is intentional."
+    },
+    {
+      "rule": "G124",
+      "file": "internal/httpapi/ops_identity.go",
+      "line": "43",
+      "status": "false positive",
+      "reason": "HttpOnly and SameSite=Lax are explicit. Secure defaults on for an HTTPS base URL. Plain HTTP local development is intentional."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "183",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "192",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "195",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/httpapi/server.go",
+      "line": "205-212",
+      "status": "false positive",
+      "reason": "Schema/column identifiers, not secret values."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "341",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "378",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/ingest/ingest.go",
+      "line": "417",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/live/notifier.go",
+      "line": "180",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/mock/service.go",
+      "line": "268",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G115",
+      "file": "internal/rules/cel.go",
+      "line": "72",
+      "status": "accepted",
+      "reason": "Intentional full signed-range modular arithmetic for randomInt; upper/lower bound order is checked. It is not a credential or allocation size."
+    },
+    {
+      "rule": "G115",
+      "file": "internal/rules/cel.go",
+      "line": "74",
+      "status": "accepted",
+      "reason": "Intentional full signed-range modular arithmetic for randomInt; upper/lower bound order is checked. It is not a credential or allocation size."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/rules/cel.go",
+      "line": "74",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G115",
+      "file": "internal/rules/cel.go",
+      "line": "76",
+      "status": "accepted",
+      "reason": "Intentional full signed-range modular arithmetic for randomInt; upper/lower bound order is checked. It is not a credential or allocation size."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/rules/cel.go",
+      "line": "76",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G505",
+      "file": "internal/signature/signature.go",
+      "line": "5",
+      "status": "accepted",
+      "reason": "HMAC-SHA1 for an explicitly configured legacy interoperability option. Not used for password hashing, certificate verification or default signatures."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/store/identity.go",
+      "line": "232",
+      "status": "false positive",
+      "reason": "Schema/column identifiers, not secret values."
+    },
+    {
+      "rule": "G117",
+      "file": "internal/store/routing.go",
+      "line": "97",
+      "status": "false positive",
+      "reason": "Marshal for context-bound encryption immediately afterward, not logging or returning a password."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "61",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "130",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "136",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "149",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "pkg/client/client.go",
+      "line": "106",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G404",
+      "file": "pkg/client/client.go",
+      "line": "139",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G104",
+      "file": "pkg/client/client.go",
+      "line": "294",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G304",
+      "file": "scripts/stripcomments/main.go",
+      "line": "27",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    },
+    {
+      "rule": "G703",
+      "file": "scripts/stripcomments/main.go",
+      "line": "27",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    },
+    {
+      "rule": "G306",
+      "file": "scripts/stripcomments/main.go",
+      "line": "72",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    },
+    {
+      "rule": "G703",
+      "file": "scripts/stripcomments/main.go",
+      "line": "72",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    }
+  ],
+  "gosec_follow_up": [
+    {
+      "rule": "G115",
+      "file": "internal/rules/cel.go",
+      "line": "76",
+      "status": "accepted",
+      "reason": "Intentional full signed-range modular arithmetic for randomInt; upper/lower bound order is checked. It is not a credential or allocation size."
+    },
+    {
+      "rule": "G115",
+      "file": "internal/rules/cel.go",
+      "line": "74",
+      "status": "accepted",
+      "reason": "Intentional full signed-range modular arithmetic for randomInt; upper/lower bound order is checked. It is not a credential or allocation size."
+    },
+    {
+      "rule": "G115",
+      "file": "internal/rules/cel.go",
+      "line": "72",
+      "status": "accepted",
+      "reason": "Intentional full signed-range modular arithmetic for randomInt; upper/lower bound order is checked. It is not a credential or allocation size."
+    },
+    {
+      "rule": "G404",
+      "file": "pkg/client/client.go",
+      "line": "139",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/rules/cel.go",
+      "line": "76",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/rules/cel.go",
+      "line": "74",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/mock/service.go",
+      "line": "268",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/httpapi/demo.go",
+      "line": "43",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G404",
+      "file": "internal/delivery/engine.go",
+      "line": "316",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G404",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "417",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G404",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "351",
+      "status": "accepted",
+      "reason": "Used for fault scheduling, synthetic data, transformations, or retry jitter; not authentication, encryption or token generation."
+    },
+    {
+      "rule": "G704",
+      "file": "cmd/wrongendpoint-server/main.go",
+      "line": "234",
+      "status": "accepted",
+      "reason": "Local healthcheck command uses operator configuration, not an HTTP request parameter. It checks readiness and does not expose fetched response bodies."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/store/identity.go",
+      "line": "232",
+      "status": "false positive",
+      "reason": "Schema/column identifiers, not secret values."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/httpapi/server.go",
+      "line": "205-212",
+      "status": "false positive",
+      "reason": "Schema/column identifiers, not secret values."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/httpapi/demo.go",
+      "line": "180",
+      "status": "accepted",
+      "reason": "Synthetic demo fixture, not a production credential; demo egress is restricted."
+    },
+    {
+      "rule": "G101",
+      "file": "internal/httpapi/demo.go",
+      "line": "116",
+      "status": "accepted",
+      "reason": "Synthetic demo fixture, not a production credential; demo egress is restricted."
+    },
+    {
+      "rule": "G703",
+      "file": "scripts/stripcomments/main.go",
+      "line": "72",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    },
+    {
+      "rule": "G703",
+      "file": "scripts/stripcomments/main.go",
+      "line": "27",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    },
+    {
+      "rule": "G124",
+      "file": "internal/httpapi/ops_identity.go",
+      "line": "43",
+      "status": "false positive",
+      "reason": "HttpOnly and SameSite=Lax are explicit. Secure defaults on for an HTTPS base URL. Plain HTTP local development is intentional."
+    },
+    {
+      "rule": "G124",
+      "file": "internal/httpapi/ops_identity.go",
+      "line": "43",
+      "status": "false positive",
+      "reason": "HttpOnly and SameSite=Lax are explicit. Secure defaults on for an HTTPS base URL. Plain HTTP local development is intentional."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1210",
+      "status": "accepted",
+      "reason": "Harness-only Docker CLI. The ordinary kill target is now checked before any database connection; failover verifies generated project, name, service and ID."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "499",
+      "status": "accepted",
+      "reason": "Harness-only Docker CLI. The ordinary kill target is now checked before any database connection; failover verifies generated project, name, service and ID."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "321",
+      "status": "accepted",
+      "reason": "Input is a generated constant benchmark body, not user-controlled. Never use this pipeline for request input."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "229",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "68",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "338",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G204",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "71",
+      "status": "accepted",
+      "reason": "Local benchmark process/measurement selected by the operator. No request-derived program name or shell command."
+    },
+    {
+      "rule": "G304",
+      "file": "scripts/stripcomments/main.go",
+      "line": "27",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    },
+    {
+      "rule": "G304",
+      "file": "internal/cli/resources.go",
+      "line": "720",
+      "status": "accepted",
+      "reason": "Explicit --body-file input on the operator machine, not an API-supplied path."
+    },
+    {
+      "rule": "G117",
+      "file": "internal/store/routing.go",
+      "line": "97",
+      "status": "false positive",
+      "reason": "Marshal for context-bound encryption immediately afterward, not logging or returning a password."
+    },
+    {
+      "rule": "G301",
+      "file": "bench/cmd/loadtest/search_unix.go",
+      "line": "100",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G301",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "392",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G301",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "353",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "scripts/stripcomments/main.go",
+      "line": "72",
+      "status": "accepted",
+      "reason": "Offline source editor for files explicitly named by the operator. Not reachable over the network."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/loadtest/search_unix.go",
+      "line": "107",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "415",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "394",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1169",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G306",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1113",
+      "status": "accepted",
+      "reason": "Shareable synthetic benchmark measurements in the operator-selected results directory. Passwords, cookies and raw request bodies are not report data."
+    },
+    {
+      "rule": "G505",
+      "file": "internal/signature/signature.go",
+      "line": "5",
+      "status": "accepted",
+      "reason": "HMAC-SHA1 for an explicitly configured legacy interoperability option. Not used for password hashing, certificate verification or default signatures."
+    },
+    {
+      "rule": "G104",
+      "file": "pkg/client/client.go",
+      "line": "294",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "pkg/client/client.go",
+      "line": "106",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "149",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "136",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "130",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/testutil/testutil.go",
+      "line": "61",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/live/notifier.go",
+      "line": "180",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/ingest/ingest.go",
+      "line": "417",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "381",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "344",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "195",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "192",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/server.go",
+      "line": "183",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/ops_events.go",
+      "line": "375",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/middleware.go",
+      "line": "194",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/middleware.go",
+      "line": "92",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/httpapi/demo.go",
+      "line": "36-37",
+      "status": "accepted",
+      "reason": "Terminal HTTP response write: a disconnected client cannot receive a replacement response. A failed write is not a successful export end marker."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/db/db.go",
+      "line": "133",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/db/db.go",
+      "line": "129",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/root.go",
+      "line": "270",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/resources.go",
+      "line": "762",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/resources.go",
+      "line": "229",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/devtools.go",
+      "line": "419",
+      "status": "accepted",
+      "reason": "Diagnostic/stream output to a caller-supplied writer. Delivery acknowledgement and export verification do not depend on this write. A broken pipe can lose CLI diagnostics."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/cli/devtools.go",
+      "line": "347",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/app/app.go",
+      "line": "214",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "internal/app/app.go",
+      "line": "198",
+      "status": "false positive",
+      "reason": "Engine.Run returns nil on exit; work/claim errors are handled inside the loop."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "389",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "379",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "331",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "293",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "292",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "244",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "238",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "237",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "226",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": "220",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1188",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1187",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "1185",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "731",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "682",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "638",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "593",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "489",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "488",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "401",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "366",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "227",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "102",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "101",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "91",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    },
+    {
+      "rule": "G104",
+      "file": "bench/cmd/chaos/main.go",
+      "line": "82",
+      "status": "accepted",
+      "reason": "Cleanup, signal, body drain or shutdown after a result is known. Test processes may already be dead. Not an authorization, commit or success decision."
+    }
+  ],
+  "semgrep": [
+    {
+      "rule": "go.lang.security.audit.crypto.math_random.math-random-used",
+      "file": "bench/cmd/chaos/main.go",
+      "line": 12,
+      "status": "accepted",
+      "reason": "Scheduling, retry jitter, mock data or CEL randomInt, not secret generation."
+    },
+    {
+      "rule": "go.secrets.pgx.pgx-hardcoded-secret.pgx-hardcoded-secret",
+      "file": "bench/cmd/chaos/main.go",
+      "line": 358,
+      "status": "accepted",
+      "reason": "Synthetic loopback benchmark database credentials, also used by the isolated development fixture."
+    },
+    {
+      "rule": "go.secrets.pgx.pgx-hardcoded-secret.pgx-hardcoded-secret",
+      "file": "bench/cmd/loadtest/main.go",
+      "line": 210,
+      "status": "accepted",
+      "reason": "Synthetic loopback benchmark database credentials, also used by the isolated development fixture."
+    },
+    {
+      "rule": "go.lang.security.audit.crypto.math_random.math-random-used",
+      "file": "internal/delivery/engine.go",
+      "line": 7,
+      "status": "accepted",
+      "reason": "Scheduling, retry jitter, mock data or CEL randomInt, not secret generation."
+    },
+    {
+      "rule": "go.lang.security.audit.crypto.math_random.math-random-used",
+      "file": "internal/httpapi/demo.go",
+      "line": 7,
+      "status": "accepted",
+      "reason": "Scheduling, retry jitter, mock data or CEL randomInt, not secret generation."
+    },
+    {
+      "rule": "go.lang.security.audit.net.cookie-missing-secure.cookie-missing-secure",
+      "file": "internal/httpapi/ops_identity.go",
+      "line": 43,
+      "status": "false positive",
+      "reason": "Secure is computed from the operator configuration and defaults on with HTTPS."
+    },
+    {
+      "rule": "go.lang.security.audit.crypto.math_random.math-random-used",
+      "file": "internal/mock/service.go",
+      "line": 9,
+      "status": "accepted",
+      "reason": "Scheduling, retry jitter, mock data or CEL randomInt, not secret generation."
+    },
+    {
+      "rule": "go.lang.security.audit.crypto.math_random.math-random-used",
+      "file": "internal/rules/cel.go",
+      "line": 10,
+      "status": "accepted",
+      "reason": "Scheduling, retry jitter, mock data or CEL randomInt, not secret generation."
+    },
+    {
+      "rule": "go.lang.security.audit.crypto.math_random.math-random-used",
+      "file": "pkg/client/client.go",
+      "line": 11,
+      "status": "accepted",
+      "reason": "Scheduling, retry jitter, mock data or CEL randomInt, not secret generation."
+    }
+  ],
+  "trivy": [
+    {
+      "package": "ca-certificates",
+      "advisory": "DLA-4845-1",
+      "installed": "20250419~deb12u1",
+      "fixed_version": "20250419~deb12u2",
+      "status": "fixed",
+      "reason": "Changed the nonroot runtime base to the scanned Debian 13 manifest."
+    },
+    {
+      "package": "tzdata",
+      "advisory": "DLA-4792-1",
+      "installed": "2026b-0+deb12u1",
+      "fixed_version": "2026c-0+deb12u1",
+      "status": "fixed",
+      "reason": "Changed the nonroot runtime base to the scanned Debian 13 manifest."
+    },
+    {
+      "package": "tzdata",
+      "advisory": "DLA-4854-1",
+      "installed": "2026b-0+deb12u1",
+      "fixed_version": "2026e-0+deb12u1",
+      "status": "fixed",
+      "reason": "Changed the nonroot runtime base to the scanned Debian 13 manifest."
+    },
+    {
+      "package": "tzdata",
+      "advisory": "DLA-4867-1",
+      "installed": "2026b-0+deb12u1",
+      "fixed_version": "2026f-0+deb12u1",
+      "status": "fixed",
+      "reason": "Changed the nonroot runtime base to the scanned Debian 13 manifest."
+    }
+  ],
+  "zap": [
+    {
+      "rule": "10055-6",
+      "name": "CSP: style-src unsafe-inline",
+      "instances": 1,
+      "risk": "Medium (High)",
+      "status": "fixed",
+      "reason": "Removed unsafe-inline from style-src."
+    },
+    {
+      "rule": "90004-2",
+      "name": "Cross-Origin-Embedder-Policy Header Missing or Invalid",
+      "instances": 1,
+      "risk": "Low (Medium)",
+      "status": "fixed",
+      "reason": "Set COEP require-corp on trusted responses."
+    },
+    {
+      "rule": "90004-1",
+      "name": "Cross-Origin-Resource-Policy Header Missing or Invalid",
+      "instances": 4,
+      "risk": "Low (Medium)",
+      "status": "fixed",
+      "reason": "Set CORP same-origin on trusted responses."
+    },
+    {
+      "rule": "10063-1",
+      "name": "Permissions Policy Header Not Set",
+      "instances": 2,
+      "risk": "Low (Medium)",
+      "status": "fixed",
+      "reason": "Deny unused camera, microphone and geolocation capabilities."
+    },
+    {
+      "rule": "10109",
+      "name": "Modern Web Application",
+      "instances": 1,
+      "risk": "Informational (Medium)",
+      "status": "accepted",
+      "reason": "The client is a SPA. An anonymous passive spider is not authenticated browser coverage."
+    },
+    {
+      "rule": "10049-3",
+      "name": "Storable and Cacheable Content",
+      "instances": 4,
+      "risk": "Informational (Medium)",
+      "status": "accepted",
+      "reason": "Public static assets can be cached. API responses set no-store."
+    },
+    {
+      "rule": "10049-2",
+      "name": "Storable but Non-Cacheable Content",
+      "instances": 1,
+      "risk": "Informational (Medium)",
+      "status": "accepted",
+      "reason": "Public shell HTML can be stored but must be revalidated; sensitive API data is not embedded."
+    }
+  ]
+}

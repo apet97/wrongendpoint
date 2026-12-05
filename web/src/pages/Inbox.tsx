@@ -181,6 +181,7 @@ export default function Inbox() {
   if (list.length === 0) {
     return (
       <div className="page">
+        <h1 className="sr-only">Inbox</h1>
         <Empty
           icon={<Webhook />}
           title="Create your first endpoint"
@@ -211,6 +212,7 @@ export default function Inbox() {
 
   return (
     <div className="split inbox" data-view={view}>
+      <h1 className="sr-only">Inbox</h1>
       <section className="pane endpoints" aria-label="Endpoints">
         <div className="pane-head">
           <h2 className="grow">Endpoints</h2>

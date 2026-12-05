@@ -1,0 +1,13 @@
+{
+  "mode": "async",
+  "date_utc": "2026-12-05T20:36:51Z",
+  "postgres": "18.6 (Debian 18.6-1.pgdg13+2)",
+  "acknowledged_before_kill": 48,
+  "stored_before_kill_after_promotion": 16,
+  "acknowledged_lost": 32,
+  "disconnected_async_burst": 32,
+  "i1_holds": false,
+  "new_acknowledgement_stored": true,
+  "seconds_to_new_write": 0.923,
+  "api_process_starts": 1
+}
