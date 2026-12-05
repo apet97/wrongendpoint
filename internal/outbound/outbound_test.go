@@ -23,6 +23,9 @@ func TestCheckAddrStrict(t *testing.T) {
 		"::127.0.0.1", "::10.0.0.1", // IPv4-compatible
 		"2001::1", // Teredo range
 		"64:ff9b:1::1",
+		// IPv4-translated (SIIT, RFC 6145) and other IPv6 space outside 2000::/3. A
+		// translator can route ::ffff:0:7f00:1 to 127.0.0.1. Found by the review.
+		"::ffff:0:7f00:1", "::ffff:0:a00:1", "::ffff:0:a9fe:a9fe", "::1:7f00:1", "1::", "4000::1", "::ffff:ffff:7f00:1",
 	}
 	for _, s := range blocked {
 		if err := p.CheckAddr(netip.MustParseAddr(s)); err == nil {
@@ -45,7 +48,7 @@ func TestCheckAddrTrustedAndLists(t *testing.T) {
 		}
 	}
 	// Metadata services stay blocked in trusted mode; the deny list always wins.
-	for _, s := range []string{"169.254.169.254", "::ffff:169.254.169.254", "fd00:ec2::254", "100.100.100.200", "168.63.129.16", "10.9.1.1", "::ffff:10.9.1.1", "0.0.0.0", "224.0.0.1"} {
+	for _, s := range []string{"169.254.169.254", "::ffff:169.254.169.254", "::ffff:0:a9fe:a9fe", "fd00:ec2::254", "100.100.100.200", "168.63.129.16", "10.9.1.1", "::ffff:10.9.1.1", "0.0.0.0", "224.0.0.1"} {
 		if err := p.CheckAddr(netip.MustParseAddr(s)); err == nil {
 			t.Errorf("%s must be blocked in trusted mode", s)
 		}

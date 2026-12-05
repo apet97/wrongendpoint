@@ -114,9 +114,11 @@ var specialPrefixes = mustPrefixes(
 )
 
 var (
-	nat64Prefix  = netip.MustParsePrefix("64:ff9b::/96")
-	sixToFour    = netip.MustParsePrefix("2002::/16")
-	v4Compatible = netip.MustParsePrefix("::/96")
+	nat64Prefix    = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour      = netip.MustParsePrefix("2002::/16")
+	v4Compatible   = netip.MustParsePrefix("::/96")
+	v4Translated   = netip.MustParsePrefix("::ffff:0:0:0/96") // SIIT (RFC 6145)
+	globalUnicast6 = netip.MustParsePrefix("2000::/3")
 )
 
 // embeddedIPv4 returns the IPv4 address carried inside transition-mechanism IPv6 addresses.
@@ -127,7 +129,7 @@ func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 	}
 	b := a.As16()
 	switch {
-	case nat64Prefix.Contains(a), v4Compatible.Contains(a):
+	case nat64Prefix.Contains(a), v4Compatible.Contains(a), v4Translated.Contains(a):
 		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
 	case sixToFour.Contains(a):
 		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
@@ -175,6 +177,12 @@ func (p *Policy) CheckAddr(addr netip.Addr) error {
 		if contains(specialPrefixes, a) || a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() ||
 			a.IsMulticast() || a.IsUnspecified() || a.IsInterfaceLocalMulticast() || a.IsLinkLocalMulticast() {
 			return &BlockedError{Reason: fmt.Sprintf("address %s is not a public internet address", a)}
+		}
+		// IANA assigns global unicast IPv6 only from 2000::/3. Everything else is reserved
+		// or special-purpose; a translator can route some of it to IPv4 hosts. The NAT64
+		// prefix is the exception: its embedded IPv4 address was checked above.
+		if a.Is6() && !globalUnicast6.Contains(a) && !nat64Prefix.Contains(a) {
+			return &BlockedError{Reason: fmt.Sprintf("address %s is not a global unicast address", a)}
 		}
 	}
 	return nil

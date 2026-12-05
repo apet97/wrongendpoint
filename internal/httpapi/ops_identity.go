@@ -786,8 +786,24 @@ func (s *Server) registerIdentity() {
 
 	reg(s, http.MethodPost, "/tokens/{id}/rotate", "rotate-token", tagTokens, "Replace the secret of an API token", perm(api.RoleViewer, "workspace:admin"),
 		func(ctx context.Context, in *IDIn) (*Out[api.APIToken], error) {
-			if _, err := ownToken(ctx, in.ID); err != nil {
+			p := mustPrincipal(ctx)
+			cur, err := ownToken(ctx, in.ID)
+			if err != nil {
 				return nil, err
+			}
+			// Rotation returns the new secret, and a token acts with the role of its owner.
+			// Rotating the token of another user would hand over that user's role (an
+			// administrator would act as an owner). Administrators can revoke such tokens.
+			if cur.UserID != p.UserID {
+				return nil, errNotFound("The token")
+			}
+			// The rule of token creation: a token cannot obtain scopes that it does not hold.
+			if p.Kind == "token" && !p.HasScope("*") {
+				for _, sc := range cur.Scopes {
+					if sc == "*" || !p.HasScope(sc) {
+						return nil, errForbidden("An API token cannot rotate a token with scopes it does not have.")
+					}
+				}
 			}
 			secret := ids.APIToken()
 			t, err := s.store.RotateToken(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, secret)
@@ -797,7 +813,7 @@ func (s *Server) registerIdentity() {
 			t.Secret = secret
 			s.audit(ctx, "token.rotate", "token", t.ID, nil)
 			return out(*t), nil
-		}, describe("The previous secret stops working immediately."))
+		}, describe("The previous secret stops working immediately. Only the user who owns a token can rotate it. An API token can rotate only a token whose scopes it holds itself."))
 
 	// ---- audit log
 

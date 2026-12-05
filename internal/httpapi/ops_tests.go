@@ -16,6 +16,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/netutil"
 	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/signature"
@@ -466,14 +467,27 @@ func (s *Server) registerTests() {
 					drop[http.CanonicalHeaderKey(th)] = true
 				}
 			}
-			t.Request = api.TestRequest{Method: ev.Method, Path: ev.Path, Query: ev.Query}
+			// Without include_sensitive_headers the test case gets what the event detail
+			// shows: credential-like query parameters masked, credential headers and the
+			// headers that the endpoint redacts left out. Viewers can read test cases.
+			query := ev.Query
+			redacted := map[string]bool{}
+			if !in.Body.IncludeSensitiveHeaders {
+				query = redact.RawQuery(query)
+				if endpoint != nil {
+					for _, name := range endpoint.Redaction.Headers {
+						redacted[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+					}
+				}
+			}
+			t.Request = api.TestRequest{Method: ev.Method, Path: ev.Path, Query: query}
 			for _, h := range ev.Headers {
 				canon := http.CanonicalHeaderKey(h.Name)
 				if outbound.IsHopHeader(canon) || drop[canon] || strings.HasPrefix(canon, "X-Forwarded-") || canon == "X-Real-Ip" || canon == "Forwarded" ||
 					canon == "Accept-Encoding" || strings.HasPrefix(canon, "X-Wrongendpoint-") {
 					continue
 				}
-				if delivery.IsSensitiveHeader(h.Name) && !in.Body.IncludeSensitiveHeaders {
+				if (delivery.IsSensitiveHeader(h.Name) || redacted[canon]) && !in.Body.IncludeSensitiveHeaders {
 					continue
 				}
 				t.Request.Headers = append(t.Request.Headers, api.Header{Name: canon, Value: h.Value})
@@ -506,7 +520,7 @@ func (s *Server) registerTests() {
 				s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "test_case", "test_case_id": created.ID})
 			}
 			return out(*created), nil
-		}, status(http.StatusCreated), describe("Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers are omitted unless include_sensitive_headers is set."))
+		}, status(http.StatusCreated), describe("Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set."))
 
 	// ---- runs
 

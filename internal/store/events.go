@@ -209,13 +209,20 @@ func (s *Store) GetEvents(ctx context.Context, ws string, eventIDs []string) ([]
 // DeleteEvents removes events that have no active delivery. It returns the number of
 // deleted events and bytes, and how many were kept because a delivery is still active.
 func (s *Store) DeleteEvents(ctx context.Context, ws string, eventIDs []string) (deleted int, bytes int64, kept int, err error) {
-	err = s.Pool.QueryRow(ctx, `WITH del AS (
-			DELETE FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[])
-			AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id = ev.id AND d.status IN ('pending', 'running'))
-			RETURNING ev.body_size)
-		SELECT count(*)::int, coalesce(sum(body_size), 0)::bigint,
-			(SELECT count(*) FROM events WHERE workspace_id = $1 AND id = ANY($2::uuid[]))::int FROM del`, ws, eventIDs).Scan(&deleted, &bytes, &kept)
-	kept -= deleted
+	err = s.Tx(ctx, func(tx pgx.Tx) error {
+		// Lock first, check in a later statement: see deleteEventsWithoutOpenDeliveries.
+		rows, err := tx.Query(ctx, `SELECT id::text FROM events WHERE workspace_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`, ws, eventIDs)
+		if err != nil {
+			return err
+		}
+		locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(locked) == 0 {
+			return err
+		}
+		deleted, bytes, err = deleteEventsWithoutOpenDeliveries(ctx, tx, ws, locked)
+		kept = len(locked) - deleted
+		return err
+	})
 	return deleted, bytes, kept, err
 }
 

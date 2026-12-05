@@ -49,13 +49,40 @@ func (s *Store) RetentionTargets(ctx context.Context) ([]RetentionTarget, error)
 // engine still needs their bytes. Deliveries and attempts of removed events cascade.
 func (s *Store) DeleteExpiredEvents(ctx context.Context, t RetentionTarget, cutoff time.Time, batch int) (deleted int, bytes int64, err error) {
 	bound := ids.FromTime(cutoff)
-	err = s.Pool.QueryRow(ctx, `WITH victims AS (
-			SELECT ev.id FROM events ev
+	err = s.Tx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT ev.id::text FROM events ev
 			WHERE ev.workspace_id = $1 AND ev.id < $2 AND ($3::uuid IS NULL OR ev.endpoint_id = $3)
 			AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id = ev.id AND d.status IN ('pending', 'running'))
-			ORDER BY ev.id LIMIT $4 FOR UPDATE OF ev SKIP LOCKED),
-		del AS (DELETE FROM events ev USING victims v WHERE ev.id = v.id RETURNING ev.body_size)
-		SELECT count(*)::int, coalesce(sum(body_size), 0)::bigint FROM del`, t.WorkspaceID, bound, t.EndpointID, batch).Scan(&deleted, &bytes)
+			ORDER BY ev.id LIMIT $4 FOR UPDATE OF ev SKIP LOCKED`, t.WorkspaceID, bound, t.EndpointID, batch)
+		if err != nil {
+			return err
+		}
+		victims, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(victims) == 0 {
+			return err
+		}
+		deleted, bytes, err = deleteEventsWithoutOpenDeliveries(ctx, tx, t.WorkspaceID, victims)
+		return err
+	})
+	return deleted, bytes, err
+}
+
+// deleteEventsWithoutOpenDeliveries deletes events that the caller has locked FOR UPDATE
+// in tx, unless a delivery of the event is pending or running.
+//
+// The check must run in a statement that starts after the locks were taken. A statement
+// sees the data committed when it started. A check in the same statement as the lock can
+// therefore miss an operator retry or a replay that committed in between, and the cascade
+// would delete that open delivery. RetryDelivery and the foreign key check of a new
+// delivery lock the event FOR KEY SHARE, which conflicts with FOR UPDATE: they commit
+// before the locks here were granted (and this statement sees them), or they wait until
+// this transaction ends (and then find no event).
+func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string, eventIDs []string) (deleted int, bytes int64, err error) {
+	err = tx.QueryRow(ctx, `WITH del AS (
+			DELETE FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[])
+			AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id = ev.id AND d.status IN ('pending', 'running'))
+			RETURNING ev.body_size)
+		SELECT count(*)::int, coalesce(sum(body_size), 0)::bigint FROM del`, ws, eventIDs).Scan(&deleted, &bytes)
 	return deleted, bytes, err
 }
 

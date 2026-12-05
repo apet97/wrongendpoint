@@ -89,7 +89,7 @@ func (s *Server) invalidateRoutesOf(ctx context.Context, ws, destinationID strin
 }
 
 // renderPreview renders the outbound request for an event and destination with
-// credentials masked.
+// credentials masked, and with the masks of the event detail applied (see redaction.go).
 func (s *Server) renderPreview(ctx context.Context, ws string, ev *store.EventRow, t *rules.Transform, ov *store.RequestOverride, bodyOv []byte, dest *api.Destination) (*api.RequestPreview, error) {
 	req, err := delivery.BuildRequest(ctx, ev, t, ov, bodyOv, dest.URL)
 	if err != nil {
@@ -110,7 +110,9 @@ func (s *Server) renderPreview(ctx context.Context, ws string, ev *store.EventRo
 			display[i].Value = "(computed when sent)"
 		}
 	}
-	return &api.RequestPreview{Method: req.Method, URL: req.URL, Headers: display, Body: displayBody(req.Body, false), BodyModified: req.BodyModified}, nil
+	preview := &api.RequestPreview{Method: req.Method, URL: req.URL, Headers: display, BodyModified: req.BodyModified}
+	maskPreview(preview, req.Body, s.redactionOfEvent(ctx, ws, ev.ID))
+	return preview, nil
 }
 
 func (s *Server) registerRouting() {
@@ -321,10 +323,14 @@ func (s *Server) registerRouting() {
 			}
 			res := s.verifyOwnership(ctx, d)
 			if res.Verified {
-				now := time.Now()
-				d.VerifiedAt, d.VerificationMethod = &now, res.Method
-				if err := s.store.UpdateDestination(ctx, p.WorkspaceID, d, nil); err != nil {
+				// The check can take 20 seconds. Write only the verification columns, so that
+				// changes made meanwhile are kept, and only for the URL that was checked.
+				ok, err := s.store.MarkDestinationVerified(ctx, p.WorkspaceID, d.ID, d.URL, res.Method)
+				if err != nil {
 					return nil, s.mapStoreErr(err, "The destination")
+				}
+				if !ok {
+					return nil, errConflict("destination_changed", "The destination URL changed during the verification. Verify again.")
 				}
 				s.invalidateRoutesOf(ctx, p.WorkspaceID, d.ID)
 			}

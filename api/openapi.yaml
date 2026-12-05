@@ -4403,7 +4403,7 @@ paths:
   /deliveries/{id}:
     get:
       description: |-
-        Each attempt records the request that was sent (credentials masked), the response status, headers and a bounded copy of the response body, or the classified transport error.
+        Each attempt records the request that was sent (masked like the event detail: credential headers, credential-like query parameters and the headers that the endpoint redacts), the response status, headers and a bounded copy of the response body, or the classified transport error.
 
         Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
       operationId: get-delivery
@@ -5582,7 +5582,7 @@ paths:
   /events/{id}/test-case:
     post:
       description: |-
-        Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers are omitted unless include_sensitive_headers is set.
+        Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set.
 
         Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: create-test-case-from-event
@@ -7458,7 +7458,7 @@ paths:
   /tokens/{id}/rotate:
     post:
       description: |-
-        The previous secret stops working immediately.
+        The previous secret stops working immediately. Only the user who owns a token can rotate it. An API token can rotate only a token whose scopes it holds itself.
 
         Requires workspace role `viewer` or higher. API tokens need the `workspace:admin` scope.
       operationId: rotate-token

@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/secrets"
@@ -193,4 +196,16 @@ func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, require
 		}
 	}
 	return routes, nil
+}
+
+// EventRedaction returns the redaction settings of the endpoint that captured an event.
+// Events recorded by a mock, and events whose endpoint is gone, have none.
+func (s *Store) EventRedaction(ctx context.Context, ws, eventID string) (api.Redaction, error) {
+	var r api.Redaction
+	err := s.Pool.QueryRow(ctx, `SELECT e.redaction FROM events ev JOIN endpoints e ON e.id = ev.endpoint_id
+		WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, eventID).Scan(&r)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Redaction{}, nil
+	}
+	return r, err
 }

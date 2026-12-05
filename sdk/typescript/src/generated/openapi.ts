@@ -208,7 +208,7 @@ export interface paths {
         };
         /**
          * Get a delivery with its attempt history
-         * @description Each attempt records the request that was sent (credentials masked), the response status, headers and a bounded copy of the response body, or the classified transport error.
+         * @description Each attempt records the request that was sent (masked like the event detail: credential headers, credential-like query parameters and the headers that the endpoint redacts), the response status, headers and a bounded copy of the response body, or the classified transport error.
          *
          *     Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
          */
@@ -672,7 +672,7 @@ export interface paths {
         put?: never;
         /**
          * Create a reproducible test case from a captured event
-         * @description Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers are omitted unless include_sensitive_headers is set.
+         * @description Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -1458,7 +1458,7 @@ export interface paths {
         put?: never;
         /**
          * Replace the secret of an API token
-         * @description The previous secret stops working immediately.
+         * @description The previous secret stops working immediately. Only the user who owns a token can rotate it. An API token can rotate only a token whose scopes it holds itself.
          *
          *     Requires workspace role `viewer` or higher. API tokens need the `workspace:admin` scope.
          */

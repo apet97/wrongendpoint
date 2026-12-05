@@ -149,6 +149,18 @@ func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destina
 		d.VerifiedAt, d.VerificationMethod, d.ArchivedAt))
 }
 
+// MarkDestinationVerified records a successful ownership check. Only the verification
+// columns change, and only while the destination still has the URL that was checked:
+// a pause, an archive or a URL change made during the check is kept.
+func (s *Store) MarkDestinationVerified(ctx context.Context, ws, id, url, method string) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE destinations SET verified_at = now(), verification_method = $4, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND url = $3`, ws, id, url, method)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
 	return affected(s.Pool.Exec(ctx, `DELETE FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id))
 }

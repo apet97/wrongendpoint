@@ -97,14 +97,30 @@ func (s *Store) InsertDeliveries(ctx context.Context, tx pgx.Tx, ws string, deli
 
 // RetryDelivery re-queues a dead or cancelled delivery with a fresh retry budget. This is
 // a retry of the same delivery (same identifier), not a replay.
+//
+// The event row is locked FOR KEY SHARE first, as the foreign key check of a new delivery
+// does. Retention and event deletion lock the event FOR UPDATE before they check for open
+// deliveries (see deleteEventsWithoutOpenDeliveries), so a retry and a deletion of the same
+// event are serialized: either the retry sees no event (not found), or the deletion sees
+// the re-opened delivery and keeps the event.
 func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
-	tag, err := s.Pool.Exec(ctx, `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
-		max_attempts = dl.attempt_count + greatest(1, coalesce((ds.retry_policy->>'max_attempts')::int, 1)),
-		deadline_at = now() + make_interval(secs => coalesce((ds.retry_policy->>'max_age_seconds')::int, 86400)),
-		manual_retries = dl.manual_retries + 1, updated_at = now()
-		FROM destinations ds
-		WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND dl.status IN ('dead', 'cancelled')`, ws, id)
-	return affected(tag, err)
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM deliveries dl JOIN events ev ON ev.id = dl.event_id
+			WHERE dl.workspace_id = $1 AND dl.id = $2 FOR KEY SHARE OF ev`, ws, id).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return affected(tx.Exec(ctx, `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
+			max_attempts = dl.attempt_count + greatest(1, coalesce((ds.retry_policy->>'max_attempts')::int, 1)),
+			deadline_at = now() + make_interval(secs => coalesce((ds.retry_policy->>'max_age_seconds')::int, 86400)),
+			manual_retries = dl.manual_retries + 1, updated_at = now()
+			FROM destinations ds
+			WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND dl.status IN ('dead', 'cancelled')`, ws, id))
+	})
 }
 
 // supersedeAttempts closes attempt rows that are still 'running' although their delivery
@@ -345,6 +361,11 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		o.ResponseHeaders = []api.Header{}
 	}
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
+		// Lock the delivery row before the attempt row. CancelDelivery, the reaper and the
+		// late-success path lock in this order too; the opposite order can deadlock.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM deliveries WHERE id = $1 FOR NO KEY UPDATE`, c.ID); err != nil {
+			return err
+		}
 		willRetry := o.NextStatus == "pending"
 		if _, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status = $2, finished_at = now(), duration_ms = $3, request_method = $4,
 			request_url = $5, request_headers = $6, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,

@@ -291,14 +291,13 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 	return plan, nil
 }
 
-func (s *Server) attemptView(a *store.AttemptRow) api.Attempt {
+func (s *Server) attemptView(a *store.AttemptRow, cfg api.Redaction) api.Attempt {
 	out := a.Attempt
-	if out.RequestHeaders == nil {
-		out.RequestHeaders = []api.Header{}
-	}
-	if out.ResponseHeaders == nil {
-		out.ResponseHeaders = []api.Header{}
-	}
+	// The stored request is what was sent. Views mask it like the event detail. The
+	// response headers can carry credentials of the destination (Set-Cookie).
+	out.RequestURL = maskURL(out.RequestURL)
+	out.RequestHeaders = maskHeaders(out.RequestHeaders, cfg)
+	out.ResponseHeaders = maskHeaders(out.ResponseHeaders, api.Redaction{})
 	if a.ResponseStatus != nil {
 		b := displayBody(a.ResponseBodyRaw, false)
 		b.Truncated = a.ResponseTruncated
@@ -342,11 +341,12 @@ func (s *Server) registerDeliveries() {
 				return nil, s.mapStoreErr(err, "attempts")
 			}
 			detail := api.DeliveryDetail{Delivery: *d, Attempts: make([]api.Attempt, len(rows))}
+			cfg := s.redactionOfEvent(ctx, ws, d.EventID)
 			for i := range rows {
-				detail.Attempts[i] = s.attemptView(&rows[i])
+				detail.Attempts[i] = s.attemptView(&rows[i], cfg)
 			}
 			return out(detail), nil
-		}, describe("Each attempt records the request that was sent (credentials masked), the response status, headers and a bounded copy of the response body, or the classified transport error."))
+		}, describe("Each attempt records the request that was sent (masked like the event detail: credential headers, credential-like query parameters and the headers that the endpoint redacts), the response status, headers and a bounded copy of the response body, or the classified transport error."))
 
 	reg(s, http.MethodGet, "/deliveries/{id}/request", "preview-delivery-request", tag, "Render the request of a delivery", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.RequestPreview], error) {

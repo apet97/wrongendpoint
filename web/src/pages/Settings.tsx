@@ -282,6 +282,7 @@ function MembersTab() {
 }
 
 function TokensTab() {
+  const { me } = useSession();
   const tokens = useGet('/tokens');
   const invalidate = useInvalidate();
   const [creating, setCreating] = useState(false);
@@ -380,10 +381,12 @@ function TokensTab() {
                   <td className="muted">{t.last_used_at ? ago(t.last_used_at) : 'never'}</td>
                   <td className="muted">{t.expires_at ? dateTime(t.expires_at) : 'never'}</td>
                   <td className="tight">
-                    <button className="btn ghost sm" onClick={() => void rotate(t)}>
-                      Rotate
-                    </button>
-                    <button className="btn ghost sm" onClick={() => void revoke(t)}>
+                    {t.user_id === me?.user.id && (
+                      <button className="btn ghost sm" aria-label={`Rotate ${t.name}`} onClick={() => void rotate(t)}>
+                        Rotate
+                      </button>
+                    )}
+                    <button className="btn ghost sm" aria-label={`Revoke ${t.name}`} onClick={() => void revoke(t)}>
                       Revoke
                     </button>
                   </td>

@@ -33,6 +33,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,6 +188,28 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.requests.Add(1)
 	id := r.Header.Get("X-Wrongendpoint-Delivery-Id")
 	attempt, _ := strconv.Atoi(r.Header.Get("X-Wrongendpoint-Attempt"))
+	if bytes.Contains(body, []byte(`"staleok"`)) {
+		// Scripted behaviour for the late-success scenario: attempt 1 is accepted, but its
+		// worker is frozen before it reads the answer; attempt 2 fails.
+		select {
+		case s.stage <- attempt:
+		default:
+		}
+		switch attempt {
+		case 1:
+			time.Sleep(300 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+			s.record(id, seen{attempt, true, "scripted_ok", arrived, time.Time{}})
+		case 2:
+			time.Sleep(s.timeout * 9 / 10)
+			w.WriteHeader(http.StatusInternalServerError)
+			s.record(id, seen{attempt, false, "scripted_500_slow", arrived, time.Time{}})
+		default:
+			w.WriteHeader(http.StatusOK)
+			s.record(id, seen{attempt, true, "scripted_extra_attempt", arrived, time.Time{}})
+		}
+		return
+	}
 	if bytes.Contains(body, []byte(`"stale"`)) {
 		// Scripted behaviour for the stale-worker scenario (see staleWorkerScenario).
 		select {
@@ -340,6 +363,9 @@ func main() {
 	_ = conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion)
 	conn.Close(ctx)
 	dbURL := (*admin)[:strings.LastIndex(*admin, "/")] + "/we_chaos?sslmode=disable"
+	if *pgContainer != "" {
+		must(checkContainerServes(*pgContainer, *admin))
+	}
 
 	logf, err := os.CreateTemp("", "we-chaos-*.log")
 	must(err)
@@ -589,7 +615,9 @@ faults:
 			}
 		}
 	}
-	for round := 0; round < *staleRoundsFlag; round++ {
+	// directed runs one round of a directed scenario. The marker selects the scripted
+	// behaviour of the destination.
+	directed := func(marker string, round int) staleRound {
 		wa, wb := procs[1], procs[2]
 		for _, p := range procs[1:] {
 			p.signal(syscall.SIGSTOP)
@@ -599,11 +627,10 @@ faults:
 		for len(sk.stage) > 0 {
 			<-sk.stage
 		}
-		req, _ := http.NewRequest("POST", ep.URL, strings.NewReader(fmt.Sprintf(`{"stale":%d,"seed":%d}`, round, seed)))
+		req, _ := http.NewRequest("POST", ep.URL, strings.NewReader(fmt.Sprintf(`{"%s":%d,"seed":%d}`, marker, round, seed)))
 		resp, err := sender.Do(req)
 		if err != nil || resp.StatusCode != 200 {
-			staleRounds = append(staleRounds, staleRound{"", fmt.Sprintf("round %d: the event was not accepted", round)})
-			continue
+			return staleRound{"", fmt.Sprintf("round %d: the event was not accepted", round)}
 		}
 		resp.Body.Close()
 		sr := staleRound{eventID: resp.Header.Get("X-Wrongendpoint-Event-Id")}
@@ -617,11 +644,23 @@ faults:
 				sr.note = "the second worker did not take the delivery over"
 			} else {
 				wa.signal(syscall.SIGCONT) // wakes up and reports attempt 1 while attempt 2 is in flight
-				fmt.Printf("  stale-worker round %d: worker-1 resumed while attempt 2 was in flight\n", round+1)
+				fmt.Printf("  %s round %d: worker-1 resumed while attempt 2 was in flight\n", marker, round+1)
 			}
 		}
 		time.Sleep(destTimeout + 2500*time.Millisecond) // attempt 2 finishes; room for a wrong attempt 3
-		staleRounds = append(staleRounds, sr)
+		for _, p := range procs[1:] {
+			p.signal(syscall.SIGCONT)
+		}
+		return sr
+	}
+	for round := 0; round < *staleRoundsFlag; round++ {
+		staleRounds = append(staleRounds, directed("stale", round))
+	}
+	// The same race with a success: the destination accepted attempt 1, the frozen worker
+	// reports that success while attempt 2 is in flight, and attempt 2 then fails.
+	var lateRounds []staleRound
+	for round := 0; round < *staleRoundsFlag; round++ {
+		lateRounds = append(lateRounds, directed("staleok", round))
 	}
 	for _, p := range procs[1:] {
 		p.signal(syscall.SIGCONT)
@@ -917,6 +956,46 @@ faults:
 	}
 	add("I14", "Fencing: a worker that was frozen with an attempt in flight wakes up and reports its old failure while another worker has a newer attempt in flight. The report does not requeue the delivery: the destination sees exactly attempts 1 and 2, and the delivery succeeds with 2 attempts.", len(staleRounds), bad)
 
+	// I15: the directed late-success scenario.
+	bad = nil
+	conclusive, inconclusive := 0, 0
+	for i, sr := range lateRounds {
+		if sr.note != "" {
+			bad = append(bad, fmt.Sprintf("late-success round %d could not be set up: %s", i+1, sr.note))
+			continue
+		}
+		var id, status string
+		var attempts int
+		var rowsStatus []string
+		if err := db.QueryRow(ctx, `SELECT d.id::text, d.status, d.attempt_count,
+			ARRAY(SELECT a.status FROM delivery_attempts a WHERE a.delivery_id = d.id ORDER BY a.attempt)
+			FROM deliveries d WHERE d.event_id = $1`, sr.eventID).Scan(&id, &status, &attempts, &rowsStatus); err != nil {
+			bad = append(bad, fmt.Sprintf("late-success round %d: %v", i+1, err))
+			continue
+		}
+		// The frozen worker's request timer has expired when it resumes. If the timer wins
+		// the race against the buffered answer, the worker reports a timeout and the round
+		// says nothing about the late-success rule.
+		if len(rowsStatus) == 0 || rowsStatus[0] != "succeeded" {
+			inconclusive++
+			continue
+		}
+		conclusive++
+		sk.mu.Lock()
+		var got []string
+		for _, s := range sk.byID[id] {
+			got = append(got, fmt.Sprintf("%d:%s", s.Attempt, s.Fault))
+		}
+		sk.mu.Unlock()
+		sort.Strings(got)
+		want := "1:scripted_ok 2:scripted_500_slow"
+		if status != "succeeded" || attempts != 2 || strings.Join(got, " ") != want {
+			bad = append(bad, fmt.Sprintf("late-success round %d: delivery %s is %s after %d attempts, attempt rows %v, the destination saw [%s], expected [%s]",
+				i+1, id, status, attempts, rowsStatus, strings.Join(got, " "), want))
+		}
+	}
+	add("I15", fmt.Sprintf("Late success: a frozen worker reports a 2xx answer while a newer attempt is in flight, and the newer attempt fails. The delivery is succeeded after 2 attempts and no third attempt is sent (%d rounds were inconclusive because the stale worker reported its timeout first).", inconclusive), conclusive, bad)
+
 	// I11: the system recovers by itself.
 	bad = nil
 	if probeOK != probes {
@@ -1028,6 +1107,37 @@ faults:
 }
 
 var start = time.Now()
+
+// checkContainerServes makes sure that the container to kill is the PostgreSQL server of
+// the test. Without this check, a database URL that points elsewhere would make the tool
+// kill an unrelated container and report PostgreSQL faults that the system under test
+// never saw.
+func checkContainerServes(container, dbURL string) error {
+	u, err := url.Parse(dbURL)
+	if err != nil {
+		return fmt.Errorf("parse database URL: %w", err)
+	}
+	out, err := exec.Command("docker", "port", container, "5432/tcp").Output()
+	if err != nil {
+		return fmt.Errorf("docker port %s: %w (is the container running? use -pg-container= to disable the PostgreSQL fault)", container, err)
+	}
+	port := u.Port()
+	if port == "" {
+		port = "5432"
+	}
+	host := u.Hostname()
+	for _, line := range strings.Fields(string(out)) {
+		h, p, err := net.SplitHostPort(line)
+		if err != nil || p != port {
+			continue
+		}
+		if h == host || h == "0.0.0.0" || h == "::" || (host == "localhost" && (h == "127.0.0.1" || h == "::1")) {
+			return nil
+		}
+	}
+	return fmt.Errorf("container %s publishes %q, but the database URL uses %s:%s; refusing to kill a container that does not serve the test database",
+		container, strings.TrimSpace(string(out)), host, port)
+}
 
 func sortedKeys(m map[string]int) []string {
 	keys := make([]string, 0, len(m))
