@@ -271,10 +271,16 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			break
 		}
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
-		resp, err := e.client.Do(ctx, outbound.Request{
+		if !time.Now().Before(c.SendBy) {
+			log.Warn("claim no longer has time for the request; leaving it for lease recovery")
+			return
+		}
+		requestCtx, cancel := context.WithDeadline(ctx, c.SendBy.Add(time.Duration(c.Dest.TimeoutMs)*time.Millisecond))
+		resp, err := e.client.Do(requestCtx, outbound.Request{
 			Method: req.Method, URL: req.URL, Headers: send, Body: req.Body,
 			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: e.cfg.ResponseCapture,
 		})
+		cancel()
 		if err != nil {
 			var oe *outbound.Error
 			if errors.As(err, &oe) {

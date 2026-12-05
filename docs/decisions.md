@@ -247,6 +247,22 @@ window), so this is safe.
 
 **Consequence.** Retention can make a saved request less informative in ordinary views. Authorized, audited reveal and execution still use originals. This is display protection, not payload encryption at rest.
 
+## Phase 3: bound the work to count occupied slots
+
+**Context.** The two-hour soak retained every acknowledgement but missed its four-minute drain. A 50,000-expired-attempt fixture showed that the capacity query did work proportional to old history. A second cost was counting every pending delivery twice a second just to test emptiness. Neither observation alone explains all seven failed checks.
+
+**Decision.** Seek explicit future leases by expiry, and count null legacy leases only via still-running deliveries. Keep the same destination, statuses and lease boundary. Test for drain with existence checks; record exact queue sizes at the start and end. Keep the workload, limits, four-minute deadline and invariant checks unchanged.
+
+**Consequence.** The fixture still holds three slots but needs 25 buffer visits instead of 834. `bench/claim-work.py` checks work rather than a machine-specific latency. This is not proof that the revised service can drain the two-hour workload.
+
+## Phase 3: a delayed claim must still have time to send
+
+**Context.** A 90-second recheck saw peak 40 at a 32-slot sink. Separately, a directed test held the event read until after lease expiry. The old worker still sent that request. The sink sample alone does not identify which workers caused the excess.
+
+**Decision.** Start a monotonic dispatch budget before the claim transaction. Do not start HTTP if less than the configured request timeout remains in that budget. Bound the outbound context by the end of the budget. Leave an unsent claim for normal lease recovery rather than extending or freeing its slot early.
+
+**Consequence.** A delayed worker can consume an attempt without sending it. The replacement can proceed after expiry. No clock comparison between PostgreSQL and the worker is required. The server does not promise to fence work already accepted by a remote application.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

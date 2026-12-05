@@ -92,9 +92,9 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 	f.c.Post("/replays", map[string]any{"event_ids": []string{e1}, "target": "destination", "destination_id": id}).Want(409)
 	f.c.Post("/destinations/"+id+"/test", nil).Want(409)
 
-	sink.Handle = func(_ int, r received) (int, string, time.Duration) {
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) {
 		return 200, string(r.Body) + r.Header.Get("User-Agent"), 0
-	}
+	})
 	if v := f.c.Post("/destinations/"+id+"/verify", nil).Want(200).Map(); v["verified"] != false {
 		t.Fatalf("an echo endpoint must not verify: %v", v)
 	}
@@ -103,12 +103,12 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 			t.Fatal("the verification code was sent to the destination")
 		}
 	}
-	sink.Handle = func(_ int, r received) (int, string, time.Duration) {
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) {
 		if r.Header.Get("X-Wrongendpoint-Verification-Request") == "1" {
 			return 200, `{"verification":"` + code + `"}`, 0
 		}
 		return 200, "ok", 0
-	}
+	})
 	if v := f.c.Post("/destinations/"+id+"/verify", nil).Want(200).Map(); v["verified"] != true || v["method"] != "challenge" {
 		t.Fatalf("verification: %v", v)
 	}
@@ -122,12 +122,12 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": other.URL + "/hook", "auth": map[string]any{"type": "none"}}).Want(200).Map(); d["verified"] != false {
 		t.Fatal("a new host must be verified again")
 	}
-	other.Handle = func(_ int, r received) (int, string, time.Duration) {
+	other.setHandler(func(_ int, r received) (int, string, time.Duration) {
 		if r.Path == "/.well-known/wrongendpoint-verification" {
 			return 200, code, 0
 		}
 		return 404, "", 0
-	}
+	})
 	if v := f.c.Post("/destinations/"+id+"/verify", nil).Want(200).Map(); v["verified"] != true || v["method"] != "well_known" {
 		t.Fatalf("well-known verification: %v", v)
 	}
@@ -289,13 +289,13 @@ func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 
 	sink := newSink(t)
 	inFlight := make(chan struct{}, 1)
-	sink.Handle = func(n int, _ received) (int, string, time.Duration) {
+	sink.setHandler(func(n int, _ received) (int, string, time.Duration) {
 		if n == 1 {
 			inFlight <- struct{}{}
 			return 200, "processed, but the worker will never know", 3 * time.Second
 		}
 		return 200, "ok", 0
-	}
+	})
 	epID, epURL := f.endpoint(nil)
 	f.route(epID, []string{f.destination("d", sink.URL, map[string]any{"timeout_ms": 5000, "retry_policy": fastRetry(3)})}, nil)
 	_, eventID := send(t, epURL, `{"must":"arrive"}`, nil)

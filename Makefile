@@ -93,6 +93,7 @@ bench: build ## Run the load and resource benchmark (see bench/README.md)
 chaos: build ## Failure test: kill and freeze processes and PostgreSQL under load, then check invariants
 	go run ./bench/cmd/chaos -out bench/results
 	python3 bench/check-chaos-coverage.py bench/results/chaos-latest.json
+	python3 bench/claim-work.py
 
 .PHONY: tla
 tla: ## Model-check the delivery state machine with TLC (needs Java; downloads tla2tools.jar)

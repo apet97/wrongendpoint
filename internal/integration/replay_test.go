@@ -160,10 +160,10 @@ func TestBulkReplayRequiresConfirmationAndRespectsDestinationState(t *testing.T)
 	if sink.maxInFlight.Load() > 2 {
 		t.Fatalf("replays must respect the destination concurrency limit, saw %d", sink.maxInFlight.Load())
 	}
-	sink.Handle = func(int, received) (int, string, time.Duration) { return 500, "down", 0 }
+	sink.setHandler(func(int, received) (int, string, time.Duration) { return 500, "down", 0 })
 	_, failing := send(t, epURL, `{"kind":"keep","fail":true}`, nil)
 	dead := f.waitDeliveries("&event_id="+failing, "dead", 1, 10*time.Second)[0]
-	sink.Handle = nil
+	sink.setHandler(nil)
 	rr := f.c.Post("/replays", map[string]any{"delivery_ids": []string{dead["id"].(string)}}).Want(201).Map()
 	nd := f.waitDeliveries("&replay_id="+rr["id"].(string), "succeeded", 1, 10*time.Second)[0]
 	if nd["source_delivery_id"] != dead["id"] {

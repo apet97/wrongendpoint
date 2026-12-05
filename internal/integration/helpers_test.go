@@ -28,7 +28,13 @@ type Sink struct {
 	requests    []received
 	inFlight    atomic.Int32
 	maxInFlight atomic.Int32
-	Handle      func(n int, r received) (status int, body string, delay time.Duration)
+	handle      func(n int, r received) (status int, body string, delay time.Duration)
+}
+
+func (s *Sink) setHandler(h func(int, received) (int, string, time.Duration)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handle = h
 }
 
 func newSink(t testing.TB) *Sink {
@@ -48,7 +54,7 @@ func newSink(t testing.TB) *Sink {
 		s.mu.Lock()
 		s.requests = append(s.requests, rec)
 		n := len(s.requests)
-		handle := s.Handle
+		handle := s.handle
 		s.mu.Unlock()
 		status, respBody, delay := 200, `{"ok":true}`, time.Duration(0)
 		if handle != nil {

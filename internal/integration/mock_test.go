@@ -271,9 +271,9 @@ func TestTestingTools(t *testing.T) {
 		"request": map[string]any{"method": "POST", "path": "/orders", "body": "{}"},
 		"assertions": []map[string]any{{"type": "status", "value": "201"}, {"type": "body_json", "name": "items[1]", "value": "2"},
 			{"type": "body_schema", "schema": map[string]any{"type": "object", "required": []string{"id"}}}, {"type": "header", "name": "Content-Type", "op": "contains", "value": "json"}}}).Want(201).Str("id")
-	sink.Handle = func(_ int, r received) (int, string, time.Duration) {
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) {
 		return 200, fmt.Sprintf(`{"echo_path":%q,"method":%q}`, r.Path, r.Method), 0
-	}
+	})
 	destTest := f.c.Post("/test-cases", map[string]any{"name": "destination", "target": map[string]any{"type": "destination", "id": dest},
 		"request":    map[string]any{"method": "PUT", "path": "/probe", "query": "a=1", "body": `{"x":1}`},
 		"assertions": []map[string]any{{"type": "body_json", "name": "echo_path", "value": "/probe?a=1"}, {"type": "body_json", "name": "method", "value": "PUT"}}}).Want(201).Str("id")

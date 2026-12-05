@@ -55,7 +55,7 @@ Measured on 2026-12-05 with TLC 2 (tla2tools v1.8.0), Java 21:
 
 - `MCDelivery.cfg`: 6,966,367 states generated, 1,165,786 distinct states, depth 31. No error.
 - `MCRetention.cfg`: 1,147,567 states generated, 226,158 distinct states, depth 33. No error.
-- `MCConcurrency.cfg`: 14,080,531 states generated, 2,940,592 distinct states, depth 32. No error.
+- `MCConcurrency.cfg`: 11,190,199 states generated, 2,940,592 distinct states, depth 32. No error.
 - `MCDestinationSlots.cfg`: 25,064 states generated, 5,336 distinct states, depth 10. No error. Dropping `lost` rows from `Holds` violated `InFlightWithinLimit` in six states: claim, send, supersede, claim again, send.
 - `MCDuplicates.cfg`: `AtMostOnce` is violated in 7 states (claim, lease expiry, reap, second
   claim, both tasks get 2xx), as expected.
@@ -94,6 +94,8 @@ re-opened delivery. `TestRetentionDoesNotDeleteARetriedDelivery` checks this on 
   for the deletion of an event (see above). Other races between a statement snapshot and a
   concurrent commit are not modelled; the fenced updates do not depend on a snapshot,
   because PostgreSQL re-checks the `WHERE` clause of an `UPDATE` on the newest row version.
+- The capacity query counts the same slots by two disjoint index ranges: attempts with an explicit future lease, and legacy attempts with a null lease whose running delivery still has a future lease. The deliveries constraint makes a non-null delivery lease equivalent to a running delivery. Index selection does not add or remove a `Holds` transition.
+- In the capacity configuration, `Send` requires a fresh row. A fair worker skips an expired unsent attempt (`SkipExpiredSend`) and releases its local task, not the database slot. Without the skip, TLC found a liveness counterexample with a stalled claimed task.
 - Time is abstract. A lease can expire at any moment, including while a healthy worker is
   still sending. This is stricter than reality.
 - The model is not generated from the code. The integration tests

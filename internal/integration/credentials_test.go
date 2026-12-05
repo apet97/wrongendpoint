@@ -253,12 +253,12 @@ func TestTestCaseSensitiveHeaderBackfill(t *testing.T) {
 func TestCancelDuringFlightDoesNotFreeTheConcurrencySlot(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
-	sink.Handle = func(n int, r received) (int, string, time.Duration) {
+	sink.setHandler(func(n int, r received) (int, string, time.Duration) {
 		if n == 1 {
 			return 200, `{"ok":true}`, 1500 * time.Millisecond
 		}
 		return 200, `{"ok":true}`, 0
-	}
+	})
 	epID, epURL := f.endpoint(nil)
 	dest := f.destination("slow", sink.URL, map[string]any{"max_concurrency": 1, "timeout_ms": 5000})
 	f.route(epID, []string{dest}, nil)

@@ -163,6 +163,7 @@ type ClaimedDelivery struct {
 	Override     *RequestOverride `db:"request_override"`
 	BodyOverride []byte
 	AttemptID    string               `db:"-"`
+	SendBy       time.Time            `db:"-"`
 	Dest         *ClaimDestination    `db:"-"`
 	Auth         *api.DestinationAuth `db:"-"`
 }
@@ -212,6 +213,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 	if max <= 0 {
 		return nil, nil
 	}
+	sendBy := time.Now().Add(leaseMargin)
 	var claimed []ClaimedDelivery
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
 		var locked bool
@@ -234,9 +236,12 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			return nil
 		}
 		var inFlight int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM deliveries d2 JOIN delivery_attempts a ON a.delivery_id = d2.id
-			WHERE d2.destination_id = $1 AND a.status IN ('running', 'lost')
-			AND coalesce(a.lease_expires_at, d2.lease_expires_at) > now()`, destinationID).Scan(&inFlight); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM delivery_attempts a JOIN deliveries d ON d.id=a.delivery_id
+			 WHERE a.status IN ('running','lost') AND a.lease_expires_at>now() AND d.destination_id=$1) +
+			(SELECT count(*) FROM deliveries d JOIN delivery_attempts a ON a.delivery_id=d.id
+			 WHERE d.destination_id=$1 AND d.status='running' AND d.lease_expires_at>now()
+			 AND a.status IN ('running','lost') AND a.lease_expires_at IS NULL)`, destinationID).Scan(&inFlight); err != nil {
 			return err
 		}
 		capacity := min(max, dest.MaxConcurrency-inFlight)
@@ -267,6 +272,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 		}
 		b := &pgx.Batch{}
 		for i := range claimed {
+			claimed[i].SendBy = sendBy
 			claimed[i].AttemptID = ids.New()
 			claimed[i].Dest = dest
 			claimed[i].Auth = auth

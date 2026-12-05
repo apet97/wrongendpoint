@@ -32,7 +32,7 @@ Results from the development machine (macOS arm64, 8 CPUs):
 
 | Check | Result |
 |---|---|
-| Failure test, 90 seconds | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 9,051 acknowledged and 9,056 stored; 16 invariants reported no violation. I6 had no dead letters to check in this run. The 12,437 sink arrivals included 12,419 at limit 32, six at limit 4, and 12 at limit 1. I16 made 12,449 checks and detected no excess. `TestFlightMeterMeasuresEachArrivalUntilCompletionOrExactTimeout` and `bench/check-chaos-coverage.py` check the meter and its coverage. |
+| Failure test, 90 seconds | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 8,119 acknowledged and 8,126 stored; 16 invariants reported no violation. I6 had no dead letters to check in this run. The 11,355 sink arrivals included 11,337 at limit 32, six at limit 4, and 12 at limit 1. I16 made 11,367 checks and detected no excess. The queue drained from 3,862 to zero in 22.721 s. `TestFlightMeterMeasuresEachArrivalUntilCompletionOrExactTimeout` and `bench/check-chaos-coverage.py` check the meter and its coverage. |
 | Benchmark | [bench/results/RESULTS.md](../bench/results/RESULTS.md). Measured on the code of the review (2026-12-05) |
 | Known vulnerabilities | `govulncheck ./...`, `pnpm audit --prod`: none found |
 | Workflow files | `actionlint`: clean. Phase 2: 37 action references use full commit SHAs (0 on the parent); weekly Dependabot checks configured |
@@ -49,6 +49,12 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 `TestCLILocalTestAlwaysRequiresReveal` verifies that a token without `events:reveal` never sends a local test request. `TestTestCaseSensitiveHeaderBackfill` checks built-in and custom endpoint headers. `TestDestinationURLChangeRequiresAuthForNewOrigin` checks explicit `auth` even when the old destination had none. All three failed on `7d61f2c`. The destination edit browser test failed there on the required basic-auth inputs; it also checks header and signing-secret inputs.
 
 `TestSavedRequestDisplayIsConsistentAcrossResponses` checks direct creation, capture with a different target, detail, configuration export, editing a masked request, reveal and missing source policy. Five display assertions failed on `978eb46`.
+
+### Claim cost and dispatch time
+
+`bench/claim-work.py` inserts 50,000 expired attempts in temporary tables. Both queries counted three occupied slots, including a null legacy lease, a running lease and an unexpired lost attempt. The query on `34b18e0` visited 834 buffers; the indexed query visited 25. `TestWorkerCannotStartARequestAfterItsAttemptLease` blocked a real worker before sending. The parent sent one expired request. The fixed worker sent none; a fresh claim delivered once. `TestTestingTools` in [parent CI](https://github.com/apet97/wrongendpoint/actions/runs/47570780625) found a separate test-sink handler race. The reader and writer now share a mutex. `TestSinkSwitchesResponseWhileServing` reproduced the race on the parent with direct writes and passed on the synchronized fixture.
+
+One [pre-guard local run](../bench/results/chaos-before-send-fence.json) reached peak 40/32. A [repeat of its fault seed](../bench/results/chaos-repeat-send-fence.json) reached 32/32 and passed every check. Scheduling is not deterministic; the blocked-read regression is the direct evidence for the dispatch guard.
 
 ### Conditional edits
 

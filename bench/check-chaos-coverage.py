@@ -6,6 +6,11 @@ import sys
 
 
 def check(report):
+    if (
+        report.get("open_deliveries_at_drain_start", -1) < 0
+        or report.get("open_deliveries_at_drain_end") != 0
+    ):
+        raise ValueError("missing or incomplete queue drain measurement")
     samples = report.get("destination_concurrency", {})
     limits = {"/hook": 32, "/late": 4, "/c1": 1}
     if set(samples) != set(limits):

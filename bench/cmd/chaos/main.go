@@ -311,6 +311,8 @@ type report struct {
 	Duplicates  int                          `json:"deliveries_accepted_more_than_once"`
 	MaxAccepted int                          `json:"max_acceptances_of_one_delivery"`
 	DeadButSeen int                          `json:"dead_deliveries_the_destination_had_accepted"`
+	DrainStart  int                          `json:"open_deliveries_at_drain_start"`
+	DrainEnd    int                          `json:"open_deliveries_at_drain_end"`
 	SettleSecs  float64                      `json:"seconds_to_settle_after_faults_stopped"`
 	Recovery    string                       `json:"recovery_probe"`
 	Restarts    map[string]int               `json:"process_starts"`
@@ -568,12 +570,21 @@ faults:
 		time.Sleep(200 * time.Millisecond)
 	}
 	defer db.Close(ctx)
+	countOpen := func() int {
+		var n int
+		must(db.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending', 'running')`).Scan(&n))
+		return n
+	}
+	isDrained := func() bool {
+		var drained bool
+		return db.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM deliveries WHERE status='pending') AND NOT EXISTS(SELECT 1 FROM deliveries WHERE status='running')`).Scan(&drained) == nil && drained
+	}
+	rep.DrainStart = countOpen()
 	settled := false
 	for time.Since(faultsStopped) < 4*time.Minute {
-		var open int
-		if err := db.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending', 'running')`).Scan(&open); err == nil && open == 0 {
+		if isDrained() {
 			time.Sleep(1500 * time.Millisecond)
-			if err := db.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending', 'running')`).Scan(&open); err == nil && open == 0 {
+			if isDrained() {
 				settled = true
 				break
 			}
@@ -581,6 +592,8 @@ faults:
 		time.Sleep(500 * time.Millisecond)
 	}
 	rep.SettleSecs = time.Since(faultsStopped).Seconds()
+	rep.DrainEnd = countOpen()
+	fmt.Printf("drain: %d open at start, %d open at end, %.3f seconds\n", rep.DrainStart, rep.DrainEnd, rep.SettleSecs)
 	time.Sleep(destTimeout + 2*time.Second)
 
 	probeOK := 0

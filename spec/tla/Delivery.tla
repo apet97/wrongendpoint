@@ -98,6 +98,7 @@ Claim(t) ==
 
 Send(t, r) ==
     /\ tstate[t] = "claimed"
+    /\ LimitRows => rowFresh[t]
     /\ tstate' = [tstate EXCEPT ![t] = "sent"]
     /\ tresult' = [tresult EXCEPT ![t] = r]
     /\ received' = received + 1
@@ -129,6 +130,8 @@ Crash(t) ==
     /\ tresult' = [tresult EXCEPT ![t] = "none"]
     /\ UNCHANGED <<status, attempt, maxAttempts, owner, leaseExpired, tattempt,
                    rowOpen, rowFresh, received, accepted, manualRetries, retention>>
+
+SkipExpiredSend(t) == LimitRows /\ tstate[t] = "claimed" /\ ~rowFresh[t] /\ Crash(t)
 
 Expire ==
     /\ status = "running"
@@ -203,6 +206,7 @@ Fairness ==
     /\ \A t \in Tasks : WF_vars(Claim(t))
     /\ \A t \in Tasks : WF_vars(\E r \in Results : Send(t, r))
     /\ \A t \in Tasks : WF_vars(Complete(t))
+    /\ \A t \in Tasks : WF_vars(SkipExpiredSend(t))
     /\ \A t \in Tasks : WF_vars(ExpireRow(t))
     /\ WF_vars(Expire)
     /\ WF_vars(Reap)

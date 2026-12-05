@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -82,12 +83,12 @@ func TestDeliverySuccessTransformAndHistory(t *testing.T) {
 func TestRetryBackoffThenSuccess(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
-	sink.Handle = func(n int, _ received) (int, string, time.Duration) {
+	sink.setHandler(func(n int, _ received) (int, string, time.Duration) {
 		if n < 3 {
 			return 503, "busy", 0
 		}
 		return 200, "ok", 0
-	}
+	})
 	epID, epURL := f.endpoint(nil)
 	f.route(epID, []string{f.destination("flaky", sink.URL, map[string]any{"retry_policy": fastRetry(5)})}, nil)
 	_, eventID := send(t, epURL, `{}`, nil)
@@ -127,14 +128,14 @@ func TestDeadLetterManualRetryAndCancel(t *testing.T) {
 	sink := newSink(t)
 	var mu sync.Mutex
 	healthy := false
-	sink.Handle = func(int, received) (int, string, time.Duration) {
+	sink.setHandler(func(int, received) (int, string, time.Duration) {
 		mu.Lock()
 		defer mu.Unlock()
 		if healthy {
 			return 200, "ok", 0
 		}
 		return 500, "boom", 0
-	}
+	})
 	epID, epURL := f.endpoint(nil)
 	f.route(epID, []string{f.destination("down", sink.URL, nil)}, nil)
 	_, eventID := send(t, epURL, `{"n":1}`, nil)
@@ -147,7 +148,7 @@ func TestDeadLetterManualRetryAndCancel(t *testing.T) {
 		t.Fatalf("destination must see exactly max_attempts requests, got %d", n)
 	}
 	sink404 := newSink(t)
-	sink404.Handle = func(int, received) (int, string, time.Duration) { return 404, "no", 0 }
+	sink404.setHandler(func(int, received) (int, string, time.Duration) { return 404, "no", 0 })
 	ep2, ep2URL := f.endpoint(nil)
 	f.route(ep2, []string{f.destination("gone", sink404.URL, nil)}, nil)
 	_, ev2 := send(t, ep2URL, `{}`, nil)
@@ -194,7 +195,7 @@ func TestDeadLetterManualRetryAndCancel(t *testing.T) {
 func TestPauseResumeAndConcurrencyLimit(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
-	sink.Handle = func(int, received) (int, string, time.Duration) { return 200, "ok", 120 * time.Millisecond }
+	sink.setHandler(func(int, received) (int, string, time.Duration) { return 200, "ok", 120 * time.Millisecond })
 	epID, epURL := f.endpoint(nil)
 	dest := f.destination("limited", sink.URL, map[string]any{"max_concurrency": 2})
 	f.route(epID, []string{dest}, nil)
@@ -242,7 +243,7 @@ func TestDestinationRateLimit(t *testing.T) {
 func TestConcurrentEnginesDoNotDuplicate(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
-	sink.Handle = func(int, received) (int, string, time.Duration) { return 200, "ok", 15 * time.Millisecond }
+	sink.setHandler(func(int, received) (int, string, time.Duration) { return 200, "ok", 15 * time.Millisecond })
 	epID, epURL := f.endpoint(nil)
 	destA := f.destination("a", sink.URL+"/a", map[string]any{"max_concurrency": 3})
 	destB := f.destination("b", sink.URL+"/b", map[string]any{"max_concurrency": 3})
@@ -340,6 +341,54 @@ func TestPoisonDeliveryDeadLetters(t *testing.T) {
 	}
 }
 
+func TestWorkerCannotStartARequestAfterItsAttemptLease(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	sink := newSink(t)
+	ep, url := f.endpoint(nil)
+	f.route(ep, []string{f.destination("lease", sink.URL, map[string]any{"timeout_ms": 100, "retry_policy": fastRetry(3)})}, nil)
+	_, event := send(t, url, `{}`, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	tx, err := f.env.App.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "LOCK TABLE events IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	e := delivery.NewEngine(delivery.Config{Concurrency: 1, WorkerID: "delayed-before-send", LeaseMargin: 300 * time.Millisecond, PollInterval: time.Hour, ReapInterval: time.Hour}, f.env.App.Store, f.env.App.Outbound, slog.Default())
+	worker, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- e.Run(worker) }()
+	for {
+		var expired bool
+		if err := f.env.App.Pool.QueryRow(ctx, `SELECT coalesce(lease_expires_at<now(),false) FROM deliveries WHERE event_id=$1`, event).Scan(&expired); err != nil {
+			t.Fatal(err)
+		}
+		if expired {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := sink.Count(); n != 0 {
+		t.Fatalf("expired attempt sent %d requests", n)
+	}
+	testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
+	f.waitDeliveries("&event_id="+event, "succeeded", 1, 8*time.Second)
+	if sink.Count() != 1 {
+		t.Fatal("fresh claim did not send exactly once")
+	}
+}
+
 func TestPendingDeliveriesSurviveRestart(t *testing.T) {
 	dbURL := testutil.NewDatabase(t)
 	sink := newSink(t)
@@ -382,13 +431,13 @@ func TestGracefulShutdownFinishesInFlight(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
 	started := make(chan struct{}, 1)
-	sink.Handle = func(int, received) (int, string, time.Duration) {
+	sink.setHandler(func(int, received) (int, string, time.Duration) {
 		select {
 		case started <- struct{}{}:
 		default:
 		}
 		return 200, "ok", 700 * time.Millisecond
-	}
+	})
 	epID, epURL := f.endpoint(nil)
 	f.route(epID, []string{f.destination("slow", sink.URL, nil)}, nil)
 	_, eventID := send(t, epURL, `{}`, nil)
