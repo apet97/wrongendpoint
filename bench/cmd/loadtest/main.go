@@ -206,6 +206,7 @@ func main() {
 	events := flag.Int("events", 6000, "requests per ingestion scenario")
 	conc := flag.Int("concurrency", 32, "concurrent senders")
 	dbConns := flag.Int("db-conns", 20, "server database pool size")
+	preload := flag.Int("preload", 0, "extra 1 KiB events to store before the read scenarios, to measure reads on a large table")
 	flag.Parse()
 	ctx := context.Background()
 
@@ -340,6 +341,12 @@ func main() {
 	_, cpu1 := procStats(pid)
 	run(scenario{Name: "end-to-end delivery (ingest to destination)", Requests: n, Concurrency: 64, Seconds: total.Seconds(), PerSecond: float64(delivered.Load()) / total.Seconds(),
 		Errors: int64(n) - delivered.Load(), PeakRSSMiB: smp.done(), CPUSeconds: cpu1 - cpu0}, len(small), "time from the first request until the last delivery reached the destination; destination concurrency 64, one worker process")
+
+	// Optional: grow the table before the read scenarios.
+	if *preload > 0 {
+		run(drive(fmt.Sprintf("ingest 1 KiB, sustained for %d events", *preload), *preload, *conc, pid, func(int) error { return post(plain, small, nil) }), len(small),
+			"the same request as the first scenario, sent until the table has the stated size")
+	}
 
 	// 5. Read path: event listing while data is present.
 	run(drive("API list events (100 per page)", 2000, 16, pid, func(int) error { return a.call("GET", "/events?limit=100", nil, nil) }), 0, "authenticated session, workspace-scoped query")

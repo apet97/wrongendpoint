@@ -126,6 +126,26 @@ jobs:
           path: bench/results/CHAOS.md
           retention-days: 14
 
+  windows:
+    name: Windows build and unit tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build both binaries
+        run: go build -o bin/ ./cmd/wrongendpoint ./cmd/wrongendpoint-server
+      - name: The binaries run
+        run: |
+          ./bin/wrongendpoint.exe --version
+          ./bin/wrongendpoint-server.exe version
+          ./bin/wrongendpoint.exe sign --provider github --secret s3cret --data "{}"
+      # Without PostgreSQL the integration tests skip themselves; the unit tests run.
+      - name: Unit tests
+        run: go test ./... -short -count=1
+
   image:
     name: Container image builds
     runs-on: ubuntu-24.04
