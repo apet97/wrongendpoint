@@ -8,15 +8,19 @@ export class WrongEndpointError extends Error {
   override readonly name = 'WrongEndpointError';
   readonly status: number;
   readonly code: string;
+  readonly hint: string | undefined;
+  readonly docsUrl: string | undefined;
   readonly requestId: string | undefined;
   readonly errors: ErrorDetail[];
   readonly retryAfter: number | undefined;
 
-  constructor(init: { status: number; code: string; message: string; requestId?: string; errors?: ErrorDetail[]; retryAfter?: number }) {
+  constructor(init: { status: number; code: string; message: string; requestId?: string; hint?: string; docsUrl?: string; errors?: ErrorDetail[]; retryAfter?: number }) {
     super(init.message);
     this.status = init.status;
     this.code = init.code;
     this.requestId = init.requestId;
+    this.hint = init.hint;
+    this.docsUrl = init.docsUrl;
     this.errors = init.errors ?? [];
     this.retryAfter = init.retryAfter;
   }

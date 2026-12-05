@@ -300,6 +300,7 @@ func (s *Server) registerEvents() {
 
 	type listIn struct {
 		PageIn
+		FieldSet
 		EndpointID   string    `query:"endpoint_id" format:"uuid" doc:"Only events of this endpoint."`
 		MockID       string    `query:"mock_id" format:"uuid" doc:"Only requests recorded by this mock."`
 		Source       string    `query:"source" enum:"endpoint,mock"`
@@ -309,9 +310,10 @@ func (s *Server) registerEvents() {
 		Since        time.Time `query:"since" doc:"Received at or after this time (RFC 3339)."`
 		Until        time.Time `query:"until" doc:"Received before this time (RFC 3339)."`
 		Accepted     string    `query:"accepted" enum:"true,false"`
+		Wait         int       `query:"wait" minimum:"0" maximum:"60" doc:"Wait up to this many seconds for a matching event. On timeout return the current page."`
 		After        string    `query:"after" format:"uuid" doc:"Return events newer than this event, oldest first. Use to catch up after a stream interruption."`
 	}
-	reg(s, http.MethodGet, "/events", "list-events", tag, "List captured events", read,
+	regFieldList(s, http.MethodGet, "/events", "list-events", tag, "List captured events", read,
 		func(ctx context.Context, in *listIn) (*Out[api.Page[api.Event]], error) {
 			f := store.EventFilter{EndpointID: in.EndpointID, MockID: in.MockID, Source: in.Source, Method: in.Method,
 				Verification: in.Verification, Search: in.Q, After: in.After}
@@ -325,7 +327,11 @@ func (s *Server) registerEvents() {
 				v := in.Accepted == "true"
 				f.Accepted = &v
 			}
-			pg, err := s.store.ListEvents(ctx, mustPrincipal(ctx).WorkspaceID, f, in.params())
+			ws := mustPrincipal(ctx).WorkspaceID
+			pg, err := waitFor(ctx, s, ws, live.Filter{EndpointID: f.EndpointID, MockID: f.MockID, Types: map[string]bool{"event": true}}, in.Wait, func() (api.Page[api.Event], bool, error) {
+				page, err := s.store.ListEvents(ctx, ws, f, in.params())
+				return page, len(page.Items) > 0, err
+			})
 			if err != nil {
 				return nil, s.mapStoreErr(err, "events")
 			}

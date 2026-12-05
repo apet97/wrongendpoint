@@ -9,6 +9,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/live"
 	"github.com/apet97/wrongendpoint/internal/netutil"
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/rules"
@@ -304,6 +305,7 @@ func (s *Server) registerDeliveries() {
 
 	type listIn struct {
 		PageIn
+		FieldSet
 		Status        string `query:"status" enum:"pending,running,succeeded,dead,cancelled" doc:"dead lists the dead-letter queue."`
 		DestinationID string `query:"destination_id" format:"uuid"`
 		EventID       string `query:"event_id" format:"uuid"`
@@ -311,7 +313,7 @@ func (s *Server) registerDeliveries() {
 		ReplayID      string `query:"replay_id" format:"uuid"`
 		EndpointID    string `query:"endpoint_id" format:"uuid"`
 	}
-	reg(s, http.MethodGet, "/deliveries", "list-deliveries", tag, "List deliveries", read,
+	regFieldList(s, http.MethodGet, "/deliveries", "list-deliveries", tag, "List deliveries", read,
 		func(ctx context.Context, in *listIn) (*Out[api.Page[api.Delivery]], error) {
 			pg, err := s.store.ListDeliveries(ctx, mustPrincipal(ctx).WorkspaceID, store.DeliveryFilter{Status: in.Status,
 				DestinationID: in.DestinationID, EventID: in.EventID, RouteID: in.RouteID, ReplayID: in.ReplayID, EndpointID: in.EndpointID}, in.params())
@@ -321,10 +323,21 @@ func (s *Server) registerDeliveries() {
 			return out(pg), nil
 		})
 
+	type deliveryGet struct {
+		IDIn
+		WaitFor string `query:"wait_for" enum:"final"`
+		Wait    int    `query:"wait" minimum:"0" maximum:"60" doc:"Wait for a final delivery for up to this many seconds. On timeout return its current state."`
+	}
 	reg(s, http.MethodGet, "/deliveries/{id}", "get-delivery", tag, "Get a delivery with its attempt history", read,
-		func(ctx context.Context, in *IDIn) (*Out[api.DeliveryDetail], error) {
+		func(ctx context.Context, in *deliveryGet) (*Out[api.DeliveryDetail], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
-			d, err := s.store.GetDelivery(ctx, ws, in.ID)
+			if in.Wait > 0 && in.WaitFor != "final" {
+				return nil, errBadRequest("Set wait_for=final when waiting for a delivery.")
+			}
+			d, err := waitFor(ctx, s, ws, live.Filter{Types: map[string]bool{"delivery": true}}, in.Wait, func() (*api.Delivery, bool, error) {
+				d, err := s.store.GetDelivery(ctx, ws, in.ID)
+				return d, err == nil && d.Status != "pending" && d.Status != "running", err
+			})
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}

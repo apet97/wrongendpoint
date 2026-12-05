@@ -101,7 +101,7 @@ One [pre-guard local run](../bench/results/chaos-before-send-fence.json) reached
 | 11 | Every response matches the contract | The integration test client validates each API response against the OpenAPI schema |
 | 11 | Idempotency keys, scoped to (workspace, actor) | `TestIdempotencyKeys` (two users) |
 | 11 | TypeScript SDK | 15 unit tests, `TestTypeScriptSDK` (3 tests against a real server), README examples are type-checked |
-| 12 | MCP server | `TestMCPServer` (an MCP client session over an in-memory transport, including scopes and the confirmation flow). The stdio transport was checked by hand: `initialize` and `tools/list` return 18 tools |
+| 12 | MCP server | `TestMCPServer` (an MCP client session over an in-memory transport, including scopes and the confirmation flow). The earlier manual stdio check listed 18 tools. The Phase 4 in-memory test checks 28 tools, output schemas and resource templates |
 | 13 | Metrics, health endpoints | `TestOperationalEndpointsAndHostSeparation`, e2e "operations dashboard" |
 | 14 | Retention, safe for active deliveries | `TestRetentionCleanup`, `TestRetentionDoesNotDeleteARetriedDelivery`, TLA+ `NoOpenDeliveryDeleted` |
 | 14 | Export, deletion | `TestExportAndEndpointDeletion`, `TestConfigurationExportIsComplete`, `TestExportEndMarker` (page two read failure), `TestCLIExportVerifiesTheEndLine`, `TestExportStreamValidation` (truncation, malformed and trailing records) |
@@ -275,3 +275,16 @@ Read this section before you depend on the project.
   delay a claim.
 - [Directed failover](failure-testing.md#streaming-replica-and-promotion) preserved 48/48 synchronous acknowledgements. With the async receiver disconnected, 32/48 were lost. Both modes accepted a new write after promotion without restarting the API. No external failover manager was tested.
 - The project has not been used in production.
+
+## Phase 4 acceptance matrix
+
+On parent `3102c33`, the copied tests returned 404 for discovery, context and diagnosis. The event wait returned early. A sparse read returned unselected fields and accepted an unknown field. The dry-run POST created an endpoint (201). The MCP inventory contained 18 tools instead of 28. The CLI lacked the new commands and returned raw bytes in JSON body mode. The parent problem schema accepted an unknown code. The live SDK lacked `agentGuide`; compiling its README reported undeclared `eventId` and `id`. The unit, integration, SDK and three-engine browser results are separate from the hosted soak on `3102c33`.
+
+| Requirement | Evidence |
+|---|---|
+| Discovery and problem details | `TestAgentDiscoveryUsesEffectivePermissions`, `TestAgentGuideMatchesServedContract`, `TestGeneratedAgentGuideIsCurrent`, `TestProblemContractRejectsUnknownCode`. The integration client's contract validator compares returned problem codes with the OpenAPI enum. |
+| Long polling | `TestAgentLongPollWaitsForMatchingEventAndFinalDelivery` covers filtered arrival, transition to final, timeout and an invalid wait. |
+| Redacted context and diagnosis | `TestAgentContextAndDiagnosis` checks scoped sections, evidence bounds, suggested operations, CLI JSON and wait timeout. `TestDiagnosisClassification` checks failure classes; a formal classification test is not evidence of a working circuit breaker. |
+| Sparse display and read-only validation | `TestSparseFieldsetsOnlyReturnSelectedDisplayFields`; `TestDryRunValidatesWithoutWriting` checks create and patch on four resources, audit and key counts, stale tags, credential scope, address validation and no sink arrivals. `TestPreviewOnAnOlderServerNeverPosts` checks the Go client's compatibility guard. |
+| MCP | `TestMCPServer` checks structured/text agreement, scopes, confirmed writes, preview behavior, resources and untrusted payload masking. |
+| CLI and clients | `TestCLI`, `TestAgentContextAndDiagnosis`, `TestTypeScriptSDK`, the Go client calls in `TestDryRunValidatesWithoutWriting` and `sdk/typescript/test/readme.test.ts` (compiles the Markdown examples themselves). |

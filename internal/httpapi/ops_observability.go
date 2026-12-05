@@ -263,6 +263,7 @@ func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(a
 }
 
 func (s *Server) registerAll() {
+	s.registerAgentAPI()
 	s.registerIdentity()
 	s.registerEndpoints()
 	s.registerEvents()

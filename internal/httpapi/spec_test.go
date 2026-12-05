@@ -84,6 +84,13 @@ func TestOpenAPIDocumentShape(t *testing.T) {
 	}
 }
 
+func TestGeneratedAgentGuideIsCurrent(t *testing.T) {
+	doc, err := os.ReadFile("../../api/llms.txt")
+	if err != nil || string(doc) != SpecServer().AgentGuide() {
+		t.Fatal("api/llms.txt is out of date; run make openapi")
+	}
+}
+
 func TestEveryOperationDeclaresPermission(t *testing.T) {
 	s := SpecServer()
 	selfService := map[string]bool{"create-token": true, "revoke-token": true, "rotate-token": true, "remove-member": true}
@@ -102,7 +109,8 @@ func TestEveryOperationDeclaresPermission(t *testing.T) {
 			if p.Scope != "" && !auth.ValidScope(p.Scope) {
 				t.Errorf("%s requires unknown scope %q", op.ID, p.Scope)
 			}
-			if p.Scope == "" && op.ID != "get-workspace" {
+			selfDiscovery := op.ID == "get-permissions" && op.Method == "GET" && op.Path == "/me/permissions" && p.Role == "viewer"
+			if p.Scope == "" && op.ID != "get-workspace" && !selfDiscovery {
 				t.Errorf("%s has no scope", op.ID)
 			}
 			write := op.Method != "GET"

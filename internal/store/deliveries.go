@@ -51,6 +51,10 @@ func (s *Store) GetDelivery(ctx context.Context, ws, id string) (*api.Delivery, 
 	return queryOne[api.Delivery](ctx, s.Pool, `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
 }
 
+func (s *Store) RecentAttemptEvidence(ctx context.Context, ws, id string, limit int) ([]api.AttemptEvidence, error) {
+	return queryAll[api.AttemptEvidence](ctx, s.DB(ctx), `SELECT attempt,status,response_status,error_kind FROM delivery_attempts WHERE workspace_id=$1 AND delivery_id=$2 ORDER BY attempt DESC LIMIT $3`, ws, id, limit)
+}
+
 type AttemptRow struct {
 	api.Attempt
 	ResponseBodyRaw []byte `db:"response_body"`

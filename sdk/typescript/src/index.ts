@@ -92,6 +92,10 @@ export interface StreamOptions {
   signal?: AbortSignal;
 }
 
+export type OperationIndex = { paths: Record<string, Record<string, {operationId: string; summary: string; parameters?: {in: string; name: string}[]}>> };
+type SparseItems = { events: Event; deliveries: Delivery; destinations: Destination; 'test-cases': TestCase };
+type AgentInputs = { endpoints: [EndpointInput, EndpointPatch]; routes: [RouteInput, RoutePatch]; destinations: [DestinationInput, DestinationPatch]; mocks: [MockInput, S['MockPatch']] };
+
 export class WrongEndpoint {
   readonly http: HttpClient;
 
@@ -100,6 +104,34 @@ export class WrongEndpoint {
   }
 
   instance = (o?: RequestOptions) => this.http.call('get', '/instance', o);
+
+  async agentGuide(o?: RequestOptions): Promise<string> {
+    const r = await this.http.send('get', `${this.http.baseUrl}/llms.txt`, undefined, o);
+    if (!r.headers.get('content-type')?.startsWith('text/plain')) throw new Error('server did not return an agent guide');
+    return r.text();
+  }
+
+  async compactSpec(o?: RequestOptions): Promise<OperationIndex> {
+    return (await this.http.send('get', this.http.url('/openapi.json', undefined, {compact: true}), undefined, o)).json();
+  }
+
+  async selectFields<C extends keyof SparseItems, K extends keyof SparseItems[C] & string>(collection: C, fields: readonly K[], query: Record<string, string | number> = {}, options?: RequestOptions): Promise<Page<Pick<SparseItems[C], K>>> {
+    if (!fields.length) throw new TypeError('select at least one field');
+    const response = await this.http.send('get', this.http.url('/'+collection, undefined, {...query, fields: fields.join(',')}), undefined, options);
+    if (!response.headers.get('content-type')?.startsWith('application/vnd.wrongendpoint.sparse+json')) throw new Error('server did not return selected fields');
+    return response.json();
+  }
+
+  async dryRun<C extends keyof AgentInputs>(collection: C, input: {create: AgentInputs[C][0]} | {id: string; update: AgentInputs[C][1]}, o?: RequestOptions): Promise<S['ValidationResult']> {
+    const create = 'create' in input, method = create ? 'post' : 'patch', template = '/'+collection+(create?'':'/{id}');
+    const doc = await this.compactSpec(o);
+    if (!doc.paths?.[template]?.[method]?.parameters?.some(p=>p.in==='query' && p.name==='dry_run')) throw new Error('server does not advertise dry_run; no mutation sent');
+    const response = await this.http.send(method, this.http.url(template, create?undefined:{id:input.id},{dry_run:true}), create?input.create:input.update, o);
+    if (!response.headers.get('content-type')?.startsWith('application/vnd.wrongendpoint.validation+json')) throw new Error('server did not return a validation result');
+    return response.json();
+  }
+
+  permissions = (o?: RequestOptions) => this.http.call('get','/me/permissions',o);
 
   readonly workspace = {
     get: (o?: RequestOptions) => this.http.call('get', '/workspace', o),
@@ -124,6 +156,8 @@ export class WrongEndpoint {
   };
 
   readonly events = {
+    context: (id: string, o?: RequestOptions) => this.http.call('get','/events/{id}/context',{...o,path:{id}}),
+    wait: (after: string, wait=30, o?: RequestOptions) => this.http.call('get','/events',{timeoutMs:(wait+5)*1000,...o,query:{after,wait}}),
     list: (query?: Query<'list-events'>, o?: RequestOptions) => this.http.call('get', '/events', { ...o, query }),
     iterate: (query?: Omit<Query<'list-events'>, 'cursor'>, o?: RequestOptions) => paginate((cursor) => this.events.list({ ...query, cursor }, o)),
     get: (id: string, options?: { reveal?: boolean } & RequestOptions) => this.http.call('get', '/events/{id}', { ...options, path: { id }, query: { reveal: options?.reveal } }),
@@ -163,6 +197,8 @@ export class WrongEndpoint {
   };
 
   readonly deliveries = {
+    diagnose: (id: string,o?: RequestOptions) => this.http.call('get','/deliveries/{id}/diagnosis',{...o,path:{id}}),
+    wait: (id: string,wait=30,o?: RequestOptions) => this.http.call('get','/deliveries/{id}',{timeoutMs:(wait+5)*1000,...o,path:{id},query:{wait_for:'final',wait}}),
     list: (query?: Query<'list-deliveries'>, o?: RequestOptions) => this.http.call('get', '/deliveries', { ...o, query }),
     iterate: (query?: Omit<Query<'list-deliveries'>, 'cursor'>, o?: RequestOptions) => paginate((cursor) => this.deliveries.list({ ...query, cursor }, o)),
     get: (id: string, o?: RequestOptions) => this.http.call('get', '/deliveries/{id}', { ...o, path: { id } }),

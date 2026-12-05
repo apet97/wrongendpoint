@@ -106,8 +106,10 @@ a registry yet.
 ## MCP server
 
 `wrongendpoint mcp` lets an AI assistant inspect events, diagnose deliveries and run
-tests with the permissions of an API token. Tools that send requests to other systems
-need an explicit confirmation. See [docs/mcp.md](docs/mcp.md).
+tests with the permissions of an API token. All tools that write or send need explicit
+confirmation. Start at `/llms.txt` to find the REST operations on your installation, or
+run `wrongendpoint permissions -o json` to list the operations your token can call.
+See [the agent API guide](docs/agent-api.md) and [MCP tools and resources](docs/mcp.md).
 
 ## How it works
 

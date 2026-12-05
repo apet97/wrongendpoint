@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -149,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 	s.api = humago.NewWithPrefix(apiMux, "/api/v1", hc)
 	s.api.UseMiddleware(s.authorize, s.idempotency)
 	s.registerAll()
+	compact, guide := s.agentDocs()
 	apiMux.HandleFunc("GET /api/v1/stream", s.handleStream)
 	apiMux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, newError(http.StatusNotFound, "", "No such API operation."))
@@ -167,6 +169,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/openapi.json" && r.URL.Query().Get("compact") == "true" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(compact)
+			return
+		}
 		if r.Header.Get("Authorization") != "" {
 			apiMux.ServeHTTP(w, r)
 			return
@@ -175,6 +182,10 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	root := http.NewServeMux()
+	root.HandleFunc("GET /llms.txt", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, guide)
+	})
 	root.Handle("/api/", apiHandler)
 	root.Handle("/in/", s.ingest.Handler())
 	root.Handle("/mock/", s.mocks.Handler())

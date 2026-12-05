@@ -19,6 +19,8 @@ import (
 )
 
 type Error struct {
+	Hint      string `json:"hint"`
+	DocsURL   string `json:"docs_url"`
 	Status    int    `json:"status"`
 	Code      string `json:"code"`
 	Title     string `json:"title"`
@@ -57,7 +59,7 @@ type Client struct {
 }
 
 func New(baseURL, token string) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{Timeout: 60 * time.Second}, UserAgent: "wrongendpoint-go", MaxRetries: 2}
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{Timeout: 75 * time.Second}, UserAgent: "wrongendpoint-go", MaxRetries: 2}
 }
 
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body, out any) error {
@@ -242,6 +244,7 @@ func (c *Client) Send(ctx context.Context, endpointID string, in api.SendInput) 
 
 type EventQuery struct {
 	ListOptions
+	Wait                                                    int
 	EndpointID, MockID, Method, Verification, Search, After string
 	Since, Until                                            time.Time
 }
@@ -254,6 +257,9 @@ func (c *Client) ListEvents(ctx context.Context, f EventQuery) (out api.Page[api
 	set(q, "verification", f.Verification)
 	set(q, "q", f.Search)
 	set(q, "after", f.After)
+	if f.Wait != 0 {
+		q.Set("wait", strconv.Itoa(f.Wait))
+	}
 	if !f.Since.IsZero() {
 		q.Set("since", f.Since.UTC().Format(time.RFC3339))
 	}
@@ -375,6 +381,19 @@ func (c *Client) ListDeliveries(ctx context.Context, f DeliveryQuery) (out api.P
 	set(q, "replay_id", f.ReplayID)
 	set(q, "endpoint_id", f.EndpointID)
 	return out, c.get(ctx, "/deliveries", q, &out)
+}
+
+func (c *Client) Permissions(ctx context.Context) (out api.Permissions, err error) {
+	return out, c.get(ctx, "/me/permissions", nil, &out)
+}
+func (c *Client) EventContext(ctx context.Context, id string) (out api.EventContext, err error) {
+	return out, c.get(ctx, "/events/"+url.PathEscape(id)+"/context", nil, &out)
+}
+func (c *Client) DiagnoseDelivery(ctx context.Context, id string) (out api.Diagnosis, err error) {
+	return out, c.get(ctx, "/deliveries/"+url.PathEscape(id)+"/diagnosis", nil, &out)
+}
+func (c *Client) WaitDelivery(ctx context.Context, id string, seconds int) (out api.DeliveryDetail, err error) {
+	return out, c.get(ctx, "/deliveries/"+url.PathEscape(id), url.Values{"wait_for": {"final"}, "wait": {strconv.Itoa(seconds)}}, &out)
 }
 
 func (c *Client) GetDelivery(ctx context.Context, id string) (out api.DeliveryDetail, err error) {

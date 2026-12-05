@@ -144,7 +144,7 @@ func (c *captureContext) Unwrap() huma.Context { return c.humaContext }
 
 func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 	key := ctx.Header("Idempotency-Key")
-	if _, enabled := ctx.Operation().Metadata["idempotent"]; !enabled || key == "" {
+	if _, enabled := ctx.Operation().Metadata["idempotent"]; !enabled || key == "" || dryRequested(ctx) {
 		next(ctx)
 		return
 	}

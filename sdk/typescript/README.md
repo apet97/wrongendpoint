@@ -42,6 +42,7 @@ for await (const event of we.events.iterate({ endpoint_id: endpoint.id })) {
 ### Replay with a preview
 
 ```ts
+const eventId = '01900000-0000-7000-8000-000000000001';
 const plan = await we.replays.preview({ event_ids: [eventId] });
 console.log(plan);
 
@@ -63,11 +64,23 @@ for await (const message of we.events.stream({ endpointId: endpoint.id, signal: 
 }
 ```
 
+### Agents
+
+```ts
+const allowed = await we.permissions();
+const context = await we.events.context(eventId);
+const page = await we.selectFields('events', ['id', 'path']);
+const checked = await we.dryRun('destinations', {create: {name: 'receiver', url: 'https://hooks.example.org/receive'}});
+console.log(allowed.operation_ids, context.truncated, page.items?.[0]?.path, checked.outbound_policy);
+```
+
+Use `we.events.wait(after, seconds)` or `we.deliveries.wait(id, seconds)` instead of opening a live stream. `we.deliveries.diagnose(id)` returns evidence and suggested operation IDs. Dry runs check server support before they send the request.
+
 ### Errors
 
 ```ts
 try {
-  await we.endpoints.get(id);
+  await we.endpoints.get(endpoint.id);
 } catch (err) {
   if (err instanceof WrongEndpointError) {
     console.error(err.status, err.code, err.requestId, err.message);
@@ -76,7 +89,7 @@ try {
 ```
 
 `WrongEndpointError` carries the HTTP status, the stable error `code`, the field errors
-and the `requestId`. `ConnectionError` and `TimeoutError` report transport failures.
+and the `requestId`, `hint` and `docsUrl`. `ConnectionError` and `TimeoutError` report transport failures.
 
 ## Behavior
 

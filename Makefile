@@ -37,6 +37,7 @@ dev-web: ## Run the Vite dev server with hot reload (proxies the API to :8480)
 .PHONY: openapi
 openapi: ## Regenerate api/openapi.yaml and the SDK types from the server code
 	go run ./cmd/wrongendpoint-server openapi > api/openapi.yaml
+	go run ./cmd/wrongendpoint-server openapi -llms > api/llms.txt
 	pnpm --filter @wrongendpoint/sdk generate
 
 .PHONY: notices check-notices

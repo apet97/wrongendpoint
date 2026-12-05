@@ -137,6 +137,12 @@ type Project struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+type Permissions struct {
+	Role         string   `json:"role"`
+	Scopes       []string `json:"scopes" doc:"Scopes granted by these credentials, before role checks."`
+	OperationIDs []string `json:"operation_ids" doc:"Operations allowed by role and scope; individual resource state and input constraints still apply."`
+}
+
 type Redaction struct {
 	Headers    []string `json:"headers,omitempty" maxItems:"50" doc:"Additional header names to redact. Credentials such as Authorization and Cookie are always redacted."`
 	JSONFields []string `json:"json_fields,omitempty" maxItems:"50" doc:"JSON field names or paths to redact, for example password or card.number. A bare name matches at any depth."`

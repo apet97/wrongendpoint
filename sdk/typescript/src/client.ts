@@ -163,7 +163,7 @@ export class HttpClient {
 }
 
 async function toError(response: Response): Promise<WrongEndpointError> {
-  let problem: { code?: string; detail?: string; title?: string; request_id?: string; errors?: ErrorDetail[] } = {};
+  let problem: { code?: string; detail?: string; title?: string; request_id?: string; hint?: string; docs_url?: string; errors?: ErrorDetail[] } = {};
   try {
     problem = (await response.json()) as typeof problem;
   } catch {
@@ -175,6 +175,7 @@ async function toError(response: Response): Promise<WrongEndpointError> {
     message: problem.detail || problem.title || `HTTP ${response.status}`,
     requestId: problem.request_id ?? response.headers.get('x-request-id') ?? undefined,
     errors: problem.errors,
+    hint: problem.hint, docsUrl: problem.docs_url,
     retryAfter: Number.isFinite(retryAfter) && response.headers.has('retry-after') ? retryAfter : undefined,
   });
 }

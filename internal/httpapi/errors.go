@@ -14,6 +14,8 @@ import (
 type Error struct {
 	Status    int                 `json:"status" doc:"HTTP status code."`
 	Code      string              `json:"code" doc:"Stable machine-readable error code."`
+	Hint      string              `json:"hint" doc:"One action to take next."`
+	DocsURL   string              `json:"docs_url" doc:"A documentation URL relative to this installation."`
 	Title     string              `json:"title" doc:"Short summary of the status."`
 	Detail    string              `json:"detail,omitempty" doc:"Explanation of this occurrence."`
 	Errors    []*huma.ErrorDetail `json:"errors,omitempty" doc:"Field-level validation problems."`
@@ -54,7 +56,11 @@ func newError(status int, code, msg string, errs ...error) *Error {
 			code = "error"
 		}
 	}
-	e := &Error{Status: status, Code: code, Title: http.StatusText(status), Detail: msg}
+	hint := problemHints[code]
+	if hint == "" {
+		hint = problemHints["error"]
+	}
+	e := &Error{Status: status, Code: code, Title: http.StatusText(status), Detail: msg, Hint: hint, DocsURL: "/api/v1/openapi.json#/components/schemas/Error/properties/code"}
 	for _, err := range errs {
 		if err == nil {
 			continue

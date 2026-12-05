@@ -263,6 +263,22 @@ window), so this is safe.
 
 **Consequence.** A delayed worker can consume an attempt without sending it. The replacement can proceed after expiry. No clock comparison between PostgreSQL and the worker is required. The server does not promise to fence work already accepted by a remote application.
 
+## Phase 4: read before requesting a mutation preview
+
+**Context.** Older servers ignore `dry_run` and can create a resource. An HTTP 200 alone also cannot distinguish a patch preview from a saved edit.
+
+**Decision.** Clients check the target operation's compact contract before requesting a dry run. The server applies normal validation, permissions, outbound URL policy and patch preconditions, but skips the write and idempotency record. Use a separate media type for validation reports and sparse pages. Project fields after the ordinary display redaction. A long poll subscribes before its first read and checks the database periodically in case it misses a notification.
+
+**Consequence.** A preview is not a reservation. A later commit or DNS lookup can have a different result. Clients receive structured results without guessing from a resource's missing fields.
+
+## Phase 4: scope discovery, evidence and confirmation
+
+**Context.** A read-only token may need to discover what it can do even when it lacks `workspace:read`. A successful delivery has no failure to classify. A test against a mock still records history.
+
+**Decision.** Allow any authenticated workspace viewer to read their own effective permissions. Limit event context by scope and size. Report `diagnosis_not_applicable` rather than inventing a failure. Bind MCP resources to the same REST credential. Require approval for each write or send, and return structured results with matching text for older clients. Check the end record before exposing a bounded configuration export.
+
+**Consequence.** Confirmation is a client guard, not a replacement for authorization. The REST API remains the authority. The configuration tool stops at 512 KiB; larger exports still work through the streaming CLI.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

@@ -105,8 +105,7 @@ func (a *app) logoutCmd() *cobra.Command {
 			if err := a.saveConfig(cfg); err != nil {
 				return err
 			}
-			a.say("Removed profile %s.", name)
-			return nil
+			return a.say("Removed profile %s.", name)
 		},
 	}
 }
@@ -174,8 +173,7 @@ func (a *app) profilesCmd() *cobra.Command {
 			if err := a.saveConfig(cfg); err != nil {
 				return err
 			}
-			a.say("Now using profile %s.", args[0])
-			return nil
+			return a.say("Now using profile %s.", args[0])
 		},
 	})
 	return cmd

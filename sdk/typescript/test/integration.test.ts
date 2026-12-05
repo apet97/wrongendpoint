@@ -23,6 +23,16 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
     expect(events).toHaveLength(2);
     expect(events[0]!.id > events[1]!.id).toBe(true);
 
+    expect(await we.agentGuide()).toContain('get-event-context');
+    expect((await we.compactSpec()).paths['/me/permissions']?.get?.operationId).toBe('get-permissions');
+    expect((await we.permissions()).operation_ids).toContain('get-event-context');
+    expect((await we.events.context(sent.event_id)).verification_status).toBe('valid');
+    expect((await we.events.wait(events[1]!.id, 1)).items?.[0]?.id).toBe(events[0]!.id);
+    const sparse = await we.selectFields('events', ['id'], {endpoint_id: endpoint.id});
+    expect(sparse.items?.[0]).toEqual({id: events[0]!.id});
+    const report = await we.dryRun('endpoints', {id: endpoint.id, update: {name:'not saved'}});
+    expect(report.valid).toBe(true);
+    expect((await we.endpoints.get(endpoint.id)).name).toBe(endpoint.name);
     const detail = await we.events.get(sent.event_id);
     expect(detail.body.data).toBe('{"zen":"sdk"}');
     expect(detail.verification?.status).toBe('valid');
@@ -52,6 +62,8 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
     }
     expect(status).toBe('dead');
     const [delivery] = (await we.deliveries.list({ replay_id: replay.id })).items ?? [];
+    expect((await we.deliveries.wait(delivery!.id, 1)).status).toBe('dead');
+    expect((await we.deliveries.diagnose(delivery!.id)).classification).toBe('payload_rejected');
     const full = await we.deliveries.get(delivery!.id);
     expect(full.attempts?.[0]?.response_status).toBe(404);
 

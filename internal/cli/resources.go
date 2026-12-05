@@ -252,6 +252,9 @@ func (a *app) eventsCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if a.json() {
+			return a.render(map[string]any{"encoding": "base64", "data": raw}, nil)
+		}
 		_, err = a.out.Write(raw)
 		return err
 	}}
@@ -333,8 +336,7 @@ func (a *app) eventsCmd() *cobra.Command {
 		if err := c.DeleteEvent(cmd.Context(), args[0]); err != nil {
 			return err
 		}
-		a.say("Deleted event %s.", args[0])
-		return nil
+		return a.say("Deleted event %s.", args[0])
 	}}
 
 	var name string
@@ -542,8 +544,7 @@ func (a *app) routesCmd() *cobra.Command {
 		if err := c.DeleteRoute(cmd.Context(), args[0]); err != nil {
 			return err
 		}
-		a.say("Deleted route %s.", args[0])
-		return nil
+		return a.say("Deleted route %s.", args[0])
 	}}
 
 	var routeID, event string
@@ -839,8 +840,7 @@ func (a *app) mocksCmd() *cobra.Command {
 		if err := c.DeleteMock(cmd.Context(), id); err != nil {
 			return err
 		}
-		a.say("Deleted mock %s.", id)
-		return nil
+		return a.say("Deleted mock %s.", id)
 	}}
 	del.Flags().BoolVar(&force, "yes", false, "confirm the deletion")
 
@@ -988,8 +988,7 @@ func (a *app) mocksCmd() *cobra.Command {
 		if err := c.ResetMock(cmd.Context(), id, clear); err != nil {
 			return err
 		}
-		a.say("Reset mock %s.", id)
-		return nil
+		return a.say("Reset mock %s.", id)
 	}}
 	reset.Flags().BoolVar(&clear, "clear-requests", false, "also delete the recorded requests")
 

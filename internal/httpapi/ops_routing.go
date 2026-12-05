@@ -134,10 +134,11 @@ func (s *Server) registerRouting() {
 
 	type listIn struct {
 		PageIn
+		FieldSet
 		ProjectID       string `query:"project_id" format:"uuid"`
 		IncludeArchived bool   `query:"include_archived"`
 	}
-	reg(s, http.MethodGet, "/destinations", "list-destinations", tag, "List destinations", read,
+	regFieldList(s, http.MethodGet, "/destinations", "list-destinations", tag, "List destinations", read,
 		func(ctx context.Context, in *listIn) (*Out[api.Page[api.Destination]], error) {
 			pg, err := s.store.ListDestinations(ctx, mustPrincipal(ctx).WorkspaceID,
 				store.DestinationFilter{ProjectID: in.ProjectID, IncludeArchived: in.IncludeArchived}, s.requireVerified(), in.params())
@@ -148,9 +149,10 @@ func (s *Server) registerRouting() {
 		})
 
 	type createIn struct {
+		DryRun
 		Body api.DestinationInput
 	}
-	reg(s, http.MethodPost, "/destinations", "create-destination", tag, "Create a destination", write,
+	regMutation(s, http.MethodPost, "/destinations", "create-destination", tag, "Create a destination", write,
 		func(ctx context.Context, in *createIn) (*Out[api.Destination], error) {
 			p := mustPrincipal(ctx)
 			b := in.Body
@@ -181,7 +183,7 @@ func (s *Server) registerRouting() {
 			}
 			d := &api.Destination{ProjectID: b.ProjectID, Name: strings.TrimSpace(b.Name), Description: b.Description, URL: b.URL,
 				AuthType: "none", AuthHint: hint, TimeoutMs: b.TimeoutMs, MaxConcurrency: b.MaxConcurrency,
-				RateLimitPerSec: b.RateLimitPerSec, RetryPolicy: policy, VerificationCode: "we-verify-" + ids.Token(16)}
+				RateLimitPerSec: b.RateLimitPerSec, RetryPolicy: policy}
 			if b.Auth != nil {
 				d.AuthType = b.Auth.Type
 			}
@@ -195,6 +197,10 @@ func (s *Server) registerRouting() {
 			if !s.requireVerified() {
 				method = "not_required"
 			}
+			if in.ValidateOnly {
+				return nil, in.checkURL(ctx, s, d.URL)
+			}
+			d.VerificationCode = "we-verify-" + ids.Token(16)
 			id, err := s.store.CreateDestination(ctx, p.WorkspaceID, d, b.Auth, !s.requireVerified(), method)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "destination")
@@ -217,10 +223,11 @@ func (s *Server) registerRouting() {
 		})
 
 	type patchIn struct {
+		DryRun
 		EditID
 		Body api.DestinationPatch
 	}
-	regPatch(s, http.MethodPatch, "/destinations/{id}", "update-destination", tag, "Update, pause, resume or archive a destination", write,
+	regMutation(s, http.MethodPatch, "/destinations/{id}", "update-destination", tag, "Update, pause, resume or archive a destination", write,
 		func(ctx context.Context, in *patchIn) (*Out[api.Destination], error) {
 			p := mustPrincipal(ctx)
 			d, err := s.store.GetDestination(ctx, p.WorkspaceID, in.ID, s.requireVerified())
@@ -307,6 +314,9 @@ func (s *Server) registerRouting() {
 				}
 				d.AuthType, d.AuthHint = b.Auth.Type, hint
 				changed = append(changed, "auth")
+			}
+			if in.ValidateOnly {
+				return nil, in.checkURL(ctx, s, d.URL)
 			}
 			if err := s.store.UpdateDestination(ctx, p.WorkspaceID, d, b, s.requireVerified() && oldHost != hostOf(d.URL)); err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
@@ -428,7 +438,7 @@ func (s *Server) registerRouting() {
 			return out(pg), nil
 		})
 
-	validateRoute := func(ctx context.Context, ws string, r *api.Route) error {
+	validateRoute := func(ctx context.Context, ws string, r *api.Route, dry *DryRun) error {
 		if _, err := rules.CompileFilter(r.Filter); err != nil {
 			return errInvalid("filter", err.Error())
 		}
@@ -457,14 +467,18 @@ func (s *Server) registerRouting() {
 			if d.ArchivedAt != nil {
 				return errInvalid("destination_ids", "Destination "+d.Name+" is archived.")
 			}
+			if err := dry.checkURL(ctx, s, d.URL); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
 
 	type createRouteIn struct {
+		DryRun
 		Body api.RouteInput
 	}
-	reg(s, http.MethodPost, "/routes", "create-route", rtag, "Create a route", rwrite,
+	regMutation(s, http.MethodPost, "/routes", "create-route", rtag, "Create a route", rwrite,
 		func(ctx context.Context, in *createRouteIn) (*Out[api.Route], error) {
 			p := mustPrincipal(ctx)
 			b := in.Body
@@ -488,8 +502,11 @@ func (s *Server) registerRouting() {
 			if b.Transform != nil {
 				r.Transform = *b.Transform
 			}
-			if err := validateRoute(ctx, p.WorkspaceID, r); err != nil {
+			if err := validateRoute(ctx, p.WorkspaceID, r, &in.DryRun); err != nil {
 				return nil, err
+			}
+			if in.ValidateOnly {
+				return nil, nil
 			}
 			id, err := s.store.CreateRoute(ctx, p.WorkspaceID, r)
 			if err != nil {
@@ -514,10 +531,11 @@ func (s *Server) registerRouting() {
 		})
 
 	type patchRouteIn struct {
+		DryRun
 		EditID
 		Body api.RoutePatch
 	}
-	regPatch(s, http.MethodPatch, "/routes/{id}", "update-route", rtag, "Update, enable or pause a route", rwrite,
+	regMutation(s, http.MethodPatch, "/routes/{id}", "update-route", rtag, "Update, enable or pause a route", rwrite,
 		func(ctx context.Context, in *patchRouteIn) (*Out[api.Route], error) {
 			p := mustPrincipal(ctx)
 			r, err := s.store.GetRoute(ctx, p.WorkspaceID, in.ID)
@@ -543,8 +561,11 @@ func (s *Server) registerRouting() {
 			if b.DestinationIDs != nil {
 				r.DestinationIDs = *b.DestinationIDs
 			}
-			if err := validateRoute(ctx, p.WorkspaceID, r); err != nil {
+			if err := validateRoute(ctx, p.WorkspaceID, r, &in.DryRun); err != nil {
 				return nil, err
+			}
+			if in.ValidateOnly {
+				return nil, nil
 			}
 			if err := s.store.PatchRoute(ctx, p.WorkspaceID, r, b); err != nil {
 				return nil, s.mapStoreErr(err, "The route")

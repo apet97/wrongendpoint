@@ -213,7 +213,12 @@ func cleanup() error {
 func openapi(args []string) error {
 	fs := flag.NewFlagSet("openapi", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print JSON instead of YAML")
+	llms := fs.Bool("llms", false, "print the compact text guide")
 	_ = fs.Parse(args)
+	if *llms {
+		_, err := fmt.Print(httpapi.SpecServer().AgentGuide())
+		return err
+	}
 	doc, err := httpapi.Spec(*asJSON)
 	if err != nil {
 		return err

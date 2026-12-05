@@ -77,19 +77,21 @@ saved profile.
 | `send_test_event` | needs confirmation | Sends a synthetic request to one of your endpoints |
 | `retry_delivery` | needs confirmation | Sends a dead or cancelled delivery again |
 | `replay` | needs confirmation | Creates new deliveries for existing events |
-| `run_tests` | needs confirmation in some cases | Runs saved test cases on the server |
+| `run_tests` | needs confirmation | Runs saved test cases on the server |
+| `get_permissions` | read | Lists effective role, scopes and operation IDs |
+| `wait_for_event` | read | Waits up to 60 seconds for an event after an ID |
+| `get_event_context` | read | Reads bounded, redacted event and delivery evidence |
+| `diagnose_delivery` | read | Classifies a failure and suggests permitted operations |
+| `export_configuration` | read | Reads a configuration export only if its end record is complete and its size is at most 512 KiB |
+| `create_destination`, `update_destination` | write | Creates or changes a destination |
+| `create_route`, `update_route` | write | Creates or changes a route |
+| `create_test_case` | write | Saves a request as a test |
+
+Every tool declares an output schema and returns structured content on success. Text clients receive the same JSON. `wrongendpoint://events/{id}` returns redacted event context. `wrongendpoint://deliveries/{id}` returns IDs, status and the attempt count. Both resource templates use the caller's workspace token.
 
 ## Confirmation
 
-Four tools can cause requests to other systems. They need the argument `confirm=true`.
-
-- Without `confirm`, the tool does nothing. It returns a description of what would happen
-  and tells the assistant to ask you.
-- `send_test_event` needs confirmation only when the endpoint has enabled routes, because
-  then the event is forwarded.
-- `replay` without `confirm` returns the same preview as the API.
-- `run_tests` needs confirmation when a selected test targets a destination or an
-  endpoint with routes. Tests against mocks run without confirmation.
+Every tool that writes or sends requires `confirm=true`. Without it the tool can read a preview, but does not change state or send a webhook. This includes tests against mocks: the server records their results. A replay preview includes the delivery count.
 
 This is a guard against mistakes. It is not a security boundary: an assistant can set
 `confirm=true` by itself. The security boundary is the token. A token without the

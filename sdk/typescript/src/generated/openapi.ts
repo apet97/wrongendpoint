@@ -243,6 +243,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/deliveries/{id}/diagnosis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Explain a delivery failure or claim gate
+         * @description Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
+         */
+        get: operations["diagnose-delivery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deliveries/{id}/request": {
         parameters: {
             query?: never;
@@ -639,6 +659,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/events/{id}/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get bounded redacted event context
+         * @description Requires workspace role `viewer` or higher. API tokens need the `events:read` scope.
+         */
+        get: operations["get-event-context"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events/{id}/curl": {
         parameters: {
             query?: never;
@@ -775,6 +815,26 @@ export interface paths {
          * @description Requires a signed-in user session.
          */
         post: operations["accept-invitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Discover effective workspace permissions
+         * @description Requires workspace role `viewer` or higher. Any API token of the workspace can call it.
+         */
+        get: operations["get-permissions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1752,6 +1812,14 @@ export interface components {
             will_retry: boolean;
             worker_id: string;
         };
+        AttemptEvidence: {
+            /** Format: int64 */
+            attempt: number;
+            error_kind?: string;
+            /** Format: int64 */
+            response_status?: number;
+            status: string;
+        };
         AuditEntry: {
             action: string;
             actor_id?: string;
@@ -1769,6 +1837,12 @@ export interface components {
             request_id: string;
             target_id: string;
             target_type: string;
+        };
+        ContextDelivery: {
+            attempts: components["schemas"]["AttemptEvidence"][] | null;
+            destination_id: string;
+            id: string;
+            status: string;
         };
         CreateInvitationRequest: {
             email: string;
@@ -2041,6 +2115,18 @@ export interface components {
             method?: string;
             verified: boolean;
         };
+        Diagnosis: {
+            /** @description Most recent attempts first; only status and error kind are included. */
+            attempts: components["schemas"]["AttemptEvidence"][] | null;
+            circuit_open: boolean;
+            /** @enum {string} */
+            classification: "destination_down" | "timeout" | "auth_rejected" | "payload_rejected" | "rate_limited" | "blocked_by_policy" | "transform_error" | "unverified_destination" | "paused" | "circuit_open";
+            /** Format: uuid */
+            delivery_id: string;
+            next_actions: components["schemas"]["NextAction"][] | null;
+            paused: boolean;
+            verified: boolean;
+        };
         DiffEntry: {
             /** @enum {string} */
             kind: "added" | "removed" | "changed";
@@ -2179,12 +2265,72 @@ export interface components {
             label: string;
         };
         Error: {
-            /** @description Stable machine-readable error code. */
-            code: string;
+            /**
+             * @description Stable machine-readable error code.
+             *
+             *     active_deliveries: Cancel or finish active deliveries before deleting the event.
+             *     already_set_up: Sign in to the existing installation.
+             *     auth_required_for_new_origin: Choose credentials explicitly for the new origin.
+             *     bad_request: Correct the request and send it again.
+             *     client_closed_request: Open a new request if you still need the result.
+             *     confirmation_required: Review the preview and confirm the operation.
+             *     conflict: Read the current state before retrying.
+             *     cross_origin_request: Use the configured origin for session requests.
+             *     destination_archived: Restore the destination or select another one.
+             *     destination_changed: Read the new destination and repeat verification.
+             *     destination_not_allowed: Select a URL permitted by the outbound policy.
+             *     destination_unusable: Choose an active verified destination.
+             *     destination_unverified: Verify the destination before sending traffic.
+             *     diagnosis_not_applicable: Inspect the delivery state and its recorded attempts.
+             *     email_taken: Sign in with the existing account.
+             *     endpoint_archived: Restore the endpoint or choose another one.
+             *     endpoint_not_found: Check the endpoint URL.
+             *     endpoint_paused: Resume the endpoint before sending requests.
+             *     error: Check the request ID with the operator.
+             *     forbidden: Ask a workspace owner to review your access.
+             *     gone: Select a resource that is still available.
+             *     idempotency_in_progress: Retry the same request after Retry-After.
+             *     idempotency_key_reused: Use a new key for a different request.
+             *     insufficient_role: Ask an owner for a role that permits this operation.
+             *     insufficient_scope: Use a token with the required scope.
+             *     internal_error: Give the request ID to the operator.
+             *     invalid_credentials: Check the sign-in credentials.
+             *     invalid_token: Replace the invalid or revoked token.
+             *     last_owner: Assign another owner first.
+             *     limit_exceeded: Remove unused resources before creating more.
+             *     method_not_allowed: Choose a method listed for this path.
+             *     not_acceptable: Request a documented response media type.
+             *     not_cancellable: Read the current delivery status.
+             *     not_found: Check the resource ID and selected workspace.
+             *     not_retryable: Create a replay to send a completed event again.
+             *     nothing_to_replay: Change the selection and preview the replay again.
+             *     payload_too_large: Reduce the request size.
+             *     precondition_failed: Reload the resource and review your changes.
+             *     quota_exceeded: Free storage or ask the owner to raise the quota.
+             *     rate_limited: Wait for Retry-After before sending another request.
+             *     reveal_not_permitted: Use a member account with the events:reveal scope.
+             *     session_expired: Sign in again.
+             *     session_required: Use a user session rather than an API token.
+             *     timeout: Retry with backoff after checking the operation status.
+             *     transform_failed: Correct the transformation and preview it again.
+             *     unauthorized: Sign in or supply a valid bearer token.
+             *     unavailable: Retry later with backoff.
+             *     unsupported_media_type: Send a documented Content-Type.
+             *     validation_failed: Correct the fields listed in the problem details.
+             *     workspace_expired: Choose an active workspace.
+             *     workspace_not_found: Choose a workspace you belong to.
+             *     workspace_required: Set the X-WrongEndpoint-Workspace header.
+             * @enum {string}
+             */
+            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
+            /** @description A documentation URL relative to this installation. */
+            docs_url: string;
             /** @description Field-level validation problems. */
             errors?: components["schemas"]["ErrorDetail"][] | null;
+            /** @description One action to take next. */
+            hint: string;
             /** @description Correlation identifier; also sent in the X-Request-Id header. */
             request_id?: string;
             /**
@@ -2284,6 +2430,22 @@ export interface components {
             path?: components["schemas"]["DiffEntry"];
             query: components["schemas"]["DiffEntry"][] | null;
             right_id: string;
+        };
+        EventContext: {
+            body: components["schemas"]["EventBody"];
+            deliveries: components["schemas"]["ContextDelivery"][] | null;
+            event_id: string;
+            headers: components["schemas"]["Header"][] | null;
+            /** @description Routes recorded on the included deliveries, not a re-evaluation of today's rules. */
+            matching_route_ids: string[] | null;
+            method: string;
+            /** @description Sections omitted because the credentials lack a read scope. */
+            omitted: string[] | null;
+            path: string;
+            query: string;
+            truncated: boolean;
+            verification_reason: string;
+            verification_status: string;
         };
         EventDetail: {
             /** @description False when the request was recorded but rejected (for example an invalid signature with reject_invalid). */
@@ -2636,6 +2798,12 @@ export interface components {
             incomplete: boolean;
             passed: boolean;
         };
+        NextAction: {
+            operation_id: string;
+            parameters: {
+                [key: string]: string;
+            };
+        };
         Overview: {
             /** Format: int64 */
             attempts: number;
@@ -2725,6 +2893,13 @@ export interface components {
             items: components["schemas"]["TestRun"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
+        };
+        Permissions: {
+            /** @description Operations allowed by role and scope; individual resource state and input constraints still apply. */
+            operation_ids: string[] | null;
+            role: string;
+            /** @description Scopes granted by these credentials, before role checks. */
+            scopes: string[] | null;
         };
         Project: {
             /** Format: date-time */
@@ -3345,6 +3520,13 @@ export interface components {
             is_instance_admin: boolean;
             name: string;
         };
+        ValidationResult: {
+            /** Format: int64 */
+            checked_destinations: number;
+            /** @enum {string} */
+            outbound_policy: "not_applicable" | "allowed";
+            valid: boolean;
+        };
         VerificationOutcome: {
             /**
              * Format: int64
@@ -3779,6 +3961,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of items. */
                 limit?: number;
+                /** @description Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json. */
+                fields?: string;
                 /** @description dead lists the dead-letter queue. */
                 status?: "pending" | "running" | "succeeded" | "dead" | "cancelled";
                 destination_id?: string;
@@ -3800,6 +3984,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageDelivery"];
+                    "application/vnd.wrongendpoint.sparse+json": {
+                        has_more: boolean;
+                        items: {
+                            /** Format: int64 */
+                            attempt_count?: number;
+                            /** Format: date-time */
+                            completed_at?: string;
+                            /** Format: date-time */
+                            created_at?: string;
+                            /** Format: date-time */
+                            deadline_at?: string;
+                            /** Format: uuid */
+                            destination_id?: string;
+                            destination_name?: string;
+                            /** Format: uuid */
+                            event_id?: string;
+                            /** Format: uuid */
+                            id?: string;
+                            last_error?: string;
+                            last_error_kind?: string;
+                            /** Format: int64 */
+                            last_status_code?: number;
+                            /** Format: int64 */
+                            manual_retries?: number;
+                            /** Format: int64 */
+                            max_attempts?: number;
+                            /** @description True when a replay edited the request. */
+                            modified?: boolean;
+                            /** Format: date-time */
+                            next_attempt_at?: string;
+                            /** Format: uuid */
+                            replay_id?: string;
+                            /** Format: uuid */
+                            route_id?: string;
+                            /**
+                             * Format: uuid
+                             * @description Delivery this one was replayed from.
+                             */
+                            source_delivery_id?: string;
+                            /** @enum {string} */
+                            status?: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+                            /**
+                             * @description route: created when the event arrived. replay: created by an explicit replay.
+                             * @enum {string}
+                             */
+                            trigger?: "route" | "replay";
+                            /** Format: date-time */
+                            updated_at?: string;
+                        }[];
+                        /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+                        next_cursor?: string;
+                    };
                 };
             };
             /** @description Error */
@@ -3815,7 +4051,11 @@ export interface operations {
     };
     "get-delivery": {
         parameters: {
-            query?: never;
+            query?: {
+                wait_for?: "final";
+                /** @description Wait for a final delivery for up to this many seconds. On timeout return its current state. */
+                wait?: number;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */
@@ -3864,6 +4104,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Delivery"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "diagnose-delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Diagnosis"];
                 };
             };
             /** @description Error */
@@ -3948,6 +4220,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of items. */
                 limit?: number;
+                /** @description Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json. */
+                fields?: string;
                 project_id?: string;
                 include_archived?: boolean;
             };
@@ -3964,6 +4238,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageDestination"];
+                    "application/vnd.wrongendpoint.sparse+json": {
+                        has_more: boolean;
+                        items: {
+                            /** Format: date-time */
+                            archived_at?: string;
+                            /** @description Non-secret description of the stored credentials. */
+                            auth_hint?: string;
+                            /** @enum {string} */
+                            auth_type?: "none" | "bearer" | "basic" | "header" | "hmac";
+                            /** Format: date-time */
+                            created_at?: string;
+                            description?: string;
+                            health?: components["schemas"]["DestinationHealth"];
+                            /** Format: uuid */
+                            id?: string;
+                            /** Format: int64 */
+                            max_concurrency?: number;
+                            name?: string;
+                            paused?: boolean;
+                            /** Format: uuid */
+                            project_id?: string;
+                            /**
+                             * Format: double
+                             * @description 0 means unlimited.
+                             */
+                            rate_limit_per_sec?: number;
+                            retry_policy?: components["schemas"]["RetryPolicy"];
+                            /** Format: int64 */
+                            timeout_ms?: number;
+                            /** Format: date-time */
+                            updated_at?: string;
+                            url?: string;
+                            /** @description Value the destination must return to prove ownership. */
+                            verification_code?: string;
+                            verification_method?: string;
+                            /** @description True when ownership is verified or this installation does not require verification. */
+                            verified?: boolean;
+                            /** Format: date-time */
+                            verified_at?: string;
+                        }[];
+                        /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+                        next_cursor?: string;
+                    };
                 };
             };
             /** @description Error */
@@ -3979,7 +4296,10 @@ export interface operations {
     };
     "create-destination": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
@@ -3993,9 +4313,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Validation result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4093,7 +4423,10 @@ export interface operations {
     };
     "update-destination": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
                 "If-Match"?: string;
@@ -4118,6 +4451,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Destination"];
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
                 };
             };
             /** @description Precondition failed */
@@ -4244,7 +4578,10 @@ export interface operations {
     };
     "create-endpoint": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
@@ -4258,9 +4595,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Validation result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4358,7 +4705,10 @@ export interface operations {
     };
     "update-endpoint": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
                 "If-Match"?: string;
@@ -4383,6 +4733,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Endpoint"];
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
                 };
             };
             /** @description Precondition failed */
@@ -4584,6 +4935,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of items. */
                 limit?: number;
+                /** @description Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json. */
+                fields?: string;
                 /** @description Only events of this endpoint. */
                 endpoint_id?: string;
                 /** @description Only requests recorded by this mock. */
@@ -4598,6 +4951,8 @@ export interface operations {
                 /** @description Received before this time (RFC 3339). */
                 until?: string;
                 accepted?: "true" | "false";
+                /** @description Wait up to this many seconds for a matching event. On timeout return the current page. */
+                wait?: number;
                 /** @description Return events newer than this event, oldest first. Use to catch up after a stream interruption. */
                 after?: string;
             };
@@ -4614,6 +4969,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageEvent"];
+                    "application/vnd.wrongendpoint.sparse+json": {
+                        has_more: boolean;
+                        items: {
+                            /** @description False when the request was recorded but rejected (for example an invalid signature with reject_invalid). */
+                            accepted?: boolean;
+                            /** Format: int64 */
+                            body_size?: number;
+                            content_type?: string;
+                            /** Format: uuid */
+                            endpoint_id?: string;
+                            host?: string;
+                            /** Format: uuid */
+                            id?: string;
+                            method?: string;
+                            /** Format: uuid */
+                            mock_id?: string;
+                            /** Format: uuid */
+                            mock_rule_id?: string;
+                            /**
+                             * @description How the request arrived.
+                             * @enum {string}
+                             */
+                            origin?: "ingest" | "api" | "test" | "demo";
+                            /** @description Path below the endpoint URL. */
+                            path?: string;
+                            proto?: string;
+                            /** @description Raw query string. */
+                            query?: string;
+                            /** Format: date-time */
+                            received_at?: string;
+                            remote_addr?: string;
+                            request_id?: string;
+                            /** Format: int64 */
+                            response_delay_ms?: number;
+                            /** Format: int64 */
+                            response_status?: number;
+                            /**
+                             * Format: int64
+                             * @description Number of deliveries scheduled when the event arrived.
+                             */
+                            route_count?: number;
+                            /** @enum {string} */
+                            schema_status?: "none" | "valid" | "invalid" | "skipped";
+                            /** @enum {string} */
+                            source?: "endpoint" | "mock";
+                            tls?: boolean;
+                            user_agent?: string;
+                            /** @enum {string} */
+                            verification_status?: "none" | "valid" | "invalid" | "missing" | "expired" | "error";
+                        }[];
+                        /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+                        next_cursor?: string;
+                    };
                 };
             };
             /** @description Error */
@@ -4775,6 +5183,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EventComparison"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-event-context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventContext"];
                 };
             };
             /** @description Error */
@@ -5024,6 +5464,35 @@ export interface operations {
             };
         };
     };
+    "get-permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Permissions"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "get-metrics-overview": {
         parameters: {
             query?: {
@@ -5122,7 +5591,10 @@ export interface operations {
     };
     "create-mock": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
@@ -5136,9 +5608,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Validation result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5236,7 +5718,10 @@ export interface operations {
     };
     "update-mock": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
                 "If-Match"?: string;
@@ -5261,6 +5746,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Mock"];
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
                 };
             };
             /** @description Precondition failed */
@@ -5954,7 +6440,10 @@ export interface operations {
     };
     "create-route": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
@@ -5968,9 +6457,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Validation result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6101,7 +6600,10 @@ export interface operations {
     };
     "update-route": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
             header?: {
                 /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
                 "If-Match"?: string;
@@ -6126,6 +6628,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Route"];
+                    "application/vnd.wrongendpoint.validation+json": components["schemas"]["ValidationResult"];
                 };
             };
             /** @description Precondition failed */
@@ -6252,6 +6755,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of items. */
                 limit?: number;
+                /** @description Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json. */
+                fields?: string;
                 project_id?: string;
             };
             header?: never;
@@ -6267,6 +6772,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageTestCase"];
+                    "application/vnd.wrongendpoint.sparse+json": {
+                        has_more: boolean;
+                        items: {
+                            assertions?: components["schemas"]["Assertion"][] | null;
+                            /** @description True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original. */
+                            body_redacted?: boolean;
+                            /** Format: date-time */
+                            created_at?: string;
+                            description?: string;
+                            /** Format: uuid */
+                            id?: string;
+                            last_run?: components["schemas"]["TestRun"];
+                            name?: string;
+                            /** Format: uuid */
+                            project_id?: string;
+                            request?: components["schemas"]["TestRequest"];
+                            signing?: components["schemas"]["SigningSpec"];
+                            /** Format: uuid */
+                            source_event_id?: string;
+                            target?: components["schemas"]["TestTarget"];
+                            /** Format: date-time */
+                            updated_at?: string;
+                        }[];
+                        /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+                        next_cursor?: string;
+                    };
                 };
             };
             /** @description Error */

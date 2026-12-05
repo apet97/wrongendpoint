@@ -462,9 +462,10 @@ func (s *Server) registerTests() {
 
 	type listIn struct {
 		PageIn
+		FieldSet
 		ProjectID string `query:"project_id" format:"uuid"`
 	}
-	reg(s, http.MethodGet, "/test-cases", "list-test-cases", tag, "List saved test cases", read,
+	regFieldList(s, http.MethodGet, "/test-cases", "list-test-cases", tag, "List saved test cases", read,
 		func(ctx context.Context, in *listIn) (*Out[api.Page[api.TestCase]], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			pg, err := s.store.ListTestCases(ctx, ws, in.ProjectID, in.params())

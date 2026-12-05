@@ -28,6 +28,7 @@ const (
 	ExitAuth        = 3
 	ExitNotFound    = 4
 	ExitUnavailable = 5
+	ExitWaitTimeout = 6
 )
 
 type exitError struct {
@@ -151,10 +152,13 @@ func (a *app) render(v any, table func(w *tabwriter.Writer)) error {
 	return w.Flush()
 }
 
-func (a *app) say(format string, args ...any) {
-	if !a.json() {
-		fmt.Fprintf(a.out, format+"\n", args...)
+func (a *app) say(format string, args ...any) error {
+	message := fmt.Sprintf(format, args...)
+	if a.json() {
+		return a.render(map[string]string{"message": message}, nil)
 	}
+	_, err := fmt.Fprintln(a.out, message)
+	return err
 }
 
 func short(id string) string { return id }
@@ -249,10 +253,22 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 	a := &app{out: out, errOut: errOut, in: in}
 	root := a.rootCommand()
 	root.SetArgs(args)
-	root.SetOut(out)
+	var commandText strings.Builder
+	root.SetOut(&commandText)
 	root.SetErr(errOut)
 	root.SetIn(in)
 	err := root.ExecuteContext(ctx)
+	if commandText.Len() > 0 {
+		var writeErr error
+		if a.json() {
+			writeErr = a.render(map[string]string{"text": commandText.String()}, nil)
+		} else {
+			_, writeErr = io.WriteString(out, commandText.String())
+		}
+		if err == nil {
+			err = writeErr
+		}
+	}
 	if err == nil {
 		return ExitOK
 	}
@@ -266,6 +282,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 		var apiErr *client.Error
 		if errors.As(err, &apiErr) {
 			payload["code"], payload["status"], payload["request_id"] = apiErr.Code, apiErr.Status, apiErr.RequestID
+			payload["hint"], payload["docs_url"] = apiErr.Hint, apiErr.DocsURL
 		}
 		json.NewEncoder(errOut).Encode(payload) //nolint:errcheck
 	} else {
@@ -285,7 +302,7 @@ Authenticate once with "wrongendpoint login", or set WRONGENDPOINT_URL and
 WRONGENDPOINT_TOKEN (for CI). Every command supports --output json.
 
 Exit codes: 0 success, 1 failure (including failed tests), 2 usage error,
-3 authentication or permission error, 4 not found, 5 server unavailable.`,
+3 authentication or permission error, 4 not found, 5 server unavailable, 6 wait expired.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       config.Version,
@@ -304,7 +321,7 @@ Exit codes: 0 success, 1 failure (including failed tests), 2 usage error,
 	pf.StringVar(&a.tokenFlag, "token", "", "API token (overrides the profile and WRONGENDPOINT_TOKEN)")
 	pf.StringVar(&a.configPath, "config", "", "configuration file (default: user config directory)")
 
-	root.AddCommand(a.loginCmd(), a.logoutCmd(), a.whoamiCmd(), a.profilesCmd(),
+	root.AddCommand(a.permissionsCmd(), a.waitCmd(), a.explainCmd(), a.loginCmd(), a.logoutCmd(), a.whoamiCmd(), a.profilesCmd(),
 		a.endpointsCmd(), a.eventsCmd(), a.sendCmd(), a.signCmd(), a.templatesCmd(), a.listenCmd(),
 		a.destinationsCmd(), a.routesCmd(), a.deliveriesCmd(), a.replayCmd(), a.mocksCmd(), a.testCmd(), a.exportCmd(), a.statusCmd(), a.mcpCmd())
 	return root

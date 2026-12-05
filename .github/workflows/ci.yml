@@ -47,7 +47,7 @@ jobs:
       - name: The generated files are current
         run: |
           make openapi check-notices
-          git diff --exit-code -- api/openapi.yaml sdk/typescript/src/generated
+          git diff --exit-code -- api/openapi.yaml api/llms.txt sdk/typescript/src/generated
       - run: make lint
       - name: Go tests with the race detector
         run: make test-race

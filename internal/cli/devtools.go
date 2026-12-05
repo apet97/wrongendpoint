@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -865,44 +864,7 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 }
 
 func copyExport(dst io.Writer, src io.Reader) (int, error) {
-	sc := bufio.NewScanner(src)
-	sc.Buffer(make([]byte, 64<<10), 64<<20)
-	count := 0
-	var ended, failed bool
-	for sc.Scan() {
-		if ended {
-			return count, errors.New("incomplete export: unexpected record after end")
-		}
-		var record *struct {
-			Kind     string `json:"kind"`
-			Count    *int   `json:"count"`
-			Complete bool   `json:"complete"`
-		}
-		if err := json.Unmarshal(sc.Bytes(), &record); err != nil || record == nil {
-			return count, fmt.Errorf("incomplete export: expected a JSON object at line %d", count+1)
-		}
-		if _, err := dst.Write(append(sc.Bytes(), '\n')); err != nil {
-			return count, fmt.Errorf("write export: %w", err)
-		}
-		switch record.Kind {
-		case "error":
-			failed = true
-		case "end":
-			ended = true
-			if failed || !record.Complete || record.Count == nil || *record.Count != count {
-				return count, fmt.Errorf("incomplete export: end record does not confirm %d data lines", count)
-			}
-		default:
-			count++
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return count, fmt.Errorf("incomplete export: %w", err)
-	}
-	if !ended {
-		return count, errors.New("incomplete export: missing end record")
-	}
-	return count, nil
+	return client.CopyExport(dst, src)
 }
 
 func (a *app) exportCmd() *cobra.Command {

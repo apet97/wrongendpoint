@@ -231,6 +231,23 @@ components:
         - error_message
         - will_retry
       type: object
+    AttemptEvidence:
+      additionalProperties: false
+      properties:
+        attempt:
+          format: int64
+          type: integer
+        error_kind:
+          type: string
+        response_status:
+          format: int64
+          type: integer
+        status:
+          type: string
+      required:
+        - attempt
+        - status
+      type: object
     AuditEntry:
       additionalProperties: false
       properties:
@@ -274,6 +291,27 @@ components:
         - ip
         - request_id
         - created_at
+      type: object
+    ContextDelivery:
+      additionalProperties: false
+      properties:
+        attempts:
+          items:
+            $ref: "#/components/schemas/AttemptEvidence"
+          type:
+            - array
+            - "null"
+        destination_id:
+          type: string
+        id:
+          type: string
+        status:
+          type: string
+      required:
+        - id
+        - destination_id
+        - status
+        - attempts
       type: object
     CreateInvitationRequest:
       additionalProperties: false
@@ -858,6 +896,53 @@ components:
         - verified
         - detail
       type: object
+    Diagnosis:
+      additionalProperties: false
+      properties:
+        attempts:
+          description: Most recent attempts first; only status and error kind are included.
+          items:
+            $ref: "#/components/schemas/AttemptEvidence"
+          type:
+            - array
+            - "null"
+        circuit_open:
+          type: boolean
+        classification:
+          enum:
+            - destination_down
+            - timeout
+            - auth_rejected
+            - payload_rejected
+            - rate_limited
+            - blocked_by_policy
+            - transform_error
+            - unverified_destination
+            - paused
+            - circuit_open
+          type: string
+        delivery_id:
+          format: uuid
+          type: string
+        next_actions:
+          items:
+            $ref: "#/components/schemas/NextAction"
+          type:
+            - array
+            - "null"
+        paused:
+          type: boolean
+        verified:
+          type: boolean
+      required:
+        - delivery_id
+        - classification
+        - attempts
+        - paused
+        - verified
+        - circuit_open
+        - next_actions
+      type: object
     DiffEntry:
       additionalProperties: false
       properties:
@@ -1109,10 +1194,120 @@ components:
       additionalProperties: false
       properties:
         code:
-          description: Stable machine-readable error code.
+          description: |-
+            Stable machine-readable error code.
+
+            active_deliveries: Cancel or finish active deliveries before deleting the event.
+            already_set_up: Sign in to the existing installation.
+            auth_required_for_new_origin: Choose credentials explicitly for the new origin.
+            bad_request: Correct the request and send it again.
+            client_closed_request: Open a new request if you still need the result.
+            confirmation_required: Review the preview and confirm the operation.
+            conflict: Read the current state before retrying.
+            cross_origin_request: Use the configured origin for session requests.
+            destination_archived: Restore the destination or select another one.
+            destination_changed: Read the new destination and repeat verification.
+            destination_not_allowed: Select a URL permitted by the outbound policy.
+            destination_unusable: Choose an active verified destination.
+            destination_unverified: Verify the destination before sending traffic.
+            diagnosis_not_applicable: Inspect the delivery state and its recorded attempts.
+            email_taken: Sign in with the existing account.
+            endpoint_archived: Restore the endpoint or choose another one.
+            endpoint_not_found: Check the endpoint URL.
+            endpoint_paused: Resume the endpoint before sending requests.
+            error: Check the request ID with the operator.
+            forbidden: Ask a workspace owner to review your access.
+            gone: Select a resource that is still available.
+            idempotency_in_progress: Retry the same request after Retry-After.
+            idempotency_key_reused: Use a new key for a different request.
+            insufficient_role: Ask an owner for a role that permits this operation.
+            insufficient_scope: Use a token with the required scope.
+            internal_error: Give the request ID to the operator.
+            invalid_credentials: Check the sign-in credentials.
+            invalid_token: Replace the invalid or revoked token.
+            last_owner: Assign another owner first.
+            limit_exceeded: Remove unused resources before creating more.
+            method_not_allowed: Choose a method listed for this path.
+            not_acceptable: Request a documented response media type.
+            not_cancellable: Read the current delivery status.
+            not_found: Check the resource ID and selected workspace.
+            not_retryable: Create a replay to send a completed event again.
+            nothing_to_replay: Change the selection and preview the replay again.
+            payload_too_large: Reduce the request size.
+            precondition_failed: Reload the resource and review your changes.
+            quota_exceeded: Free storage or ask the owner to raise the quota.
+            rate_limited: Wait for Retry-After before sending another request.
+            reveal_not_permitted: Use a member account with the events:reveal scope.
+            session_expired: Sign in again.
+            session_required: Use a user session rather than an API token.
+            timeout: Retry with backoff after checking the operation status.
+            transform_failed: Correct the transformation and preview it again.
+            unauthorized: Sign in or supply a valid bearer token.
+            unavailable: Retry later with backoff.
+            unsupported_media_type: Send a documented Content-Type.
+            validation_failed: Correct the fields listed in the problem details.
+            workspace_expired: Choose an active workspace.
+            workspace_not_found: Choose a workspace you belong to.
+            workspace_required: Set the X-WrongEndpoint-Workspace header.
+          enum:
+            - active_deliveries
+            - already_set_up
+            - auth_required_for_new_origin
+            - bad_request
+            - client_closed_request
+            - confirmation_required
+            - conflict
+            - cross_origin_request
+            - destination_archived
+            - destination_changed
+            - destination_not_allowed
+            - destination_unusable
+            - destination_unverified
+            - diagnosis_not_applicable
+            - email_taken
+            - endpoint_archived
+            - endpoint_not_found
+            - endpoint_paused
+            - error
+            - forbidden
+            - gone
+            - idempotency_in_progress
+            - idempotency_key_reused
+            - insufficient_role
+            - insufficient_scope
+            - internal_error
+            - invalid_credentials
+            - invalid_token
+            - last_owner
+            - limit_exceeded
+            - method_not_allowed
+            - not_acceptable
+            - not_cancellable
+            - not_found
+            - not_retryable
+            - nothing_to_replay
+            - payload_too_large
+            - precondition_failed
+            - quota_exceeded
+            - rate_limited
+            - reveal_not_permitted
+            - session_expired
+            - session_required
+            - timeout
+            - transform_failed
+            - unauthorized
+            - unavailable
+            - unsupported_media_type
+            - validation_failed
+            - workspace_expired
+            - workspace_not_found
+            - workspace_required
           type: string
         detail:
           description: Explanation of this occurrence.
+          type: string
+        docs_url:
+          description: A documentation URL relative to this installation.
           type: string
         errors:
           description: Field-level validation problems.
@@ -1121,6 +1316,9 @@ components:
           type:
             - array
             - "null"
+        hint:
+          description: One action to take next.
+          type: string
         request_id:
           description: Correlation identifier; also sent in the X-Request-Id header.
           type: string
@@ -1134,6 +1332,8 @@ components:
       required:
         - status
         - code
+        - hint
+        - docs_url
         - title
       type: object
     ErrorDetail:
@@ -1334,6 +1534,65 @@ components:
         - body
         - body_truncated
         - identical
+      type: object
+    EventContext:
+      additionalProperties: false
+      properties:
+        body:
+          $ref: "#/components/schemas/EventBody"
+        deliveries:
+          items:
+            $ref: "#/components/schemas/ContextDelivery"
+          type:
+            - array
+            - "null"
+        event_id:
+          type: string
+        headers:
+          items:
+            $ref: "#/components/schemas/Header"
+          type:
+            - array
+            - "null"
+        matching_route_ids:
+          description: Routes recorded on the included deliveries, not a re-evaluation of today's rules.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        method:
+          type: string
+        omitted:
+          description: Sections omitted because the credentials lack a read scope.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        path:
+          type: string
+        query:
+          type: string
+        truncated:
+          type: boolean
+        verification_reason:
+          type: string
+        verification_status:
+          type: string
+      required:
+        - event_id
+        - method
+        - path
+        - query
+        - headers
+        - body
+        - verification_status
+        - verification_reason
+        - deliveries
+        - matching_route_ids
+        - truncated
+        - omitted
       type: object
     EventDetail:
       additionalProperties: false
@@ -2150,6 +2409,19 @@ components:
         - incomplete
         - event_ids
       type: object
+    NextAction:
+      additionalProperties: false
+      properties:
+        operation_id:
+          type: string
+        parameters:
+          additionalProperties:
+            type: string
+          type: object
+      required:
+        - operation_id
+        - parameters
+      type: object
     Overview:
       additionalProperties: false
       properties:
@@ -2402,6 +2674,30 @@ components:
       required:
         - items
         - has_more
+      type: object
+    Permissions:
+      additionalProperties: false
+      properties:
+        operation_ids:
+          description: Operations allowed by role and scope; individual resource state and input constraints still apply.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        role:
+          type: string
+        scopes:
+          description: Scopes granted by these credentials, before role checks.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - role
+        - scopes
+        - operation_ids
       type: object
     Project:
       additionalProperties: false
@@ -3793,6 +4089,24 @@ components:
         - is_demo
         - created_at
       type: object
+    ValidationResult:
+      additionalProperties: false
+      properties:
+        checked_destinations:
+          format: int64
+          type: integer
+        outbound_policy:
+          enum:
+            - not_applicable
+            - allowed
+          type: string
+        valid:
+          type: boolean
+      required:
+        - valid
+        - outbound_policy
+        - checked_destinations
+      type: object
     VerificationOutcome:
       additionalProperties: false
       properties:
@@ -4346,6 +4660,14 @@ paths:
             maximum: 200
             minimum: 1
             type: integer
+        - description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+          explode: false
+          in: query
+          name: fields
+          schema:
+            description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+            maxLength: 512
+            type: string
         - description: dead lists the dead-letter queue.
           explode: false
           in: query
@@ -4395,6 +4717,94 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PageDelivery"
+            application/vnd.wrongendpoint.sparse+json:
+              schema:
+                additionalProperties: false
+                properties:
+                  has_more:
+                    type: boolean
+                  items:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        attempt_count:
+                          format: int64
+                          type: integer
+                        completed_at:
+                          format: date-time
+                          type: string
+                        created_at:
+                          format: date-time
+                          type: string
+                        deadline_at:
+                          format: date-time
+                          type: string
+                        destination_id:
+                          format: uuid
+                          type: string
+                        destination_name:
+                          type: string
+                        event_id:
+                          format: uuid
+                          type: string
+                        id:
+                          format: uuid
+                          type: string
+                        last_error:
+                          type: string
+                        last_error_kind:
+                          type: string
+                        last_status_code:
+                          format: int64
+                          type: integer
+                        manual_retries:
+                          format: int64
+                          type: integer
+                        max_attempts:
+                          format: int64
+                          type: integer
+                        modified:
+                          description: True when a replay edited the request.
+                          type: boolean
+                        next_attempt_at:
+                          format: date-time
+                          type: string
+                        replay_id:
+                          format: uuid
+                          type: string
+                        route_id:
+                          format: uuid
+                          type: string
+                        source_delivery_id:
+                          description: Delivery this one was replayed from.
+                          format: uuid
+                          type: string
+                        status:
+                          enum:
+                            - pending
+                            - running
+                            - succeeded
+                            - dead
+                            - cancelled
+                          type: string
+                        trigger:
+                          description: "route: created when the event arrived. replay: created by an explicit replay."
+                          enum:
+                            - route
+                            - replay
+                          type: string
+                        updated_at:
+                          format: date-time
+                          type: string
+                      type: object
+                    type: array
+                  next_cursor:
+                    description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+                    type: string
+                required:
+                  - items
+                  - has_more
+                type: object
           description: OK
         default:
           content:
@@ -4426,6 +4836,23 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - explode: false
+          in: query
+          name: wait_for
+          schema:
+            enum:
+              - final
+            type: string
+        - description: Wait for a final delivery for up to this many seconds. On timeout return its current state.
+          explode: false
+          in: query
+          name: wait
+          schema:
+            description: Wait for a final delivery for up to this many seconds. On timeout return its current state.
+            format: int64
+            maximum: 60
+            minimum: 0
+            type: integer
       responses:
         "200":
           content:
@@ -4484,6 +4911,40 @@ paths:
         - Deliveries
       x-required-role: member
       x-required-scope: deliveries:write
+  /deliveries/{id}/diagnosis:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
+      operationId: diagnose-delivery
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diagnosis"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Explain a delivery failure or claim gate
+      tags:
+        - Deliveries
+      x-required-role: viewer
+      x-required-scope: deliveries:read
   /deliveries/{id}/request:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
@@ -4579,6 +5040,14 @@ paths:
             maximum: 200
             minimum: 1
             type: integer
+        - description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+          explode: false
+          in: query
+          name: fields
+          schema:
+            description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+            maxLength: 512
+            type: string
         - explode: false
           in: query
           name: project_id
@@ -4596,6 +5065,84 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PageDestination"
+            application/vnd.wrongendpoint.sparse+json:
+              schema:
+                additionalProperties: false
+                properties:
+                  has_more:
+                    type: boolean
+                  items:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        archived_at:
+                          format: date-time
+                          type: string
+                        auth_hint:
+                          description: Non-secret description of the stored credentials.
+                          type: string
+                        auth_type:
+                          enum:
+                            - none
+                            - bearer
+                            - basic
+                            - header
+                            - hmac
+                          type: string
+                        created_at:
+                          format: date-time
+                          type: string
+                        description:
+                          type: string
+                        health:
+                          $ref: "#/components/schemas/DestinationHealth"
+                        id:
+                          format: uuid
+                          type: string
+                        max_concurrency:
+                          format: int64
+                          type: integer
+                        name:
+                          type: string
+                        paused:
+                          type: boolean
+                        project_id:
+                          format: uuid
+                          type: string
+                        rate_limit_per_sec:
+                          description: 0 means unlimited.
+                          format: double
+                          type: number
+                        retry_policy:
+                          $ref: "#/components/schemas/RetryPolicy"
+                        timeout_ms:
+                          format: int64
+                          type: integer
+                        updated_at:
+                          format: date-time
+                          type: string
+                        url:
+                          type: string
+                        verification_code:
+                          description: Value the destination must return to prove ownership.
+                          type: string
+                        verification_method:
+                          type: string
+                        verified:
+                          description: True when ownership is verified or this installation does not require verification.
+                          type: boolean
+                        verified_at:
+                          format: date-time
+                          type: string
+                      type: object
+                    type: array
+                  next_cursor:
+                    description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+                    type: string
+                required:
+                  - items
+                  - has_more
+                type: object
           description: OK
         default:
           content:
@@ -4624,6 +5171,13 @@ paths:
           schema:
             maxLength: 200
             type: string
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
       requestBody:
         content:
           application/json:
@@ -4631,12 +5185,22 @@ paths:
               $ref: "#/components/schemas/DestinationInput"
         required: true
       responses:
+        "200":
+          content:
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
+          description: Validation result
         "201":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Destination"
           description: Created
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:
@@ -4748,6 +5312,13 @@ paths:
         Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.
       operationId: update-destination
       parameters:
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
         - description: Resource identifier.
           in: path
           name: id
@@ -4774,11 +5345,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Destination"
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
           description: OK
           headers:
             ETag:
               schema:
-                description: Strong validator for this representation.
                 type: string
         "412":
           content:
@@ -4942,6 +5515,13 @@ paths:
           schema:
             maxLength: 200
             type: string
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
       requestBody:
         content:
           application/json:
@@ -4949,12 +5529,22 @@ paths:
               $ref: "#/components/schemas/EndpointInput"
         required: true
       responses:
+        "200":
+          content:
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
+          description: Validation result
         "201":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Endpoint"
           description: Created
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:
@@ -5066,6 +5656,13 @@ paths:
       description: Requires workspace role `member` or higher. API tokens need the `endpoints:write` scope.
       operationId: update-endpoint
       parameters:
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
         - description: Resource identifier.
           in: path
           name: id
@@ -5092,11 +5689,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Endpoint"
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
           description: OK
           headers:
             ETag:
               schema:
-                description: Strong validator for this representation.
                 type: string
         "412":
           content:
@@ -5352,6 +5951,14 @@ paths:
             maximum: 200
             minimum: 1
             type: integer
+        - description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+          explode: false
+          in: query
+          name: fields
+          schema:
+            description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+            maxLength: 512
+            type: string
         - description: Only events of this endpoint.
           explode: false
           in: query
@@ -5426,6 +6033,16 @@ paths:
               - "true"
               - "false"
             type: string
+        - description: Wait up to this many seconds for a matching event. On timeout return the current page.
+          explode: false
+          in: query
+          name: wait
+          schema:
+            description: Wait up to this many seconds for a matching event. On timeout return the current page.
+            format: int64
+            maximum: 60
+            minimum: 0
+            type: integer
         - description: Return events newer than this event, oldest first. Use to catch up after a stream interruption.
           explode: false
           in: query
@@ -5440,6 +6057,107 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PageEvent"
+            application/vnd.wrongendpoint.sparse+json:
+              schema:
+                additionalProperties: false
+                properties:
+                  has_more:
+                    type: boolean
+                  items:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        accepted:
+                          description: False when the request was recorded but rejected (for example an invalid signature with reject_invalid).
+                          type: boolean
+                        body_size:
+                          format: int64
+                          type: integer
+                        content_type:
+                          type: string
+                        endpoint_id:
+                          format: uuid
+                          type: string
+                        host:
+                          type: string
+                        id:
+                          format: uuid
+                          type: string
+                        method:
+                          type: string
+                        mock_id:
+                          format: uuid
+                          type: string
+                        mock_rule_id:
+                          format: uuid
+                          type: string
+                        origin:
+                          description: How the request arrived.
+                          enum:
+                            - ingest
+                            - api
+                            - test
+                            - demo
+                          type: string
+                        path:
+                          description: Path below the endpoint URL.
+                          type: string
+                        proto:
+                          type: string
+                        query:
+                          description: Raw query string.
+                          type: string
+                        received_at:
+                          format: date-time
+                          type: string
+                        remote_addr:
+                          type: string
+                        request_id:
+                          type: string
+                        response_delay_ms:
+                          format: int64
+                          type: integer
+                        response_status:
+                          format: int64
+                          type: integer
+                        route_count:
+                          description: Number of deliveries scheduled when the event arrived.
+                          format: int64
+                          type: integer
+                        schema_status:
+                          enum:
+                            - none
+                            - valid
+                            - invalid
+                            - skipped
+                          type: string
+                        source:
+                          enum:
+                            - endpoint
+                            - mock
+                          type: string
+                        tls:
+                          type: boolean
+                        user_agent:
+                          type: string
+                        verification_status:
+                          enum:
+                            - none
+                            - valid
+                            - invalid
+                            - missing
+                            - expired
+                            - error
+                          type: string
+                      type: object
+                    type: array
+                  next_cursor:
+                    description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+                    type: string
+                required:
+                  - items
+                  - has_more
+                type: object
           description: OK
         default:
           content:
@@ -5631,6 +6349,40 @@ paths:
         - bearerAuth: []
         - sessionCookie: []
       summary: Compare two events structurally
+      tags:
+        - Events
+      x-required-role: viewer
+      x-required-scope: events:read
+  /events/{id}/context:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `events:read` scope.
+      operationId: get-event-context
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventContext"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get bounded redacted event context
       tags:
         - Events
       x-required-role: viewer
@@ -5911,6 +6663,31 @@ paths:
       summary: Accept an invitation as the signed-in user
       tags:
         - Authentication
+  /me/permissions:
+    get:
+      description: Requires workspace role `viewer` or higher. Any API token of the workspace can call it.
+      operationId: get-permissions
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Permissions"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Discover effective workspace permissions
+      tags:
+        - Account
+      x-required-role: viewer
+      x-required-scope: ""
   /metrics/overview:
     get:
       description: |-
@@ -6039,6 +6816,13 @@ paths:
           schema:
             maxLength: 200
             type: string
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
       requestBody:
         content:
           application/json:
@@ -6046,12 +6830,22 @@ paths:
               $ref: "#/components/schemas/MockInput"
         required: true
       responses:
+        "200":
+          content:
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
+          description: Validation result
         "201":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Mock"
           description: Created
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:
@@ -6160,6 +6954,13 @@ paths:
       description: Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
       operationId: update-mock
       parameters:
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
         - description: Resource identifier.
           in: path
           name: id
@@ -6186,11 +6987,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Mock"
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
           description: OK
           headers:
             ETag:
               schema:
-                description: Strong validator for this representation.
                 type: string
         "412":
           content:
@@ -7027,6 +7830,13 @@ paths:
           schema:
             maxLength: 200
             type: string
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
       requestBody:
         content:
           application/json:
@@ -7034,12 +7844,22 @@ paths:
               $ref: "#/components/schemas/RouteInput"
         required: true
       responses:
+        "200":
+          content:
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
+          description: Validation result
         "201":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Route"
           description: Created
+          headers:
+            ETag:
+              schema:
+                type: string
         default:
           content:
             application/problem+json:
@@ -7185,6 +8005,13 @@ paths:
         Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
       operationId: update-route
       parameters:
+        - description: Validate without writing or sending. Returns a validation result rather than a resource.
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without writing or sending. Returns a validation result rather than a resource.
+            type: boolean
         - description: Resource identifier.
           in: path
           name: id
@@ -7211,11 +8038,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Route"
+            application/vnd.wrongendpoint.validation+json:
+              schema:
+                $ref: "#/components/schemas/ValidationResult"
           description: OK
           headers:
             ETag:
               schema:
-                description: Strong validator for this representation.
                 type: string
         "412":
           content:
@@ -7366,6 +8195,14 @@ paths:
             maximum: 200
             minimum: 1
             type: integer
+        - description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+          explode: false
+          in: query
+          name: fields
+          schema:
+            description: Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json.
+            maxLength: 512
+            type: string
         - explode: false
           in: query
           name: project_id
@@ -7378,6 +8215,61 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PageTestCase"
+            application/vnd.wrongendpoint.sparse+json:
+              schema:
+                additionalProperties: false
+                properties:
+                  has_more:
+                    type: boolean
+                  items:
+                    items:
+                      additionalProperties: false
+                      properties:
+                        assertions:
+                          items:
+                            $ref: "#/components/schemas/Assertion"
+                          type:
+                            - array
+                            - "null"
+                        body_redacted:
+                          description: True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original.
+                          type: boolean
+                        created_at:
+                          format: date-time
+                          type: string
+                        description:
+                          type: string
+                        id:
+                          format: uuid
+                          type: string
+                        last_run:
+                          $ref: "#/components/schemas/TestRun"
+                        name:
+                          type: string
+                        project_id:
+                          format: uuid
+                          type: string
+                        request:
+                          $ref: "#/components/schemas/TestRequest"
+                        signing:
+                          $ref: "#/components/schemas/SigningSpec"
+                        source_event_id:
+                          format: uuid
+                          type: string
+                        target:
+                          $ref: "#/components/schemas/TestTarget"
+                        updated_at:
+                          format: date-time
+                          type: string
+                      type: object
+                    type: array
+                  next_cursor:
+                    description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+                    type: string
+                required:
+                  - items
+                  - has_more
+                type: object
           description: OK
         default:
           content:

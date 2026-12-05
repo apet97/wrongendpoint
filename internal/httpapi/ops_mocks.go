@@ -66,9 +66,10 @@ func (s *Server) registerMocks() {
 		})
 
 	type createIn struct {
+		DryRun
 		Body api.MockInput
 	}
-	reg(s, http.MethodPost, "/mocks", "create-mock", tag, "Create a mock endpoint", write,
+	regMutation(s, http.MethodPost, "/mocks", "create-mock", tag, "Create a mock endpoint", write,
 		func(ctx context.Context, in *createIn) (*Out[api.Mock], error) {
 			p := mustPrincipal(ctx)
 			ws, err := s.store.WorkspaceForUser(ctx, p.WorkspaceID, p.UserID)
@@ -86,10 +87,14 @@ func (s *Server) registerMocks() {
 				return nil, err
 			}
 			m := &api.Mock{ProjectID: in.Body.ProjectID, Name: strings.TrimSpace(in.Body.Name), Description: in.Body.Description,
-				Token: ids.Token(16), RecordRequests: true}
+				RecordRequests: true}
 			if in.Body.RecordRequests != nil {
 				m.RecordRequests = *in.Body.RecordRequests
 			}
+			if in.ValidateOnly {
+				return nil, nil
+			}
+			m.Token = ids.Token(16)
 			created, err := s.store.CreateMock(ctx, p.WorkspaceID, m)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "mock")
@@ -108,10 +113,11 @@ func (s *Server) registerMocks() {
 		})
 
 	type patchIn struct {
+		DryRun
 		EditID
 		Body api.MockPatch
 	}
-	regPatch(s, http.MethodPatch, "/mocks/{id}", "update-mock", tag, "Update a mock endpoint", write,
+	regMutation(s, http.MethodPatch, "/mocks/{id}", "update-mock", tag, "Update a mock endpoint", write,
 		func(ctx context.Context, in *patchIn) (*Out[api.Mock], error) {
 			p := mustPrincipal(ctx)
 			m, err := s.store.GetMock(ctx, p.WorkspaceID, in.ID)
@@ -140,6 +146,9 @@ func (s *Server) registerMocks() {
 			}
 			if b.RecordRequests != nil {
 				m.RecordRequests = *b.RecordRequests
+			}
+			if in.ValidateOnly {
+				return nil, nil
 			}
 			updated, err := s.store.UpdateMock(ctx, p.WorkspaceID, m, b)
 			if err != nil {

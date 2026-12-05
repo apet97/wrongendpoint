@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -129,6 +130,14 @@ func TestCLI(t *testing.T) {
 	if out := r.ok("events", "body", second); out != `{"zen":"from stdin"}` {
 		t.Fatalf("events body: %q", out)
 	}
+	var bodyJSON struct {
+		Encoding string
+		Data     []byte
+	}
+	r.jsonOut(&bodyJSON, "events", "body", second)
+	if bodyJSON.Encoding != "base64" || string(bodyJSON.Data) != `{"zen":"from stdin"}` {
+		t.Fatal("JSON body did not preserve bytes")
+	}
 	if out := r.ok("events", "curl", first, "--base-url", "http://localhost:3000/hook"); !strings.HasPrefix(out, "curl -X 'POST' 'http://localhost:3000/hook'") {
 		t.Fatalf("events curl: %s", out)
 	}
@@ -239,6 +248,11 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("help: %s", out)
 	}
 	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
+		var script map[string]string
+		r.jsonOut(&script, "completion", shell)
+		if len(script["text"]) < 500 {
+			t.Fatal("short JSON completion", shell)
+		}
 		if out := r.ok("completion", shell); len(out) < 500 {
 			t.Fatalf("completion %s is too short", shell)
 		}
@@ -251,7 +265,11 @@ func TestCLI(t *testing.T) {
 	if code, _, _ := r.run("--url", "http://127.0.0.1:1", "--token", "we_x", "endpoints", "list"); code != cli.ExitUnavailable {
 		t.Fatalf("unreachable server: exit %d", code)
 	}
-	r.ok("logout")
+	var loggedOut map[string]string
+	r.jsonOut(&loggedOut, "logout")
+	if loggedOut["message"] == "" {
+		t.Fatal("missing logout result")
+	}
 	if code, _, _ := r.run("whoami"); code != cli.ExitAuth {
 		t.Fatalf("after logout: exit %d", code)
 	}
@@ -372,7 +390,16 @@ func callTool(t testing.TB, cs *mcp.ClientSession, name string, args map[string]
 		}
 	}
 	var out map[string]any
-	json.Unmarshal([]byte(text), &out) //nolint:errcheck
+	if !res.IsError {
+		structured, e := json.Marshal(res.StructuredContent)
+		if e != nil || json.Unmarshal(structured, &out) != nil || out == nil {
+			t.Fatalf("%s did not return structured content", name)
+		}
+		var fallback map[string]any
+		if json.Unmarshal([]byte(text), &fallback) != nil || !reflect.DeepEqual(out, fallback) {
+			t.Fatalf("%s structured and text results differ", name)
+		}
+	}
 	return out, text, res.IsError
 }
 
@@ -411,22 +438,22 @@ func TestMCPServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(tools.Tools); n < 12 || n > 20 {
+	if n := len(tools.Tools); n != 28 {
 		t.Fatalf("the tool surface should stay compact, got %d tools", n)
 	}
 	byName := map[string]*mcp.Tool{}
 	for _, tool := range tools.Tools {
 		byName[tool.Name] = tool
-		if tool.Description == "" || tool.Annotations == nil {
+		if tool.Description == "" || tool.Annotations == nil || tool.OutputSchema == nil {
 			t.Errorf("tool %s lacks a description or annotations", tool.Name)
 		}
 	}
-	for _, name := range []string{"list_endpoints", "list_events", "get_event", "compare_events", "list_deliveries", "get_delivery", "get_mocks", "list_tests", "get_overview"} {
+	for _, name := range []string{"list_endpoints", "list_events", "get_event", "compare_events", "list_deliveries", "get_delivery", "get_mocks", "list_tests", "get_overview", "wait_for_event", "diagnose_delivery", "get_event_context", "get_permissions", "export_configuration"} {
 		if byName[name] == nil || !byName[name].Annotations.ReadOnlyHint {
 			t.Errorf("%s must exist and be marked read-only", name)
 		}
 	}
-	for _, name := range []string{"replay", "retry_delivery", "send_test_event", "run_tests", "create_endpoint", "create_mock", "add_mock_rule"} {
+	for _, name := range []string{"replay", "retry_delivery", "send_test_event", "run_tests", "create_endpoint", "create_mock", "add_mock_rule", "create_destination", "update_destination", "create_route", "update_route", "create_test_case"} {
 		if byName[name] == nil || byName[name].Annotations.ReadOnlyHint {
 			t.Errorf("%s must exist and must not be marked read-only", name)
 		}
@@ -457,6 +484,22 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("get_overview: %v", out)
 	}
 
+	ctx := context.Background()
+	templates, err := cs.ListResourceTemplates(ctx, nil)
+	if err != nil || len(templates.ResourceTemplates) != 2 {
+		t.Fatalf("resource templates: %v %v", templates, err)
+	}
+	for _, uri := range []string{"wrongendpoint://events/" + eventID, "wrongendpoint://deliveries/" + deliveryID} {
+		res, e := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+		if e != nil || len(res.Contents) != 1 || res.Contents[0].URI != uri || !json.Valid([]byte(res.Contents[0].Text)) || strings.Contains(res.Contents[0].Text, "4111111111111111") {
+			t.Fatalf("resource %s not readable or redacted: %v", uri, e)
+		}
+	}
+	for name, args := range map[string]map[string]any{"get_permissions": nil, "get_event_context": {"event_id": eventID}, "wait_for_event": {"after": eventID, "seconds": 1}, "export_configuration": nil} {
+		if _, text, isErr := callTool(t, cs, name, args); isErr {
+			t.Fatalf("%s: %s", name, text)
+		}
+	}
 	before := sink.Count()
 	out, _, isErr := callTool(t, cs, "replay", map[string]any{"event_ids": []string{eventID}})
 	if isErr || out["executed"] != false || out["confirmation_required"] != true || out["preview"].(map[string]any)["delivery_count"] != float64(1) {
@@ -478,8 +521,11 @@ func TestMCPServer(t *testing.T) {
 	}
 	testutil.Eventually(t, 10*time.Second, "replayed delivery", func() bool { return sink.Count() == before+1 })
 
-	mock, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "from assistant"})
-	if _, _, isErr := callTool(t, cs, "add_mock_rule", map[string]any{"mock_id": mock["id"], "method": "GET", "path": "/items/{id}", "json": map[string]any{"id": "{{ params.id }}"}}); isErr {
+	if preview, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "not written"}); preview["confirmation_required"] != true {
+		t.Fatal("mock creation did not require approval")
+	}
+	mock, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "from assistant", "confirm": true})
+	if _, _, isErr := callTool(t, cs, "add_mock_rule", map[string]any{"confirm": true, "mock_id": mock["id"], "method": "GET", "path": "/items/{id}", "json": map[string]any{"id": "{{ params.id }}"}}); isErr {
 		t.Fatal("add_mock_rule failed")
 	}
 	if resp, body := raw(t, "GET", mock["url"].(string)+"/items/7", nil, nil); resp.StatusCode != 200 || string(body) != `{"id":"7"}` {
@@ -487,16 +533,36 @@ func TestMCPServer(t *testing.T) {
 	}
 	f.c.Post("/test-cases", map[string]any{"name": "mock item", "target": map[string]any{"type": "mock", "id": mock["id"]},
 		"request": map[string]any{"method": "GET", "path": "/items/9"}, "assertions": []map[string]any{{"type": "body_json", "name": "id", "value": "9"}}}).Want(201)
-	run, _, _ := callTool(t, cs, "run_tests", nil)
+	if preview, _, _ := callTool(t, cs, "run_tests", nil); preview["confirmation_required"] != true {
+		t.Fatal("unconfirmed run wrote test history")
+	}
+	run, _, _ := callTool(t, cs, "run_tests", map[string]any{"confirm": true})
 	if run["executed"] != true || run["suite"].(map[string]any)["status"] != "passed" {
-		t.Fatalf("run_tests against a mock needs no confirmation: %v", run)
+		t.Fatalf("confirmed run_tests against a mock: %v", run)
 	}
 
+	makeChange := func(name string, args map[string]any) string {
+		t.Helper()
+		if p, text, bad := callTool(t, cs, name, args); bad || p["confirmation_required"] != true {
+			t.Fatalf("%s failed to request approval: %s", name, text)
+		}
+		args["confirm"] = true
+		out, text, bad := callTool(t, cs, name, args)
+		if bad || out["id"] == nil {
+			t.Fatalf("confirmed %s: %s", name, text)
+		}
+		return out["id"].(string)
+	}
+	dest2 := makeChange("create_destination", map[string]any{"body": map[string]any{"name": "second", "url": sink.URL}})
+	makeChange("update_destination", map[string]any{"id": dest2, "body": map[string]any{"paused": true}})
+	route2 := makeChange("create_route", map[string]any{"body": map[string]any{"name": "second route", "endpoint_id": epID, "destination_ids": []string{dest2}}})
+	makeChange("update_route", map[string]any{"id": route2, "body": map[string]any{"enabled": false}})
+	makeChange("create_test_case", map[string]any{"body": map[string]any{"name": "second test", "assertions": []map[string]any{{"type": "status", "value": "200"}}, "target": map[string]any{"type": "mock", "id": mock["id"]}, "request": map[string]any{"method": "GET", "path": "/"}}})
 	ro := mcpSession(t, f.env.BaseURL, readonly)
 	if _, _, isErr := callTool(t, ro, "list_events", nil); isErr {
 		t.Fatal("read-only token must be able to read")
 	}
-	if _, text, isErr := callTool(t, ro, "create_endpoint", map[string]any{"name": "nope"}); !isErr || !strings.Contains(text, "scope") {
+	if _, text, isErr := callTool(t, ro, "create_endpoint", map[string]any{"name": "nope", "confirm": true}); !isErr || !strings.Contains(text, "scope") {
 		t.Fatalf("read-only token must not create endpoints: %s", text)
 	}
 	if _, text, isErr := callTool(t, ro, "replay", map[string]any{"event_ids": []string{eventID}, "confirm": true}); !isErr {
@@ -506,6 +572,9 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("unknown event: %s", text)
 	}
 	bad := mcpSession(t, f.env.BaseURL, "we_invalid")
+	if _, err := bad.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "wrongendpoint://events/" + eventID}); err == nil {
+		t.Fatal("invalid credential read a resource")
+	}
 	if _, _, isErr := callTool(t, bad, "list_endpoints", nil); !isErr {
 		t.Fatal("an invalid token must produce a tool error")
 	}

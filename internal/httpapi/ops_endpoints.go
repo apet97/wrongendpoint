@@ -113,9 +113,10 @@ func (s *Server) registerEndpoints() {
 		})
 
 	type createIn struct {
+		DryRun
 		Body api.EndpointInput
 	}
-	reg(s, http.MethodPost, "/endpoints", "create-endpoint", tag, "Create a webhook endpoint", write,
+	regMutation(s, http.MethodPost, "/endpoints", "create-endpoint", tag, "Create a webhook endpoint", write,
 		func(ctx context.Context, in *createIn) (*Out[api.Endpoint], error) {
 			p := mustPrincipal(ctx)
 			b := in.Body
@@ -134,7 +135,7 @@ func (s *Server) registerEndpoints() {
 				return nil, err
 			}
 			e := &api.Endpoint{
-				ProjectID: b.ProjectID, Name: strings.TrimSpace(b.Name), Description: b.Description, Token: ids.Token(16),
+				ProjectID: b.ProjectID, Name: strings.TrimSpace(b.Name), Description: b.Description,
 				ResponseStatus: b.ResponseStatus, ResponseHeaders: b.ResponseHeaders, ResponseBody: b.ResponseBody,
 				ResponseDelayMs: b.ResponseDelayMs, RejectInvalid: b.RejectInvalid, RequestSchema: b.RequestSchema,
 				RetentionDays: b.RetentionDays, MaxBodyBytes: b.MaxBodyBytes, RateLimitPerSec: b.RateLimitPerSec,
@@ -152,6 +153,10 @@ func (s *Server) registerEndpoints() {
 			if err := validateEndpoint(e); err != nil {
 				return nil, err
 			}
+			if in.ValidateOnly {
+				return nil, nil
+			}
+			e.Token = ids.Token(16)
 			var created *api.Endpoint
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
 				userID := p.UserID
@@ -183,10 +188,11 @@ func (s *Server) registerEndpoints() {
 		})
 
 	type patchIn struct {
+		DryRun
 		EditID
 		Body api.EndpointPatch
 	}
-	regPatch(s, http.MethodPatch, "/endpoints/{id}", "update-endpoint", tag, "Update a webhook endpoint", write,
+	regMutation(s, http.MethodPatch, "/endpoints/{id}", "update-endpoint", tag, "Update a webhook endpoint", write,
 		func(ctx context.Context, in *patchIn) (*Out[api.Endpoint], error) {
 			p := mustPrincipal(ctx)
 			e, err := s.store.GetEndpoint(ctx, p.WorkspaceID, in.ID)
@@ -283,6 +289,9 @@ func (s *Server) registerEndpoints() {
 			}
 			if err := validateEndpoint(e); err != nil {
 				return nil, err
+			}
+			if in.ValidateOnly {
+				return nil, nil
 			}
 			updated, err := s.store.UpdateEndpoint(ctx, p.WorkspaceID, e, b)
 			if err != nil {

@@ -49,11 +49,14 @@ Use `--profile` to keep several installations or workspaces.
 | `mocks` | Manage mock endpoints |
 | `test` | List and run saved tests |
 | `export` | Write a workspace export to standard output and verify its end record |
+| `permissions` | Show the role, scopes and permitted operation IDs |
+| `explain <delivery-id>` | Show failure evidence and permitted next actions |
+| `wait event`, `wait delivery <id>` | Wait for a matching event or final delivery |
 | `status` | Show ingest, delivery and queue statistics |
 | `mcp` | Run the MCP server. See [mcp.md](mcp.md) |
 | `completion` | Print a shell completion script |
 
-Every command has `--help` with examples. Every command supports `--output json`.
+Use `--help` for command options. Use `-o json` for machine-readable output. An event body uses base64 in this mode. A completion script is returned in `text`. Streaming commands keep their framing: exports and live events use NDJSON, and MCP uses its standard protocol.
 
 ## Forward webhooks to your machine
 
@@ -113,6 +116,17 @@ token has the member role and the `events:reveal` scope: the CLI fetches the ori
 request with `reveal=true`, which is audited. Without the scope the command stops with a
 usage error that names the missing scope.
 
+## Wait for an event or delivery
+
+```sh
+wrongendpoint permissions -o json
+wrongendpoint wait event --after "$EVENT_ID" --seconds 20 -o json
+wrongendpoint wait delivery "$DELIVERY_ID" --seconds 60 -o json
+wrongendpoint explain "$DELIVERY_ID" -o json
+```
+
+A wait timeout is not a delivery failure. If the delivery is not final, the command prints its current state and exits with code 6. A final state can be `succeeded`, `dead` or `cancelled`.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -123,6 +137,7 @@ usage error that names the missing scope.
 | 3 | Authentication or permission error |
 | 4 | Not found |
 | 5 | Server unavailable |
+| 6 | Wait expired before a matching event or final delivery |
 
 ## Shell completion
 

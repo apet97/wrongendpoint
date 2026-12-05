@@ -128,17 +128,21 @@ describe('pagination', () => {
   });
 });
 
+import { compileExample } from './compile.js';
+
 describe('contract binding', () => {
   it('rejects operations that are not in the OpenAPI document at compile time', () => {
-    const { we } = client(() => json({}));
-    // @ts-expect-error unknown path
-    void we.http.call('get', '/no-such-resource').catch(() => undefined);
-    // @ts-expect-error the path exists but does not support DELETE
-    void we.http.call('delete', '/events').catch(() => undefined);
-    // @ts-expect-error unknown query parameter
-    void we.events.list({ nope: true }).catch(() => undefined);
-    // @ts-expect-error wrong body shape
-    void we.endpoints.create({ title: 'x' }).catch(() => undefined);
-    expect(true).toBe(true);
+    const diagnostics = compileExample([
+      "import { WrongEndpoint } from '@wrongendpoint/sdk';",
+      'const we = new WrongEndpoint();',
+      "we.http.call('get', '/no-such-resource');",
+      "we.http.call('delete', '/events');",
+      'we.events.list({ nope: true });',
+      "we.endpoints.create({ title: 'x' });",
+      "we.http.call('get', '/events');",
+      'we.events.list({ limit: 1 });',
+      "we.endpoints.create({ name: 'x' });",
+    ].join('\n'));
+    expect(diagnostics.map(({ line, code }) => [line, code])).toEqual([[3, 2345], [4, 2345], [5, 2353], [6, 2353]]);
   });
 });
