@@ -252,8 +252,7 @@ The async test deliberately disconnected the WAL receiver after 16 replayed comm
   not tested. The design relies on PostgreSQL for durability (`fsync` and
   `synchronous_commit` are on).
 - The replication test covers a directed primary loss and manual promotion. An asynchronous replica can lose acknowledged events.
-- The longest fault run was 20 minutes, before the review. After the review the longest
-  run was 5 minutes.
+- The longest fault run was [two hours](../bench/results/SOAK.md). It retained every acknowledged event but still had 358,581 pending deliveries after the four-minute drain. Do not infer sustained recovery at that load from a passing 90-second run.
 - The lifecycle model covers one delivery. The capacity model checks three deliveries across two destinations. Neither covers rate limits, pause or ordering.
 - The current I16 checks every arrival at all three sink paths, with limits 32, 4 and 1. `bench/check-chaos-coverage.py` reconciles the per-path totals with all requests received. The separate directed one-slot check remains. Earlier reports checked only the one-slot destination. These measurements do not bound processing that continues on a remote system past the request timeout.
 - Pause, rate limits, cancellation by archiving, and retention are not part of the fault

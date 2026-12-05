@@ -74,7 +74,7 @@ gh workflow run scale.yml -f events=1000000 -f soak=20m
 | Job | Result file |
 |---|---|
 | Benchmark with one million events in the table | [results/SCALE.md](results/SCALE.md) |
-| Failure test for 20 minutes | [results/SOAK.md](results/SOAK.md) |
+| Two-hour failure test and earlier 20-minute run | [results/SOAK.md](results/SOAK.md) |
 
 One million events need about 2.6 GB of disk space. Do not run this on a machine with
 little free space.

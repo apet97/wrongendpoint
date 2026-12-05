@@ -1,0 +1,161 @@
+{
+  "date": "2026-12-05T19:10:37Z",
+  "seed": 1796497837208171239,
+  "load_duration": "2h0m0s",
+  "worker_processes": 3,
+  "postgres": "18.6 (Debian 18.6-1.pgdg13+2)",
+  "faults_injected": {
+    "SIGKILL api": 425,
+    "SIGKILL postgres": 195,
+    "SIGKILL worker-1": 382,
+    "SIGKILL worker-2": 326,
+    "SIGKILL worker-3": 358,
+    "SIGSTOP worker-1 for 4s (longer than the lease)": 287,
+    "SIGSTOP worker-2 for 4s (longer than the lease)": 267,
+    "SIGSTOP worker-3 for 4s (longer than the lease)": 270
+  },
+  "destination_behaviour": {
+    "answer_after_timeout": 63771,
+    "drop_connection_before_processing": 63639,
+    "http_500": 76719,
+    "ok": 382725,
+    "ok_slow": 64008,
+    "process_then_drop_connection": 63678,
+    "scripted_500_slow": 3,
+    "scripted_ok": 3,
+    "scripted_slow_ok": 19
+  },
+  "requests_sent": 863943,
+  "requests_acknowledged": 800193,
+  "requests_not_acknowledged": 63750,
+  "events_stored": 800232,
+  "events_stored_without_acknowledgement": 39,
+  "deliveries_by_final_status": {
+    "dead": 444,
+    "pending": 358581,
+    "succeeded": 441207
+  },
+  "attempts_by_final_status": {
+    "failed": 262215,
+    "lost": 10023,
+    "succeeded": 441603
+  },
+  "requests_received_by_destination": 713923,
+  "deliveries_accepted_more_than_once": 72601,
+  "max_acceptances_of_one_delivery": 6,
+  "dead_deliveries_the_destination_had_accepted": 440,
+  "seconds_to_settle_after_faults_stopped": 240.196375589,
+  "recovery_probe": "0 of 25 events sent after the faults were accepted and delivered",
+  "process_starts": {
+    "api": 426,
+    "worker-1": 383,
+    "worker-2": 327,
+    "worker-3": 359
+  },
+  "invariants": [
+    {
+      "id": "I1",
+      "statement": "Every acknowledged request is stored exactly once, under the event identifier that the acknowledgement named. This includes requests acknowledged just before PostgreSQL or the API process was killed.",
+      "checked": 800193,
+      "violations": 0
+    },
+    {
+      "id": "I2",
+      "statement": "Every stored event belongs to exactly one request that was sent. No request is stored twice.",
+      "checked": 800232,
+      "violations": 0
+    },
+    {
+      "id": "I3",
+      "statement": "Every stored event has exactly one delivery for the one matching route. An event without its delivery does not exist, also when the process died right after the commit.",
+      "checked": 800232,
+      "violations": 0
+    },
+    {
+      "id": "I4",
+      "statement": "After the faults stop, every delivery reaches a final state (succeeded or dead) without any manual step. No delivery is stuck in pending or running.",
+      "checked": 800232,
+      "violations": 358582,
+      "example": "delivery 01a247a8-88f8-7db1-b677-3b71924944c8 is pending after 5 attempts"
+    },
+    {
+      "id": "I5",
+      "statement": "At-least-once: every delivery with the status succeeded was accepted by the destination at least once, according to the destination's own record.",
+      "checked": 441207,
+      "violations": 0
+    },
+    {
+      "id": "I6",
+      "statement": "A delivery is dead-lettered only after it used its complete budget of 6 attempts. No delivery is dropped early.",
+      "checked": 444,
+      "violations": 0
+    },
+    {
+      "id": "I12",
+      "statement": "No delivery has more attempts than its budget allows, also when stale workers report late.",
+      "checked": 800232,
+      "violations": 277830,
+      "example": "delivery 01a247e5-048f-7a4f-88f8-453b0d0b3250 (pending) has 0 attempts with a budget of 6"
+    },
+    {
+      "id": "I7",
+      "statement": "Every request that the destination received belongs to an attempt that the database recorded. There are no unaccounted requests.",
+      "checked": 714276,
+      "violations": 952,
+      "example": "delivery 01a247ac-739b-7ba7-9af4-063d56c521bf: the destination saw attempt 5, the database has 4 attempts"
+    },
+    {
+      "id": "I8",
+      "statement": "No attempt is sent twice. Two workers never send the same attempt of the same delivery, also not after a worker was frozen for longer than its lease.",
+      "checked": 714276,
+      "violations": 0
+    },
+    {
+      "id": "I13",
+      "statement": "Mutual exclusion: a new attempt of a delivery never reaches the destination while the previous attempt is still in flight inside its timeout (the scenarios with an operator retry are excluded: a retry starts a new attempt on purpose).",
+      "checked": 191190,
+      "violations": 0
+    },
+    {
+      "id": "I9",
+      "statement": "The attempt history of every delivery is complete (attempts 1 to n, no gap) and closed (no attempt is left marked running).",
+      "checked": 800232,
+      "violations": 387,
+      "example": "delivery 01a247b2-2089-7639-9175-38d02b27e42a has 4 attempt rows for 3 attempts"
+    },
+    {
+      "id": "I10",
+      "statement": "Duplicates stay inside the at-least-once bound: a delivery is never accepted more often than it has recorded attempts.",
+      "checked": 72601,
+      "violations": 139,
+      "example": "delivery 01a247ac-739b-7ba7-9af4-063d56c521bf was received 5 times and accepted 2 times in 4 attempts"
+    },
+    {
+      "id": "I14",
+      "statement": "Fencing: a worker that was frozen with an attempt in flight wakes up and reports its old failure while another worker has a newer attempt in flight. The report does not requeue the delivery: the destination sees exactly attempts 1 and 2, and the delivery succeeds with 2 attempts.",
+      "checked": 3,
+      "violations": 3,
+      "example": "round 1 could not be set up: attempt 1 did not reach the destination"
+    },
+    {
+      "id": "I15",
+      "statement": "Late success: the destination accepted attempt 1, its worker was frozen, an operator cancelled and retried the delivery, and the worker reported the success while attempt 2 was in flight. Attempt 2 then failed. The delivery is succeeded after 2 attempts and no third attempt is sent.",
+      "checked": 3,
+      "violations": 0
+    },
+    {
+      "id": "I16",
+      "statement": "Concurrency limit counts requests in flight: a destination with max_concurrency 1 never has two requests in flight at the sink inside the timeout, also when a delivery is cancelled and retried while its request is in flight.",
+      "checked": 21,
+      "violations": 0
+    },
+    {
+      "id": "I11",
+      "statement": "After all faults, new events are accepted and delivered without a restart or any other manual step.",
+      "checked": 25,
+      "violations": 1,
+      "example": "0 of 25 events sent after the faults were accepted and delivered"
+    }
+  ],
+  "pass": false
+}

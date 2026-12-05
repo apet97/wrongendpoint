@@ -171,7 +171,7 @@ Measured results:
 - [Replica promotion](docs/failure-testing.md#streaming-replica-and-promotion): synchronous replication preserved 48/48 acknowledgements. The disconnected asynchronous standby lost 32/48.
 - [bench/results/RESULTS.md](bench/results/RESULTS.md): load benchmark on a laptop.
 - [bench/results/SCALE.md](bench/results/SCALE.md): 3,021,520 events on a GitHub runner; zero load errors.
-- [bench/results/SOAK.md](bench/results/SOAK.md): 20 minutes with 427 injected faults, 0 violations.
+- [bench/results/SOAK.md](bench/results/SOAK.md): the two-hour run retained all 800,193 acknowledged events but failed its drain and recovery checks.
 
 [docs/verification.md](docs/verification.md) maps each requirement to the test that
 checks it, with the measured results and the known gaps.

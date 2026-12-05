@@ -1,4 +1,18 @@
-# Failure test, 20 minutes
+# Two-hour failure test: the queue did not drain
+
+[Hosted run](https://github.com/apet97/wrongendpoint/actions/runs/47557873561), `978eb46`, PostgreSQL 18.6, three workers, 120 requests/s, 2,510 injected faults. [Full artifact](soak-2h-978eb46.json). The large-database job passed; the soak job failed.
+
+| Measure | Result |
+|---|---:|
+| Sent / acknowledged / stored | 863,943 / 800,193 / 800,232 |
+| Lost acknowledgements (I1) | 0 |
+| Pending / succeeded / dead in report | 358,581 / 441,207 / 444 |
+| Drain deadline / observed seconds | 240 / 240.196 |
+| Recovery probe deliveries | 0/25 |
+
+Seven checks failed: I4 (358,582 violations including the drain timeout), I7 (952), I9 (387), I10 (139), I11 (1), I12 (277,830) and I14 (3). The remaining nine checks reported zero violations. The directed I16 made 21 checks; the later all-destination meter was not on this revision. I12 also rejects zero-attempt deliveries. The report read deliveries, attempts and sink receipts at different times while workers still ran. The evidence proves a backlog and failed recovery; it does not establish that every reported history mismatch was a persistent data error.
+
+## Earlier 20-minute run
 
 Generated on a GitHub-hosted runner (`ubuntu-24.04`) by the `Scale` workflow (`go run ./bench/cmd/chaos -duration 20m`) on 2026-12-05T01:39:15Z. Result: **PASS**.
 

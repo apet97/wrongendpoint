@@ -8,14 +8,14 @@ This document maps each requirement to the check that proves it. It also lists w
 Continuous integration runs on GitHub for every push:
 <https://github.com/apet97/wrongendpoint/actions>. The table describes the jobs. The run
 for a commit is linked from the commit on GitHub. The last verified push is
-[`978eb46`, Scale timeout checkpoint](https://github.com/apet97/wrongendpoint/actions/runs/47558127685). All eight jobs also passed on [Phase 2, `7cc07e9`](https://github.com/apet97/wrongendpoint/actions/runs/47556971514).
+[`fe59471`, Phase 3 verification](https://github.com/apet97/wrongendpoint/actions/runs/47566874021). All eight jobs passed. The [Scale timeout checkpoint `978eb46`](https://github.com/apet97/wrongendpoint/actions/runs/47557873445) was also green. All eight jobs also passed on [Phase 2, `7cc07e9`](https://github.com/apet97/wrongendpoint/actions/runs/47556971514).
 
 | CI job (GitHub-hosted runners) | What it runs | Result |
 |---|---|---|
-| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | Passed on `978eb46` |
-| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | 18 passed in each engine on `978eb46` |
+| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | Passed on `fe59471` |
+| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | 23 passed in each engine on `fe59471` |
 | Failure test | `make chaos`: 90 s of load with process and PostgreSQL kills, directed scenarios, 16 invariants | 0 violations |
-| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | 1,165,786 core; 226,158 retention; 2,940,592 concurrency; expected duplicate counterexample. The whole job took 7 min 55 s on `978eb46` |
+| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | 1,165,786 core; 226,158 retention; 2,940,592 concurrency; 5,336 competing-destination states; expected duplicate counterexample. The whole job took 5 min 14 s on `fe59471` (5 min 9 s on `978eb46`) |
 | Windows build and tests | Both binaries are built and run on `windows-latest`. Unit tests. Integration tests against the PostgreSQL server of the runner image | Passed |
 | Container image builds | `docker build` of the complete `Dockerfile`, then `docker run … version` | Pass |
 
@@ -24,6 +24,7 @@ The `Scale` workflow is started by hand. Its last runs:
 | Job | Result |
 |---|---|
 | Benchmark with 3,021,520 events (7,686 MiB) | [Scale job result](../bench/results/SCALE.md). The worst search p95 was 5.7 ms (2% term); all requests succeeded. |
+| Two-hour failure test, `978eb46` | **Failed.** 800,193 acknowledged events retained, but 358,581 deliveries pending after 240 s of drain. Recovery probe 0/25. See [all seven failed checks](../bench/results/SOAK.md). |
 | Earlier benchmark with 1,016,520 events in the table (2.6 GB) | [bench/results/SCALE.md](../bench/results/SCALE.md). Ingest stayed at 3,700 to 7,200 events per second over one million events with 0 errors. List: 7 ms. Search: 9 ms for a rare term, 1.3 ms for a common term |
 | Failure test for 20 minutes (before the review) | [bench/results/SOAK.md](../bench/results/SOAK.md). 427 faults, 143,998 requests, 14 invariants, 0 violations |
 
@@ -37,7 +38,7 @@ Results from the development machine (macOS arm64, 8 CPUs):
 | Workflow files | `actionlint`: clean. Phase 2: 37 action references use full commit SHAs (0 on the parent); weekly Dependabot checks configured |
 | Third-party notices | `make check-notices` checks the Go and web licenses. Missing and stale notice files both failed the check. Byte comparisons passed for the runtime image filesystem, a local darwin/arm64 tar.gz and a local windows/amd64 zip. No image or archive was published |
 
-Local Phase 3 gates: `make openapi lint test-race test-js check-notices`, 23 Playwright tests per engine, `actionlint`, TLC, 90-second chaos, synchronous and asynchronous promotion. The hosted two-hour run uses `978eb46`, not the expanded sink meter. Its completion is tracked separately.
+Local Phase 3 gates: `make openapi lint test-race test-js check-notices`, 23 Playwright tests per engine, `actionlint`, TLC, 90-second chaos, synchronous and asynchronous promotion. The hosted two-hour run uses `978eb46`, not the expanded sink meter. It failed its drain and six other checks.
 
 The integration tests use a real PostgreSQL server. They do not mock the database.
 
@@ -228,7 +229,7 @@ Read this section before you depend on the project.
   menus, focus return and live regions. A screen-reader test is explicitly out of scope and was not done. An
   automated test cannot replace it.
 - **Larger and longer.** The largest database in any test had 3,021,520 events. The
-  longest run under faults was 20 minutes. Nothing was run for days.
+  longest run under faults was two hours; its recovery gate failed. Nothing was run for days.
 - **No external security audit.** One independent code review was made (see above). It
   did not cover every area; its report lists what it did not review.
 
