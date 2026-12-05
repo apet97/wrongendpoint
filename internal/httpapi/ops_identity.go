@@ -91,6 +91,7 @@ func (s *Server) me(ctx context.Context, userID string) (*api.Me, error) {
 
 func (s *Server) registerIdentity() {
 	s.registerMFA()
+	s.registerOIDC()
 	const tagAuth, tagWs = "Authentication", "Workspace"
 
 	reg(s, http.MethodGet, "/instance", "get-instance", tagAuth, "Describe this installation", permPublic,
@@ -100,7 +101,7 @@ func (s *Server) registerIdentity() {
 				return nil, s.mapStoreErr(err, "instance")
 			}
 			return out(api.Instance{
-				Version: config.Version, SetupRequired: n == 0, SingleUser: s.cfg.SingleUser, Registration: s.cfg.Registration,
+				Version: config.Version, OIDCEnabled: s.cfg.OIDC.Issuer != "", SetupRequired: n == 0, SingleUser: s.cfg.SingleUser, Registration: s.cfg.Registration,
 				Demo: s.cfg.Demo, BaseURL: s.cfg.BaseURL.String(), IngestBaseURL: s.cfg.IngestBaseURL.String(),
 				OutboundMode: s.cfg.Outbound.Mode, DestinationVerification: s.cfg.DestinationVerification, MaxBodyBytes: s.cfg.MaxBodyBytes,
 			}), nil
@@ -424,7 +425,7 @@ func (s *Server) registerIdentity() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "user")
 			}
-			if p.IsDemo || (s.cfg.Registration != "open" && !u.IsInstanceAdmin) {
+			if p.IsDemo || ((s.cfg.Registration != "open" || u.OIDCProvisioned) && !u.IsInstanceAdmin) {
 				return nil, errForbidden("Only an instance administrator can create workspaces on this installation.")
 			}
 			existing, err := s.store.WorkspacesForUser(ctx, p.UserID)

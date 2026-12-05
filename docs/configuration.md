@@ -1,5 +1,16 @@
 # Configuration
 
+## Optional single sign-on
+
+| Variable | Purpose |
+|---|---|
+| `WE_OIDC_ISSUER` | Exact trusted issuer URL. HTTPS except for loopback development. Unset disables OIDC. |
+| `WE_OIDC_CLIENT_ID` | Required with an issuer. The expected ID-token audience. |
+| `WE_OIDC_CLIENT_SECRET` | Confidential client credential, when required by the provider. |
+| `WE_OIDC_ALLOW_SIGNUP` | Default `false`. Permit verified new accounts without granting a workspace. Does not override single-user mode. |
+
+Register `WE_BASE_URL/oidc/callback`. See [account security](authentication.md) before enabling email linking.
+
 The server reads its configuration from environment variables. It validates all of them
 at start and stops with a list of every error.
 

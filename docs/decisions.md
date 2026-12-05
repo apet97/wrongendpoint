@@ -295,6 +295,14 @@ window), so this is safe.
 
 **Consequence.** An administrator may need the setup account's help with a multi-workspace member. A workspace policy does not invalidate automation tokens.
 
+## Phase 5: bind OIDC responses to a browser, issuer and subject
+
+**Context.** A signature alone does not show that an ID token belongs to this login. A verified email can change or be reassigned, and is not a stable provider identifier.
+
+**Decision.** Trust one configured issuer. Use discovery, a five-minute one-time state record, an independent browser cookie, S256 PKCE and nonce verification. Accept only RS256 and ES256. Link verified email on first sign-in; persist the issuer and subject, not provider tokens. JIT starts without membership, requires explicit operator opt-in and cannot grant itself a workspace. Preserve local MFA for SSO logins.
+
+**Consequence.** Operators must trust the issuer's email checks. Replacing a subject cannot silently rebind its old account. Expired or consumed state requires starting again. Hosted provider compatibility is not established by the local test issuer.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

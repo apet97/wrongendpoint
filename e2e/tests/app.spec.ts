@@ -65,6 +65,13 @@ test.describe('first run', () => {
     await page.context().storageState({ path: AUTH });
   });
 
+  test('single sign-on validates a local issuer and links the existing account', async({page})=>{
+    await page.goto('/login');await page.getByRole('button',{name:'Continue with single sign-on'}).click();
+    await expect(page).toHaveURL(/\/app\/inbox/);const me=await (await page.request.get('/api/v1/auth/me')).json();expect(me.user.email).toBe('owner@example.com');
+    await page.goto('/oidc/callback');await expect(page.getByRole('alert')).toContainText('missing or was cancelled');await expectAccessible(page,'cancelled single sign-on');
+    await expect(page.getByRole('link',{name:'Return to sign-in'})).toBeVisible();
+  });
+
   test('sign-in rejects bad credentials and accepts good ones', async ({ page }) => {
     await page.goto('/login');
     await page.getByLabel('Email').fill('owner@example.com');

@@ -122,6 +122,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/oidc/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate an authorization code and sign in */
+        post: operations["complete-oidc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oidc/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start OpenID Connect sign-in */
+        post: operations["start-oidc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/register": {
         parameters: {
             query?: never;
@@ -1915,9 +1949,16 @@ export interface components {
             target_id: string;
             target_type: string;
         };
+        BeginOutBody: {
+            authorization_url: string;
+        };
         CompleteBody: {
             challenge: string;
             code: string;
+        };
+        CompleteRequest: {
+            code: string;
+            state: string;
         };
         ConfirmBody: {
             code: string;
@@ -2387,6 +2428,7 @@ export interface components {
              *     internal_error: Give the request ID to the operator.
              *     invalid_credentials: Check the sign-in credentials.
              *     invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
+             *     invalid_oidc: Start single sign-on again in the same browser.
              *     invalid_token: Replace the invalid or revoked token.
              *     last_owner: Assign another owner first.
              *     limit_exceeded: Remove unused resources before creating more.
@@ -2398,6 +2440,8 @@ export interface components {
              *     not_found: Check the resource ID and selected workspace.
              *     not_retryable: Create a replay to send a completed event again.
              *     nothing_to_replay: Change the selection and preview the replay again.
+             *     oidc_account_unavailable: Ask the operator to review account linking and signup policy.
+             *     oidc_unavailable: Ask the operator to check issuer discovery and the configured endpoints.
              *     payload_too_large: Reduce the request size.
              *     precondition_failed: Reload the resource and review your changes.
              *     quota_exceeded: Free storage or ask the owner to raise the quota.
@@ -2416,7 +2460,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -2648,6 +2692,7 @@ export interface components {
             ingest_base_url: string;
             /** Format: int64 */
             max_body_bytes: number;
+            oidc_enabled: boolean;
             /** @enum {string} */
             outbound_mode: "strict" | "trusted";
             /** @enum {string} */
@@ -3949,6 +3994,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "complete-oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                we_oidc_browser?: string;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BeginOutBody"];
                 };
             };
             /** @description Error */

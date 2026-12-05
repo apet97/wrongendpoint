@@ -15,6 +15,7 @@ import (
 var Version = "dev"
 
 type Config struct {
+	OIDC          OIDCConfig
 	DatabaseURL   string
 	ListenAddr    string
 	BaseURL       *url.URL
@@ -151,6 +152,8 @@ func Load() (*Config, error) {
 		base = &url.URL{Scheme: "http", Host: "localhost:8080"}
 	}
 	base.Path = strings.TrimRight(base.Path, "/")
+	c.OIDC, err = loadOIDC()
+	fail(err)
 	c.BaseURL = base
 	c.IngestBaseURL = base
 	if v := env("WE_INGEST_BASE_URL", ""); v != "" {

@@ -1,5 +1,15 @@
 # Account security
 
+## Single sign-on (OIDC)
+
+Configure one trusted issuer with `WE_OIDC_ISSUER`, `WE_OIDC_CLIENT_ID` and, for a confidential client, `WE_OIDC_CLIENT_SECRET`. Register the exact callback `WE_BASE_URL/oidc/callback` at the provider. Use HTTPS outside loopback. Keep `WE_OIDC_ALLOW_SIGNUP=false` unless new verified identities should get accounts. Complete local instance setup first. OIDC needs neither a proxy-provided identity header nor a provider-specific plugin.
+
+Choose **Continue with single sign-on** on the sign-in page. The app requests `openid email profile`. The server uses authorization code flow with [S256 PKCE](https://pkg.go.dev/golang.org/x/oauth2#S256ChallengeOption). State must match a short-lived record and a separate HttpOnly browser cookie. The server consumes that record before exchanging the code; retry a failed exchange by starting over. The callback removes code and state from the visible URL. The server does not store ID, access or refresh tokens.
+
+The [OIDC verifier](https://pkg.go.dev/github.com/coreos/go-oidc/v3/oidc#IDTokenVerifier.Verify) checks the issuer's JWKS signature, expiry and audience. WrongEndpoint restricts signatures to RS256 or ES256, compares the exact issuer and stored nonce, and checks the authorized party for multi-audience tokens. The issuer must assert `email_verified: true`. Trust the issuer's email verification policy **before** enabling linking: verified email can link an existing local account. After linking, `(issuer, subject)` identifies the account. Another subject from that issuer cannot silently replace the link.
+
+Signup is off by default and is never automatic in single-user mode. When enabled, a new identity gets no workspace or administrator rights. A provisioned account must accept an invitation to gain membership. Existing enrolled accounts still complete local MFA. Removing issuer configuration hides the login button and removes the OIDC operations; local password login stays available to accounts with passwords. Tests use a local issuer, not a hosted provider tenant.
+
 ## Authenticator (TOTP)
 
 Sign in, then open **Settings → Account → Authenticator security**. Start enrollment within ten minutes of sign-in. Scan the QR code in a time-based authenticator, or enter the setup key. Confirm with a six-digit code. Save the ten recovery codes in a safe place; the server displays them once. The QR image is generated locally. Do not put the QR image, setup key, challenge, or recovery codes in logs or screenshots.

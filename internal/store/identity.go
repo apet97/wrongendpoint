@@ -14,8 +14,9 @@ const userCols = `id, email, name, is_instance_admin, is_demo, created_at, mfa_e
 
 type UserAuth struct {
 	api.User
-	PasswordHash string
-	DisabledAt   *time.Time
+	PasswordHash    string
+	OIDCProvisioned bool
+	DisabledAt      *time.Time
 }
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
@@ -30,11 +31,11 @@ func (s *Store) CreateUser(ctx context.Context, db DBTX, email, name, passwordHa
 }
 
 func (s *Store) UserByEmail(ctx context.Context, email string) (*UserAuth, error) {
-	return queryOne[UserAuth](ctx, s.Pool, `SELECT `+userCols+`, password_hash, disabled_at FROM users WHERE lower(email) = lower($1)`, email)
+	return queryOne[UserAuth](ctx, s.Pool, `SELECT `+userCols+`, password_hash, disabled_at,oidc_provisioned FROM users WHERE lower(email) = lower($1)`, email)
 }
 
 func (s *Store) UserByID(ctx context.Context, id string) (*UserAuth, error) {
-	return queryOne[UserAuth](ctx, s.DB(ctx), `SELECT `+userCols+`, password_hash, disabled_at FROM users WHERE id = $1`, id)
+	return queryOne[UserAuth](ctx, s.DB(ctx), `SELECT `+userCols+`, password_hash, disabled_at,oidc_provisioned FROM users WHERE id = $1`, id)
 }
 
 func (s *Store) UpdateUser(ctx context.Context, id string, name *string, passwordHash *string) error {

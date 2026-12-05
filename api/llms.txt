@@ -9,6 +9,8 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /auth/me (get-me): Get the signed-in user and their workspaces
 - PATCH /auth/me (update-me): Update profile or password
 - POST /auth/mfa/complete (complete-mfa-login): Finish sign-in with a one-time or recovery code
+- POST /auth/oidc/complete (complete-oidc): Validate an authorization code and sign in
+- POST /auth/oidc/start (start-oidc): Start OpenID Connect sign-in
 - POST /auth/register (register-account): Create an account
 - GET /auth/sessions (list-sessions): List active sessions
 - DELETE /auth/sessions/{id} (revoke-session): Revoke a session

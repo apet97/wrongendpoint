@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Shell } from './components/Shell';
 import { Dialog, ErrorState, Loading } from './components/ui';
-import { Login, Register, Setup } from './pages/Auth';
+import { Login, Register, Setup, OIDCCallback, safeNext } from './pages/Auth';
 import { Landing } from './pages/Landing';
 import { matchPath, navigate, useLocation } from './router';
 import { SessionProvider, useSession } from './session';
@@ -58,7 +58,8 @@ function Routes() {
   const { me, workspace, instance } = useSession();
 
   if (path === '/') return <Landing />;
-  if (path === '/login') return me ? <Redirect to={query.get('next')?.startsWith('/') ? query.get('next')! : '/app/inbox'} /> : <Login />;
+  if (path === '/oidc/callback') return <OIDCCallback/>;
+  if (path === '/login') return me ? <Redirect to={safeNext(query.get('next'))} /> : <Login />;
   if (path === '/setup') return me ? <Redirect to="/app/inbox" /> : <Setup />;
   if (path === '/register' || matchPath('/invite/:token', path)) return <Register />;
 

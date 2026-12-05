@@ -17,4 +17,5 @@ export WE_OUTBOUND_MODE="trusted"
 export WE_REGISTRATION="invite"
 export WE_LOG_LEVEL="warn"
 export WE_WORKER_POLL_INTERVAL_MS="200"
-exec ./bin/wrongendpoint-server serve
+go build -o ./bin/we-e2e-with-issuer ./e2e/cmd/withissuer
+exec ./bin/we-e2e-with-issuer

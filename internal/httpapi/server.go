@@ -34,6 +34,7 @@ import (
 const APIVersion = "1.0.0"
 
 type Server struct {
+	oidc     issuerRuntime
 	cfg      *config.Config
 	store    *store.Store
 	hub      *live.Hub
@@ -332,6 +333,9 @@ func (s *Server) outer(next http.Handler) http.Handler {
 			h := sw.Header()
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("Referrer-Policy", "same-origin")
+			if r.URL.Path == "/oidc/callback" {
+				h.Set("Referrer-Policy", "no-referrer")
+			}
 			h.Set("X-Frame-Options", "DENY")
 			h.Set("Cross-Origin-Opener-Policy", "same-origin")
 			h.Set("Cross-Origin-Embedder-Policy", "require-corp")

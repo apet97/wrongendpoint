@@ -13,7 +13,7 @@ import (
 
 func SpecServer() *Server {
 	base, _ := url.Parse("http://localhost:8080")
-	cfg := &config.Config{BaseURL: base, IngestBaseURL: base, Demo: true, Registration: "invite", DestinationVerification: "off",
+	cfg := &config.Config{OIDC: config.OIDCConfig{Issuer: "https://issuer.example.invalid", ClientID: "spec"}, BaseURL: base, IngestBaseURL: base, Demo: true, Registration: "invite", DestinationVerification: "off",
 		Outbound: config.OutboundConfig{Mode: "strict"}, MaxBodyBytes: 1 << 20}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ing := ingest.New(cfg, nil, nil, log)

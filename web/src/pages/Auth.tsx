@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { call, errorMessage, WrongEndpointError } from '../api';
 import { Logo } from '../components/Logo';
 import { Field, Spinner } from '../components/ui';
@@ -64,16 +64,41 @@ function FormError({ error }: { error: string }) {
   ) : null;
 }
 
+export function safeNext(value: string | null) {
+  if (!value || !/^\/(app\/|invite\/|account\/security$)/.test(value) || value.includes('\\')) return '/app/inbox';
+  return value;
+}
+
+function FactorChallenge({challenge,next,restart}:{challenge:string;next:string;restart:()=>void}) {
+  const [code,setCode] = useState('');
+  const {busy,error,submit}=useSubmit(()=>call('post','/auth/mfa/complete',{body:{challenge,code}}),next);
+  return <AuthCard title="Verify your sign-in" lede="Use your authenticator app or one unused recovery code."><form className="col gap-12" onSubmit={submit}>
+    <Field label="Authenticator or recovery code">{id => <input id={id} className="input" autoComplete="one-time-code" autoFocus required value={code} onChange={e=>setCode(e.target.value)} />}</Field>
+    <FormError error={error}/><Submit busy={busy}>Verify and sign in</Submit><button type="button" className="btn" onClick={restart}>Start again</button>
+  </form></AuthCard>;
+}
+
+export function OIDCCallback(){
+  const [next]=useState(()=>safeNext(sessionStorage.getItem('we.oidc.next')));
+  const [challenge,setChallenge]=useState(''), [error,setError]=useState('');
+  const started=useRef(false);const {refresh}=useSession();
+  useEffect(()=>{if(started.current)return;started.current=true;const q=new URLSearchParams(location.search);history.replaceState(null,'','/oidc/callback');sessionStorage.removeItem('we.oidc.next');
+    const state=q.get('state'),code=q.get('code');if(!state||!code){setError('The sign-in response is missing or was cancelled. Start again.');return;}
+    void call('post','/auth/oidc/complete',{body:{state,code}}).then(async()=>{await refresh();navigate(next,{replace:true})}).catch((e:unknown)=>{if(e instanceof WrongEndpointError && e.code==='mfa_challenge_required' && e.challenge)setChallenge(e.challenge);else setError(errorMessage(e))});
+  },[next,refresh]);
+  if(challenge)return <FactorChallenge challenge={challenge} next={next} restart={()=>navigate('/login',{replace:true})}/>;
+  return <AuthCard title="Single sign-on">{error ? <><FormError error={error}/><Link className="btn" to="/login">Return to sign-in</Link></> : <p role="status">Checking the identity provider response…</p>}</AuthCard>;
+}
+
 export function Login() {
   const { instance } = useSession();
   const { query } = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const next = query.get('next')?.startsWith('/') ? query.get('next')! : '/app/inbox';
+  const next = safeNext(query.get('next'));
   const [challenge, setChallenge] = useState('');
-  const [code, setCode] = useState('');
+  const oidc = useSubmit(async()=>{const {authorization_url:url}=await call('post','/auth/oidc/start');sessionStorage.setItem('we.oidc.next',next);window.location.assign(url);return false},next);
   const { busy, error, submit } = useSubmit(async () => {
-    if (challenge) return call('post', '/auth/mfa/complete', {body: {challenge, code}});
     try { return await call('post', '/auth/login', {body: {email, password}}); }
     catch (err) {
       if (!(err instanceof WrongEndpointError) || err.code !== 'mfa_challenge_required' || !err.challenge) throw err;
@@ -81,10 +106,7 @@ export function Login() {
     }
   }, next);
   const demo = useSubmit(() => call('post', '/auth/demo'), '/app/inbox');
-  if (challenge) return <AuthCard title="Verify your sign-in" lede="Use your authenticator app or one unused recovery code."><form className="col gap-12" onSubmit={submit}>
-    <Field label="Authenticator or recovery code">{id => <input id={id} className="input" autoComplete="one-time-code" autoFocus required value={code} onChange={e=>setCode(e.target.value)} />}</Field>
-    <FormError error={error}/><Submit busy={busy}>Verify and sign in</Submit><button type="button" className="btn" onClick={()=>{setCode('');setChallenge('')}}>Start again</button>
-  </form></AuthCard>;
+  if (challenge) return <FactorChallenge challenge={challenge} next={next} restart={()=>setChallenge('')}/>;
   return (
     <AuthCard
       title="Sign in"
@@ -108,6 +130,7 @@ export function Login() {
         <FormError error={error || demo.error} />
         <Submit busy={busy}>Sign in</Submit>
       </form>
+      {instance.oidc_enabled && !instance.setup_required && <form onSubmit={oidc.submit}><FormError error={oidc.error}/><Submit busy={oidc.busy}>Continue with single sign-on</Submit></form>}
       {instance.demo && (
         <form onSubmit={demo.submit} className="col">
           <button className="btn" type="submit" disabled={demo.busy}>

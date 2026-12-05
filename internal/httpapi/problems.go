@@ -9,6 +9,9 @@ import (
 )
 
 var problemHints = map[string]string{
+	"oidc_unavailable":             "Ask the operator to check issuer discovery and the configured endpoints.",
+	"invalid_oidc":                 "Start single sign-on again in the same browser.",
+	"oidc_account_unavailable":     "Ask the operator to review account linking and signup policy.",
 	"mfa_challenge_required":       "Submit the challenge and an authenticator or recovery code to POST /auth/mfa/complete.",
 	"mfa_required":                 "Enroll an authenticator in account settings before using this workspace.",
 	"invalid_mfa":                  "Check your authenticator time, or sign in again and use an unused recovery code.",

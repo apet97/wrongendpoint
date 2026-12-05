@@ -292,6 +292,14 @@ components:
         - request_id
         - created_at
       type: object
+    BeginOutBody:
+      additionalProperties: false
+      properties:
+        authorization_url:
+          type: string
+      required:
+        - authorization_url
+      type: object
     CompleteBody:
       additionalProperties: false
       properties:
@@ -305,6 +313,21 @@ components:
           type: string
       required:
         - challenge
+        - code
+      type: object
+    CompleteRequest:
+      additionalProperties: false
+      properties:
+        code:
+          maxLength: 4096
+          minLength: 1
+          type: string
+        state:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - state
         - code
       type: object
     ConfirmBody:
@@ -1265,6 +1288,7 @@ components:
             internal_error: Give the request ID to the operator.
             invalid_credentials: Check the sign-in credentials.
             invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
+            invalid_oidc: Start single sign-on again in the same browser.
             invalid_token: Replace the invalid or revoked token.
             last_owner: Assign another owner first.
             limit_exceeded: Remove unused resources before creating more.
@@ -1276,6 +1300,8 @@ components:
             not_found: Check the resource ID and selected workspace.
             not_retryable: Create a replay to send a completed event again.
             nothing_to_replay: Change the selection and preview the replay again.
+            oidc_account_unavailable: Ask the operator to review account linking and signup policy.
+            oidc_unavailable: Ask the operator to check issuer discovery and the configured endpoints.
             payload_too_large: Reduce the request size.
             precondition_failed: Reload the resource and review your changes.
             quota_exceeded: Free storage or ask the owner to raise the quota.
@@ -1322,6 +1348,7 @@ components:
             - internal_error
             - invalid_credentials
             - invalid_mfa
+            - invalid_oidc
             - invalid_token
             - last_owner
             - limit_exceeded
@@ -1333,6 +1360,8 @@ components:
             - not_found
             - not_retryable
             - nothing_to_replay
+            - oidc_account_unavailable
+            - oidc_unavailable
             - payload_too_large
             - precondition_failed
             - quota_exceeded
@@ -1896,6 +1925,8 @@ components:
         max_body_bytes:
           format: int64
           type: integer
+        oidc_enabled:
+          type: boolean
         outbound_mode:
           enum:
             - strict
@@ -1915,6 +1946,7 @@ components:
         version:
           type: string
       required:
+        - oidc_enabled
         - version
         - setup_required
         - single_user
@@ -4619,6 +4651,65 @@ paths:
           description: Error
       security: []
       summary: Finish sign-in with a one-time or recovery code
+      tags:
+        - Authentication
+  /auth/oidc/complete:
+    post:
+      operationId: complete-oidc
+      parameters:
+        - in: cookie
+          name: we_oidc_browser
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security: []
+      summary: Validate an authorization code and sign in
+      tags:
+        - Authentication
+  /auth/oidc/start:
+    post:
+      operationId: start-oidc
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeginOutBody"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security: []
+      summary: Start OpenID Connect sign-in
       tags:
         - Authentication
   /auth/register:

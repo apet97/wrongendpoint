@@ -1,0 +1,130 @@
+[
+  {
+    "state": "login",
+    "width": 390,
+    "theme": "light",
+    "controls": 5,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "signed-in",
+    "width": 390,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "cancelled",
+    "width": 390,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "invalid-state",
+    "width": 390,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "login",
+    "width": 390,
+    "theme": "dark",
+    "controls": 5,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "signed-in",
+    "width": 390,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "cancelled",
+    "width": 390,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "invalid-state",
+    "width": 390,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "login",
+    "width": 1440,
+    "theme": "light",
+    "controls": 5,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "signed-in",
+    "width": 1440,
+    "theme": "light",
+    "controls": 16,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "cancelled",
+    "width": 1440,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "invalid-state",
+    "width": 1440,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "login",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 5,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "signed-in",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 16,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "cancelled",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "invalid-state",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": []
+  }
+]

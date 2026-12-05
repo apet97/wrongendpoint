@@ -1,0 +1,117 @@
+package integration
+
+import (
+	"context"
+	"net/url"
+	"testing"
+
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/testutil/oidcfixture"
+)
+
+func oidcEnv(t *testing.T, signup bool) (*fixture, *oidcfixture.Issuer) {
+	t.Helper()
+	issuer, e := oidcfixture.Start()
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(issuer.Close)
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) {
+		c.Registration = "open"
+		c.OIDC = config.OIDCConfig{Issuer: issuer.URL, ClientID: "fixture-client", ClientSecret: "fixture-secret", AllowSignup: signup}
+	}})
+	issuer.SetRedirect(f.env.BaseURL + "/oidc/callback")
+	return f, issuer
+}
+func approveOIDC(t *testing.T, c *testutil.Client) map[string]string {
+	t.Helper()
+	r := c.Post("/auth/oidc/start", nil).Want(200)
+	to, e := url.Parse(r.Str("authorization_url"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	q := to.Query()
+	if q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 40 || q.Get("state") == "" || q.Get("nonce") == "" {
+		t.Fatal("incomplete authorization parameters")
+	}
+	resp, e := c.HTTP.Get(to.String())
+	if e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 302 {
+		t.Fatalf("issuer returned %d", resp.StatusCode)
+	}
+	callback, e := resp.Location()
+	if e != nil {
+		t.Fatal(e)
+	}
+	return map[string]string{"state": callback.Query().Get("state"), "code": callback.Query().Get("code")}
+}
+func TestOIDCLinksVerifiedEmailAndRequiresInvitation(t *testing.T) {
+	f, issuer := oidcEnv(t, true)
+	anon := f.env.NewClient()
+	first := approveOIDC(t, anon)
+	wrong := f.env.NewClient()
+	wrong.Post("/auth/oidc/complete", first).Want(401)
+	bad := map[string]string{"code": first["code"], "state": "wrong"}
+	anon.Post("/auth/oidc/complete", bad).Want(401)
+	user := anon.Post("/auth/oidc/complete", first).Want(200).Map()
+	owner := f.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"]
+	if user["user"].(map[string]any)["id"] != owner {
+		t.Fatal("did not link to existing verified email")
+	}
+	anon.Post("/auth/oidc/complete", first).Want(401)
+	issuer.Set(oidcfixture.Options{Email: "jit@example.org", Subject: "new-identity", Algorithm: "ES256"})
+	jit := f.env.NewClient()
+	me := jit.Post("/auth/oidc/complete", approveOIDC(t, jit)).Want(200).Map()
+	if len(me["workspaces"].([]any)) != 0 || me["user"].(map[string]any)["is_instance_admin"] != false {
+		t.Fatal("just-in-time account received uninvited access")
+	}
+	jit.Post("/workspaces", map[string]string{"name": "not invited"}).Want(403)
+	inv := f.c.Post("/workspace/invitations", map[string]string{"email": "jit@example.org", "role": "viewer"}).Want(201).Str("token")
+	jit.Post("/invitations/"+inv+"/accept", nil).Want(200)
+	jit.Workspace = f.c.Workspace
+	if role := jit.Get("/workspace").Want(200).Str("role"); role != "viewer" {
+		t.Fatal("invitation role:", role)
+	}
+	issuer.Set(oidcfixture.Options{Email: "owner@example.com", Subject: "different-subject"})
+	other := f.env.NewClient()
+	other.Post("/auth/oidc/complete", approveOIDC(t, other)).Want(403)
+	_, codes := enrollFixture(t, f.c)
+	issuer.Set(oidcfixture.Options{})
+	fresh := f.env.NewClient()
+	r := fresh.Post("/auth/oidc/complete", approveOIDC(t, fresh)).Want(401)
+	if r.Str("code") != "mfa_challenge_required" {
+		t.Fatal("OIDC bypassed local MFA")
+	}
+	fresh.Get("/auth/me").Want(401)
+	fresh.Post("/auth/mfa/complete", map[string]any{"challenge": r.Str("challenge"), "code": codes[0]}).Want(200)
+	expired := f.env.NewClient()
+	params := approveOIDC(t, expired)
+	if _, err := f.env.App.Pool.Exec(context.Background(), `update oidc_logins set expires_at=now()-interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	expired.Post("/auth/oidc/complete", params).Want(401)
+	expired.Get("/auth/me").Want(401)
+}
+func TestOIDCRejectsUnverifiedIdentities(t *testing.T) {
+	for name, o := range map[string]oidcfixture.Options{"issuer": {Issuer: "https://other.invalid"}, "audience": {Audience: "other-client"}, "expiry": {Expired: true}, "nonce": {Nonce: "stale-nonce"}, "unverified-email": {Unverified: true}, "algorithm": {Algorithm: "HS256"}, "invalid-signature": {Algorithm: "ES256", OtherKey: true}, "signup-off": {Subject: "new-subject", Email: "unknown@example.org"}} {
+		t.Run(name, func(t *testing.T) {
+			f, issuer := oidcEnv(t, false)
+			issuer.Set(o)
+			c := f.env.NewClient()
+			status := 401
+			if name == "signup-off" {
+				status = 403
+			}
+			c.Post("/auth/oidc/complete", approveOIDC(t, c)).Want(status)
+			c.Get("/auth/me").Want(401)
+			var users, links int
+			if e := f.env.App.Pool.QueryRow(context.Background(), `select (select count(*) from users),(select count(*) from oidc_identities)`).Scan(&users, &links); e != nil || users != 1 || links != 0 {
+				t.Fatal("rejected assertion changed accounts", users, links, e)
+			}
+		})
+	}
+}
