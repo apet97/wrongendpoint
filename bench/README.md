@@ -26,6 +26,7 @@ Options:
 | `-db-conns` | `20` | Server database pool size |
 | `-db` | dev database URL | PostgreSQL URL used to create `we_bench` |
 | `-out` | `bench/results` | Output directory |
+| `-preload` | `0` | Extra 1 KiB events to store before the read scenarios |
 
 The run needs about 100 MB of free disk space with the default options. Drop the database
 afterwards: `DROP DATABASE we_bench`.
@@ -56,3 +57,19 @@ afterwards: `DROP DATABASE we_bench`.
   show the order of magnitude. They are not a capacity plan.
 
 The current results are in [results/RESULTS.md](results/RESULTS.md).
+
+## Large tables and long runs
+
+The `Scale` workflow runs two jobs on a GitHub-hosted runner. Start it by hand:
+
+```sh
+gh workflow run scale.yml -f events=1000000 -f soak=20m
+```
+
+| Job | Result file |
+|---|---|
+| Benchmark with one million events in the table | [results/SCALE.md](results/SCALE.md) |
+| Failure test for 20 minutes | [results/SOAK.md](results/SOAK.md) |
+
+One million events need about 2.6 GB of disk space. Do not run this on a machine with
+little free space.

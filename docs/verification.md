@@ -1,36 +1,39 @@
 # Verification
 
 This document maps each requirement to the check that proves it. It also lists what was
-**not** verified. All results were measured on 2026-12-04 on the development machine
-(macOS arm64, 8 CPUs, Go 1.26.11, PostgreSQL 18.6 in Docker), on the final code unless a
-row says otherwise.
+**not** verified.
 
-## Results of the last full run
+## Results on the final code
 
-| Suite | Command | Result |
+Continuous integration runs on GitHub for every push:
+<https://github.com/apet97/wrongendpoint/actions>. All 8 jobs pass on the final commit.
+
+| CI job (GitHub-hosted runners) | What it runs | Result |
 |---|---|---|
-| Go unit and integration tests | `make test` | 95 test functions in 13 packages. All passed. The integration package took 77 s |
-| The same with the race detector | `go test ./... -race -short` | All passed. Short mode skips 2 tests that start extra processes (`TestTypeScriptSDK`, `TestWorkerProcessKilledMidDelivery`). Both passed in the run above |
-| SDK unit tests | `pnpm --filter @wrongendpoint/sdk test` | 15 passed. 3 live tests are skipped here and run in `TestTypeScriptSDK` |
-| Web unit tests | `pnpm --filter @wrongendpoint/web test` | 18 passed |
-| End-to-end and accessibility | `make e2e-all` | 15 passed in each of Chromium, Firefox 159 and WebKit 27.2 |
-| Failure test | `go run ./bench/cmd/chaos -duration 5m` | 106 injected faults, 35,990 requests, 14 invariants, 0 violations. See [failure-testing.md](failure-testing.md) |
-| Fuzz targets | `make fuzz` | 3 targets, 20 s each, about 2.5 million executions in total. No failure |
-| TLA+ model | `make tla` | 1,165,786 distinct states. No error. The expected duplicate trace was found |
-| Static checks | `make lint`, `actionlint` | `gofmt`, `go vet`, TypeScript, workflow files: clean |
-| Known vulnerabilities | `govulncheck ./...`, `pnpm audit --prod` | None found |
-| Benchmark | `make bench` | [bench/results/RESULTS.md](../bench/results/RESULTS.md) |
+| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | Pass. 95 Go test functions, 15 SDK tests, 18 web tests |
+| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | Pass. 15 tests in each engine |
+| Failure test | `make chaos`: 90 s of load with process and PostgreSQL kills, 14 invariants | Pass. 0 violations |
+| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | Pass. 1,165,786 distinct states |
+| Windows build and unit tests | Both binaries are built and run on `windows-latest`. Unit tests | Pass |
+| Container image builds | `docker build` of the complete `Dockerfile`, then `docker run … version` | Pass |
+
+The `Scale` workflow is started by hand. Its last runs:
+
+| Job | Result |
+|---|---|
+| Benchmark with 1,016,520 events in the table (2.6 GB) | [bench/results/SCALE.md](../bench/results/SCALE.md). Ingest stayed at 3,700 to 7,200 events per second over one million events with 0 errors. List: 7 ms. Search: 9 ms for a rare term, 1.3 ms for a common term |
+| Failure test for 20 minutes | [bench/results/SOAK.md](../bench/results/SOAK.md). 427 faults, 143,998 requests, 14 invariants, 0 violations |
+
+Results from the development machine (macOS arm64, 8 CPUs):
+
+| Check | Result |
+|---|---|
+| Failure test for 5 minutes | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 106 faults, 0 violations. See [failure-testing.md](failure-testing.md) |
+| Benchmark | [bench/results/RESULTS.md](../bench/results/RESULTS.md). Measured before the last changes to the completion rule and to search |
+| Known vulnerabilities | `govulncheck ./...`, `pnpm audit --prod`: none found |
+| Workflow files | `actionlint`: clean |
 
 The integration tests use a real PostgreSQL server. They do not mock the database.
-
-Three rows are older than the final commit. The failure test, the Firefox and WebKit runs
-and the deployment checks ran before the last code change, which touches one function
-(the client address behind a proxy). The benchmark and the fuzz run are from the first
-pass; the benchmark was not repeated after the change to the completion rule.
-
-The full race-detector run without short mode was last done one commit series earlier
-(93 tests). The development machine had about 1 GB of free disk space at the end of this
-work, which is not enough for that build.
 
 ## Acceptance matrix
 
@@ -136,6 +139,10 @@ third-party review. It found these defects, and all were fixed:
 | A delivery could end `dead` although the destination had accepted it, when the success came from a worker that had lost its lease | A late success now finishes every open delivery. Model properties and a regression test added |
 | An attempt row could stay `running` for ever when its worker died after the delivery finished by another path | Such rows are closed. Failure test invariant I9 |
 | Behind a proxy, a client inside the trusted network was recorded with the address of the proxy | The first address of a fully trusted chain is used. `TestClientIP` |
+| With one million events, a search for a term that most events contain took 2.8 s | The search looks at the newest rows first. Now 1.3 ms. Found by the `Scale` workflow |
+| On Firefox in CI, one end-to-end locator matched two elements | Exact locator |
+| A fresh install of the SDK had no Node.js type definitions | Declared as a development dependency. Found by CI |
+| On Windows, the OpenAPI comparison failed because of CRLF line endings | `.gitattributes` forces LF. Found by CI |
 
 ## Deployment checks
 
@@ -156,11 +163,8 @@ These were run by hand on 2026-12-04 from a fresh clone, with Docker Compose.
 | Release archives | Built for 5 targets. The binaries ran on `darwin/arm64`, `darwin/amd64` (Rosetta), `linux/arm64` and `linux/amd64` (in a container) |
 
 **How the image for these checks was made.** The image used the final stage of the
-`Dockerfile` unchanged, with the `linux/arm64` binaries from `scripts/release.sh`. The two
-build stages of the `Dockerfile` (Node.js and Go inside Docker) were **not** run again,
-because they need about 3 GB of disk space. They last ran successfully at an earlier
-commit. Since then only the Go image tag changed, to `golang:1.26.11-bookworm`. That tag
-exists.
+`Dockerfile` unchanged, with the `linux/arm64` binaries from `scripts/release.sh`. The
+complete `Dockerfile`, with its Node.js and Go build stages, is built by CI on every push.
 
 ## Known gaps
 
@@ -168,20 +172,16 @@ Read this section before you depend on the project.
 
 ### Not verified
 
-- **The CI and release workflows have never run on GitHub.** There is no GitHub
-  repository yet. `actionlint` reports no problem. The commands that the workflows call
-  were run locally, except `docker build` (see above).
-- **The complete `docker build`** was not repeated after the last changes. See
-  "Deployment checks".
 - **Certificates from a public authority.** The Caddy overlay was run with the internal
   authority of Caddy. Automatic certificates for a real domain need a public server.
-- **Windows.** The Windows binaries are built. They were not executed.
+- **The release workflow.** It runs when a version tag is pushed. No tag was pushed.
+  `scripts/release.sh` was run locally for all 5 targets.
 - **Accessibility:** automated checks in three browser engines. No test with a screen
   reader was done. An automated test cannot replace it.
-- **Large databases.** The largest database in any test had about 34,000 events and
-  49,000 attempts (the failure test). No test with millions of events was done. The
-  development machine did not have the disk space.
-- **Long runs.** The longest run under load was 5 minutes.
+- **Larger and longer.** The largest database in any test had one million events. The
+  longest run under faults was 20 minutes. Nothing was run for days.
+- **Windows.** The binaries run and the unit tests pass on Windows. The integration
+  tests, which need PostgreSQL, did not run there.
 - **No external security audit**, and no independent review. The same author wrote and
   reviewed the code.
 
@@ -198,8 +198,9 @@ Read this section before you depend on the project.
 ### Known limits
 
 - Rate limits are per process and per client address.
-- Search covers the first 64 KiB of a text body. A search term that matches most events is
-  slower than a rare term.
+- Search covers the first 64 KiB of a text body. A term that is neither rare nor common
+  (in roughly 1 to 4 percent of the events) is the slowest case: the index selects all
+  matching rows.
 - Configured body redaction is a display filter. Search still matches the original text.
 - The TLA+ model covers one delivery. It does not model rate limits or pause.
 - PostgreSQL replication and failover were not tested. See

@@ -118,7 +118,18 @@ The last run is in [bench/results/CHAOS.md](../bench/results/CHAOS.md). Run of 2
 - The queue drained 16.7 s after the faults stopped.
 - **All 14 invariants hold. 0 violations.**
 
-Costs that the run makes visible:
+A second, longer run was made on a GitHub-hosted Linux runner
+([bench/results/SOAK.md](../bench/results/SOAK.md)):
+
+- 20 minutes: 143,998 requests.
+- 427 faults: 172 worker kills, 144 worker freezes, 80 API kills, 31 PostgreSQL kills.
+- 134,125 requests were acknowledged. All are stored.
+- 134,127 deliveries: 133,921 succeeded, 206 dead after 6 attempts each. None stuck.
+- **All 14 invariants hold. 0 violations.**
+
+The shorter form of the test (90 s) runs in CI on every push.
+
+Costs that the 5-minute run makes visible:
 
 - 2,280 requests got no acknowledgement (connection error or `503` during an outage). The
   sender must retry them. 2 of them were stored: the process died between the commit and
@@ -202,5 +213,5 @@ after the delivery had finished through another path. Such rows are now closed (
   `synchronous_commit` are on).
 - Replication and failover of PostgreSQL were not tested. After a failover to a replica
   that lags, acknowledged events can be lost unless replication is synchronous.
-- The longest fault run was 5 minutes.
+- The longest fault run was 20 minutes.
 - The model covers one delivery. Rate limits, pause and ordering are not in the model.

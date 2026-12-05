@@ -7,6 +7,8 @@ depend on.
 
 One server binary. One PostgreSQL database. Apache-2.0.
 
+[![CI](https://github.com/apet97/wrongendpoint/actions/workflows/ci.yml/badge.svg)](https://github.com/apet97/wrongendpoint/actions/workflows/ci.yml)
+
 ![Inbox with a captured GitHub webhook, dark theme](docs/screenshots/inbox-dark.png)
 
 ## What you can do with it
@@ -150,15 +152,23 @@ See [docs/threat-model.md](docs/threat-model.md) and [SECURITY.md](SECURITY.md).
 
 ## Verification
 
-| Check | Command | Last result |
+CI runs on every push: <https://github.com/apet97/wrongendpoint/actions>.
+
+| Check | Command | Runs in CI |
 |---|---|---|
-| Go unit and integration tests, race detector, real PostgreSQL | `make test-race` | See [docs/verification.md](docs/verification.md) |
-| SDK and web unit tests | `make test-js` | |
-| End-to-end and accessibility tests (Playwright, axe; Chromium, Firefox, WebKit) | `make e2e-all` | |
-| Fuzz targets | `make fuzz` | |
-| TLA+ model of the delivery state machine | `make tla` | |
-| Failure test: process and PostgreSQL kills under load | `make chaos` | [bench/results/CHAOS.md](bench/results/CHAOS.md): 106 faults, 14 invariants, 0 violations |
-| Load benchmark | `make bench` | [bench/results/RESULTS.md](bench/results/RESULTS.md) |
+| Go unit and integration tests, race detector, real PostgreSQL | `make test-race` | Yes |
+| SDK and web unit tests | `make test-js` | Yes |
+| End-to-end and accessibility tests in Chromium, Firefox and WebKit | `make e2e-all` | Yes |
+| Failure test: process and PostgreSQL kills under load, 14 invariants | `make chaos` | Yes |
+| Fuzz targets, TLA+ model of the delivery state machine | `make fuzz`, `make tla` | Yes |
+| Windows build and unit tests, container image build | | Yes |
+| Benchmark with one million events, 20-minute failure test | `Scale` workflow | By hand |
+
+Measured results:
+
+- [bench/results/RESULTS.md](bench/results/RESULTS.md): load benchmark on a laptop.
+- [bench/results/SCALE.md](bench/results/SCALE.md): one million events on a GitHub runner.
+- [bench/results/SOAK.md](bench/results/SOAK.md): 20 minutes with 427 injected faults, 0 violations.
 
 [docs/verification.md](docs/verification.md) maps each requirement to the test that
 checks it, with the measured results and the known gaps.

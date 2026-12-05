@@ -82,8 +82,9 @@ Sizing rules:
 
 - Memory of the server grows with `WE_WORKER_CONCURRENCY` × body size and with
   concurrent ingest requests × body size.
-- Disk use is dominated by event bodies. Estimate: events per day × average size ×
-  retention days × 2 (indexes and search text).
+- Disk use is dominated by event bodies. Measured: one million events with 1 KiB bodies
+  need 2.6 GB, including the search text and all indexes. Estimate: events per day ×
+  average size × retention days × 2.5.
 - Give PostgreSQL `shared_buffers` of about 25 % of its memory.
 
 ## Backup

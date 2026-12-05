@@ -1,6 +1,6 @@
 {
   "note": "Machine-readable feature checklist. status: done | partial | todo. 'verified' names the test or check that proves it. See docs/verification.md for gaps.",
-  "updated": "2026-12-04",
+  "updated": "2026-12-05",
   "features": [
     {
       "id": "1.auth",
@@ -114,7 +114,7 @@
       "id": "tests.e2e",
       "name": "Playwright + axe",
       "status": "done",
-      "verified": "make e2e-all: 15 passed in each of Chromium, Firefox and WebKit"
+      "verified": "CI: 15 passed in each of Chromium, Firefox and WebKit"
     },
     {
       "id": "tla",
@@ -126,7 +126,7 @@
       "id": "bench",
       "name": "Load and resource benchmarks with measured results",
       "status": "done",
-      "verified": "bench/results/RESULTS.md (small run on a shared laptop)"
+      "verified": "bench/results/RESULTS.md (laptop), bench/results/SCALE.md (1,016,520 events on a GitHub runner), bench/results/SOAK.md (20-minute failure test)"
     },
     {
       "id": "docs",
@@ -138,19 +138,19 @@
       "id": "failure",
       "name": "Correctness under failure: fault injection on real processes, invariants, mutation checks",
       "status": "done",
-      "verified": "bench/cmd/chaos: 5-minute run, 106 faults, 0 violations of 14 invariants; 4 of 4 seeded defects detected; docs/failure-testing.md"
+      "verified": "bench/cmd/chaos: 5-minute run (106 faults) and 20-minute run on Linux (427 faults), 0 violations of 14 invariants; runs in CI on every push; 4 of 4 seeded defects detected; docs/failure-testing.md"
     },
     {
       "id": "deploy.image",
       "name": "Dockerfile and Compose (prod, dev, demo, Caddy)",
-      "status": "partial",
-      "verified": "Fresh-clone Compose install and the Caddy TLS overlay (internal CA) verified with the final binaries in the final image stage. The two build stages of the Dockerfile were not re-run after the last changes (disk space); they passed at an earlier commit"
+      "status": "done",
+      "verified": "CI builds the complete Dockerfile on every push and runs the image. Fresh-clone Compose install and the Caddy TLS overlay (internal CA) verified by hand. Not verified: certificates from a public authority"
     },
     {
       "id": "deploy.ci",
       "name": "CI workflow and release workflow",
-      "status": "partial",
-      "verified": "actionlint clean; every command of the workflows was run locally except docker build. Never executed on GitHub (no repository)"
+      "status": "done",
+      "verified": "https://github.com/apet97/wrongendpoint/actions: 8 jobs pass on the final commit (Linux tests with race detector, e2e in 3 browsers, failure test, fuzz and TLA+, Windows, image). The release workflow has not run (no tag)"
     },
     {
       "id": "deploy.release",
@@ -162,7 +162,7 @@
       "id": "review",
       "name": "Final review and fixes",
       "status": "partial",
-      "verified": "Self-review by the same author, not an independent third party. 12 findings fixed; see docs/verification.md"
+      "verified": "Self-review by the same author, not an independent third party. 16 findings fixed; see docs/verification.md"
     }
   ]
 }
