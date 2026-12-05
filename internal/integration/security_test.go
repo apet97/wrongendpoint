@@ -119,7 +119,7 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 		t.Fatal("same host must stay verified")
 	}
 	other := newSink(t)
-	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": other.URL + "/hook"}).Want(200).Map(); d["verified"] != false {
+	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": other.URL + "/hook", "auth": map[string]any{"type": "none"}}).Want(200).Map(); d["verified"] != false {
 		t.Fatal("a new host must be verified again")
 	}
 	other.Handle = func(_ int, r received) (int, string, time.Duration) {

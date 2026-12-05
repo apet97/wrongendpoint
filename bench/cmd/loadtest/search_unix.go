@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func searchBench(ctx context.Context, a *api, dbURL string, pid int, out, selected string) error {
+func searchBench(ctx context.Context, a *api, dbURL string, pid int, out, selected string, regular bool) error {
 	conn, err := pgx.Connect(ctx, dbURL)
 	if err != nil {
 		return err
@@ -26,7 +26,10 @@ func searchBench(ctx context.Context, a *api, dbURL string, pid int, out, select
 	if err := conn.QueryRow(ctx, "SELECT count(*), current_setting('server_version') FROM events WHERE workspace_id=$1", a.ws).Scan(&r.EventsTotal, &r.Postgres); err != nil {
 		return err
 	}
-	if r.EventsTotal < 1000000 {
+	if regular && r.EventsTotal != 21520 {
+		return fmt.Errorf("need exactly 21520 events for the regular search fixture; found %d", r.EventsTotal)
+	}
+	if !regular && r.EventsTotal < 1000000 {
 		return fmt.Errorf("need a completed million-event fixture; found %d events", r.EventsTotal)
 	}
 	for _, workload := range []struct {

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"slices"
@@ -8,6 +9,25 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
+
+func TestSearchAfterEmptyPageAndNewEvents(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	_, dst := f.endpoint(nil)
+	const path = "/events?limit=1&q=formerly-absent"
+	if items := f.c.Get(path).Want(200).Items(); len(items) != 0 {
+		t.Fatal(items)
+	}
+	send(t, dst, `{"key":"formerly-absent"}`, nil)
+	_, second := send(t, dst, `{"key":"formerly-absent"}`, nil)
+	p := f.c.Get(path).Want(200)
+	if len(p.Items()) != 1 || p.Items()[0]["id"] != second || p.Map()["has_more"] != true {
+		t.Fatal(p.Map())
+	}
+	var bounded bool
+	if err := f.env.App.Pool.QueryRow(context.Background(), `SELECT coalesce('gin_pending_list_limit=128'=ANY(reloptions),false) FROM pg_class WHERE oid='events_search_trgm_idx'::regclass`).Scan(&bounded); err != nil || !bounded {
+		t.Fatalf("search index lacks the measured write-buffer budget: bounded=%v err=%v", bounded, err)
+	}
+}
 
 func TestFilteredSearchAcrossCursorBoundaries(t *testing.T) {
 	f := newFixture(t, testutil.Options{})

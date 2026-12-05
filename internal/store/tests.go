@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -26,6 +29,10 @@ func (s *Store) TestCaseSensitiveHeaders(ctx context.Context, ws, id string) ([]
 	if err := s.DB(ctx).QueryRow(ctx, `SELECT sensitive_ciphertext FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&ct); err != nil {
 		return nil, err
 	}
+	return s.openTestCaseHeaders(ws, id, ct)
+}
+
+func (s *Store) openTestCaseHeaders(ws, id string, ct []byte) ([]api.Header, error) {
 	if len(ct) == 0 {
 		return nil, nil
 	}
@@ -41,55 +48,75 @@ func (s *Store) TestCaseSensitiveHeaders(ctx context.Context, ws, id string) ([]
 }
 
 func (s *Store) MigrateTestCaseSensitiveHeaders(ctx context.Context, isSensitive func(string) bool) (int, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT workspace_id::text, id::text, request FROM test_cases`)
-	if err != nil {
-		return 0, err
-	}
 	type row struct {
-		ws, id  string
-		request api.TestRequest
+		WS, ID     string
+		Request    api.TestRequest
+		Redaction  api.Redaction
+		Ciphertext []byte
 	}
-	var todo []row
-	for rows.Next() {
-		var r row
-		var raw []byte
-		if err := rows.Scan(&r.ws, &r.id, &raw); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		if err := json.Unmarshal(raw, &r.request); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		for _, h := range r.request.Headers {
-			if isSensitive(h.Name) && !h.Sensitive && h.Value != api.SensitiveValueMask {
-				todo = append(todo, r)
-				break
+	cursor := ""
+	migrated := 0
+	for {
+		done := false
+		changed := 0
+		err := s.Tx(ctx, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `SELECT t.workspace_id, t.id, t.request, coalesce(e.redaction,'{}'),t.sensitive_ciphertext
+ FROM test_cases t LEFT JOIN endpoints e ON t.target->>'type'='endpoint'
+ AND e.id::text=t.target->>'id' AND e.workspace_id=t.workspace_id
+ WHERE ($1::uuid IS NULL OR t.id>$1) ORDER BY t.id LIMIT 32 FOR UPDATE OF t`, nullable(cursor))
+			if err != nil {
+				return err
 			}
-		}
-	}
-	rows.Close()
-	if rows.Err() != nil {
-		return 0, rows.Err()
-	}
-	for _, r := range todo {
-		var sensitive []api.Header
-		for i, h := range r.request.Headers {
-			if isSensitive(h.Name) && !h.Sensitive && h.Value != api.SensitiveValueMask {
-				sensitive = append(sensitive, h)
-				r.request.Headers[i] = api.Header{Name: h.Name, Value: api.SensitiveValueMask, Sensitive: true}
+			batch, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
+			if err != nil {
+				return err
 			}
-		}
-		ct, err := s.sealTestCaseHeaders(r.ws, r.id, sensitive)
+			done = len(batch) < 32
+			for _, r := range batch {
+				cursor = r.ID
+				var added []api.Header
+				for i, h := range r.Request.Headers {
+					if h.Sensitive {
+						continue
+					}
+					sensitive := isSensitive(h.Name)
+					for _, n := range r.Redaction.Headers {
+						if strings.EqualFold(h.Name, strings.TrimSpace(n)) {
+							sensitive = true
+							break
+						}
+					}
+					if sensitive {
+						added = append(added, h)
+						r.Request.Headers[i] = api.Header{Name: h.Name, Value: api.SensitiveValueMask, Sensitive: true}
+					}
+				}
+				if len(added) == 0 {
+					continue
+				}
+				old, err := s.openTestCaseHeaders(r.WS, r.ID, r.Ciphertext)
+				if err != nil {
+					return err
+				}
+				ct, err := s.sealTestCaseHeaders(r.WS, r.ID, append(old, added...))
+				if err != nil {
+					return err
+				}
+				if _, err = tx.Exec(ctx, `UPDATE test_cases SET request=$3,sensitive_ciphertext=$4 WHERE workspace_id=$1 AND id=$2`, r.WS, r.ID, r.Request, ct); err != nil {
+					return err
+				}
+				changed++
+			}
+			return nil
+		})
 		if err != nil {
-			return 0, err
+			return migrated, err
 		}
-		if _, err := s.Pool.Exec(ctx, `UPDATE test_cases SET request = $3, sensitive_ciphertext = $4 WHERE workspace_id = $1 AND id = $2`,
-			r.ws, r.id, r.request, ct); err != nil {
-			return 0, err
+		migrated += changed
+		if done {
+			return migrated, nil
 		}
 	}
-	return len(todo), nil
 }
 
 const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, created_at, updated_at`

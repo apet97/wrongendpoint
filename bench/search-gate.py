@@ -9,7 +9,7 @@ from statistics import median
 WORKLOADS = {'needle-7f3a9c': (400, 8), 'midterm-4b1e': (200, 4), 'payment_intent': (100, 4)}
 
 
-def check(groups):
+def check(groups, regular=False):
     fixture = set()
     values = {}
     for group in ('parent', 'index', 'candidate'):
@@ -20,7 +20,9 @@ def check(groups):
         by_term = {term: [] for term in terms}
         for run in runs:
             fixture.add((run['events_stored'], run['machine'], run['postgres'], run['go_version']))
-            if run['events_stored'] < 1_000_000:
+            if regular and run['events_stored'] != 21_520:
+                raise ValueError('regular fixture must have exactly 21520 events')
+            if not regular and run['events_stored'] < 1_000_000:
                 raise ValueError('need at least one million events')
             if sorted(s['name'] for s in run['scenarios']) != sorted(terms):
                 raise ValueError(f'{group}: unexpected workloads')
@@ -50,6 +52,7 @@ def check(groups):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--regular', action='store_true', help='check the regular 21520-event benchmark instead of the million-event gate')
     parser.add_argument('--results', type=Path, help='a saved comparison JSON file')
     for name in ('parent', 'index', 'candidate'):
         parser.add_argument('--' + name, nargs='+', type=Path, help='one search.json per independent server run')
@@ -66,4 +69,4 @@ if __name__ == '__main__':
             groups[name] = [json.loads(p.read_text()) for p in paths]
     if args.save:
         args.save.write_text(json.dumps(groups, indent=2) + '\n')
-    raise SystemExit(0 if check(groups) else 1)
+    raise SystemExit(0 if check(groups, args.regular) else 1)

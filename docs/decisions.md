@@ -54,7 +54,7 @@ README is the single place for the prose; property names state the rules.
 **Consequence.** One source of truth. SANY parses the stripped model; `make tla` is the
 gate.
 
-## Phase 1: auth_required_for_new_origin only when credentials exist
+## Phase 1: auth_required_for_new_origin only when credentials exist (superseded)
 
 **Context.** The settled rule answers 422 when the origin of a destination URL changes
 and the PATCH carries no `auth`. A destination without stored credentials has nothing
@@ -66,6 +66,14 @@ the origin is a no-op.
 
 **Consequence.** The smallest rule that closes the leak. The error code appears only
 when it carries information.
+
+## Correction: an origin change requires an explicit auth choice even from `none`
+
+**Context.** The first implementation made an exception for destinations without stored credentials. The settled contract has no such exception.
+
+**Decision.** Apply the same 422 rule to every origin change. Require all inputs for the selected credential method in the editor, or send explicit `none`. Local CLI test runs always fetch the original request with audited reveal, even if the display representation has no masked headers.
+
+**Consequence.** Clients cannot infer consent from an earlier absence of credentials or infer original request bytes from an unmarked display. The ownership-verification test now explicitly chooses `none` when it changes origins; it still checks that verification resets.
 
 ## Phase 1: test-case query strings and bodies stay stored in clear
 
@@ -153,7 +161,7 @@ window), so this is safe.
 
 **Context.** All 37 external action references used movable tags. Neither the archive recipe nor the image recipe included third-party notices.
 
-**Decision.** Keep the existing action major versions but resolve each to a commit. Configure weekly Dependabot checks. Generate the notices from compiled Go dependencies for the five archive targets and the installed production web dependency graph, including Vite's bundled helper. CI regenerates and compares the notices.
+**Decision.** Keep the existing action major versions but resolve each to a commit. Configure weekly Dependabot checks. Generate the notices from compiled Go dependencies for the five archive targets and the installed production web dependency graph, including Vite's bundled helper. Use `go-licenses` v2.0.1 to classify the Go dependency licenses and include the complete notice text in `THIRD_PARTY_NOTICES.md`. CI regenerates and compares the notices.
 
 **Consequence.** Action updates require a reviewed change to the workflow. Dependency updates that change the notices must update the shipped text. The image path is `/usr/share/doc/wrongendpoint/`; the archives put the notices beside the binaries.
 
@@ -172,3 +180,19 @@ window), so this is safe.
 **Decision.** Lock the workspace-scoped resource row before checking `If-Match`, validating or writing fields. Hash the JSON representation, not just `updated_at`: health, secret counts and recent test runs also appear in representations. Accept unguarded PATCH for compatibility; it merges only submitted fields. Use the masked test-case GET as the edit baseline. Add single-resource reads for projects and mock rules so clients can obtain a validator.
 
 **Consequence.** A stale write returns 412 `precondition_failed` with the current ETag. An accepted DELETE returns the tag it removed. Cache invalidation runs after commit. The web client keeps the form snapshot, sends its tag, and offers to keep the draft or reload on conflict. A list row without a response header requires an extra detail read and equality check; a changed row is not edited.
+
+## Phase 2: test both search fixture sizes
+
+**Context.** The one-statement plan met the million-event gates but missed the rare target in the smaller `make bench` workload. Smaller probes alone did not close the gap.
+
+**Decision.** Bind only active filters, prepare the query, and limit the trigram index's pending list to 128 KiB. Remember a short unfiltered first page for 30 seconds in a 128-slot per-process table of hashes. Use this only to choose the full search, never to serve stored results. Check each fixture independently with five runs per binary.
+
+**Consequence.** An expired hint or hash collision changes the plan cost, not the rows. Smaller pending lists can increase write work. Both fixtures passed on this machine; the measurements are not a latency guarantee.
+
+## Phase 2: backfill endpoint-redacted headers under lock
+
+**Context.** The original backfill checked built-in credential names only and replaced the ciphertext from a previously read request.
+
+**Decision.** Scan test cases in 32-row locked batches. Match both the built-in names and the target endpoint's case-insensitive redaction list; seal the added headers with the existing ones.
+
+**Consequence.** Multiple startup processes cannot overwrite a concurrent edit or drop the old encrypted headers. Restarting an already converted database makes no changes.

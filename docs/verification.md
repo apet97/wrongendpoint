@@ -41,6 +41,10 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 
 ## Acceptance matrix
 
+### Credential regression checks
+
+`TestCLILocalTestAlwaysRequiresReveal` verifies that a token without `events:reveal` never sends a local test request. `TestTestCaseSensitiveHeaderBackfill` checks built-in and custom endpoint headers. `TestDestinationURLChangeRequiresAuthForNewOrigin` checks explicit `auth` even when the old destination had none. All three failed on `7d61f2c`. The destination edit browser test failed there on the required basic-auth inputs; it also checks header and signing-secret inputs.
+
 ### Conditional edits
 
 `TestEditableResources` checks strong GET/PATCH/DELETE ETags, weak and stale tags, 412 with the current tag, and deletion for all eight editable resource paths. `TestConcurrentEditsMergeOrReject` holds the endpoint row lock until two HTTP writers wait on it. Without `If-Match`, both disjoint edits survive. With the same `If-Match`, only one succeeds. Both cases failed on `14bd85a`. The Playwright test “two editors cannot overwrite a destination changed after the form opened” failed on that parent at the missing request header. It checks conflict recovery and draft retention on the fixed UI.
@@ -247,7 +251,7 @@ Read this section before you depend on the project.
 - When the URL of a destination moves to a new origin, the PATCH must carry `auth` for
   the new origin, or clear the credentials, or an administrator sends `keep_auth` (which
   is audited with the old and the new host). A path-only change keeps the credentials.
-- Search covers the first 64 KiB of a text body. [Local million-event search measurements](../bench/results/SEARCH.md) passed the rare, common and 2% targets on one fixture. The worst candidate p95 across 15 workloads was 22 ms. This does not bound latency for arbitrary distributions, filters or hardware. `TestFilteredSearchAcrossCursorBoundaries` checks exact pages and `has_more` in both directions.
+- Search covers the first 64 KiB of a text body. [Local million-event search measurements](../bench/results/SEARCH.md) passed the rare, common and 2% targets on one fixture. The final worst candidate p95 across 15 million-event workloads was 13 ms. The 21,520-event gate also passed. `TestSearchAfterEmptyPageAndNewEvents` checks fresh data and lookahead after a short page. `TestShortPageHintsExpireAndDoNotShareCollidingSlots` checks hint expiry and replacement. This does not bound latency for arbitrary distributions, filters or hardware. `TestFilteredSearchAcrossCursorBoundaries` checks exact pages and `has_more` in both directions.
 - Export completion is explicit. `TestExportEndMarker` checks all 150 records on success and an incomplete end record after a read error on page two. A client must validate the end record even after HTTP 200.
 - Without `events:reveal`, `listen` omits masked values. `TestCLIListenWithoutRevealScopeOmitsMaskedValues` sends eight concurrent events and checks the forwarded headers, query parameters and single notice.
 - Configured body redaction is a display filter. Search still matches the original text.

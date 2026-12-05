@@ -251,10 +251,10 @@ func (s *Server) registerRouting() {
 				if err := s.checkDestinationURL(ctx, *b.URL); err != nil {
 					return nil, err
 				}
-				if originOf(*b.URL) != originOf(d.URL) && d.AuthType != "none" && b.Auth == nil {
+				if originOf(*b.URL) != originOf(d.URL) && b.Auth == nil {
 					if !b.KeepAuth {
 						return nil, newError(http.StatusUnprocessableEntity, "auth_required_for_new_origin",
-							"The new URL is on a different origin and the destination has stored credentials. Send auth for the new origin, {\"type\": \"none\"} to clear the credentials, or keep_auth (administrator only) to keep them.")
+							"The new URL is on a different origin. Send auth for the new origin, {\"type\": \"none\"} to clear the credentials, or keep_auth (administrator only) to keep them.")
 					}
 					if !wauth.RoleAtLeast(p.Role, api.RoleAdmin) {
 						return nil, errForbidden("Only an administrator can keep the stored credentials for a new origin.")

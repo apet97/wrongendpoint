@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,38 +126,75 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 	if f.After != "" {
 		order = "ASC"
 	}
-	const filters = `ev.workspace_id = $1
-		AND ($2::uuid IS NULL OR ev.id < $2)
-		AND ($3::uuid IS NULL OR ev.endpoint_id = $3)
-		AND ($4::uuid IS NULL OR ev.mock_id = $4)
-		AND ($5 = '' OR ev.source = $5)
-		AND ($6 = '' OR ev.method = $6)
-		AND ($7 = '' OR ev.verification_status = $7)
-		AND ($9::timestamptz IS NULL OR ev.received_at >= $9)
-		AND ($10::timestamptz IS NULL OR ev.received_at < $10)
-		AND ($11::boolean IS NULL OR ev.accepted = $11)
-		AND ($12::uuid IS NULL OR ev.id > $12)`
-	args := []any{ws, nullable(p.Cursor), nullable(f.EndpointID), nullable(f.MockID), f.Source, strings.ToUpper(f.Method), f.Verification, search,
-		f.Since, f.Until, f.Accepted, nullable(f.After), limit + 1}
+	filters := `ev.workspace_id = $1`
+	args := []any{ws, limit + 1}
+	if search != nil {
+		args = append(args, *search, 2*(limit+1))
+	}
+	add := func(condition string, value any) {
+		args = append(args, value)
+		filters += " AND ev." + condition + " $" + strconv.Itoa(len(args))
+	}
+	if p.Cursor != "" {
+		add("id <", p.Cursor)
+	}
+	if f.After != "" {
+		add("id >", f.After)
+	}
+	if f.EndpointID != "" {
+		add("endpoint_id =", f.EndpointID)
+	}
+	if f.MockID != "" {
+		add("mock_id =", f.MockID)
+	}
+	if f.Source != "" {
+		add("source =", f.Source)
+	}
+	if f.Method != "" {
+		add("method =", strings.ToUpper(f.Method))
+	}
+	if f.Verification != "" {
+		add("verification_status =", f.Verification)
+	}
+	if f.Since != nil {
+		add("received_at >=", f.Since)
+	}
+	if f.Until != nil {
+		add("received_at <", f.Until)
+	}
+	if f.Accepted != nil {
+		add("accepted =", f.Accepted)
+	}
 	if search == nil {
 		rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE `+filters+`
-			AND $8::text IS NULL ORDER BY ev.id `+order+` LIMIT $13`, args...)
+			ORDER BY ev.id `+order+` LIMIT $2`, args...)
 		if err != nil {
 			return api.Page[api.Event]{}, err
 		}
 		return page(rows, limit, func(e api.Event) string { return e.ID }), nil
 	}
-	args = append([]any{pgx.QueryExecModeExec}, args...)
 
+	unfiltered := f == (EventFilter{Search: f.Search}) && p.Cursor == ""
+	key := shortPageKey(ws, *search)
+	if unfiltered && s.shortSearch.recent(key, time.Now()) {
+		rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE ev.workspace_id=$1 AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1)
+		if err != nil {
+			return api.Page[api.Event]{}, err
+		}
+		return page(rows, limit, func(e api.Event) string { return e.ID }), nil
+	}
 	rows, err := queryAll[api.Event](ctx, s.Pool, `WITH hits AS MATERIALIZED (
-		SELECT `+eventCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $14) ev
-		WHERE ev.search_text LIKE $8 ORDER BY ev.id `+order+` LIMIT $13
-	), choice AS (SELECT count(*) = $13 AS ready FROM hits)
+		SELECT `+eventCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $4) ev
+		WHERE ev.search_text LIKE $3 ORDER BY ev.id `+order+` LIMIT $2
+	), choice AS (SELECT count(*) = $2 AS ready FROM hits)
 	SELECT * FROM hits WHERE (SELECT ready FROM choice)
 	UNION ALL (SELECT `+eventCols+` FROM events ev WHERE NOT (SELECT ready FROM choice) AND `+filters+`
-		AND ev.search_text LIKE $8 ORDER BY ev.id `+order+` LIMIT $13) ORDER BY id `+order, append(args, 2*(limit+1))...)
+		AND ev.search_text LIKE $3 ORDER BY ev.id `+order+` LIMIT $2) ORDER BY id `+order, args...)
 	if err != nil {
 		return api.Page[api.Event]{}, err
+	}
+	if unfiltered && len(rows) <= limit {
+		s.shortSearch.record(key, time.Now())
 	}
 	return page(rows, limit, func(e api.Event) string { return e.ID }), nil
 }

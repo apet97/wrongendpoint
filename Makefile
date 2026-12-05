@@ -87,7 +87,7 @@ fuzz: ## Run each fuzz target for 20 seconds
 
 .PHONY: bench
 bench: build ## Run the load and resource benchmark (see bench/README.md)
-	go run ./bench/cmd/loadtest -out bench/results
+	go run ./bench/cmd/loadtest -out bench/results $(BENCH_ARGS)
 
 .PHONY: chaos
 chaos: build ## Failure test: kill and freeze processes and PostgreSQL under load, then check invariants

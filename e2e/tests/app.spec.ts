@@ -262,6 +262,12 @@ test.describe('signed in', () => {
     const token = dialog.getByLabel('Token');
     await expect(token).toBeVisible();
     await expect(token).toHaveAttribute('required', '');
+    for (const [method, labels] of [['basic', ['User name', 'Password']], ['header', ['Header name', 'Header value']], ['hmac', ['Signing secret']]] as const) {
+      await dialog.getByLabel('Method').selectOption(method);
+      for (const label of labels) await expect(dialog.getByLabel(label)).toHaveAttribute('required', '');
+      await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+    }
+    await dialog.getByLabel('Method').selectOption('bearer');
     await token.fill('credential-for-new-origin');
     await expectAccessible(page, 'destination edit with new origin');
     await dialog.getByRole('button', { name: 'Save' }).click();

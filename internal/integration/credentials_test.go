@@ -71,7 +71,10 @@ func TestDestinationURLChangeRequiresAuthForNewOrigin(t *testing.T) {
 	}
 
 	plain := f.destination("no-creds", sinkA.URL+"/plain", nil)
-	f.c.Patch("/destinations/"+plain, map[string]any{"url": sinkB.URL + "/plain"}).Want(200)
+	if r := f.c.Patch("/destinations/"+plain, map[string]any{"url": sinkB.URL + "/plain"}).Want(422); r.Code() != "auth_required_for_new_origin" {
+		t.Fatal(r.Code())
+	}
+	f.c.Patch("/destinations/"+plain, map[string]any{"url": sinkB.URL + "/plain", "auth": map[string]any{"type": "none"}}).Want(200)
 }
 
 func TestTestCaseCredentialHeadersAreEncrypted(t *testing.T) {
@@ -184,6 +187,10 @@ func TestTestCaseSensitiveHeaderBackfill(t *testing.T) {
 		'{"method":"POST","path":"/","headers":[{"name":"Authorization","value":"LEGACY-SEKRET"},{"name":"X-Keep","value":"plain"}]}', '[]')`, id, ws); err != nil {
 		t.Fatal(err)
 	}
+	ep, _ := f.endpoint(map[string]any{"redaction": map[string]any{"headers": []string{"X-Customer-Key"}}})
+	if _, err := pool.Exec(ctx, `UPDATE test_cases SET target=jsonb_build_object('type','endpoint','id',$2::text), request=jsonb_set(request,'{headers}',(request->'headers') || '[{"name":"x-customer-key","value":"CUSTOM-LEGACY"}]'::jsonb) WHERE id=$1`, id, ep); err != nil {
+		t.Fatal(err)
+	}
 	n, err := st.MigrateTestCaseSensitiveHeaders(ctx, delivery.IsSensitiveHeader)
 	if err != nil {
 		t.Fatal(err)
@@ -195,14 +202,14 @@ func TestTestCaseSensitiveHeaderBackfill(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT request::text FROM test_cases WHERE id = $1`, id).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(stored, "LEGACY-SEKRET") || !strings.Contains(stored, "plain") {
+	if strings.Contains(stored, "LEGACY-SEKRET") || strings.Contains(stored, "CUSTOM-LEGACY") || !strings.Contains(stored, "plain") {
 		t.Fatalf("backfill result: %s", stored)
 	}
 	headers, err := st.TestCaseSensitiveHeaders(ctx, ws, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(headers) != 1 || headers[0].Value != "LEGACY-SEKRET" {
+	if len(headers) != 2 || headers[0].Value != "LEGACY-SEKRET" || headers[1].Value != "CUSTOM-LEGACY" {
 		t.Fatalf("sealed headers: %+v", headers)
 	}
 	if n, err = st.MigrateTestCaseSensitiveHeaders(ctx, delivery.IsSensitiveHeader); err != nil || n != 0 {

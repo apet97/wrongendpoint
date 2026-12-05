@@ -1,4 +1,19 @@
-# Million-event search comparison
+# Event search comparison
+
+The final regular and million-event fixtures both passed. The table gives the median p50 of five independent server runs in milliseconds. The parent and the index-only reference used the same database and the same GIN setting as the candidate. The index-only reference skips the parent's ordered probe; it does not force a PostgreSQL index-only scan.
+
+| Events | Rare: parent / index / candidate | 2%: parent / candidate | Common: parent / candidate | Worst candidate p95 |
+|---:|---:|---:|---:|---:|
+| 21,520 | 7.048 / 3.652 / 3.301 | 4.786 / 2.513 | 2.467 / 1.940 | 7.911 |
+| 1,021,520 | 6.713 / 3.758 / 3.401 | 6.970 / 5.192 | 2.285 / 2.562 | 13.000 |
+
+`make bench` itself produced p50s of 3.04, 2.41 and 1.75 ms on the regular fixture. All 7,000 candidate requests across the two five-run comparisons succeeded. An intermediate version without the short-page hint missed the regular rare target (4.407 vs 1.2 × 3.579 ms). The same version passed on the million-event fixture. Neither dataset substitutes for the other.
+
+The final query binds only the active filters and uses prepared statements. Migration 0006 limits the search index's GIN pending list to 128 KiB. A bounded, expiring hint remembers that an unfiltered first page was short. It stores neither results nor search strings. A repeat search then queries the full table directly. Even if the distribution changes, each request reads fresh data. Filtered and cursor requests always use the bounded/fallback statement.
+
+Check `python3 bench/search-gate.py --regular --results bench/results/search-regular.json` and `python3 bench/search-gate.py --results bench/results/search-final-million.json`. For repeats use `make bench BENCH_ARGS='-regular-search-fixture -search-only all -out <dir>'` after `make bench`. Omit `-regular-search-fixture` on the million-event fixture. When comparing against older binaries, copy migration 0006 into each reference worktree before building; otherwise the server correctly refuses the newer schema.
+
+## First million-event experiment (`14bd85a`)
 
 On one 1,021,520-event PostgreSQL 18.6 fixture, the new search used one database statement per HTTP request. The rare-term p50 was **1.11× the index-only reference**. It was 36% lower than the parent search p50.
 

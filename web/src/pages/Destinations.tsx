@@ -41,7 +41,7 @@ function DestinationForm({ destination: opened, onClose }: { destination?: Desti
       return '';
     }
   };
-  const newOrigin = !!destination && destination.auth_type !== 'none' && originOf(url) !== '' && originOf(url) !== originOf(destination.url);
+  const newOrigin = !!destination && originOf(url) !== '' && originOf(url) !== originOf(destination.url);
   useEffect(() => {
     if (newOrigin) setChangeAuth(true);
   }, [newOrigin]);
@@ -57,6 +57,7 @@ function DestinationForm({ destination: opened, onClose }: { destination?: Desti
     return { text: out.join(', ') + (maxAttempts > 7 ? ', …' : ''), total };
   };
 
+  const authComplete = authType === 'none' || Boolean(authType === 'bearer' ? auth.token : authType === 'basic' ? auth.username && auth.password : authType === 'header' ? auth.header && auth.value : auth.secret);
   const submit = async () => {
     setBusy(true);
     setError('');
@@ -90,7 +91,7 @@ function DestinationForm({ destination: opened, onClose }: { destination?: Desti
           <button className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy || !name.trim() || !url.trim()} onClick={() => void submit()}>
+          <button className="btn primary" disabled={busy || !name.trim() || !url.trim() || (newOrigin && !authComplete)} onClick={() => void submit()}>
             {busy && <Spinner />} {destination ? 'Save' : 'Create destination'}
           </button>
         </>
@@ -134,19 +135,19 @@ function DestinationForm({ destination: opened, onClose }: { destination?: Desti
           {authType === 'bearer' && <Field label="Token">{(id) => <input id={id} className="input mono" type="password" autoComplete="off" required={newOrigin} value={auth.token} onChange={(e) => setAuth({ ...auth, token: e.target.value })} />}</Field>}
           {authType === 'basic' && (
             <>
-              <Field label="User name">{(id) => <input id={id} className="input" autoComplete="off" value={auth.username} onChange={(e) => setAuth({ ...auth, username: e.target.value })} />}</Field>
-              <Field label="Password">{(id) => <input id={id} className="input" type="password" autoComplete="off" value={auth.password} onChange={(e) => setAuth({ ...auth, password: e.target.value })} />}</Field>
+              <Field label="User name">{(id) => <input id={id} className="input" autoComplete="off" required={newOrigin} value={auth.username} onChange={(e) => setAuth({ ...auth, username: e.target.value })} />}</Field>
+              <Field label="Password">{(id) => <input id={id} className="input" type="password" autoComplete="off" required={newOrigin} value={auth.password} onChange={(e) => setAuth({ ...auth, password: e.target.value })} />}</Field>
             </>
           )}
           {authType === 'header' && (
             <>
-              <Field label="Header name">{(id) => <input id={id} className="input mono" value={auth.header} onChange={(e) => setAuth({ ...auth, header: e.target.value })} placeholder="X-Api-Key" />}</Field>
-              <Field label="Header value">{(id) => <input id={id} className="input mono" type="password" autoComplete="off" value={auth.value} onChange={(e) => setAuth({ ...auth, value: e.target.value })} />}</Field>
+              <Field label="Header name">{(id) => <input id={id} className="input mono" required={newOrigin} value={auth.header} onChange={(e) => setAuth({ ...auth, header: e.target.value })} placeholder="X-Api-Key" />}</Field>
+              <Field label="Header value">{(id) => <input id={id} className="input mono" type="password" autoComplete="off" required={newOrigin} value={auth.value} onChange={(e) => setAuth({ ...auth, value: e.target.value })} />}</Field>
             </>
           )}
           {authType === 'hmac' && (
             <Field label="Signing secret" hint="whsec_<base64>. Each delivery carries webhook-id, webhook-timestamp and webhook-signature.">
-              {(id) => <input id={id} className="input mono" type="password" autoComplete="off" value={auth.secret} onChange={(e) => setAuth({ ...auth, secret: e.target.value })} />}
+              {(id) => <input id={id} className="input mono" type="password" autoComplete="off" required={newOrigin} value={auth.secret} onChange={(e) => setAuth({ ...auth, secret: e.target.value })} />}
             </Field>
           )}
         </div>

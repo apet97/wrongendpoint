@@ -257,6 +257,19 @@ func TestCLI(t *testing.T) {
 	}
 }
 
+func TestCLILocalTestAlwaysRequiresReveal(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	sink := newSink(t)
+	tc := f.c.Post("/test-cases", map[string]any{"name": "plain", "target": map[string]any{"type": "url", "url": sink.URL}, "request": map[string]any{"method": "POST", "path": "/", "body": "fixture"}, "assertions": []any{}}).Want(201).Str("id")
+	token := f.c.Post("/tokens", map[string]any{"name": "reader", "scopes": []string{"tests:read", "workspace:read"}}).Want(201).Str("secret")
+	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "config.json")}
+	r.ok("login", "--url", f.env.BaseURL, "--token", token)
+	code, _, stderr := r.run("test", "run", tc, "--no-report")
+	if code == 0 || !strings.Contains(stderr, "events:reveal") || len(sink.Requests()) != 0 {
+		t.Fatalf("local run without reveal: exit %d, %d requests, %s", code, len(sink.Requests()), stderr)
+	}
+}
+
 func TestCLIListenForwardsToLocalService(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	token := f.c.Post("/tokens", map[string]any{"name": "listen", "scopes": []string{"events:read", "events:reveal", "endpoints:read"}}).Want(201).Str("secret")

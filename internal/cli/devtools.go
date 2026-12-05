@@ -675,15 +675,6 @@ func runLocal(ctx context.Context, c *client.Client, tc api.TestCase, target, se
 	return rep
 }
 
-func hasMaskedHeaders(tc api.TestCase) bool {
-	for _, h := range tc.Request.Headers {
-		if h.Sensitive {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *app) testCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "test", Aliases: []string{"tests"}, Short: "List and run saved integration tests"}
 	cmd.AddCommand(&cobra.Command{Use: "list", Short: "List saved test cases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -772,17 +763,15 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 				var run api.TestRun
 				local := targetURL != "" || tc.Target.Type == "url"
 				if local {
-					if hasMaskedHeaders(tc) {
-						revealed, err := c.GetTestCaseRevealed(ctx, tc.ID)
-						if err != nil {
-							var apiErr *client.Error
-							if errors.As(err, &apiErr) && apiErr.Code == "reveal_not_permitted" {
-								return &exitError{ExitUsage, fmt.Sprintf("test case %q stores encrypted credential headers; running it on this machine needs a token with the member role and the events:reveal scope", tc.Name)}
-							}
-							return err
+					revealed, err := c.GetTestCaseRevealed(ctx, tc.ID)
+					if err != nil {
+						var apiErr *client.Error
+						if errors.As(err, &apiErr) && apiErr.Code == "reveal_not_permitted" {
+							return &exitError{ExitUsage, fmt.Sprintf("running test case %q on this machine needs the original request; use a token with the member role and the events:reveal scope", tc.Name)}
 						}
-						tc = revealed
+						return err
 					}
+					tc = revealed
 					target := targetURL
 					if target == "" {
 						target = tc.Target.URL

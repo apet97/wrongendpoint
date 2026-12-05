@@ -24,8 +24,9 @@ type DBTX interface {
 }
 
 type Store struct {
-	Pool *pgxpool.Pool
-	Box  *secrets.Box
+	Pool        *pgxpool.Pool
+	Box         *secrets.Box
+	shortSearch shortPageHints
 }
 
 func New(pool *pgxpool.Pool, box *secrets.Box) *Store {

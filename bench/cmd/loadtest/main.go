@@ -202,6 +202,7 @@ func main() {
 	conc := flag.Int("concurrency", 32, "concurrent senders")
 	dbConns := flag.Int("db-conns", 20, "server database pool size")
 	preload := flag.Int("preload", 0, "extra 1 KiB events to store before the read scenarios, to measure reads on a large table")
+	regularSearch := flag.Bool("regular-search-fixture", false, "check the exact 21,520-event default benchmark fixture instead of requiring a million events")
 	searchOnly := flag.String("search-only", "", "reuse we_bench without resetting it; measure all, rare, mid, or common search")
 	flag.Parse()
 	ctx := context.Background()
@@ -262,7 +263,7 @@ func main() {
 				err = fmt.Errorf("expected one benchmark workspace, found %d", len(me.Workspaces))
 			} else {
 				a.ws = me.Workspaces[0].ID
-				err = searchBench(ctx, a, dbURL, pid, *out, *searchOnly)
+				err = searchBench(ctx, a, dbURL, pid, *out, *searchOnly, *regularSearch)
 			}
 		}
 		stopServer()
