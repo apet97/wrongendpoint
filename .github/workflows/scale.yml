@@ -19,13 +19,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
       - run: make db
       - run: go build -o bin/wrongendpoint-server ./cmd/wrongendpoint-server
-      - run: go run ./bench/cmd/loadtest -out bench/scale -preload "${{ inputs.events }}"
+      - run: go run ./bench/cmd/loadtest -out bench/scale -preload "$EVENTS"
+        env:
+          EVENTS: ${{ inputs.events }}
       - name: Table and index sizes
         if: always()
         run: |
@@ -33,7 +35,7 @@ jobs:
             SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) AS total, reltuples::bigint AS rows
             FROM pg_class WHERE relname IN ('events', 'deliveries', 'delivery_attempts', 'events_search_trgm_idx')
             ORDER BY pg_total_relation_size(oid) DESC" | tee -a bench/scale/sizes.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: large-database
@@ -45,14 +47,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
       - run: make db
       - run: go build -o bin/wrongendpoint-server ./cmd/wrongendpoint-server
-      - run: go run ./bench/cmd/chaos -out bench/soak -duration "${{ inputs.soak }}"
-      - uses: actions/upload-artifact@v4
+      - run: go run ./bench/cmd/chaos -out bench/soak -duration "$DURATION"
+        env:
+          DURATION: ${{ inputs.soak }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: soak

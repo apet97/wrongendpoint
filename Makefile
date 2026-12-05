@@ -39,6 +39,13 @@ openapi: ## Regenerate api/openapi.yaml and the SDK types from the server code
 	go run ./cmd/wrongendpoint-server openapi > api/openapi.yaml
 	pnpm --filter @wrongendpoint/sdk generate
 
+.PHONY: notices check-notices
+notices: ## Generate third-party licenses and notices for the distributed programs
+	python3 scripts/third-party-notices.py
+
+check-notices: ## Check that the distributed notices match the dependencies
+	python3 scripts/third-party-notices.py --check
+
 .PHONY: lint
 lint: ## Static checks: gofmt, go vet, TypeScript
 	@test -z "$$(gofmt -l cmd internal pkg bench)" || (echo "gofmt needed:"; gofmt -l cmd internal pkg bench; exit 1)

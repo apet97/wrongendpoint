@@ -44,6 +44,7 @@ LABEL org.opencontainers.image.title="WrongEndpoint" \
       org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /out/wrongendpoint-server /usr/local/bin/wrongendpoint-server
 COPY --from=build /out/wrongendpoint /usr/local/bin/wrongendpoint
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.txt /usr/share/doc/wrongendpoint/
 USER nonroot:nonroot
 EXPOSE 8080
 ENV WE_LISTEN_ADDR=:8080

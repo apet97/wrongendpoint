@@ -3,18 +3,20 @@
 This document maps each requirement to the check that proves it. It also lists what was
 **not** verified.
 
-## Results on the final code
+## Verification results
 
 Continuous integration runs on GitHub for every push:
 <https://github.com/apet97/wrongendpoint/actions>. The table describes the jobs. The run
-for a commit is linked from the commit on GitHub.
+for a commit is linked from the commit on GitHub. The last verified push is
+[`e510f51`, Phase 1](https://github.com/apet97/wrongendpoint/actions/runs/47545231044).
+Local Phase 2 checks below do not imply a green Phase 2 CI run.
 
 | CI job (GitHub-hosted runners) | What it runs | Result |
 |---|---|---|
-| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | 101 Go test functions, 15 SDK tests, 18 web tests |
-| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | 16 tests in each engine |
-| Failure test | `make chaos`: 90 s of load with process and PostgreSQL kills, two directed scenarios, 15 invariants | 0 violations |
-| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | 3,747,198 distinct states |
+| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | Passed on `e510f51` |
+| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | 17 passed in each engine |
+| Failure test | `make chaos`: 90 s of load with process and PostgreSQL kills, directed scenarios, 16 invariants | 0 violations |
+| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | 1,165,786 core; 226,158 retention; 2,940,592 concurrency; expected duplicate counterexample. The whole job took 5 min 8 s |
 | Windows build and tests | Both binaries are built and run on `windows-latest`. Unit tests. Integration tests against the PostgreSQL server of the runner image | |
 | Container image builds | `docker build` of the complete `Dockerfile`, then `docker run … version` | Pass |
 
@@ -32,7 +34,8 @@ Results from the development machine (macOS arm64, 8 CPUs):
 | Failure test for 5 minutes | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 108 faults, 15 invariants, 0 violations (2026-12-05). See [failure-testing.md](failure-testing.md) |
 | Benchmark | [bench/results/RESULTS.md](../bench/results/RESULTS.md). Measured on the code of the review (2026-12-05) |
 | Known vulnerabilities | `govulncheck ./...`, `pnpm audit --prod`: none found |
-| Workflow files | `actionlint`: clean |
+| Workflow files | `actionlint`: clean. Phase 2: 37 action references use full commit SHAs (0 on the parent); weekly Dependabot checks configured |
+| Third-party notices | `make check-notices` checks the Go and web licenses. Missing and stale notice files both failed the check. Byte comparisons passed for the runtime image filesystem, a local darwin/arm64 tar.gz and a local windows/amd64 zip. No image or archive was published |
 
 The integration tests use a real PostgreSQL server. They do not mock the database.
 
@@ -82,7 +85,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | 12 | MCP server | `TestMCPServer` (an MCP client session over an in-memory transport, including scopes and the confirmation flow). The stdio transport was checked by hand: `initialize` and `tools/list` return 18 tools |
 | 13 | Metrics, health endpoints | `TestOperationalEndpointsAndHostSeparation`, e2e "operations dashboard" |
 | 14 | Retention, safe for active deliveries | `TestRetentionCleanup`, `TestRetentionDoesNotDeleteARetriedDelivery`, TLA+ `NoOpenDeliveryDeleted` |
-| 14 | Export, deletion | `TestExportAndEndpointDeletion`, `TestConfigurationExportIsComplete` |
+| 14 | Export, deletion | `TestExportAndEndpointDeletion`, `TestConfigurationExportIsComplete`, `TestExportEndMarker` (page two read failure), `TestCLIExportVerifiesTheEndLine`, `TestExportStreamValidation` (truncation, malformed and trailing records) |
 | 14 | Migrations | `TestMigrations`. An upgrade of a version 1 database with 8 events was also run by hand: all rows were converted |
 | 14 | Backup and restore | Run by hand: `pg_dump`, restore into an empty database, equal row counts and body hash |
 
@@ -245,10 +248,8 @@ Read this section before you depend on the project.
   matching rows. A rare term pays for both steps of the search (the newest rows, then the
   index); in the benchmark of 2026-12-05 it took about twice as long as before the
   newest-rows step was added.
-- An export that fails part-way (a database error) ends the stream early. The file then
-  looks complete; nothing marks the end.
-- `wrongendpoint listen` without `events:reveal` forwards the masked value
-  (`[REDACTED]`) of credential-like query parameters instead of leaving them out.
+- Export completion is explicit. `TestExportEndMarker` checks all 150 records on success and an incomplete end record after a read error on page two. A client must validate the end record even after HTTP 200.
+- Without `events:reveal`, `listen` omits masked values. `TestCLIListenWithoutRevealScopeOmitsMaskedValues` sends eight concurrent events and checks the forwarded headers, query parameters and single notice.
 - Configured body redaction is a display filter. Search still matches the original text.
 - The TLA+ model covers one delivery. It does not model rate limits or pause. These only
   delay a claim.

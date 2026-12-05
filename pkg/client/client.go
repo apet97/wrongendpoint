@@ -271,6 +271,36 @@ func (c *Client) GetEvent(ctx context.Context, id string, reveal bool) (out api.
 	return out, c.get(ctx, "/events/"+id, q, &out)
 }
 
+func (c *Client) ExportStream(ctx context.Context, typ string, query url.Values) (io.ReadCloser, error) {
+	if query == nil {
+		query = url.Values{}
+	}
+	query.Set("type", typ)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/export?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.UserAgent)
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	req.Header.Set("Accept", "application/x-ndjson")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		apiErr := &Error{Status: resp.StatusCode, Title: http.StatusText(resp.StatusCode)}
+		if json.Unmarshal(raw, apiErr) != nil || apiErr.Code == "" {
+			apiErr.Code, apiErr.Detail = "http_error", strings.TrimSpace(string(raw[:min(len(raw), 300)]))
+		}
+		return nil, apiErr
+	}
+	return resp.Body, nil
+}
+
 func (c *Client) EventBody(ctx context.Context, id string) ([]byte, error) {
 	var raw []byte
 	err := c.get(ctx, "/events/"+id+"/body", nil, &raw)

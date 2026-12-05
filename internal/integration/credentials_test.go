@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -230,5 +232,49 @@ func TestCancelDuringFlightDoesNotFreeTheConcurrencySlot(t *testing.T) {
 	f.waitDeliveries("&destination_id="+dest, "succeeded", 1, 15*time.Second)
 	if got := sink.maxInFlight.Load(); got != 1 {
 		t.Fatalf("the destination saw %d concurrent requests; a cancel must not free the slot while the request is in flight", got)
+	}
+}
+
+func makeLatestEventUnreadable(t *testing.T, f *fixture) {
+	t.Helper()
+	tag, err := f.env.App.Pool.Exec(t.Context(), `UPDATE events SET headers = '{}'::jsonb WHERE id = (SELECT id FROM events ORDER BY id DESC LIMIT 1)`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("prepare unreadable event: %s, %v", tag, err)
+	}
+}
+
+func TestExportEndMarker(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	_, epURL := f.endpoint(nil)
+	const n = 150
+	for i := 0; i < n; i++ {
+		send(t, epURL, `{"n":`+strconv.Itoa(i)+`}`, nil)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(f.c.Get("/export?type=events").Want(200).Raw)), "\n")
+	last := lines[len(lines)-1]
+	var end struct {
+		Kind     string `json:"kind"`
+		Complete bool   `json:"complete"`
+		Count    int    `json:"count"`
+	}
+	if err := json.Unmarshal([]byte(last), &end); err != nil || end.Kind != "end" || !end.Complete || end.Count != n || len(lines) != n+1 {
+		t.Fatalf("last line must be a complete end marker with count %d, got %q (%d lines, err %v)", n, last, len(lines), err)
+	}
+
+	makeLatestEventUnreadable(t, f)
+	lines = strings.Split(strings.TrimSpace(string(f.c.Get("/export?type=events").Want(200).Raw)), "\n")
+	if len(lines) != 102 {
+		t.Fatalf("expected data, an error line and an end line, got %d lines", len(lines))
+	}
+	var errLine struct {
+		Kind string `json:"kind"`
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-2]), &errLine); err != nil || errLine.Kind != "error" || errLine.Code != "export_failed" {
+		t.Fatalf("the second to last line must be the error marker, got %q", lines[len(lines)-2])
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &end); err != nil || end.Kind != "end" || end.Complete || end.Count != len(lines)-2 {
+		t.Fatalf("after a failure the end line must report complete false and the emitted count, got %q", lines[len(lines)-1])
 	}
 }

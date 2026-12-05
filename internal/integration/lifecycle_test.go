@@ -149,8 +149,8 @@ func TestExportAndEndpointDeletion(t *testing.T) {
 		}
 		lines = append(lines, m)
 	}
-	if len(lines) != 2 {
-		t.Fatalf("want 2 exported events, got %d", len(lines))
+	if len(lines) != 3 || lines[2]["kind"] != "end" || lines[2]["complete"] != true || lines[2]["count"] != float64(2) {
+		t.Fatalf("want 2 exported events and a matching end record, got %v", lines)
 	}
 	decoded, _ := base64.StdEncoding.DecodeString(lines[0]["body_base64"].(string))
 	if !bytes.Equal(decoded, binary) || lines[1]["id"] != e2 {

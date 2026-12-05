@@ -714,7 +714,7 @@ export interface paths {
         };
         /**
          * Export workspace data as NDJSON
-         * @description Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The export is written to the audit log.
+         * @description Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The last line is {"kind": "end", "complete": true, "count": N}; after an error it is {"kind": "error", ...} followed by an end line with complete false. A file without a complete end line is incomplete. The export is written to the audit log.
          *
          *     Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
          */

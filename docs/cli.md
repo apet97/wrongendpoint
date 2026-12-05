@@ -48,6 +48,7 @@ Use `--profile` to keep several installations or workspaces.
 | `replay` | Replay events or deliveries as new deliveries |
 | `mocks` | Manage mock endpoints |
 | `test` | List and run saved tests |
+| `export` | Write a workspace export to standard output and verify its end record |
 | `status` | Show ingest, delivery and queue statistics |
 | `mcp` | Run the MCP server. See [mcp.md](mcp.md) |
 | `completion` | Print a shell completion script |
@@ -70,6 +71,17 @@ wrongendpoint listen "Stripe test" --forward-to http://localhost:3000/webhooks/s
   `Authorization`, the original values of credential-like query parameters, and the
   original body bytes, it also needs `events:reveal`. Without it, an event whose body the
   endpoint redacts, or whose body is binary or longer than 1 MiB, is not forwarded.
+  The listener omits masked headers and query parameters and prints one notice to standard error.
+
+## Export a workspace
+
+Use an administrator token with `workspace:admin`. Event exports include original headers and body bytes. Store the output as sensitive data.
+
+```sh
+wrongendpoint export --type events > events.ndjson
+```
+
+The last NDJSON record must have `kind: "end"`, `complete: true`, and a `count` equal to the number of data records. An empty export has count zero. A store error produces an `error` record and an incomplete end record if the connection still works. Discard the file if the command exits with an error. A successful count confirms stream completion, not a database snapshot.
 
 ## Replay
 

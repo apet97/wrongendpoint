@@ -132,3 +132,27 @@ and stores its response under the actor scope.
 **Consequence.** At worst, one request that would have replayed executes again across
 the upgrade boundary. Idempotency keys are short-lived by design (60 s in-progress
 window), so this is safe.
+
+## Phase 2: remember which representation each listener requested
+
+**Context.** Several workers can request revealed events before any receives the first permission denial. On `e510f51`, only five of eight events reached the local service in the concurrent regression test.
+
+**Decision.** Workers share one atomic permission flag, but handle each response using the flag they sent. Each refused worker retries without reveal. Only the first refusal prints a notice. Filtering raw query segments avoids rearranging duplicate keys or changing the encoding of retained values.
+
+**Consequence.** One worker can stop future reveal attempts without dropping another worker's event or changing how it reads the body.
+
+## Phase 2: confirm the end of an export in the stream
+
+**Context.** A successful HTTP status cannot distinguish normal EOF from a later database failure. The parent exported all 150 test events without writing a completion record.
+
+**Decision.** Keep data records unchanged. Append an end record with a count. On a read failure, append an error record and an incomplete end record while the connection allows it. Do not expose the database error to the client. Test a page-two error with unreadable headers in the fixture's own database, not a process-wide test hook.
+
+**Consequence.** Consumers must recognize terminal records. The CLI rejects malformed, interrupted, miscounted or failed streams. Completion does not imply snapshot isolation.
+
+## Phase 2: bind actions to commits and ship license text
+
+**Context.** All 37 external action references used movable tags. Neither the archive recipe nor the image recipe included third-party notices.
+
+**Decision.** Keep the existing action major versions but resolve each to a commit. Configure weekly Dependabot checks. Generate the notices from compiled Go dependencies for the five archive targets and the installed production web dependency graph, including Vite's bundled helper. CI regenerates and compares the notices.
+
+**Consequence.** Action updates require a reviewed change to the workflow. Dependency updates that change the notices must update the shipped text. The image path is `/usr/share/doc/wrongendpoint/`; the archives put the notices beside the binaries.

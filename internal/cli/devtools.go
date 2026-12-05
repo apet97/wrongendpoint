@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -25,6 +27,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/testkit"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -275,6 +278,19 @@ type forwarder struct {
 	slots       chan struct{}
 }
 
+func dropMaskedQueryParams(rawQuery string) string {
+	parts := strings.Split(rawQuery, "&")
+	kept := parts[:0]
+	for _, part := range parts {
+		_, value, _ := strings.Cut(part, "=")
+		if decoded, err := url.QueryUnescape(value); err == nil && decoded == redact.Mask {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "&")
+}
+
 func newForwarder(target *url.URL, forwardPath, allowPrivate bool, timeout time.Duration) *forwarder {
 	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
@@ -292,7 +308,7 @@ func newForwarder(target *url.URL, forwardPath, allowPrivate bool, timeout time.
 
 const maxForwardBody = 32 << 20
 
-func (f *forwarder) forward(ctx context.Context, ev *api.EventDetail, body []byte) (int, time.Duration, error) {
+func (f *forwarder) forward(ctx context.Context, ev *api.EventDetail, body []byte, revealed bool) (int, time.Duration, error) {
 	if len(body) > maxForwardBody {
 		return 0, 0, fmt.Errorf("body of %d bytes exceeds the forwarding limit", len(body))
 	}
@@ -300,11 +316,15 @@ func (f *forwarder) forward(ctx context.Context, ev *api.EventDetail, body []byt
 	if f.forwardPath && ev.Path != "" && ev.Path != "/" {
 		u.Path = strings.TrimRight(u.Path, "/") + ev.Path
 	}
-	if ev.Query != "" {
+	query := ev.Query
+	if !revealed {
+		query = dropMaskedQueryParams(query)
+	}
+	if query != "" {
 		if u.RawQuery != "" {
 			u.RawQuery += "&"
 		}
-		u.RawQuery += ev.Query
+		u.RawQuery += query
 	}
 	req, err := http.NewRequestWithContext(ctx, ev.Method, u.String(), bytes.NewReader(body))
 	if err != nil {
@@ -312,7 +332,7 @@ func (f *forwarder) forward(ctx context.Context, ev *api.EventDetail, body []byt
 	}
 	for _, h := range ev.Headers {
 		canon := http.CanonicalHeaderKey(h.Name)
-		if outbound.IsHopHeader(canon) || canon == "Accept-Encoding" || h.Value == "[REDACTED]" {
+		if outbound.IsHopHeader(canon) || canon == "Accept-Encoding" || (!revealed && h.Value == redact.Mask) {
 			continue
 		}
 		req.Header.Add(canon, h.Value)
@@ -390,7 +410,8 @@ headers such as Authorization (without it those headers are omitted).`,
 			if page, err := c.ListEvents(ctx, client.EventQuery{EndpointID: endpointID, ListOptions: client.ListOptions{Limit: 1}}); err == nil && len(page.Items) > 0 {
 				last = page.Items[0].ID
 			}
-			revealOK := true
+			var revealOK atomic.Bool
+			revealOK.Store(true)
 			emit := func(v map[string]any, line string) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -424,12 +445,15 @@ headers such as Authorization (without it those headers are omitted).`,
 						fwd.slots <- struct{}{}
 						defer func() { <-fwd.slots }()
 					}
-					detail, err := c.GetEvent(ctx, ev.ID, revealOK)
+					reveal := revealOK.Load()
+					detail, err := c.GetEvent(ctx, ev.ID, reveal)
 					var apiErr *client.Error
-					if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden && revealOK {
-						revealOK = false
-						fmt.Fprintln(a.errOut, "note: the token lacks events:reveal; credential headers are not forwarded")
-						detail, err = c.GetEvent(ctx, ev.ID, false)
+					if reveal && errors.As(err, &apiErr) && apiErr.Code == "reveal_not_permitted" {
+						if revealOK.CompareAndSwap(true, false) {
+							fmt.Fprintln(a.errOut, "note: reveal is not permitted; masked headers and credential-like query parameters are left out")
+						}
+						reveal = false
+						detail, err = c.GetEvent(ctx, ev.ID, reveal)
 					}
 					if err != nil {
 						emit(map[string]any{"event": ev, "error": err.Error()}, line+"  -> cannot load event: "+err.Error())
@@ -443,7 +467,7 @@ headers such as Authorization (without it those headers are omitted).`,
 						return
 					}
 					var body []byte
-					if revealOK {
+					if reveal {
 						body, err = c.EventBody(ctx, ev.ID)
 					} else if detail.Body.Encoding == "utf8" && !detail.Body.Redacted && !detail.Body.Truncated {
 						body = []byte(detail.Body.Data)
@@ -454,7 +478,7 @@ headers such as Authorization (without it those headers are omitted).`,
 						emit(map[string]any{"event": ev, "error": err.Error()}, line+"  -> not forwarded: "+err.Error())
 						return
 					}
-					status, took, err := fwd.forward(ctx, &detail, body)
+					status, took, err := fwd.forward(ctx, &detail, body, reveal)
 					if err != nil {
 						emit(map[string]any{"event": ev, "forward_error": err.Error()}, line+"  -> forward failed: "+err.Error())
 						return
@@ -848,5 +872,90 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 	rf.StringVar(&format, "format", "text", "output format: text, json or junit")
 	rf.BoolVar(&noReport, "no-report", false, "do not record locally executed runs on the server")
 	cmd.AddCommand(run)
+	return cmd
+}
+
+func copyExport(dst io.Writer, src io.Reader) (int, error) {
+	sc := bufio.NewScanner(src)
+	sc.Buffer(make([]byte, 64<<10), 64<<20)
+	count := 0
+	var ended, failed bool
+	for sc.Scan() {
+		if ended {
+			return count, errors.New("incomplete export: unexpected record after end")
+		}
+		var record *struct {
+			Kind     string `json:"kind"`
+			Count    *int   `json:"count"`
+			Complete bool   `json:"complete"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &record); err != nil || record == nil {
+			return count, fmt.Errorf("incomplete export: expected a JSON object at line %d", count+1)
+		}
+		if _, err := dst.Write(append(sc.Bytes(), '\n')); err != nil {
+			return count, fmt.Errorf("write export: %w", err)
+		}
+		switch record.Kind {
+		case "error":
+			failed = true
+		case "end":
+			ended = true
+			if failed || !record.Complete || record.Count == nil || *record.Count != count {
+				return count, fmt.Errorf("incomplete export: end record does not confirm %d data lines", count)
+			}
+		default:
+			count++
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return count, fmt.Errorf("incomplete export: %w", err)
+	}
+	if !ended {
+		return count, errors.New("incomplete export: missing end record")
+	}
+	return count, nil
+}
+
+func (a *app) exportCmd() *cobra.Command {
+	var typ string
+	cmd := &cobra.Command{
+		Use:   "export",
+		Short: "Export workspace data as NDJSON and verify that the stream is complete",
+		Long: `Stream a workspace export to standard output.
+
+The server ends a complete export with the line {"kind":"end","complete":true,"count":N}.
+The command verifies that line and counts the data lines. When the end line is missing,
+or reports complete false, or its count does not match, the export is incomplete and the
+exit code is 1. Discard the output in that case.`,
+		Example: `  wrongendpoint export --type events > events.ndjson
+  wrongendpoint export --type configuration > config.ndjson`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			switch typ {
+			case "events", "deliveries", "audit_log", "configuration":
+			default:
+				return &exitError{ExitUsage, "--type must be events, deliveries, audit_log or configuration"}
+			}
+			c, err := a.client()
+			if err != nil {
+				return err
+			}
+			c.HTTP.Timeout = 0
+			stream, err := c.ExportStream(cmd.Context(), typ, nil)
+			if err != nil {
+				return err
+			}
+			defer stream.Close()
+			dataLines, err := copyExport(a.out, stream)
+			if err != nil {
+				return err
+			}
+			if !a.json() {
+				fmt.Fprintf(a.errOut, "Export complete: %d lines.\n", dataLines)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&typ, "type", "events", "what to export: events, deliveries, audit_log or configuration")
 	return cmd
 }

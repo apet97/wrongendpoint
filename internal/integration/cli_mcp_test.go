@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -289,7 +290,7 @@ func TestCLIListenForwardsToLocalService(t *testing.T) {
 	testutil.Eventually(t, 10*time.Second, "listener to connect", func() bool { return f.env.App != nil && hubCount(f) > 0 })
 	body := `{"id":"evt_1","type":"payment_intent.succeeded"}`
 	signed, _ := signature.Sign(signature.Policy{Provider: signature.Stripe}, "whsec_listen", signature.SignInput{Body: []byte(body)})
-	send(t, epURL+"/v1/in?x=1", body, map[string]string{"Stripe-Signature": signed["Stripe-Signature"], "Authorization": "Bearer original-credential"})
+	send(t, epURL+"/v1/in?x=1&literal=%5BREDACTED%5D", body, map[string]string{"Stripe-Signature": signed["Stripe-Signature"], "Authorization": "Bearer original-credential"})
 	raw(t, "PUT", epURL, []byte{0, 1, 2, 0xff}, map[string]string{"Content-Type": "application/octet-stream"})
 	testutil.Eventually(t, 10*time.Second, "both events to be forwarded", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 })
 	cancel()
@@ -306,7 +307,7 @@ func TestCLIListenForwardsToLocalService(t *testing.T) {
 			second = g
 		}
 	}
-	if string(first.Body) != body || first.Path != "/webhooks/stripe/v1/in?x=1" || first.Header.Get("Authorization") != "Bearer original-credential" {
+	if string(first.Body) != body || first.Path != "/webhooks/stripe/v1/in?x=1&literal=%5BREDACTED%5D" || first.Header.Get("Authorization") != "Bearer original-credential" {
 		t.Fatalf("forwarded request: %s %s %v", first.Path, first.Body, first.Header)
 	}
 	v := signature.Verify(signature.Policy{Provider: signature.Stripe}, []signature.Secret{{ID: "s", Value: "whsec_listen"}}, signature.Request{Header: first.Header.Get, Body: first.Body}, time.Now())
@@ -494,5 +495,113 @@ func TestMCPServer(t *testing.T) {
 	bad := mcpSession(t, f.env.BaseURL, "we_invalid")
 	if _, _, isErr := callTool(t, bad, "list_endpoints", nil); !isErr {
 		t.Fatal("an invalid token must produce a tool error")
+	}
+}
+
+func TestCLIListenWithoutRevealScopeOmitsMaskedValues(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	token := f.c.Post("/tokens", map[string]any{"name": "listen-ro", "scopes": []string{"events:read", "endpoints:read"}}).Want(201).Str("secret")
+	epID, epURL := f.endpoint(map[string]any{"name": "plain"})
+	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "config.json")}
+	r.ok("login", "--url", f.env.BaseURL, "--token", token)
+
+	var mu sync.Mutex
+	var got []received
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		mu.Lock()
+		got = append(got, received{Method: req.Method, Path: req.URL.RequestURI(), Header: req.Header.Clone(), Body: b})
+		mu.Unlock()
+		w.WriteHeader(204)
+	}))
+	defer local.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var out, errOut bytes.Buffer
+	done := make(chan int)
+	go func() {
+		done <- cli.Run(ctx, []string{"--config", r.config, "listen", epID, "--forward-to", local.URL + "/hook", "-o", "json"}, strings.NewReader(""), &syncWriter{w: &out}, &syncWriter{w: &errOut})
+	}()
+	testutil.Eventually(t, 10*time.Second, "listener to connect", func() bool { return f.env.App != nil && hubCount(f) > 0 })
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			send(t, epURL+fmt.Sprintf("?z=%%2f&token=SEKRET-Q-%d&page=%d&z=2", i, i), fmt.Sprintf(`{"n":%d}`, i),
+				map[string]string{"Authorization": "Bearer SEKRET-H", "X-Keep": "visible"})
+		}(i)
+	}
+	wg.Wait()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		mu.Lock()
+		cnt := len(got)
+		mu.Unlock()
+		if cnt == n {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("forwarded %d of %d; out=%s err=%s", cnt, n, out.String(), errOut.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("listen exit code %d: %s", code, errOut.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, g := range got {
+		if strings.Contains(g.Path, "REDACTED") || strings.Contains(g.Path, "token=") {
+			t.Fatalf("masked query parameters must be left out, got %s", g.Path)
+		}
+		if !strings.HasPrefix(g.Path, "/hook?z=%2f&page=") || !strings.HasSuffix(g.Path, "&z=2") {
+			t.Fatalf("plain query parameters must be kept, got %s", g.Path)
+		}
+		if g.Header.Get("Authorization") != "" {
+			t.Fatalf("credential headers must not be forwarded, got %q", g.Header.Get("Authorization"))
+		}
+		if g.Header.Get("X-Keep") != "visible" {
+			t.Fatalf("plain headers must be kept: %v", g.Header)
+		}
+		for _, vals := range g.Header {
+			for _, v := range vals {
+				if strings.Contains(v, "REDACTED") {
+					t.Fatalf("the text [REDACTED] must never be forwarded: %v", g.Header)
+				}
+			}
+		}
+	}
+	if c := strings.Count(errOut.String(), "credential-like query parameters are left out"); c != 1 {
+		t.Fatalf("want exactly one notice about query parameters, got %d:\n%s", c, errOut.String())
+	}
+}
+
+func TestCLIExportVerifiesTheEndLine(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	token := f.c.Post("/tokens", map[string]any{"name": "export", "scopes": []string{"workspace:admin"}}).Want(201).Str("secret")
+	_, epURL := f.endpoint(nil)
+	for i := 0; i < 10; i++ {
+		send(t, epURL, `{"n":1}`, nil)
+	}
+	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "config.json")}
+	r.ok("login", "--url", f.env.BaseURL, "--token", token)
+
+	out := r.ok("export", "--type", "events")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if !strings.Contains(lines[len(lines)-1], `"complete":true`) || len(lines) != 11 {
+		t.Fatalf("export output must end with a complete end line: %d lines, last %q", len(lines), lines[len(lines)-1])
+	}
+
+	makeLatestEventUnreadable(t, f)
+	code, _, errOut := r.run("export", "--type", "events")
+	if code != 1 || !strings.Contains(errOut, "incomplete") {
+		t.Fatalf("an incomplete export must exit 1 and say so: exit %d, stderr %q", code, errOut)
 	}
 }

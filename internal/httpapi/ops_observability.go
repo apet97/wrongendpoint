@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -85,10 +86,24 @@ func (s *Server) registerObservability() {
 				enc := json.NewEncoder(hc.BodyWriter())
 				enc.SetEscapeHTML(false)
 				c := hc.Context()
+				clientGone := false
+				count := 0
 				emit := func(v any) bool {
 					_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
-					return enc.Encode(v) == nil && c.Err() == nil
+					if enc.Encode(v) != nil || c.Err() != nil {
+						clientGone = true
+						return false
+					}
+					return true
 				}
+				data := func(v any) bool {
+					if !emit(v) {
+						return false
+					}
+					count++
+					return true
+				}
+				var exportErr error
 				switch in.Type {
 				case "events":
 					f := store.EventFilter{EndpointID: in.EndpointID}
@@ -99,80 +114,96 @@ func (s *Server) registerObservability() {
 						f.Until = &in.Until
 					}
 					f.After = "00000000-0000-7000-8000-000000000000"
-					for {
-						pg, err := s.store.ListEvents(c, ws, f, store.PageParams{Limit: 100})
-						if err != nil || len(pg.Items) == 0 {
-							return
-						}
-						idList := make([]string, len(pg.Items))
-						for i, e := range pg.Items {
-							idList[i] = e.ID
-						}
-						full, err := s.store.GetEvents(c, ws, idList)
-						if err != nil {
-							return
-						}
-						for i := range full {
-							e := &full[i]
-							if !emit(exportEvent{Event: e.Event, Headers: e.Headers, BodyBase64: base64.StdEncoding.EncodeToString(e.Body),
-								Verification: e.Verification, SchemaErrors: e.SchemaErrors}) {
-								return
+					exportErr = func() error {
+						for {
+							pg, err := s.store.ListEvents(c, ws, f, store.PageParams{Limit: 100})
+							if err != nil {
+								return err
 							}
+							if len(pg.Items) == 0 {
+								return nil
+							}
+							idList := make([]string, len(pg.Items))
+							for i, e := range pg.Items {
+								idList[i] = e.ID
+							}
+							full, err := s.store.GetEvents(c, ws, idList)
+							if err != nil {
+								return err
+							}
+							if len(full) != len(idList) {
+								return errors.New("an event disappeared while exporting the page")
+							}
+							for i := range full {
+								e := &full[i]
+								if !data(exportEvent{Event: e.Event, Headers: e.Headers, BodyBase64: base64.StdEncoding.EncodeToString(e.Body),
+									Verification: e.Verification, SchemaErrors: e.SchemaErrors}) {
+									return nil
+								}
+							}
+							if !pg.HasMore {
+								return nil
+							}
+							f.After = pg.Items[len(pg.Items)-1].ID
 						}
-						if !pg.HasMore {
-							return
-						}
-						f.After = pg.Items[len(pg.Items)-1].ID
-					}
+					}()
 				case "deliveries":
-					cursor := ""
-					for {
-						pg, err := s.store.ListDeliveries(c, ws, store.DeliveryFilter{}, store.PageParams{Cursor: cursor, Limit: 200})
-						if err != nil {
-							return
-						}
-						for i := range pg.Items {
-							if !emit(pg.Items[i]) {
-								return
-							}
-						}
-						if !pg.HasMore {
-							return
-						}
-						cursor = pg.NextCursor
-					}
+					exportErr = exportPages(data, func(p store.PageParams) (api.Page[api.Delivery], error) {
+						return s.store.ListDeliveries(c, ws, store.DeliveryFilter{}, p)
+					})
 				case "audit_log":
-					cursor := ""
-					for {
-						pg, err := s.store.ListAudit(c, ws, "", store.PageParams{Cursor: cursor, Limit: 200})
-						if err != nil {
-							return
-						}
-						for i := range pg.Items {
-							if !emit(pg.Items[i]) {
-								return
-							}
-						}
-						if !pg.HasMore {
-							return
-						}
-						cursor = pg.NextCursor
-					}
+					exportErr = exportPages(data, func(p store.PageParams) (api.Page[api.AuditEntry], error) {
+						return s.store.ListAudit(c, ws, "", p)
+					})
 				case "configuration":
-					s.exportConfiguration(c, ws, emit)
+					exportErr = s.exportConfiguration(c, ws, data)
 				}
+				if clientGone {
+					return
+				}
+				if exportErr != nil {
+					s.log.Error("export failed", "type", in.Type, "error", exportErr)
+					emit(map[string]any{"kind": "error", "code": "export_failed", "detail": "the export stopped early; the lines above are incomplete"})
+					emit(map[string]any{"kind": "end", "complete": false, "count": count})
+					return
+				}
+				emit(map[string]any{"kind": "end", "complete": true, "count": count})
 			}}, nil
-		}, describe("Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The export is written to the audit log."))
+		}, describe("Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The last line is {\"kind\": \"end\", \"complete\": true, \"count\": N}; after an error it is {\"kind\": \"error\", ...} followed by an end line with complete false. A file without a complete end line is incomplete. The export is written to the audit log."))
 }
 
-func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(any) bool) {
+func exportPages[T any](emit func(any) bool, list func(store.PageParams) (api.Page[T], error)) error {
+	p := store.PageParams{Limit: 200}
+	for {
+		pg, err := list(p)
+		if err != nil {
+			return err
+		}
+		for i := range pg.Items {
+			if !emit(pg.Items[i]) {
+				return nil
+			}
+		}
+		if !pg.HasMore {
+			return nil
+		}
+		p.Cursor = pg.NextCursor
+	}
+}
+
+func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(any) bool) error {
 	line := func(kind string, v any) bool { return emit(map[string]any{"kind": kind, "data": v}) }
+	var firstErr error
+	ok := true
 	each := func(list func(p store.PageParams) (next string, more bool, err error)) {
+		if firstErr != nil || !ok {
+			return
+		}
 		cursor := ""
 		for {
 			next, more, err := list(store.PageParams{Limit: 200, Cursor: cursor})
 			if err != nil {
-				s.log.Error("configuration export", "error", err)
+				firstErr = err
 				return
 			}
 			if !more || next == "" {
@@ -181,7 +212,6 @@ func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(a
 			cursor = next
 		}
 	}
-	ok := true
 	each(func(p store.PageParams) (string, bool, error) {
 		pg, err := s.store.ListEndpoints(ctx, ws, store.EndpointFilter{IncludeArchived: true}, p)
 		for i := 0; ok && err == nil && i < len(pg.Items); i++ {
@@ -228,6 +258,7 @@ func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(a
 		}
 		return pg.NextCursor, ok && pg.HasMore, err
 	})
+	return firstErr
 }
 
 func (s *Server) registerAll() {
