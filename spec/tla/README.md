@@ -16,7 +16,7 @@ The script needs Java 11 or later. It downloads `tla2tools.jar` on the first run
 ## What TLC checks
 
 The model has two feature switches, set per configuration: `RetentionEnabled` and
-`ConcurrencyLimit` (0 means unlimited). Five configurations run; each property is
+`ConcurrencyLimit` (0 means unlimited). Six configurations run; each property is
 checked by at least one:
 
 | Configuration | Model | What it checks |
@@ -25,9 +25,10 @@ checked by at least one:
 | `MCRetention.cfg` | 2 tasks, deletion enabled | `NoOpenDeliveryDeleted`, finality, liveness |
 | `MCConcurrency.cfg` | 3 tasks, `ConcurrencyLimit = 1` | `InFlightWithinLimit`, `TasksInFlightWithinLimit`, `SlotHeldUntilOutcomeOrExpiry` |
 | `MCDestinationSlots.cfg` | 3 deliveries, 3 tasks, all 8 assignments to destinations with limits 1 and 2 | Reserved slots and physical in-flight requests stay within each destination's limit |
+| `MCCircuitGate.cfg` | 3 workers; closed, open and half-open gates | At most one half-open probe holds a slot. Older ordinary claims drain before a probe. |
 | `MCDuplicates.cfg` | 3 tasks, 2 attempts | Must fail: at-least-once allows duplicates |
 
-TLC explores the complete state graph of each configuration.
+TLC explores the complete state graph of each configuration. `CircuitGate.tla` models only eligibility for a new claim, not a new delivery status. A failed ordinary attempt may open the gate. Cooldown permits one probe, and a lost probe can release the gate after lease expiry. An older ordinary completion cannot close an open circuit. The abstract model does not model seconds, SQL locks or a real network. The delivery model's eventual-final property assumes the operator and external gates eventually allow claims.
 
 | Property | Kind | Meaning |
 |---|---|---|
@@ -57,6 +58,7 @@ Measured on 2026-12-05 with TLC 2 (tla2tools v1.8.0), Java 21:
 - `MCRetention.cfg`: 1,147,567 states generated, 226,158 distinct states, depth 33. No error.
 - `MCConcurrency.cfg`: 11,190,199 states generated, 2,940,592 distinct states, depth 32. No error.
 - `MCDestinationSlots.cfg`: 25,064 states generated, 5,336 distinct states, depth 10. No error. Dropping `lost` rows from `Holds` violated `InFlightWithinLimit` in six states: claim, send, supersede, claim again, send.
+- `MCCircuitGate.cfg`: 74 generated, 25 distinct. No error. Removing the no-active-probe guard violates `ProbeSafety`.
 - `MCDuplicates.cfg`: `AtMostOnce` is violated in 7 states (claim, lease expiry, reap, second
   claim, both tasks get 2xx), as expected.
 - Mutation check: with `attempt = tattempt[t]` removed from `Fence`, TLC reports that

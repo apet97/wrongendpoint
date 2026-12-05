@@ -173,6 +173,8 @@ type ClaimedDelivery struct {
 }
 
 type ClaimDestination struct {
+	HasBreaker      bool
+	gate            *breakerGate
 	ID              string
 	WorkspaceID     string
 	URL             string
@@ -190,7 +192,7 @@ type ClaimDestination struct {
 
 func (s *Store) DueDestinations(ctx context.Context, limit int) ([]string, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT d.id::text FROM destinations d
-		WHERE NOT d.paused AND d.archived_at IS NULL AND EXISTS (
+		WHERE NOT d.paused AND d.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM destination_breakers br WHERE br.destination_id=d.id AND (br.open_until>now() OR br.probe_until>now())) AND EXISTS (
 			SELECT 1 FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'pending' AND x.next_attempt_at <= now())
 		LIMIT $1`, limit)
 	if err != nil {
@@ -228,7 +230,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			return nil
 		}
 		dest, err := queryOne[ClaimDestination](ctx, tx, `SELECT d.id, d.workspace_id, d.url, d.auth_type, d.auth_ciphertext, d.timeout_ms,
-			d.max_concurrency, d.rate_limit_per_sec, d.retry_policy, d.paused, (d.archived_at IS NOT NULL) AS archived, st.rate_tat, now() AS now
+			d.max_concurrency, d.rate_limit_per_sec, d.retry_policy, d.paused, (d.archived_at IS NOT NULL) AS archived, st.rate_tat, now() AS now,exists(select 1 from destination_breakers b where b.destination_id=d.id) AS has_breaker
 			FROM destinations d JOIN destination_state st ON st.destination_id = d.id WHERE d.id = $1`, destinationID)
 		if errors.Is(err, ErrNotFound) {
 			return nil
@@ -239,6 +241,12 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 		if dest.Paused || dest.Archived {
 			return nil
 		}
+		if dest.HasBreaker {
+			dest.gate, err = queryOne[breakerGate](ctx, tx, `select generation,open_until,probe_until,clock_timestamp() as now from destination_breakers where destination_id=$1 for update`, destinationID)
+			if err != nil {
+				return err
+			}
+		}
 		var inFlight int
 		if err := tx.QueryRow(ctx, `SELECT
 			(SELECT count(*) FROM delivery_attempts a JOIN deliveries d ON d.id=a.delivery_id
@@ -248,7 +256,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			 AND a.status IN ('running','lost') AND a.lease_expires_at IS NULL)`, destinationID).Scan(&inFlight); err != nil {
 			return err
 		}
-		capacity := min(max, dest.MaxConcurrency-inFlight)
+		capacity := dest.gate.capacity(min(max, dest.MaxConcurrency-inFlight), inFlight)
 		var base time.Time
 		var interval time.Duration
 		if dest.RateLimitPerSec > 0 {
@@ -283,6 +291,9 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			b.Queue(`INSERT INTO delivery_attempts (id, workspace_id, delivery_id, attempt, status, worker_id, lease_expires_at)
 				VALUES ($1, $2, $3, $4, 'running', $5, now() + $6::interval)`,
 				claimed[i].AttemptID, claimed[i].WorkspaceID, claimed[i].ID, claimed[i].Attempt, workerID, lease.String())
+		}
+		if dest.gate != nil && dest.gate.OpenUntil != nil {
+			b.Queue(`update destination_breakers set probe_id=$2,probe_until=now()+$3::interval where destination_id=$1`, destinationID, claimed[0].AttemptID, lease.String())
 		}
 		if dest.RateLimitPerSec > 0 {
 			b.Queue(`UPDATE destination_state SET rate_tat = $2 WHERE destination_id = $1`, destinationID, base.Add(time.Duration(len(claimed))*interval))
@@ -353,6 +364,11 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 				return err
 			}
 			if _, err := tx.Exec(ctx, supersedeAttempts+` AND a.delivery_id = $1 AND a.id <> $2`, c.ID, c.AttemptID); err != nil {
+				return err
+			}
+		}
+		if applied {
+			if err := recordBreakerOutcome(ctx, tx, c, o.Status == "succeeded"); err != nil {
 				return err
 			}
 		}

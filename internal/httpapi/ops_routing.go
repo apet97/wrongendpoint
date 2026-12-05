@@ -20,6 +20,13 @@ import (
 
 func (s *Server) requireVerified() bool { return s.cfg.DestinationVerification == "required" }
 
+func validateBreaker(b *api.CircuitBreaker) error {
+	if b != nil && ((b.ConsecutiveFailures == 0) != (b.CooldownSeconds == 0)) {
+		return errInvalid("circuit_breaker", "Set both values to positive numbers, or both to zero to disable.")
+	}
+	return nil
+}
+
 func validateAuth(a *api.DestinationAuth) (hint string, err error) {
 	if a == nil {
 		return "", nil
@@ -173,6 +180,9 @@ func (s *Server) registerRouting() {
 			if err := s.checkDestinationURL(ctx, b.URL); err != nil {
 				return nil, err
 			}
+			if err := validateBreaker(b.CircuitBreaker); err != nil {
+				return nil, err
+			}
 			policy, err := delivery.NormalizePolicy(b.RetryPolicy, delivery.DefaultRetryPolicy())
 			if err != nil {
 				return nil, errInvalid("retry_policy", err.Error())
@@ -183,7 +193,7 @@ func (s *Server) registerRouting() {
 			}
 			d := &api.Destination{ProjectID: b.ProjectID, Name: strings.TrimSpace(b.Name), Description: b.Description, URL: b.URL,
 				AuthType: "none", AuthHint: hint, TimeoutMs: b.TimeoutMs, MaxConcurrency: b.MaxConcurrency,
-				RateLimitPerSec: b.RateLimitPerSec, RetryPolicy: policy}
+				RateLimitPerSec: b.RateLimitPerSec, RetryPolicy: policy, CircuitBreaker: b.CircuitBreaker}
 			if b.Auth != nil {
 				d.AuthType = b.Auth.Type
 			}
@@ -277,6 +287,12 @@ func (s *Server) registerRouting() {
 			}
 			if b.TimeoutMs != nil {
 				d.TimeoutMs = *b.TimeoutMs
+			}
+			if err := validateBreaker(b.CircuitBreaker); err != nil {
+				return nil, err
+			}
+			if b.CircuitBreaker != nil {
+				d.CircuitBreaker = b.CircuitBreaker
 			}
 			if b.MaxConcurrency != nil {
 				d.MaxConcurrency = *b.MaxConcurrency

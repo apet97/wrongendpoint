@@ -300,6 +300,24 @@ components:
       required:
         - authorization_url
       type: object
+    CircuitBreaker:
+      additionalProperties: false
+      properties:
+        consecutive_failures:
+          description: Open the circuit after this many consecutive failed attempts. Use zero for both fields to disable.
+          format: int64
+          maximum: 1000
+          minimum: 0
+          type: integer
+        cooldown_seconds:
+          format: int64
+          maximum: 86400
+          minimum: 0
+          type: integer
+      required:
+        - consecutive_failures
+        - cooldown_seconds
+      type: object
     CompleteBody:
       additionalProperties: false
       properties:
@@ -679,6 +697,8 @@ components:
             - header
             - hmac
           type: string
+        circuit_breaker:
+          $ref: "#/components/schemas/CircuitBreaker"
         created_at:
           format: date-time
           type: string
@@ -784,6 +804,13 @@ components:
     DestinationHealth:
       additionalProperties: false
       properties:
+        circuit_state:
+          enum:
+            - disabled
+            - closed
+            - open
+            - half_open
+          type: string
         consecutive_failures:
           format: int64
           type: integer
@@ -796,6 +823,10 @@ components:
           format: date-time
           type: string
         last_success_at:
+          format: date-time
+          type: string
+        open_until:
+          description: Earliest time for a half-open probe.
           format: date-time
           type: string
         pending:
@@ -815,6 +846,7 @@ components:
             - paused
           type: string
       required:
+        - circuit_state
         - state
         - consecutive_failures
         - pending
@@ -826,6 +858,8 @@ components:
       properties:
         auth:
           $ref: "#/components/schemas/DestinationAuth"
+        circuit_breaker:
+          $ref: "#/components/schemas/CircuitBreaker"
         description:
           maxLength: 1000
           type: string
@@ -872,6 +906,8 @@ components:
         auth:
           $ref: "#/components/schemas/DestinationAuth"
           description: "Credentials for the destination. {\"type\": \"none\"} clears them."
+        circuit_breaker:
+          $ref: "#/components/schemas/CircuitBreaker"
         description:
           maxLength: 1000
           type: string
@@ -5439,6 +5475,8 @@ paths:
                             - header
                             - hmac
                           type: string
+                        circuit_breaker:
+                          $ref: "#/components/schemas/CircuitBreaker"
                         created_at:
                           format: date-time
                           type: string

@@ -328,7 +328,14 @@ type DestinationAuth struct {
 	Secret   string `json:"secret,omitempty" maxLength:"1024" doc:"hmac: Standard Webhooks signing secret (whsec_...). Each delivery is signed with webhook-id, webhook-timestamp and webhook-signature."`
 }
 
+type CircuitBreaker struct {
+	ConsecutiveFailures int `json:"consecutive_failures" minimum:"0" maximum:"1000" doc:"Open the circuit after this many consecutive failed attempts. Use zero for both fields to disable."`
+	CooldownSeconds     int `json:"cooldown_seconds" minimum:"0" maximum:"86400"`
+}
+
 type DestinationHealth struct {
+	CircuitState        string     `json:"circuit_state" enum:"disabled,closed,open,half_open"`
+	OpenUntil           *time.Time `json:"open_until,omitempty" doc:"Earliest time for a half-open probe."`
 	State               string     `json:"state" enum:"unknown,healthy,degraded,failing,paused" doc:"Derived from recent attempts."`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
@@ -340,6 +347,7 @@ type DestinationHealth struct {
 }
 
 type Destination struct {
+	CircuitBreaker     *CircuitBreaker   `json:"circuit_breaker,omitempty"`
 	ID                 string            `json:"id" format:"uuid"`
 	ProjectID          *string           `json:"project_id,omitempty" format:"uuid"`
 	Name               string            `json:"name"`
@@ -363,6 +371,7 @@ type Destination struct {
 }
 
 type DestinationInput struct {
+	CircuitBreaker  *CircuitBreaker   `json:"circuit_breaker,omitempty"`
 	Name            string            `json:"name" minLength:"1" maxLength:"100"`
 	Description     string            `json:"description,omitempty" maxLength:"1000"`
 	ProjectID       *string           `json:"project_id,omitempty" format:"uuid"`
@@ -375,6 +384,7 @@ type DestinationInput struct {
 }
 
 type DestinationPatch struct {
+	CircuitBreaker  *CircuitBreaker   `json:"circuit_breaker,omitempty"`
 	Name            *string           `json:"name,omitempty" minLength:"1" maxLength:"100"`
 	Description     *string           `json:"description,omitempty" maxLength:"1000"`
 	ProjectID       *string           `json:"project_id,omitempty"`

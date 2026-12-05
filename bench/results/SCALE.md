@@ -11,6 +11,10 @@
 
 [Full measurements](scale-3000000.json). The artifact and job result establish the scale result, not the result of the separate soak job.
 
+## Repeat at `3102c33`
+
+The large-database job in [run 47573273295](https://github.com/apet97/wrongendpoint/actions/runs/47573273295) passed independently of the [failed soak](SOAK.md). [Full measurements](scale-3000000-3102c33.json): 3,021,520 events, 7,687 MiB, preload 5,425 requests/s, zero errors. List p50/p95: 7.8/14.2 ms. Search p50/p95: rare 2.5/5.3 ms, 2% term 5.3/8.0 ms, common 1.7/2.6 ms. These are measurements on a different hosted runner, not a controlled comparison between the commits.
+
 ## Earlier benchmark with one million events
 
 Generated on a GitHub-hosted runner (`ubuntu-24.04`) by the `Scale` workflow (`go run ./bench/cmd/loadtest -preload 1000000`) on 2026-12-05T02:04:21Z. Every number below was measured in that run.

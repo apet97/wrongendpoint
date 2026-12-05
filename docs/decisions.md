@@ -319,6 +319,14 @@ window), so this is safe.
 
 **Consequence.** The setting affects new inserts only. Capture pays for the transaction and lock even when sealing is off. A metadata-only list opens the summary but not the body. Losing the instance key loses sealed content. Paths, attempts and saved requests have separate exposure; this is not volume encryption.
 
+## Phase 5: the circuit breaker gates new claims only
+
+**Context.** Several workers can finish already-claimed attempts after the threshold opens a destination. A late success is real evidence for that delivery, but it is not a successful health probe.
+
+**Decision.** Store the optional policy, failure streak, generation and probe lease in PostgreSQL. Apply the gate under the destination claim lock. Count current fenced completions in database order. Opening the circuit changes its generation. After cooldown and after older slots drain, claim one probe; only its matching outcome changes the gate. A lost probe holds its slot until the lease expires. A changed policy starts a new generation.
+
+**Consequence.** Open circuits leave pending deliveries untouched. Normal rate, timeout and concurrency limits still apply. Disabling the breaker removes its state. The gate cannot cancel HTTP requests that a destination already accepted. Directed integration and a separate finite model check the single-probe rule; ordinary chaos tests regressions with the default policy off.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

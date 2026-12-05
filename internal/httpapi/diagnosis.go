@@ -67,7 +67,7 @@ func (s *Server) registerDiagnostics() {
 		if err != nil {
 			return nil, s.mapStoreErr(err, "attempts")
 		}
-		v := api.Diagnosis{DeliveryID: d.ID, Verified: dest.Verified, Paused: dest.Paused, Evidence: a, NextActions: []api.NextAction{}}
+		v := api.Diagnosis{DeliveryID: d.ID, Verified: dest.Verified, Paused: dest.Paused, CircuitOpen: dest.Health.CircuitState == "open" || dest.Health.CircuitState == "half_open", Evidence: a, NextActions: []api.NextAction{}}
 		v.Classification = diagnose(d.Status, v.Paused, v.Verified, v.CircuitOpen, a)
 		if v.Classification == "" {
 			return nil, errConflict("diagnosis_not_applicable", "There is no classified failure or active gate for this delivery.")

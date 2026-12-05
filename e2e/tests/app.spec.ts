@@ -295,6 +295,32 @@ test.describe('signed in', () => {
     await expect(detail.getByText('X-Wrongendpoint-Delivery-Id')).toBeVisible();
   });
 
+  test('a destination circuit gates delivery and can be disabled', async ({ page, request }) => {
+    await page.goto('/app/destinations');
+    await page.getByRole('button', { name: 'New destination' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name').fill('Circuit fixture');
+    await dialog.getByLabel('URL').fill(`${state.mockUrl}/broken`);
+    await dialog.getByLabel('Circuit failure threshold').fill('1');
+    await dialog.getByLabel('Circuit cooldown (seconds)').fill('60');
+    await dialog.getByRole('button', { name: 'Create destination' }).click();
+    await expect(page.getByText('closed · 1 failure · 60s cooldown')).toBeVisible();
+    const id = page.url().split('/').pop()!;
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+    const ep = await (await page.request.post('/api/v1/endpoints', { headers, data: { name: 'Circuit source' } })).json();
+    const route = await page.request.post('/api/v1/routes', { headers, data: { name: 'Circuit route', endpoint_id: ep.id, destination_ids: [id] } });
+    expect(route.status()).toBe(201);
+    expect((await request.post(ep.url, { data: 'start' })).status()).toBe(200);
+    await expect.poll(async () => (await (await page.request.get('/api/v1/destinations/'+id, { headers })).json()).health.circuit_state).toBe('open');
+    await page.reload();
+    await expect(page.getByText('open · 1 failure · 60s cooldown')).toBeVisible();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await dialog.getByLabel('Circuit failure threshold').fill('0');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByLabel('Destination detail').getByText('disabled', { exact: true })).toBeVisible();
+  });
+
   test('editing a destination URL to a new origin asks for credentials again', async ({ page }) => {
     await page.goto('/app/destinations');
     await page.getByRole('button', { name: 'New destination' }).first().click();

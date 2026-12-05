@@ -147,6 +147,7 @@ acknowledged event was lost and no delivery was stuck. See
 
 Limits that you must know:
 
+- An optional [destination circuit breaker](docs/architecture.md#optional-destination-circuit-breaker) stops new delivery claims after consecutive failures and allows one probe after cooldown. It is off by default.
 - By default, event payloads are stored in clear text. A workspace owner can seal new event headers, query strings and bodies in Settings. Search then checks only the path of those events. The setting does not change earlier events. Exports decrypt; protect them and use disk encryption.
 - [Authenticator MFA](docs/authentication.md) supports one-time codes, recovery codes and a workspace requirement for sessions. Optional OIDC single sign-on uses a trusted issuer and verified email. It is tested against a local issuer, not a hosted provider tenant.
 - No external security audit has been done. See the [tool results and finding dispositions](docs/security-review.md) and the [independent review findings](docs/verification.md#findings-of-the-independent-review).
@@ -173,7 +174,7 @@ Measured results:
 - [Replica promotion](docs/failure-testing.md#streaming-replica-and-promotion): synchronous replication preserved 48/48 acknowledgements. The disconnected asynchronous standby lost 32/48.
 - [bench/results/RESULTS.md](bench/results/RESULTS.md): load benchmark on a laptop.
 - [bench/results/SCALE.md](bench/results/SCALE.md): 3,021,520 events on a GitHub runner; zero load errors.
-- [bench/results/SOAK.md](bench/results/SOAK.md): the two-hour run retained all 800,193 acknowledged events but failed its drain and recovery checks.
+- [bench/results/SOAK.md](bench/results/SOAK.md): both two-hour runs retained all acknowledged events but failed recovery. The repeat had 239,416 deliveries still open at the drain deadline and delivered 0/25 recovery probes. The separate large-database benchmark passed.
 
 [docs/verification.md](docs/verification.md) maps each requirement to the test that
 checks it, with the measured results and the known gaps.

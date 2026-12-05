@@ -26,6 +26,7 @@ pass MCDelivery.cfg MCDelivery.tla
 pass MCRetention.cfg MCRetention.tla
 pass MCConcurrency.cfg MCConcurrency.tla
 pass MCDestinationSlots.cfg DestinationSlots.tla
+pass MCCircuitGate.cfg CircuitGate.tla
 
 echo "== MCDuplicates.cfg (must be violated) =="
 out="$(tlc MCDuplicates.cfg MCDelivery.tla 2>&1)" && { echo "$out"; echo "FAIL: expected a counterexample, TLC found none"; exit 1; }

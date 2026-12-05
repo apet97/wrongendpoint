@@ -21,6 +21,8 @@ function DestinationForm({ destination: opened, onClose }: { destination?: Desti
   const [auth, setAuth] = useState({ token: '', username: '', password: '', header: '', value: '', secret: '' });
   const [timeout, setTimeoutMs] = useState(destination?.timeout_ms ?? 15000);
   const [concurrency, setConcurrency] = useState(destination?.max_concurrency ?? 5);
+  const [threshold, setThreshold] = useState(destination?.circuit_breaker?.consecutive_failures ?? 0);
+  const [cooldown, setCooldown] = useState(destination?.circuit_breaker?.cooldown_seconds ?? 60);
   const [rate, setRate] = useState(destination?.rate_limit_per_sec ?? 0);
   const [maxAttempts, setMaxAttempts] = useState(p?.max_attempts ?? 8);
   const [initial, setInitial] = useState(p?.initial_backoff_ms ?? 5000);
@@ -62,13 +64,14 @@ function DestinationForm({ destination: opened, onClose }: { destination?: Desti
     setBusy(true);
     setError('');
     const retry_policy = { max_attempts: maxAttempts, initial_backoff_ms: initial, max_backoff_ms: maxBackoff, multiplier, jitter, max_age_seconds: maxAge, retry_on_status: retryOn.split(',').map((s) => s.trim()).filter(Boolean), retry_on_network_error: retryNetwork };
+    const circuit_breaker = { consecutive_failures: threshold, cooldown_seconds: threshold ? cooldown : 0 };
     const authBody = changeAuth ? { type: authType, ...(authType === 'bearer' ? { token: auth.token } : authType === 'basic' ? { username: auth.username, password: auth.password } : authType === 'header' ? { header: auth.header, value: auth.value } : authType === 'hmac' ? { secret: auth.secret } : {}) } : undefined;
     try {
       if (destination) {
-        await call('patch', '/destinations/{id}', { baseline: destination, path: { id: destination.id }, body: { name, url, timeout_ms: timeout, max_concurrency: concurrency, rate_limit_per_sec: rate, retry_policy, auth: authBody } });
+        await call('patch', '/destinations/{id}', { baseline: destination, path: { id: destination.id }, body: { name, url, circuit_breaker, timeout_ms: timeout, max_concurrency: concurrency, rate_limit_per_sec: rate, retry_policy, auth: authBody } });
         toast('Destination saved.');
       } else {
-        const d = await call('post', '/destinations', { body: { name, url, timeout_ms: timeout, max_concurrency: concurrency, rate_limit_per_sec: rate, retry_policy, auth: authBody } });
+        const d = await call('post', '/destinations', { body: { name, url, circuit_breaker, timeout_ms: timeout, max_concurrency: concurrency, rate_limit_per_sec: rate, retry_policy, auth: authBody } });
         toast('Destination created.');
         navigate(`/app/destinations/${d.id}`);
       }
@@ -156,6 +159,8 @@ function DestinationForm({ destination: opened, onClose }: { destination?: Desti
       <div className="form-grid">
         <Field label="Request timeout (ms)">{(id) => <input id={id} className="input" type="number" min={100} max={60000} value={timeout} onChange={(e) => setTimeoutMs(Number(e.target.value))} />}</Field>
         <Field label="Concurrent deliveries" hint="Enforced across all workers.">{(id) => <input id={id} className="input" type="number" min={1} max={100} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} />}</Field>
+        <Field label="Circuit failure threshold" hint="0 disables the circuit breaker.">{(id) => <input id={id} className="input" type="number" min={0} max={1000} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />}</Field>
+        {threshold > 0 && <Field label="Circuit cooldown (seconds)" hint="After this time one delivery probes the destination.">{(id) => <input id={id} className="input" type="number" min={1} max={86400} value={cooldown} onChange={(e) => setCooldown(Number(e.target.value))} />}</Field>}
         <Field label="Rate limit (per second)" hint="0 = unlimited.">{(id) => <input id={id} className="input" type="number" min={0} max={10000} step="0.1" value={rate} onChange={(e) => setRate(Number(e.target.value))} />}</Field>
       </div>
       <h3>Retry policy</h3>
@@ -331,6 +336,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
           <div className="kv panel">
             <div className="k">Authentication</div><div className="v">{d.auth_type === 'none' ? 'none' : d.auth_hint}</div>
             <div className="k">Timeout</div><div className="v">{ms(d.timeout_ms)}</div>
+            <div className="k">Circuit breaker</div><div className="v">{d.health.circuit_state.replace('_', ' ')}{d.circuit_breaker && ` · ${d.circuit_breaker.consecutive_failures} ${d.circuit_breaker.consecutive_failures === 1 ? 'failure' : 'failures'} · ${d.circuit_breaker.cooldown_seconds}s cooldown`}</div>
             <div className="k">Concurrency</div><div className="v">{d.max_concurrency}</div>
             <div className="k">Rate limit</div><div className="v">{d.rate_limit_per_sec ? `${d.rate_limit_per_sec}/s` : 'unlimited'}</div>
             <div className="k">Retries</div><div className="v">{d.retry_policy.max_attempts} attempts, first retry after {ms(d.retry_policy.initial_backoff_ms)}, ×{d.retry_policy.multiplier}, at most {ms(d.retry_policy.max_backoff_ms)}, give up after {ms(d.retry_policy.max_age_seconds * 1000)}</div>

@@ -1993,6 +1993,15 @@ export interface components {
         BeginOutBody: {
             authorization_url: string;
         };
+        CircuitBreaker: {
+            /**
+             * Format: int64
+             * @description Open the circuit after this many consecutive failed attempts. Use zero for both fields to disable.
+             */
+            consecutive_failures: number;
+            /** Format: int64 */
+            cooldown_seconds: number;
+        };
         CompleteBody: {
             challenge: string;
             code: string;
@@ -2151,6 +2160,7 @@ export interface components {
             auth_hint: string;
             /** @enum {string} */
             auth_type: "none" | "bearer" | "basic" | "header" | "hmac";
+            circuit_breaker?: components["schemas"]["CircuitBreaker"];
             /** Format: date-time */
             created_at: string;
             description: string;
@@ -2199,6 +2209,8 @@ export interface components {
             value?: string;
         };
         DestinationHealth: {
+            /** @enum {string} */
+            circuit_state: "disabled" | "closed" | "open" | "half_open";
             /** Format: int64 */
             consecutive_failures: number;
             /** Format: int64 */
@@ -2208,6 +2220,11 @@ export interface components {
             last_failure_at?: string;
             /** Format: date-time */
             last_success_at?: string;
+            /**
+             * Format: date-time
+             * @description Earliest time for a half-open probe.
+             */
+            open_until?: string;
             /**
              * Format: int64
              * @description Deliveries waiting for an attempt.
@@ -2223,6 +2240,7 @@ export interface components {
         };
         DestinationInput: {
             auth?: components["schemas"]["DestinationAuth"];
+            circuit_breaker?: components["schemas"]["CircuitBreaker"];
             description?: string;
             /**
              * Format: int64
@@ -2247,6 +2265,7 @@ export interface components {
             archived?: boolean;
             /** @description Credentials for the destination. {"type": "none"} clears them. */
             auth?: components["schemas"]["DestinationAuth"];
+            circuit_breaker?: components["schemas"]["CircuitBreaker"];
             description?: string;
             /** @description Keep the stored credentials although the URL moves to a new origin. Requires the administrator role. The old and the new host are written to the audit log. */
             keep_auth?: boolean;
@@ -4661,6 +4680,7 @@ export interface operations {
                             auth_hint?: string;
                             /** @enum {string} */
                             auth_type?: "none" | "bearer" | "basic" | "header" | "hmac";
+                            circuit_breaker?: components["schemas"]["CircuitBreaker"];
                             /** Format: date-time */
                             created_at?: string;
                             description?: string;

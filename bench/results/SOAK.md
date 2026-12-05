@@ -12,6 +12,21 @@
 
 Seven checks failed: I4 (358,582 violations including the drain timeout), I7 (952), I9 (387), I10 (139), I11 (1), I12 (277,830) and I14 (3). The remaining nine checks reported zero violations. The directed I16 made 21 checks; the later all-destination meter was not on this revision. I12 also rejects zero-attempt deliveries. The report read deliveries, attempts and sink receipts at different times while workers still ran. The evidence proves a backlog and failed recovery; it does not establish that every reported history mismatch was a persistent data error.
 
+## Repeat with indexed claims and the send fence: failed
+
+[Run 47573273295](https://github.com/apet97/wrongendpoint/actions/runs/47573273295), commit `3102c337ddd1a63bc90847611b516cadaed3f42a`, [soak artifact](soak-2h-3102c33.json). The workload, 32-slot load destination and four-minute drain deadline did not change. The two-hour load sent 863,950 requests with 2,496 injected faults. All 784,865 acknowledged events survived; 784,947 events were stored.
+
+| Measure | Result |
+|---|---:|
+| Open at drain start / at deadline | 307,158 / 239,416 |
+| Seconds to deadline sample | 240.446 |
+| Recovery probe delivered | 0/25 |
+| Later report: pending / succeeded / dead | 206,338 / 577,588 / 1,021 |
+| Sink peak / limit: `/hook`, `/late`, `/c1` | 32/32, 1/4, 1/1 |
+| I16 checks / excess | 934,636 / 0 |
+
+I4 (206,339), I7 (609), I9 (186), I10 (95), I11 (1), I12 (150,353) and I14 (3) failed. I1, I2, I3, I5, I6, I8, I13, I15 and I16 reported zero violations. The smaller buffer count per claim did not solve long-run recovery. At drain start, reaching zero in 240 s required about 1,280 net completions/s. Between the two drain samples the observed net rate was about 282/s. Later table and sink scans did not share one snapshot. Do not confuse the later pending count with the deadline sample, or interpret every inconsistent history read as durable corruption. No successful two-hour run has been demonstrated.
+
 ## Earlier 20-minute run
 
 Generated on a GitHub-hosted runner (`ubuntu-24.04`) by the `Scale` workflow (`go run ./bench/cmd/chaos -duration 20m`) on 2026-12-05T01:39:15Z. Result: **PASS**.

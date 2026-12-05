@@ -120,6 +120,10 @@ A worker claims work for one destination at a time:
 4. It commits. The transaction is short. No database transaction is open while the HTTP
    request runs.
 
+### Optional destination circuit breaker
+
+Set `circuit_breaker` on a destination to `{"consecutive_failures":3,"cooldown_seconds":60}` to stop new claims after three consecutive failed attempts. Both values must be positive, or both zero to disable. Limits are 1,000 failures and 86,400 seconds. The default is disabled. A successful ordinary attempt resets the closed circuit's streak. An open circuit waits for cooldown. A half-open circuit waits for older slots to drain, then reserves one probe in the claim transaction. A successful probe closes it. A failed probe opens it again. If the worker disappears, another probe can be claimed after lease expiry. Health reports `circuit_state` and `open_until`. Pausing, rate limits, retry budgets and delivery status remain independent.
+
 ### Completion and fencing
 
 The worker records the outcome with an update that is fenced on

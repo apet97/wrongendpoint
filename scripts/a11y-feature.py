@@ -1,0 +1,88 @@
+"""Walk feature controls on a disposable loopback instance. Keep only counts and rule IDs."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import threading
+from urllib.request import Request, urlopen
+
+
+class Browser:
+    def __init__(self, config):
+        self.prefix = ['agent-browser','--config',str(config),'--session','we-feature-'+secrets.token_hex(6)]
+
+    def call(self, *args):
+        p = subprocess.run(self.prefix+list(args), capture_output=True,text=True,timeout=45)
+        if p.returncode and args[0]!='a11y': raise RuntimeError('browser operation failed: '+args[0])
+        return p.stdout
+
+    def js(self, expr):
+        return json.loads(self.call('eval',expr,'--json'))['data'].get('result')
+
+    def post(self, path, body, ws=''):
+        headers = {'Content-Type':'application/json','X-WrongEndpoint-Workspace':ws}
+        result = self.js('fetch('+json.dumps('/api/v1'+path)+',{method:"POST",headers:'+json.dumps(headers)+',body:JSON.stringify('+json.dumps(body)+')}).then(async r=>({ok:r.ok,data:await r.json()}))')
+        if not result['ok']: raise RuntimeError('fixture operation failed: '+path)
+        return result['data']
+
+    def wait(self, text):
+        self.call('wait','--fn','document.body.innerText.includes('+json.dumps(text)+')')
+
+    def record(self, name, width, theme):
+        refs = json.loads(self.call('snapshot','--json'))['data']['refs'].values()
+        controls = [r for r in refs if r['role'] in ('button','link','textbox','checkbox','spinbutton','combobox')]
+        issues = json.loads(self.call('a11y','--json'))['data']['violations']
+        row = dict(state=name,width=width,theme=theme,controls=len(controls),unnamed=sum(not r.get('name') for r in controls),violations=[v['id'] for v in issues])
+        if issues or row['unnamed']: raise RuntimeError(str(row))
+        return row
+
+
+class Failure(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.send_response(503); self.send_header('Content-Length','0'); self.end_headers()
+
+    def log_message(self,*args): pass
+
+
+def breaker(b,base,ws,width,theme,sink):
+    rows=[]
+    def record(name,text):
+        b.wait(text); rows.append(b.record(name,width,theme))
+    dest=b.post('/destinations',{'name':'Walk breaker','url':sink},ws)
+    ep=b.post('/endpoints',{'name':'Walk breaker source'},ws)
+    b.post('/routes',{'name':'Walk failures','endpoint_id':ep['id'],'destination_ids':[dest['id']]},ws)
+    url=base+'/app/destinations/'+dest['id']
+    b.call('open',url); record('disabled','Circuit breaker')
+    b.call('find','role','button','click','--name','Edit','--exact'); record('edit','Circuit failure threshold')
+    b.call('find','label','Circuit failure threshold','fill','1');record('configure','Circuit cooldown (seconds)')
+    b.call('find','role','button','click','--name','Save','--exact');record('closed','closed · 1 failure')
+    with urlopen(Request(ep['url'],data=b'fixture'),timeout=5) as r:
+        if r.status!=200:raise RuntimeError('fixture capture failed')
+    path='/api/v1/destinations/'+dest['id'];check='fetch('+json.dumps(path)+',{headers:'+json.dumps({'X-WrongEndpoint-Workspace':ws})+'}).then(r=>r.json()).then(d=>d.health.circuit_state==="open")'
+    b.call('wait','--fn',check); b.call('open',url);record('open','open · 1 failure')
+    return rows
+
+
+def walk(port,output):
+    base=f'http://localhost:{port}';rows=[];account=dict(email='owner@example.invalid',password=secrets.token_urlsafe(28))
+    with ThreadingHTTPServer(('127.0.0.1',0),Failure) as sink, tempfile.TemporaryDirectory() as tmp:
+        t=threading.Thread(target=sink.serve_forever,daemon=True);t.start();config=Path(tmp)/'config.json';config.write_text('{}')
+        try:
+            for width in (390,1440):
+                for theme in ('light','dark'):
+                    b=Browser(config)
+                    try:
+                        b.call('open',base+'/login');b.call('set','viewport',str(width),'860');b.js('localStorage.setItem("we.theme",'+json.dumps(theme)+')')
+                        me=b.post('/auth/login',account) if rows else b.post('/auth/setup',dict(account,name='Walk owner',setup_token=os.environ['WE_SETUP_TOKEN']))
+                        rows.extend(breaker(b,base,me['workspaces'][0]['id'],width,theme,'http://127.0.0.1:'+str(sink.server_port)))
+                    finally:b.call('close')
+        finally:sink.shutdown();t.join()
+    output.write_text(json.dumps(rows,indent=2)+'\n');print(f'{len(rows)} states')
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,required=True);parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();walk(args.port,args.out)

@@ -1,0 +1,162 @@
+[
+  {
+    "state": "disabled",
+    "width": 390,
+    "theme": "light",
+    "controls": 12,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "edit",
+    "width": 390,
+    "theme": "light",
+    "controls": 18,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "configure",
+    "width": 390,
+    "theme": "light",
+    "controls": 19,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "closed",
+    "width": 390,
+    "theme": "light",
+    "controls": 13,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "open",
+    "width": 390,
+    "theme": "light",
+    "controls": 13,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "disabled",
+    "width": 390,
+    "theme": "dark",
+    "controls": 13,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "edit",
+    "width": 390,
+    "theme": "dark",
+    "controls": 18,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "configure",
+    "width": 390,
+    "theme": "dark",
+    "controls": 19,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "closed",
+    "width": 390,
+    "theme": "dark",
+    "controls": 14,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "open",
+    "width": 390,
+    "theme": "dark",
+    "controls": 14,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "disabled",
+    "width": 1440,
+    "theme": "light",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "edit",
+    "width": 1440,
+    "theme": "light",
+    "controls": 18,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "configure",
+    "width": 1440,
+    "theme": "light",
+    "controls": 19,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "closed",
+    "width": 1440,
+    "theme": "light",
+    "controls": 27,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "open",
+    "width": 1440,
+    "theme": "light",
+    "controls": 27,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "disabled",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 27,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "edit",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 18,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "configure",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 19,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "closed",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 28,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "open",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 28,
+    "unnamed": 0,
+    "violations": []
+  }
+]

@@ -5,13 +5,12 @@ each guarantee. Three independent techniques are used. Each covers what the othe
 
 | Technique | What it shows | Limit |
 |---|---|---|
-| Model checking (TLA+, `make tla`) | The design of the delivery state machine is correct for **every** interleaving of the modelled actions | A model of the design, not the code. One delivery, bounded |
-| Fault injection on real processes (`make chaos`) | The implementation keeps its invariants when processes and PostgreSQL are killed under load | Random. It shows the absence of violations in the runs that were made |
+| Model checking (TLA+, `make tla`) | The design of the delivery state machine is correct for **every** interleaving of the modelled actions | Bounded models, not the code; separate models check destination slots and circuit probes |
+| Fault injection on real processes (`make chaos`) | The implementation keeps its invariants when processes and PostgreSQL are killed under load | Random; the short and two-hour runs gave different results |
 | Deterministic integration tests (`make test-race`) | Each failure case, one at a time, on the real SQL | Only the cases that were written |
 
 A test cannot prove that software is correct. The claim here is narrower: the design is
-checked exhaustively inside the bounds of the model, and the implementation was attacked
-with the faults listed below and did not break an invariant. Five deliberately broken
+checked exhaustively inside the bounds of the model. Short runs reported no invariant violations. Both [two-hour runs](../bench/results/SOAK.md) failed their drain and recovery checks. The repeat retained every acknowledged event and stayed within all three destination limits, but left 239,416 deliveries open at the deadline. Five deliberately broken
 implementations were run against the failure test; each was detected (see "Does the test
 detect a broken implementation?"). Not every invariant has such a mutation.
 
@@ -25,7 +24,7 @@ detect a broken implementation?"). Not every invariant has such a mutation.
 | G4 | **Truthful success.** A delivery is `succeeded` only if the destination answered 2xx |
 | G5 | **No early loss.** A delivery is dead-lettered only after its complete budget |
 | G6 | **Exclusive ownership.** Only the holder of the lease can requeue or dead-letter a delivery. A worker that lost its lease can only report a real success while the delivery is open. It cannot requeue, dead-letter or re-open it |
-| G7 | **Self-recovery.** After any of the faults below, the system continues without a manual step |
+| G7 | **Recovery target.** The system should resume delivery without a manual step. Two-hour recovery within the four-minute deadline was not demonstrated |
 
 What is **not** guaranteed: exactly-once delivery and ordering. If the answer of a
 destination is lost, the delivery is sent again. Destinations must deduplicate on

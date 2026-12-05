@@ -14,6 +14,8 @@ import (
 type DestinationRow struct {
 	api.Destination
 	ConsecutiveFailures int
+	CircuitState        string
+	OpenUntil           *time.Time
 	LastSuccessAt       *time.Time
 	LastFailureAt       *time.Time
 	LastError           string
@@ -24,19 +26,21 @@ type DestinationRow struct {
 
 const destinationCols = `d.id, d.project_id, d.name, d.description, d.url, d.auth_type, d.auth_hint, d.timeout_ms, d.max_concurrency,
 	d.rate_limit_per_sec, d.retry_policy, d.paused, d.verified_at, d.verification_method, d.verification_code, d.archived_at,
-	d.created_at, d.updated_at, st.consecutive_failures, st.last_success_at, st.last_failure_at, st.last_error,
+	CASE WHEN br.destination_id IS NOT NULL THEN jsonb_build_object('consecutive_failures',br.threshold,'cooldown_seconds',br.cooldown) END AS circuit_breaker,
+ CASE WHEN br.destination_id IS NULL THEN 'disabled' WHEN br.open_until IS NULL THEN 'closed' WHEN br.open_until>now() THEN 'open' ELSE 'half_open' END AS circuit_state,br.open_until,
+ d.created_at, d.updated_at, st.consecutive_failures, st.last_success_at, st.last_failure_at, st.last_error,
 	(SELECT count(*) FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'pending') AS pending,
 	(SELECT count(*) FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'running') AS running,
 	(SELECT count(*) FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'dead') AS dead`
 
-const destinationFrom = ` FROM destinations d JOIN destination_state st ON st.destination_id = d.id `
+const destinationFrom = ` FROM destinations d JOIN destination_state st ON st.destination_id = d.id LEFT JOIN destination_breakers br ON br.destination_id=d.id `
 
 func (r *DestinationRow) finish(requireVerified bool) *api.Destination {
 	d := &r.Destination
 	d.Verified = !requireVerified || d.VerifiedAt != nil
 	h := api.DestinationHealth{
 		ConsecutiveFailures: r.ConsecutiveFailures, LastSuccessAt: r.LastSuccessAt, LastFailureAt: r.LastFailureAt,
-		LastError: r.LastError, Pending: r.Pending, Running: r.Running, Dead: r.Dead,
+		CircuitState: r.CircuitState, OpenUntil: r.OpenUntil, LastError: r.LastError, Pending: r.Pending, Running: r.Running, Dead: r.Dead,
 	}
 	switch {
 	case d.Paused:
@@ -121,7 +125,10 @@ func (s *Store) CreateDestination(ctx context.Context, ws string, d *api.Destina
 			return mapErr(err)
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO destination_state (destination_id, workspace_id) VALUES ($1, $2)`, id, ws)
-		return err
+		if err != nil {
+			return err
+		}
+		return setBreaker(ctx, tx, id, d.CircuitBreaker)
 	})
 	return id, err
 }
@@ -149,7 +156,10 @@ func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destina
 	c.set(b.Archived != nil, "archived_at", d.ArchivedAt)
 	c.set(resetVerification, "verified_at", d.VerifiedAt)
 	c.set(resetVerification, "verification_method", d.VerificationMethod)
-	return c.update(ctx, s.DB(ctx), "destinations", ws, d.ID)
+	if err := c.update(ctx, s.DB(ctx), "destinations", ws, d.ID); err != nil {
+		return err
+	}
+	return setBreaker(ctx, s.DB(ctx), d.ID, b.CircuitBreaker)
 }
 
 func (s *Store) MarkDestinationVerified(ctx context.Context, ws, id, url, method string) (bool, error) {
