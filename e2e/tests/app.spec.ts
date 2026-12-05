@@ -210,7 +210,7 @@ test.describe('signed in', () => {
     };
     await createDestination('Order service', `${state.mockUrl}/ok`);
     await page.getByRole('button', { name: 'Send test request' }).click();
-    await expect(page.getByText('Test request')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Test request' })).toBeVisible();
     await expect(page.getByLabel('Destination detail').getByText('200').first()).toBeVisible();
     await createDestination('Broken service', `${state.mockUrl}/broken`);
 
