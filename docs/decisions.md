@@ -303,6 +303,14 @@ window), so this is safe.
 
 **Consequence.** Operators must trust the issuer's email checks. Replacing a subject cannot silently rebind its old account. Expired or consumed state requires starting again. Hosted provider compatibility is not established by the local test issuer.
 
+## Phase 5: treat a password reset as an account-wide change
+
+**Context.** A member may own other workspaces. Workspace administrator rights cannot grant authority over that person's password.
+
+**Decision.** Require the setup account's recent session, never a bearer token. Use a one-hour random link delivered out of band; place its secret in the fragment and store only its hash. Replace older links on issue. Change the password, consume the link, revoke old sessions and tokens, and record use in one transaction. Retain an instance-level issue/use ledger without reusable secrets. Do not disable MFA or create a password for an SSO-only account.
+
+**Consequence.** Two concurrent redemptions cannot both succeed. Operators must verify identity, deliver the link securely and arrange new automation tokens. A workspace administrator cannot use this flow against another workspace's owner.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

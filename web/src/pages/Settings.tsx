@@ -619,6 +619,7 @@ function AccountTab() {
       <div className="col">
         <h2>Profile</h2>
         {!demo && <Link className="link" to="/account/security">Authenticator security</Link>}
+        {me?.user.is_instance_admin && <Link className="link" to="/account/reset-links">Password reset links</Link>}
         <div className="form-grid">
           <Field label="Email">{(id) => <input id={id} className="input" readOnly value={me?.user.email ?? ''} />}</Field>
           <Field label="Name">{(id) => <input id={id} className="input" disabled={demo} value={name} onChange={(e) => setName(e.target.value)} />}</Field>

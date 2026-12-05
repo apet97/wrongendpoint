@@ -61,7 +61,7 @@ func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Princi
 		s.log.Error("session lookup", "error", err)
 		return nil, newError(http.StatusServiceUnavailable, "", "Authentication is temporarily unavailable.")
 	}
-	p := &auth.Principal{Kind: "user", UserID: su.UserID, Email: su.Email, Name: su.Name, SessionID: su.SessionID, IsDemo: su.IsDemo, MFAVerified: su.MFAVerified}
+	p := &auth.Principal{Kind: "user", UserID: su.UserID, Email: su.Email, Name: su.Name, SessionID: su.SessionID, IsDemo: su.IsDemo, MFAVerified: su.MFAVerified, IsInstanceAdmin: su.IsInstanceAdmin}
 	if !needWorkspace {
 		return p, nil
 	}
@@ -115,8 +115,10 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 	if !p.Allows(perm) {
 		msg := "Your role does not permit this operation."
 		code := "insufficient_role"
-		if perm.Account {
+		if perm.Account && p.Kind != "user" {
 			msg, code = "This operation requires a user session, not an API token.", "session_required"
+		} else if perm.InstanceAdmin {
+			msg = "Only the setup account can manage reset links."
 		} else if auth.RoleAtLeast(p.Role, perm.Role) {
 			msg, code = "The API token lacks the `"+perm.Scope+"` scope.", "insufficient_scope"
 		}

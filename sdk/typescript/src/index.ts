@@ -133,6 +133,12 @@ export class WrongEndpoint {
 
   permissions = (o?: RequestOptions) => this.http.call('get','/me/permissions',o);
 
+  readonly passwordReset = {
+    issue:(email:string,o?:RequestOptions)=>this.http.call('post','/admin/password-reset-links',{...o,body:{email}}),
+    history:(o?:RequestOptions)=>this.http.call('get','/admin/password-reset-links',o),
+    redeem:(token:string,password:string,o?:RequestOptions)=>this.http.call('post','/auth/reset-password',{...o,body:{token,password}}),
+  };
+
   readonly oidc = {
     start:(o?:RequestOptions)=>this.http.call('post','/auth/oidc/start',o),
     complete:(state:string,code:string,o?:RequestOptions)=>this.http.call('post','/auth/oidc/complete',{...o,body:{state,code}}),

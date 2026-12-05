@@ -596,6 +596,21 @@ test.describe('signed in', () => {
     await expect(page.getByRole('heading', { name: 'Order service' })).toBeVisible();
   });
 
+  test('setup account issues a private link and a member redeems it once',async({page,browser,baseURL})=>{
+    const email='reset-fixture@example.org';const who=await (await page.request.get('/api/v1/auth/me')).json();
+    const invitation=await page.request.post('/api/v1/workspace/invitations',{headers:{'X-WrongEndpoint-Workspace':who.workspaces[0].id},data:{email,role:'member'}});expect(invitation.status()).toBe(201);
+    const context=await browser.newContext({baseURL});try{
+      const member=await context.newPage();expect((await member.request.post('/api/v1/auth/register',{data:{email,name:'Reset fixture',password:'original browser password',invitation_token:(await invitation.json()).token}})).status()).toBe(200);
+      await page.goto('/account/reset-links');await page.getByLabel('Account email').fill(email);await page.getByRole('button',{name:'Create reset link'}).click();
+      const link=await page.getByLabel('One-time reset link').inputValue();await expectAccessible(page,'reset link audit');
+      await member.goto(link);await expect(member.getByLabel('New password',{exact:true})).toBeVisible();expect(new URL(member.url()).hash).toBe('');
+      await expectAccessible(member,'reset password');await member.getByLabel('New password',{exact:true}).fill('changed browser password');await member.getByLabel('Confirm new password').fill('changed browser password');await member.getByRole('button',{name:'Set new password'}).click();await expect(member.getByRole('main').getByRole('status')).toContainText('Your password has changed');
+      await member.goto(link);await expect(member.getByLabel('New password',{exact:true})).toBeVisible();await expect.poll(()=>new URL(member.url()).hash).toBe('');
+      await member.goto('/login');await member.getByLabel('Email').fill(email);await member.getByLabel('Password',{exact:true}).fill('changed browser password');await member.getByRole('button',{name:'Sign in',exact:true}).click();await expect(member).toHaveURL(/\/app\/inbox/);
+      await member.goto(link);await member.getByLabel('New password',{exact:true}).fill('not a valid second use');await member.getByLabel('Confirm new password').fill('not a valid second use');await member.getByRole('button',{name:'Set new password'}).click();await expect(member.getByRole('main').getByRole('alert')).toContainText('already used');
+    }finally{await context.close()}
+  });
+
   test('enroll an authenticator and sign in with a single-use recovery code', async ({ page }) => {
     const email = 'mfa-fixture@example.org', password = 'only for the browser test';
     const who = await (await page.request.get('/api/v1/auth/me')).json();

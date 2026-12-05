@@ -43,14 +43,15 @@ func (s *Store) UpdateUser(ctx context.Context, id string, name *string, passwor
 }
 
 type SessionUser struct {
-	MFAVerified bool
-	SessionID   string
-	UserID      string
-	Email       string
-	Name        string
-	IsDemo      bool
-	ExpiresAt   time.Time
-	LastSeenAt  time.Time
+	IsInstanceAdmin bool
+	MFAVerified     bool
+	SessionID       string
+	UserID          string
+	Email           string
+	Name            string
+	IsDemo          bool
+	ExpiresAt       time.Time
+	LastSeenAt      time.Time
 }
 
 func (s *Store) CreateSession(ctx context.Context, db DBTX, userID string, tokenHash []byte, ip, userAgent string, ttl time.Duration) (string, error) {
@@ -64,7 +65,7 @@ func (s *Store) CreateSession(ctx context.Context, db DBTX, userID string, token
 }
 
 func (s *Store) SessionByHash(ctx context.Context, tokenHash []byte) (*SessionUser, error) {
-	su, err := queryOne[SessionUser](ctx, s.Pool, `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, s.expires_at, s.last_seen_at,s.mfa_verified
+	su, err := queryOne[SessionUser](ctx, s.Pool, `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, u.is_instance_admin, s.expires_at, s.last_seen_at,s.mfa_verified
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, tokenHash)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 )
 
 var problemHints = map[string]string{
+	"invalid_reset_link":           "Ask the instance administrator for a new one-hour reset link.",
 	"oidc_unavailable":             "Ask the operator to check issuer discovery and the configured endpoints.",
 	"invalid_oidc":                 "Start single sign-on again in the same browser.",
 	"oidc_account_unavailable":     "Ask the operator to review account linking and signup policy.",

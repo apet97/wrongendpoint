@@ -1,0 +1,194 @@
+[
+  {
+    "state": "history",
+    "width": 390,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "issued",
+    "width": 390,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "redeem",
+    "width": 390,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "used",
+    "width": 390,
+    "theme": "light",
+    "controls": 1,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "reused",
+    "width": 390,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "missing",
+    "width": 390,
+    "theme": "light",
+    "controls": 0,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "history",
+    "width": 390,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "issued",
+    "width": 390,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "redeem",
+    "width": 390,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "used",
+    "width": 390,
+    "theme": "dark",
+    "controls": 1,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "reused",
+    "width": 390,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "missing",
+    "width": 390,
+    "theme": "dark",
+    "controls": 0,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "history",
+    "width": 1440,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "issued",
+    "width": 1440,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "redeem",
+    "width": 1440,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "used",
+    "width": 1440,
+    "theme": "light",
+    "controls": 1,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "reused",
+    "width": 1440,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "missing",
+    "width": 1440,
+    "theme": "light",
+    "controls": 0,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "history",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "issued",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "redeem",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "used",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 1,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "reused",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "missing",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 0,
+    "unnamed": 0,
+    "violations": []
+  }
+]

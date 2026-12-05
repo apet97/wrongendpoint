@@ -423,6 +423,10 @@ func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Perm
 	case p.Account:
 		op.Security = []map[string][]string{{"sessionCookie": {}}}
 		permText = "Requires a signed-in user session."
+		if p.InstanceAdmin {
+			permText = "Requires the instance administrator's user session."
+			op.Extensions["x-instance-admin"] = true
+		}
 	default:
 		op.Security = []map[string][]string{{"bearerAuth": {}}, {"sessionCookie": {}}}
 		permText = fmt.Sprintf("Requires workspace role `%s` or higher. API tokens need the `%s` scope.", p.Role, p.Scope)

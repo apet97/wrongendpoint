@@ -4,6 +4,30 @@
  */
 
 export interface paths {
+    "/admin/password-reset-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the last 100 link audit records without their secrets
+         * @description Requires the instance administrator's user session.
+         */
+        get: operations["list-password-reset-links"];
+        put?: never;
+        /**
+         * Issue a one-hour password reset link as the setup account
+         * @description Requires the instance administrator's user session.
+         */
+        post: operations["create-password-reset-link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit-log": {
         parameters: {
             query?: never;
@@ -167,6 +191,23 @@ export interface paths {
         put?: never;
         /** Create an account */
         post: operations["register-account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/reset-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Redeem a one-time link and revoke old sessions and API tokens */
+        post: operations["reset-password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2429,6 +2470,7 @@ export interface components {
              *     invalid_credentials: Check the sign-in credentials.
              *     invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
              *     invalid_oidc: Start single sign-on again in the same browser.
+             *     invalid_reset_link: Ask the instance administrator for a new one-hour reset link.
              *     invalid_token: Replace the invalid or revoked token.
              *     last_owner: Assign another owner first.
              *     limit_exceeded: Remove unused resources before creating more.
@@ -2460,7 +2502,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -2725,6 +2767,9 @@ export interface components {
             expires_at: string;
             role: string;
             workspace_name: string;
+        };
+        IssueBody: {
+            email: string;
         };
         LatencyStats: {
             /** Format: int64 */
@@ -3164,6 +3209,27 @@ export interface components {
             body_modified: boolean;
             headers: components["schemas"]["Header"][] | null;
             method: string;
+            url: string;
+        };
+        ResetAudit: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            id: string;
+            issue_request_id: string;
+            issued_by?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            use_request_id?: string;
+            /** Format: date-time */
+            used_at?: string;
+            user_id?: string;
+        };
+        ResetLink: {
+            /** Format: date-time */
+            expires_at: string;
+            id: string;
             url: string;
         };
         ResetMockRequest: {
@@ -3654,6 +3720,10 @@ export interface components {
              */
             retention_days?: number;
         };
+        UseBody: {
+            password: string;
+            token: string;
+        };
         User: {
             /** Format: date-time */
             created_at: string;
@@ -3783,6 +3853,68 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "list-password-reset-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetAudit"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-password-reset-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetLink"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-audit-log": {
         parameters: {
             query?: {
@@ -4095,6 +4227,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Me"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reset-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UseBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

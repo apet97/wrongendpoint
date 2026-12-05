@@ -92,6 +92,7 @@ func (s *Server) me(ctx context.Context, userID string) (*api.Me, error) {
 func (s *Server) registerIdentity() {
 	s.registerMFA()
 	s.registerOIDC()
+	s.registerReset()
 	const tagAuth, tagWs = "Authentication", "Workspace"
 
 	reg(s, http.MethodGet, "/instance", "get-instance", tagAuth, "Describe this installation", permPublic,

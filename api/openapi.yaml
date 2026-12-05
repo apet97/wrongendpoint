@@ -1289,6 +1289,7 @@ components:
             invalid_credentials: Check the sign-in credentials.
             invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
             invalid_oidc: Start single sign-on again in the same browser.
+            invalid_reset_link: Ask the instance administrator for a new one-hour reset link.
             invalid_token: Replace the invalid or revoked token.
             last_owner: Assign another owner first.
             limit_exceeded: Remove unused resources before creating more.
@@ -1349,6 +1350,7 @@ components:
             - invalid_credentials
             - invalid_mfa
             - invalid_oidc
+            - invalid_reset_link
             - invalid_token
             - last_owner
             - limit_exceeded
@@ -2011,6 +2013,15 @@ components:
         - email
         - role
         - expires_at
+      type: object
+    IssueBody:
+      additionalProperties: false
+      properties:
+        email:
+          maxLength: 254
+          type: string
+      required:
+        - email
       type: object
     LatencyStats:
       additionalProperties: false
@@ -3080,6 +3091,52 @@ components:
         - headers
         - body
         - body_modified
+      type: object
+    ResetAudit:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        expires_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        issue_request_id:
+          type: string
+        issued_by:
+          type: string
+        revoked_at:
+          format: date-time
+          type: string
+        use_request_id:
+          type: string
+        used_at:
+          format: date-time
+          type: string
+        user_id:
+          type: string
+      required:
+        - id
+        - created_at
+        - expires_at
+        - issue_request_id
+      type: object
+    ResetLink:
+      additionalProperties: false
+      properties:
+        expires_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        url:
+          type: string
+      required:
+        - id
+        - url
+        - expires_at
       type: object
     ResetMockRequest:
       additionalProperties: false
@@ -4158,6 +4215,21 @@ components:
           minimum: 1
           type: integer
       type: object
+    UseBody:
+      additionalProperties: false
+      properties:
+        password:
+          maxLength: 256
+          minLength: 10
+          type: string
+        token:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - token
+        - password
+      type: object
     User:
       additionalProperties: false
       properties:
@@ -4444,6 +4516,61 @@ info:
   version: 1.0.0
 openapi: 3.1.0
 paths:
+  /admin/password-reset-links:
+    get:
+      description: Requires the instance administrator's user session.
+      operationId: list-password-reset-links
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/ResetAudit"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - sessionCookie: []
+      summary: Read the last 100 link audit records without their secrets
+      tags:
+        - Authentication
+      x-instance-admin: true
+    post:
+      description: Requires the instance administrator's user session.
+      operationId: create-password-reset-link
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResetLink"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - sessionCookie: []
+      summary: Issue a one-hour password reset link as the setup account
+      tags:
+        - Authentication
+      x-instance-admin: true
   /audit-log:
     get:
       description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
@@ -4740,6 +4867,28 @@ paths:
           description: Error
       security: []
       summary: Create an account
+      tags:
+        - Authentication
+  /auth/reset-password:
+    post:
+      operationId: reset-password
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UseBody"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security: []
+      summary: Redeem a one-time link and revoke old sessions and API tokens
       tags:
         - Authentication
   /auth/sessions:

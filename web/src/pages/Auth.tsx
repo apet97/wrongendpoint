@@ -65,7 +65,7 @@ function FormError({ error }: { error: string }) {
 }
 
 export function safeNext(value: string | null) {
-  if (!value || !/^\/(app\/|invite\/|account\/security$)/.test(value) || value.includes('\\')) return '/app/inbox';
+  if (!value || !/^\/(app\/|invite\/|account\/(security|reset-links)$)/.test(value) || value.includes('\\')) return '/app/inbox';
   return value;
 }
 

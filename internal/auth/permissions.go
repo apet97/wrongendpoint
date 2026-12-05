@@ -31,25 +31,27 @@ func RoleAtLeast(role, min string) bool {
 func ValidRole(role string) bool { return roleRank[role] > 0 }
 
 type Permission struct {
-	Public  bool
-	Account bool
-	Role    string
-	Scope   string
+	InstanceAdmin bool
+	Public        bool
+	Account       bool
+	Role          string
+	Scope         string
 }
 
 type Principal struct {
-	MFAVerified bool
-	Kind        string
-	UserID      string
-	Email       string
-	Name        string
-	SessionID   string
-	TokenID     string
-	TokenName   string
-	WorkspaceID string
-	Role        string
-	Scopes      []string
-	IsDemo      bool
+	IsInstanceAdmin bool
+	MFAVerified     bool
+	Kind            string
+	UserID          string
+	Email           string
+	Name            string
+	SessionID       string
+	TokenID         string
+	TokenName       string
+	WorkspaceID     string
+	Role            string
+	Scopes          []string
+	IsDemo          bool
 }
 
 func (p *Principal) Label() string {
@@ -78,7 +80,7 @@ func (p *Principal) Allows(perm Permission) bool {
 		return true
 	}
 	if perm.Account {
-		return p.Kind == "user"
+		return p.Kind == "user" && (!perm.InstanceAdmin || p.IsInstanceAdmin)
 	}
 	if p.WorkspaceID == "" || !RoleAtLeast(p.Role, perm.Role) {
 		return false

@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from '
 import { Shell } from './components/Shell';
 import { Dialog, ErrorState, Loading } from './components/ui';
 import { Login, Register, Setup, OIDCCallback, safeNext } from './pages/Auth';
+import { ResetLinks, ResetPassword } from './pages/PasswordReset';
 import { Landing } from './pages/Landing';
 import { matchPath, navigate, useLocation } from './router';
 import { SessionProvider, useSession } from './session';
@@ -58,6 +59,8 @@ function Routes() {
   const { me, workspace, instance } = useSession();
 
   if (path === '/') return <Landing />;
+  if (path === '/reset-password') return <ResetPassword/>;
+  if (path === '/account/reset-links') return me ? <ResetLinks/> : <Redirect to="/login?next=/account/reset-links"/>;
   if (path === '/oidc/callback') return <OIDCCallback/>;
   if (path === '/login') return me ? <Redirect to={safeNext(query.get('next'))} /> : <Login />;
   if (path === '/setup') return me ? <Redirect to="/app/inbox" /> : <Setup />;

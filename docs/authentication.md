@@ -1,5 +1,13 @@
 # Account security
 
+## Password reset without email
+
+Only the setup account can create a password reset link. Sign in within the last ten minutes, open **Settings → Account → Password reset links**, verify the person's identity, enter their account email, and send the generated link through a private channel. A workspace owner, a workspace administrator, and an API token cannot grant a reset. The installation sends no email. An SSO-only account that has no local password has no password to reset.
+
+Each link is valid for one hour. Creating a new link for the same user revokes the earlier link. The secret is in the URL fragment, not in the HTTP request path or query. Only its SHA-256 hash is stored while usable. Never paste the link in logs, screenshots or public chat. Redeeming the link changes the password, consumes the hash, revokes the user's sessions and API tokens across workspaces, and invalidates pending MFA login challenges. It does **not** disable the authenticator. Sign in again after reset.
+
+The setup account can inspect the latest 100 issue and use records. The audit includes actor, target, timestamps and request IDs but cannot return a link secret. Reset records are instance-wide, not an invitation or a workspace permission. The UI and REST operations share the same checks.
+
 ## Single sign-on (OIDC)
 
 Configure one trusted issuer with `WE_OIDC_ISSUER`, `WE_OIDC_CLIENT_ID` and, for a confidential client, `WE_OIDC_CLIENT_SECRET`. Register the exact callback `WE_BASE_URL/oidc/callback` at the provider. Use HTTPS outside loopback. Keep `WE_OIDC_ALLOW_SIGNUP=false` unless new verified identities should get accounts. Complete local instance setup first. OIDC needs neither a proxy-provided identity header nor a provider-specific plugin.
