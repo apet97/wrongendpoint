@@ -170,53 +170,73 @@ func (s *Server) registerObservability() {
 }
 
 // exportConfiguration writes the workspace configuration. Secrets and credentials are not
-// part of any API type, so they cannot leak here.
+// part of any API type, so they cannot leak here. Every list is read page by page: the
+// export contains every resource, not the first page.
 func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(any) bool) {
 	line := func(kind string, v any) bool { return emit(map[string]any{"kind": kind, "data": v}) }
-	if eps, err := s.store.ListEndpoints(ctx, ws, store.EndpointFilter{IncludeArchived: true}, store.PageParams{Limit: 200}); err == nil {
-		for i := range eps.Items {
-			if !line("endpoint", s.finishEndpoint(&eps.Items[i])) {
+	// each calls list for every page and fn for every item. It stops when fn returns false
+	// or a list fails. A failed list ends the export early; the client sees a short file.
+	each := func(list func(p store.PageParams) (next string, more bool, err error)) {
+		cursor := ""
+		for {
+			next, more, err := list(store.PageParams{Limit: 200, Cursor: cursor})
+			if err != nil {
+				s.log.Error("configuration export", "error", err)
 				return
 			}
+			if !more || next == "" {
+				return
+			}
+			cursor = next
 		}
 	}
-	if ds, err := s.store.ListDestinations(ctx, ws, store.DestinationFilter{IncludeArchived: true}, s.requireVerified(), store.PageParams{Limit: 200}); err == nil {
-		for i := range ds.Items {
-			d := ds.Items[i]
+	ok := true
+	each(func(p store.PageParams) (string, bool, error) {
+		pg, err := s.store.ListEndpoints(ctx, ws, store.EndpointFilter{IncludeArchived: true}, p)
+		for i := 0; ok && err == nil && i < len(pg.Items); i++ {
+			ok = line("endpoint", s.finishEndpoint(&pg.Items[i]))
+		}
+		return pg.NextCursor, ok && pg.HasMore, err
+	})
+	each(func(p store.PageParams) (string, bool, error) {
+		pg, err := s.store.ListDestinations(ctx, ws, store.DestinationFilter{IncludeArchived: true}, s.requireVerified(), p)
+		for i := 0; ok && err == nil && i < len(pg.Items); i++ {
+			d := pg.Items[i]
 			d.VerificationCode = ""
-			if !line("destination", d) {
-				return
+			ok = line("destination", d)
+		}
+		return pg.NextCursor, ok && pg.HasMore, err
+	})
+	each(func(p store.PageParams) (string, bool, error) {
+		pg, err := s.store.ListRoutes(ctx, ws, "", p)
+		for i := 0; ok && err == nil && i < len(pg.Items); i++ {
+			ok = line("route", pg.Items[i])
+		}
+		return pg.NextCursor, ok && pg.HasMore, err
+	})
+	each(func(p store.PageParams) (string, bool, error) {
+		pg, err := s.store.ListMocks(ctx, ws, "", p)
+		for i := 0; ok && err == nil && i < len(pg.Items); i++ {
+			if ok = line("mock", s.finishMock(&pg.Items[i])); !ok {
+				break
+			}
+			rules, rerr := s.store.ListMockRules(ctx, ws, pg.Items[i].ID)
+			if rerr != nil {
+				return "", false, rerr
+			}
+			for j := 0; ok && j < len(rules); j++ {
+				ok = line("mock_rule", rules[j])
 			}
 		}
-	}
-	if rs, err := s.store.ListRoutes(ctx, ws, "", store.PageParams{Limit: 200}); err == nil {
-		for i := range rs.Items {
-			if !line("route", rs.Items[i]) {
-				return
-			}
+		return pg.NextCursor, ok && pg.HasMore, err
+	})
+	each(func(p store.PageParams) (string, bool, error) {
+		pg, err := s.store.ListTestCases(ctx, ws, "", p)
+		for i := 0; ok && err == nil && i < len(pg.Items); i++ {
+			ok = line("test_case", pg.Items[i])
 		}
-	}
-	if ms, err := s.store.ListMocks(ctx, ws, "", store.PageParams{Limit: 200}); err == nil {
-		for i := range ms.Items {
-			if !line("mock", s.finishMock(&ms.Items[i])) {
-				return
-			}
-			if rules, err := s.store.ListMockRules(ctx, ws, ms.Items[i].ID); err == nil {
-				for j := range rules {
-					if !line("mock_rule", rules[j]) {
-						return
-					}
-				}
-			}
-		}
-	}
-	if ts, err := s.store.ListTestCases(ctx, ws, "", store.PageParams{Limit: 200}); err == nil {
-		for i := range ts.Items {
-			if !line("test_case", ts.Items[i]) {
-				return
-			}
-		}
-	}
+		return pg.NextCursor, ok && pg.HasMore, err
+	})
 }
 
 // registerAll registers every API operation.

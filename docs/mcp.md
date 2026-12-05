@@ -97,8 +97,8 @@ This is a guard against mistakes. It is not a security boundary: an assistant ca
 
 ## Safety
 
-- Events are redacted. The assistant sees masked credentials unless the token has the
-  `events:reveal` scope.
+- Events and delivery attempts are always redacted. The MCP server never asks for the
+  original values, also when the token has the `events:reveal` scope.
 - Captured payloads are text that a third party controls. They can contain instructions
   that try to mislead an assistant (prompt injection). Use a read-only token when the
   assistant reads untrusted payloads.

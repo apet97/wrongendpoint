@@ -349,10 +349,20 @@ func main() {
 	run(scenario{Name: "end-to-end delivery (ingest to destination)", Requests: n, Concurrency: 64, Seconds: total.Seconds(), PerSecond: float64(delivered.Load()) / total.Seconds(),
 		Errors: int64(n) - delivered.Load(), PeakRSSMiB: smp.done(), CPUSeconds: cpu1 - cpu0}, len(small), "time from the first request until the last delivery reached the destination; destination concurrency 64, one worker process")
 
+	// A search term in every 50th event (2 %), for the search scenario below. The newest
+	// rows then hold too few matches for one page, so search uses the trigram index and
+	// reads every match. This is the slowest case that docs/verification.md names.
+	mid := []byte(`{"id":"evt_mid","type":"invoice.created","note":"midterm-4b1e"}`)
+	midOrSmall := func(i int) []byte {
+		if i%50 == 0 {
+			return mid
+		}
+		return small
+	}
 	// Optional: grow the table before the read scenarios.
 	if *preload > 0 {
-		run(drive(fmt.Sprintf("ingest 1 KiB, sustained for %d events", *preload), *preload, *conc, pid, func(int) error { return post(plain, small, nil) }), len(small),
-			"the same request as the first scenario, sent until the table has the stated size")
+		run(drive(fmt.Sprintf("ingest 1 KiB, sustained for %d events", *preload), *preload, *conc, pid, func(i int) error { return post(plain, midOrSmall(i), nil) }), len(small),
+			"the same request as the first scenario, sent until the table has the stated size; every 50th event carries the search term of the 2 % scenario")
 	}
 
 	// 5. Read path: event listing while data is present.
@@ -362,16 +372,9 @@ func main() {
 	for i := 0; i < 20; i++ {
 		must(post(plain, rare, nil))
 	}
-	// A term in 2 % of the events, spread evenly over the newest 5000 events. The newest
-	// rows then hold too few matches for one page, so search uses the trigram index and
-	// reads every match. This is the slowest case that docs/verification.md names.
-	mid := []byte(`{"id":"evt_mid","type":"invoice.created","note":"midterm-4b1e"}`)
+	// The 2 % term also in the newest 5000 events, so that the scenario exists without -preload.
 	for i := 0; i < 5000; i++ {
-		body := small
-		if i%50 == 0 {
-			body = mid
-		}
-		must(post(plain, body, nil))
+		must(post(plain, midOrSmall(i), nil))
 	}
 	// Refresh planner statistics, as autovacuum does about a minute after a bulk load.
 	conn, err = pgx.Connect(ctx, dbURL)
@@ -380,7 +383,7 @@ func main() {
 	must(err)
 	conn.Close(ctx)
 	run(drive("API search, term in 20 events", 400, 8, pid, func(int) error { return a.call("GET", "/events?limit=20&q=needle-7f3a9c", nil, nil) }), 0, "substring search answered from the trigram index; the benchmark runs `ANALYZE events` first, as autovacuum does shortly after a bulk load")
-	run(drive("API search, term in 2 % of recent events", 200, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=midterm-4b1e", nil, nil) }), 0, "the newest rows hold too few matches for a page, so the trigram index selects every match; cost grows with the number of matching events in the workspace")
+	run(drive("API search, term in 2 % of events", 200, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=midterm-4b1e", nil, nil) }), 0, "every 50th of the newest 5000 events (and of the preloaded events) contains the term; the newest rows hold too few matches for a page, so the trigram index selects every match; cost grows with the number of matching events in the workspace")
 	run(drive("API search, term in every event", 100, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=payment_intent", nil, nil) }), 0, "the newest rows already hold a full page of matches, so the trigram index is not used")
 
 	conn, err = pgx.Connect(ctx, dbURL)

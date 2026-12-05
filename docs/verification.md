@@ -6,15 +6,16 @@ This document maps each requirement to the check that proves it. It also lists w
 ## Results on the final code
 
 Continuous integration runs on GitHub for every push:
-<https://github.com/apet97/wrongendpoint/actions>. All 8 jobs pass on the final commit.
+<https://github.com/apet97/wrongendpoint/actions>. The table describes the jobs. The run
+for a commit is linked from the commit on GitHub.
 
 | CI job (GitHub-hosted runners) | What it runs | Result |
 |---|---|---|
-| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | Pass. 95 Go test functions, 15 SDK tests, 18 web tests |
-| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | Pass. 15 tests in each engine |
-| Failure test | `make chaos`: 90 s of load with process and PostgreSQL kills, 14 invariants | Pass. 0 violations |
-| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | Pass. 1,165,786 distinct states |
-| Windows build and unit tests | Both binaries are built and run on `windows-latest`. Unit tests | Pass |
+| Lint, unit and integration tests | `make build`, generated files are current, `make lint`, `make test-race` (the complete suite with the race detector, real PostgreSQL 18.6), `make test-js` | 101 Go test functions, 15 SDK tests, 18 web tests |
+| End-to-end and accessibility tests | `make e2e` in Chromium, Firefox and WebKit (3 jobs) | 16 tests in each engine |
+| Failure test | `make chaos`: 90 s of load with process and PostgreSQL kills, two directed scenarios, 15 invariants | 0 violations |
+| Fuzz targets and TLA+ model | `make fuzz`, `make tla` | 3,747,198 distinct states |
+| Windows build and tests | Both binaries are built and run on `windows-latest`. Unit tests. Integration tests against the PostgreSQL server of the runner image | |
 | Container image builds | `docker build` of the complete `Dockerfile`, then `docker run … version` | Pass |
 
 The `Scale` workflow is started by hand. Its last runs:
@@ -22,14 +23,14 @@ The `Scale` workflow is started by hand. Its last runs:
 | Job | Result |
 |---|---|
 | Benchmark with 1,016,520 events in the table (2.6 GB) | [bench/results/SCALE.md](../bench/results/SCALE.md). Ingest stayed at 3,700 to 7,200 events per second over one million events with 0 errors. List: 7 ms. Search: 9 ms for a rare term, 1.3 ms for a common term |
-| Failure test for 20 minutes | [bench/results/SOAK.md](../bench/results/SOAK.md). 427 faults, 143,998 requests, 14 invariants, 0 violations |
+| Failure test for 20 minutes (before the review) | [bench/results/SOAK.md](../bench/results/SOAK.md). 427 faults, 143,998 requests, 14 invariants, 0 violations |
 
 Results from the development machine (macOS arm64, 8 CPUs):
 
 | Check | Result |
 |---|---|
-| Failure test for 5 minutes | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 106 faults, 0 violations. See [failure-testing.md](failure-testing.md) |
-| Benchmark | [bench/results/RESULTS.md](../bench/results/RESULTS.md). Measured before the last changes to the completion rule and to search |
+| Failure test for 5 minutes | [bench/results/CHAOS.md](../bench/results/CHAOS.md). 108 faults, 15 invariants, 0 violations (2026-12-05). See [failure-testing.md](failure-testing.md) |
+| Benchmark | [bench/results/RESULTS.md](../bench/results/RESULTS.md). Measured on the code of the review (2026-12-05) |
 | Known vulnerabilities | `govulncheck ./...`, `pnpm audit --prod`: none found |
 | Workflow files | `actionlint`: clean |
 
@@ -42,7 +43,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | # | Requirement | Verified by |
 |---|---|---|
 | 1 | Accounts, sessions, setup token | `TestSetupLoginAndSessions`, e2e "setup creates the first account" |
-| 1 | Roles, scoped tokens, audit | `TestRolesTokensAndAudit`, `TestEveryOperationDeclaresPermission`, `TestPermissions` |
+| 1 | Roles, scoped tokens, audit | `TestRolesTokensAndAudit`, `TestEveryOperationDeclaresPermission`, `TestPermissions`, `TestRotateTokenOfAnotherUserIsRefused`, `TestRotateCannotWidenScopes` |
 | 1 | Invitations, single-user mode | `TestRolesTokensAndAudit`, `TestSingleUserMode` |
 | 2 | Capture with exact bytes, any method, binary bodies | `TestCaptureFidelity` |
 | 2 | Limits, quota, configured response | `TestIngestLimitsAndStates`, `TestStorageQuota`, `TestConfiguredResponse` |
@@ -56,20 +57,20 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | 4 | Rotation, tolerance, on ingest | `TestSecretRotation`, `TestSignatureVerificationOnIngest`, `TestSignVerifyRoundTrip` (property test) |
 | 5 | Filters, transformations, limits | `TestFilter`, `TestTransform`, `TestExpressionLimits`, `TestFormBodiesAreAddressable` |
 | 5 | Preview, several destinations | `TestRoutePreviewAndRoutingRules`, e2e "destinations, a route with a transformation and a dry run" |
-| 5 | Destination auth and health | `TestDeliverySuccessTransformAndHistory`, `TestDestinationOwnershipVerification` |
+| 5 | Destination auth and health | `TestDeliverySuccessTransformAndHistory`, `TestDestinationOwnershipVerification`, `TestVerificationDoesNotUndoAConcurrentPause` |
 | 6 | Retry with backoff, dead letter, manual retry, cancel | `TestRetryBackoffThenSuccess`, `TestDeadLetterManualRetryAndCancel`, `TestBackoffBounds`, `TestDecide`, `TestDecideInvariants`, `TestRetryAfter` |
 | 6 | Pause, concurrency limit, rate limit | `TestPauseResumeAndConcurrencyLimit`, `TestDestinationRateLimit` |
 | 6 | Several workers, no duplicate claim | `TestConcurrentEnginesDoNotDuplicate` |
 | 6 | Crash recovery | `TestWorkerCrashAfterDestinationProcessedRequest`, `TestWorkerProcessKilledMidDelivery` (a real process, `SIGKILL`), `TestPendingDeliveriesSurviveRestart` |
-| 6 | Fencing of stale workers | `TestStaleWorkerCannotOverwriteDelivery`, `TestLateSuccessFromStaleWorkerIsFinal`, TLA+ `FenceUnique` and `StaleOnlySucceeds`, failure test I13 and I14 |
-| 6 | Correctness under process and database kills | The failure test, invariants I1 to I14. See [failure-testing.md](failure-testing.md) |
+| 6 | Fencing of stale workers | `TestStaleWorkerCannotOverwriteDelivery`, `TestLateSuccessFromStaleWorkerIsFinal`, `TestCompleteAttemptAndCancelDoNotDeadlock`, TLA+ `FenceUnique` and `StaleOnlySucceeds`, failure test I13, I14 and I15 |
+| 6 | Correctness under process and database kills | The failure test, invariants I1 to I15. See [failure-testing.md](failure-testing.md) |
 | 6 | Poison deliveries, graceful shutdown | `TestPoisonDeliveryDeadLetters`, `TestGracefulShutdownFinishesInFlight` |
 | 7 | Replay, edits, provenance | `TestReplaySemantics`, e2e "retry a dead letter, replay an event with a preview" |
 | 7 | Bulk replay with confirmation | `TestBulkReplayRequiresConfirmationAndRespectsDestinationState` |
 | 8 | Mock matching, parameters, sequences, faults, templates | `TestPattern`, `TestDeterministicResolution`, `TestValidateRule`, `TestMockEndpoints`, e2e "mock endpoint" |
 | 8 | OpenAPI import | `TestImportOpenAPI`, `TestMockOpenAPIImport` |
 | 9 | Templates, signing, schema, saved tests, CI output | `TestTestingTools`, `TestEvaluate`, `TestTemplatesAreWellFormed`, `TestRequestSchemaValidation`, e2e "save a captured event as a test" |
-| 10 | CLI commands, JSON output, exit codes | `TestCLI` (runs the built binary) |
+| 10 | CLI commands, JSON output, exit codes | `TestCLI` (runs the CLI in the test process through `cli.Run`, not the built binary) |
 | 10 | Local forwarding | `TestCLIListenForwardsToLocalService` |
 | 11 | OpenAPI document is current and well-formed | `TestOpenAPIDocumentIsCurrent`, `TestOpenAPIDocumentShape` |
 | 11 | Every response matches the contract | The integration test client validates each API response against the OpenAPI schema |
@@ -77,8 +78,8 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | 11 | TypeScript SDK | 15 unit tests, `TestTypeScriptSDK` (3 tests against a real server), README examples are type-checked |
 | 12 | MCP server | `TestMCPServer` (an MCP client session over an in-memory transport, including scopes and the confirmation flow). The stdio transport was checked by hand: `initialize` and `tools/list` return 18 tools |
 | 13 | Metrics, health endpoints | `TestOperationalEndpointsAndHostSeparation`, e2e "operations dashboard" |
-| 14 | Retention, safe for active deliveries | `TestRetentionCleanup` |
-| 14 | Export, deletion | `TestExportAndEndpointDeletion` |
+| 14 | Retention, safe for active deliveries | `TestRetentionCleanup`, `TestRetentionDoesNotDeleteARetriedDelivery`, TLA+ `NoOpenDeliveryDeleted` |
+| 14 | Export, deletion | `TestExportAndEndpointDeletion`, `TestConfigurationExportIsComplete` |
 | 14 | Migrations | `TestMigrations`. An upgrade of a version 1 database with 8 events was also run by hand: all rows were converted |
 | 14 | Backup and restore | Run by hand: `pg_dump`, restore into an empty database, equal row counts and body hash |
 
@@ -86,7 +87,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 
 | Requirement | Verified by |
 |---|---|
-| SSRF policy, address classes, IPv6 forms | `TestCheckAddrStrict`, `TestCheckAddrTrustedAndLists`, `TestCheckURL` |
+| SSRF policy, address classes, IPv6 forms (mapped, compatible, translated, NAT64, 6to4, outside 2000::/3) | `TestCheckAddrStrict`, `TestCheckAddrTrustedAndLists`, `TestCheckURL` |
 | DNS rebinding (check at connection time) | `TestDialTimeEnforcement`, `TestOutboundPolicyEnforcedAtDeliveryTime` |
 | No redirects, no environment proxy | `TestRedirectsAreNotFollowed`, `TestEnvironmentProxyIsIgnored` |
 | Response limits | `TestResponseBoundsAndClassification` |
@@ -99,6 +100,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | Forwarding loops | `TestForwardingLoopProtection` |
 | Demo isolation | `TestDemoMode` |
 | Masked values do not leak through lists, the stream or search | `TestCaptureFidelity`, `TestLiveStream`, `TestListFilterSearchAndPagination`. Each was confirmed to fail without the fix |
+| Masked values do not leak through delivery attempts, request previews or test cases | `TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted`. Confirmed to fail on commit 3dd81b5 |
 
 ### Design and accessibility
 
@@ -106,6 +108,7 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 |---|---|
 | No serious or critical axe violation (WCAG 2.1 A and AA rules) | e2e: the main pages in the light theme at 1440 px, and the inspector and operations pages in the dark theme at 390 px and 1440 px |
 | Keyboard use | e2e "keyboard: command palette and list navigation" |
+| Menus, focus return from dialogs, live announcements | e2e "keyboard and screen readers: menus, focus return from dialogs, announcements". Every assertion failed on commit 3dd81b5 |
 | Offline, error, empty and not-found states | e2e "states" |
 | Landing page with synthetic preview, onboarding | e2e "landing page", "setup" |
 
@@ -113,17 +116,37 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 
 | Technique | What it checks |
 |---|---|
-| TLA+ (`spec/tla`) | Fence uniqueness, budget, real success, finality, liveness. See [the model README](../spec/tla/README.md) |
+| TLA+ (`spec/tla`) | Fence uniqueness, budget, real success, finality, deletion of events, liveness. See [the model README](../spec/tla/README.md) |
 | Property test (`rapid`) | Sign then verify succeeds for every provider and payload |
 | `TestDecideInvariants` | The retry decision never exceeds the budget or the deadline |
 | Fuzz: `FuzzVerifyNeverPanics` | Signature verification never panics on arbitrary headers and bodies |
 | Fuzz: `FuzzParsePath` | The JSON path parser never panics and is bounded |
 | Fuzz: `FuzzBody` | Redaction never panics, keeps JSON valid, and always masks a configured field |
 
-## Findings of the final review
+## Findings of the independent review
 
-The review was done by the same author as the code. It was **not** an independent
-third-party review. It found these defects, and all were fixed:
+An independent review was made on 2026-12-05, starting at commit 3dd81b5. It is a code
+review with tests. It is not a security audit. Each fix has a test that failed on 3dd81b5.
+
+| Finding | Fix |
+|---|---|
+| An administrator could rotate the API token of an owner and receive its secret. The token acts with the role of its owner, so the administrator could act as an owner and promote itself | Only the owner of a token can rotate it. `TestRotateTokenOfAnotherUserIsRefused` |
+| An API token could rotate a sibling token with wider scopes and receive its secret | An API token can rotate only a token whose scopes it holds. `TestRotateCannotWidenScopes` |
+| Delivery attempts and request previews (delivery, route, replay) showed credential-like query parameters (with `forward_query`), the headers and body fields that an endpoint redacts, and the `Set-Cookie` header of a destination, to viewers. Test runs against a destination showed its `Set-Cookie` header | Masked like the event detail. `TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted` |
+| A test case created from an event copied credential-like query parameters and the redacted headers, also without `include_sensitive_headers`. Viewers can read test cases | Left out unless `include_sensitive_headers` is set. Same test |
+| Retention could delete a delivery that an operator had just retried: the retention statement decided from a snapshot, and the cascade deleted the re-opened delivery. The same race existed for replays and for the delete operation | Lock the events, re-check in a later statement; a retry locks the event. `TestRetentionDoesNotDeleteARetriedDelivery`, TLA+ `NoOpenDeliveryDeleted` |
+| Ownership verification wrote back the whole destination when it finished (up to 20 s later). A pause or an archive made meanwhile was undone | Only the verification columns are written, for the URL that was checked. `TestVerificationDoesNotUndoAConcurrentPause` |
+| `CompleteAttempt` locked the attempt row before the delivery row; cancel and the reaper lock the other way. PostgreSQL aborted one of them with a deadlock | The delivery row is locked first. `TestCompleteAttemptAndCancelDoNotDeadlock` |
+| The strict outbound policy allowed IPv6 addresses outside 2000::/3, including IPv4-translated addresses such as `::ffff:0:7f00:1` (127.0.0.1 behind a SIIT translator). The trusted policy allowed the metadata address in that form | IPv6 outside 2000::/3 is refused (NAT64 excepted); the IPv4 address inside a translated address is checked. `TestCheckAddrStrict`, `TestCheckAddrTrustedAndLists` |
+| The configuration export contained at most 200 resources of each kind | Every page is exported. `TestConfigurationExportIsComplete` |
+| Release archives did not contain the `NOTICE` file | Added to `scripts/release.sh`. Checked by running the script; no automated test |
+| Removing the late-success rule passed all 14 invariants of the failure test | Directed scenario and invariant I15. Mutation M5 in [failure-testing.md](failure-testing.md) |
+| Accessibility: menus had no arrow-key navigation and did not move focus; closing a dialog sent focus to the page body; new live events and error messages were not announced; token buttons had the same name in every row | Fixed. End-to-end test "keyboard and screen readers" |
+
+## Findings of the author's own review
+
+The first review was done by the same author as the code. It found these defects, and all
+were fixed:
 
 | Finding | Fix |
 |---|---|
@@ -174,16 +197,17 @@ Read this section before you depend on the project.
 
 - **Certificates from a public authority.** The Caddy overlay was run with the internal
   authority of Caddy. Automatic certificates for a real domain need a public server.
-- **The release workflow.** It runs when a version tag is pushed. No tag was pushed.
-  `scripts/release.sh` was run locally for all 5 targets.
-- **Accessibility:** automated checks in three browser engines. No test with a screen
-  reader was done. An automated test cannot replace it.
+- **The release workflow.** It runs when a version tag is pushed. No tag was pushed. The
+  review changed it: tests run first, a pre-release tag does not move `latest`, and the
+  image cross-compiles instead of building under emulation. The workflow passes
+  `actionlint`. `scripts/release.sh` and the multi-platform image build were run locally.
+- **Accessibility:** automated checks in three browser engines, and end-to-end tests for
+  menus, focus return and live regions. No test with a screen reader was done. An
+  automated test cannot replace it.
 - **Larger and longer.** The largest database in any test had one million events. The
   longest run under faults was 20 minutes. Nothing was run for days.
-- **Windows.** The binaries run and the unit tests pass on Windows. The integration
-  tests, which need PostgreSQL, did not run there.
-- **No external security audit**, and no independent review. The same author wrote and
-  reviewed the code.
+- **No external security audit.** One independent code review was made (see above). It
+  did not cover every area; its report lists what it did not review.
 
 ### Not built
 
@@ -197,12 +221,32 @@ Read this section before you depend on the project.
 
 ### Known limits
 
-- Rate limits are per process and per client address.
+- Rate limits are per process and per client address. The sign-in limit is also per
+  account: repeated failed attempts from anywhere slow down sign-in for that account.
+- The destination concurrency limit counts `running` deliveries. A cancel, a late success
+  or an expired lease frees a slot while the request of that attempt can still be in
+  flight. The destination can then briefly receive more concurrent requests than the limit.
+- Configured header redaction is a display filter too. Search matches the values of
+  headers that an endpoint redacts by configuration (built-in credential headers are not
+  indexed).
+- A test case created with `include_sensitive_headers` keeps the credential headers, and
+  every viewer of the workspace can read them. A test case keeps the exact body, also the
+  fields that the endpoint redacts.
+- When the URL of a destination changes, its stored credentials are kept and are sent to
+  the new URL. A member can therefore send a credential that an administrator stored to a
+  server of their choice (after ownership verification, if it is required).
 - Search covers the first 64 KiB of a text body. A term that is neither rare nor common
   (in roughly 1 to 4 percent of the events) is the slowest case: the index selects all
-  matching rows.
+  matching rows. A rare term pays for both steps of the search (the newest rows, then the
+  index); in the benchmark of 2026-12-05 it took about twice as long as before the
+  newest-rows step was added.
+- An export that fails part-way (a database error) ends the stream early. The file then
+  looks complete; nothing marks the end.
+- `wrongendpoint listen` without `events:reveal` forwards the masked value
+  (`[REDACTED]`) of credential-like query parameters instead of leaving them out.
 - Configured body redaction is a display filter. Search still matches the original text.
-- The TLA+ model covers one delivery. It does not model rate limits or pause.
+- The TLA+ model covers one delivery. It does not model rate limits or pause. These only
+  delay a claim.
 - PostgreSQL replication and failover were not tested. See
   [failure-testing.md](failure-testing.md).
 - The project has not been used in production.

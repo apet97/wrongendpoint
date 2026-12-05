@@ -108,9 +108,13 @@ pending ──claim──▶ running ──2xx───────────�
 
 A worker claims work for one destination at a time:
 
-1. It takes a transaction-level advisory lock for the destination. This makes the
-   concurrency limit and the rate limit exact across all worker processes.
-2. It counts running deliveries and applies the rate limit (GCRA).
+1. It takes a transaction-level advisory lock for the destination. Claims for one
+   destination are therefore serialized across all worker processes.
+2. It counts running deliveries and applies the rate limit (GCRA). The concurrency limit
+   counts deliveries in the state `running`, not requests in flight. A cancel, a late
+   success or an expired lease frees a slot at once, while the request of that attempt
+   can still be in flight. The destination can then briefly see more concurrent requests
+   than the limit.
 3. It selects due rows with `FOR NO KEY UPDATE SKIP LOCKED`, sets `status = 'running'`,
    increments `attempt_count`, and sets `lease_owner` and `lease_expires_at`.
 4. It commits. The transaction is short. No database transaction is open while the HTTP
@@ -121,6 +125,9 @@ A worker claims work for one destination at a time:
 The worker records the outcome with an update that is fenced on
 `(status = 'running', lease_owner, attempt_count)`. If the fence does not match, the
 worker lost its lease. Its result does not change the delivery.
+
+The completion transaction locks the delivery row before the attempt row. Cancel, the
+reaper and retention lock in the same order, so they cannot deadlock.
 
 One exception: a late 2xx. If the destination accepted the delivery, that is a fact that
 no later attempt can change. A late success therefore finishes the delivery while it is
@@ -137,6 +144,14 @@ A reaper finds rows with `status = 'running'` and an expired lease. It marks the
 `lost` and sets the delivery to `pending` (with backoff) or `dead`. The lease is the
 destination timeout plus `WE_LEASE_MARGIN_SECONDS`.
 
+### Retention and deletion
+
+Retention and the delete operation remove an event only when none of its deliveries is
+`pending` or `running`; the cascade removes the finished deliveries. They lock the events
+first and check in a later statement, because a statement sees only what was committed
+when it started. An operator retry locks the event before it re-opens a delivery, so a
+retry and a deletion of the same event cannot overlap.
+
 ### Guarantees
 
 - **At-least-once.** A delivery that was accepted at ingest is sent until it succeeds,
@@ -151,7 +166,7 @@ destination timeout plus `WE_LEASE_MARGIN_SECONDS`.
 The TLA+ model in [spec/tla](../spec/tla/README.md) checks the fence, the budget and the
 liveness of this state machine. The integration tests check the same properties on the
 real SQL. A fault-injection test kills and freezes real processes and PostgreSQL under
-load and then checks 14 invariants. See [failure-testing.md](failure-testing.md).
+load and then checks 15 invariants. See [failure-testing.md](failure-testing.md).
 
 ### Retry policy
 
@@ -163,7 +178,7 @@ answer and a request that the outbound policy blocked are never retried.
 ## Outbound requests
 
 Every request to a user-defined URL goes through `internal/outbound`: deliveries,
-destination tests, ownership checks.
+destination tests, ownership checks and test cases that target a destination.
 
 - The policy check runs in the dialer `Control` hook, on the resolved IP address, at
   connection time. A DNS answer that changes between validation and connection (DNS

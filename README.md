@@ -139,14 +139,16 @@ acknowledged event was lost and no delivery was stuck. See
   connection time. This also covers DNS rebinding and redirects.
 - Workspace isolation in every query and in the schema (composite foreign keys).
 - Signing secrets and destination credentials are encrypted with AES-256-GCM.
-- Credentials are masked in every view. A reveal needs a permission and is audited.
+- Credentials are masked in the views of events, deliveries and request previews, in the
+  live stream and in search. A reveal needs a permission and is audited.
 - CSRF protection, a strict Content-Security-Policy, sandboxed user-defined responses.
 
 Limits that you must know:
 
 - Event payloads are stored in clear text in PostgreSQL. Use disk encryption.
 - There is no multi-factor authentication and no single sign-on.
-- No external security audit has been done.
+- No external security audit has been done. One independent code review was made; see
+  [docs/verification.md](docs/verification.md).
 
 See [docs/threat-model.md](docs/threat-model.md) and [SECURITY.md](SECURITY.md).
 
@@ -159,9 +161,9 @@ CI runs on every push: <https://github.com/apet97/wrongendpoint/actions>.
 | Go unit and integration tests, race detector, real PostgreSQL | `make test-race` | Yes |
 | SDK and web unit tests | `make test-js` | Yes |
 | End-to-end and accessibility tests in Chromium, Firefox and WebKit | `make e2e-all` | Yes |
-| Failure test: process and PostgreSQL kills under load, 14 invariants | `make chaos` | Yes |
+| Failure test: process and PostgreSQL kills under load, 15 invariants | `make chaos` | Yes |
 | Fuzz targets, TLA+ model of the delivery state machine | `make fuzz`, `make tla` | Yes |
-| Windows build and unit tests, container image build | | Yes |
+| Windows build, unit tests and integration tests, container image build | | Yes |
 | Benchmark with one million events, 20-minute failure test | `Scale` workflow | By hand |
 
 Measured results:

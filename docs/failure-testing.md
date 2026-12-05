@@ -10,9 +10,10 @@ each guarantee. Three independent techniques are used. Each covers what the othe
 | Deterministic integration tests (`make test-race`) | Each failure case, one at a time, on the real SQL | Only the cases that were written |
 
 A test cannot prove that software is correct. The claim here is narrower: the design is
-checked exhaustively inside the bounds of the model, the implementation was attacked with
-the faults listed below and did not break an invariant, and each check was shown to detect
-a deliberately broken implementation.
+checked exhaustively inside the bounds of the model, and the implementation was attacked
+with the faults listed below and did not break an invariant. Five deliberately broken
+implementations were run against the failure test; each was detected (see "Does the test
+detect a broken implementation?"). Not every invariant has such a mutation.
 
 ## The guarantees
 
@@ -23,7 +24,7 @@ a deliberately broken implementation.
 | G3 | **At-least-once delivery.** Every delivery reaches the destination until the destination accepts it, the retry budget is used, or a user cancels it |
 | G4 | **Truthful success.** A delivery is `succeeded` only if the destination answered 2xx |
 | G5 | **No early loss.** A delivery is dead-lettered only after its complete budget |
-| G6 | **Exclusive ownership.** Only the holder of the lease acts on a delivery. A worker that lost its lease cannot requeue, dead-letter or re-open it |
+| G6 | **Exclusive ownership.** Only the holder of the lease can requeue or dead-letter a delivery. A worker that lost its lease can only report a real success while the delivery is open. It cannot requeue, dead-letter or re-open it |
 | G7 | **Self-recovery.** After any of the faults below, the system continues without a manual step |
 
 What is **not** guaranteed: exactly-once delivery and ordering. If the answer of a
@@ -33,10 +34,10 @@ destination is lost, the delivery is sent again. Destinations must deduplicate o
 ## 1. Model checking
 
 `spec/tla/Delivery.tla` models claim, send, fenced completion, crash, lease expiry, reaping,
-cancellation and operator retry. Tasks of the same worker process share one lease owner,
-so the fence is also checked between two goroutines of one process.
+cancellation, operator retry and deletion of the event. Tasks of the same worker process
+share one lease owner, so the fence is also checked between two goroutines of one process.
 
-TLC explores the complete state graph: **1,165,786 distinct states**, no error.
+TLC explores the complete state graph: **3,747,198 distinct states**, no error.
 
 | Property | Guarantee |
 |---|---|
@@ -45,7 +46,8 @@ TLC explores the complete state graph: **1,165,786 distinct states**, no error.
 | `SuccessIsReal`: `succeeded` implies a 2xx answer | G4 |
 | `OpenSuccessIsRecorded`: a 2xx answer that reaches the database while the delivery is open always finishes it | G3, G4 |
 | `PendingHasBudget`, `WithinBudget`: the attempt budget is never exceeded | G5 |
-| `SucceededIsFinal`: nothing changes `succeeded` | G4 |
+| `SucceededIsFinal`: nothing except a deletion changes `succeeded` | G4 |
+| `NoOpenDeliveryDeleted`: retention and event deletion never remove an open delivery | G3 |
 | `EventuallyFinal` (liveness): with fair workers the delivery reaches a final state | G3, G7 |
 
 Two checks show that the model is not vacuous:
@@ -79,10 +81,18 @@ prints.
 Every run injects each process fault at least once. A supervisor restarts killed processes,
 as a container restart policy does.
 
-One scenario is directed and not random, because random faults rarely hit this race: a
-worker is frozen with attempt 1 in flight, a second worker takes the delivery over, and
-the first worker is resumed exactly while attempt 2 is in flight. It then reports the
-failure of attempt 1.
+Two scenarios are directed and not random, because random faults rarely hit these races:
+
+- Stale failure (I14): a worker is frozen with attempt 1 in flight, a second worker takes
+  the delivery over after the lease expired, and the first worker is resumed exactly while
+  attempt 2 is in flight. It then reports the failure of attempt 1.
+- Late success (I15): the destination accepts attempt 1, but its worker is frozen before it
+  reads the answer. An operator cancels and retries the delivery, a second worker sends
+  attempt 2, and the first worker resumes while attempt 2 is in flight and reports the
+  success. Attempt 2 then fails. This scenario uses a destination with a 30 s timeout. A
+  takeover through lease expiry cannot set it up: the request timer of the frozen worker
+  always expires before its lease, and on resume the timeout usually wins over the
+  buffered answer.
 
 ### Invariants
 
@@ -98,28 +108,32 @@ destination received.
 | I4 | Every delivery reaches `succeeded` or `dead`. None is stuck | G3, G7 |
 | I5 | Every `succeeded` delivery was accepted by the destination, by the destination's own record | G4 |
 | I6 | Every `dead` delivery used its complete budget | G5 |
-| I7 | Every request at the destination belongs to an attempt that the database recorded first | G6 |
+| I7 | Every request at the destination belongs to an attempt that the database recorded. (The check runs after the test. It cannot show that the row was written before the request was sent; the claim transaction commits before the request starts, by the code.) | G6 |
 | I8 | No attempt is sent twice | G6 |
 | I9 | The attempt history is complete and closed: no gap, no attempt left `running` | G7 |
 | I10 | A delivery is never received more often than it has attempts | G3 |
 | I11 | After the faults, 25 new events are accepted and delivered without a manual step | G7 |
 | I12 | No delivery has more attempts than its budget | G5, G6 |
 | I13 | A new attempt never reaches the destination while the previous one is still in flight inside its timeout | G6 |
-| I14 | In the directed scenario, the stale report changes nothing: the destination sees attempts 1 and 2 only | G6 |
+| I14 | In the stale-failure scenario, the stale report changes nothing: the destination sees attempts 1 and 2 only | G6 |
+| I15 | In the late-success scenario, the delivery is `succeeded` after 2 attempts and the destination sees no attempt 3 | G3, G6 |
 
 ### Result
 
-The last run is in [bench/results/CHAOS.md](../bench/results/CHAOS.md). Run of 2026-12-04:
+The last run is in [bench/results/CHAOS.md](../bench/results/CHAOS.md). Run of 2026-12-05,
+on the code of the independent review:
 
-- 5 minutes at 120 events per second: 35,990 requests.
-- 106 faults: 53 worker kills, 33 worker freezes, 14 API kills, 6 PostgreSQL kills.
-- 33,710 requests were acknowledged. All 33,710 are stored. **No acknowledged event was lost.**
-- 33,712 deliveries: 33,678 succeeded, 34 dead after 6 attempts each. None stuck.
-- The queue drained 16.7 s after the faults stopped.
-- **All 14 invariants hold. 0 violations.**
+- 5 minutes at 120 events per second: 35,982 requests.
+- 108 faults: 45 worker kills, 37 worker freezes, 18 API kills, 8 PostgreSQL kills.
+- 33,013 requests were acknowledged. All 33,013 are stored. **No acknowledged event was lost.**
+- 33,015 deliveries: 32,964 succeeded, 51 dead after 6 attempts each. None stuck.
+- The queue drained 17.8 s after the faults stopped.
+- 3 stale-failure rounds and 3 late-success rounds.
+- **All 15 invariants hold. 0 violations.**
 
-A second, longer run was made on a GitHub-hosted Linux runner
-([bench/results/SOAK.md](../bench/results/SOAK.md)):
+A second, longer run was made on a GitHub-hosted Linux runner on 2026-12-04, before the
+review ([bench/results/SOAK.md](../bench/results/SOAK.md)). It checked the 14 invariants
+of that time; I15 did not exist yet:
 
 - 20 minutes: 143,998 requests.
 - 427 faults: 172 worker kills, 144 worker freezes, 80 API kills, 31 PostgreSQL kills.
@@ -131,19 +145,19 @@ The shorter form of the test (90 s) runs in CI on every push.
 
 Costs that the 5-minute run makes visible:
 
-- 2,280 requests got no acknowledgement (connection error or `503` during an outage). The
+- 2,969 requests got no acknowledgement (connection error or `503` during an outage). The
   sender must retry them. 2 of them were stored: the process died between the commit and
   the answer.
-- 6,252 deliveries were accepted by the destination more than once, at most 6 times. This
-  is the at-least-once behavior: about 15 % of the requests that the destination received
-  were of a kind where the destination did its work and the sender could not learn it.
-- The 34 dead deliveries had all been accepted by the destination, but each time the
+- 6,352 deliveries were accepted by the destination more than once, at most 6 times. This
+  is the at-least-once behavior: the destination did its work and the sender could not
+  learn it.
+- 50 of the 51 dead deliveries had been accepted by the destination, but each time the
   answer was lost. The sender cannot know this. An operator sees them as dead letters.
 
 ### Does the test detect a broken implementation?
 
-A test that always passes proves nothing. Four defects were introduced one at a time, and
-the same tool was run against each:
+A test that always passes proves nothing. Five defects were introduced one at a time, and
+the same tool was run against each. M1 to M4 were run before the review, M5 during it:
 
 | Mutation | Detected by |
 |---|---|
@@ -151,6 +165,7 @@ the same tool was run against each:
 | M2. Completion is not fenced on owner and attempt number | I14 in 3 of 3 rounds (the destination received a third attempt). Also `TestStaleWorkerCannotOverwriteDelivery` and `TestLateSuccessFromStaleWorkerIsFinal` |
 | M3. The acknowledgement is sent before the commit | I1 (371 acknowledged events were not stored) |
 | M4. A claim ignores the lease of a running delivery | I12, I13 (1,713 overlapping attempts), I9 |
+| M5. A late success is ignored (the strict fence of the first version) | I15 in 3 of 3 rounds (the destination received a third attempt). **None of I1 to I14 detected it**: the delivery is retried and accepted again, which at-least-once allows |
 
 M2 was **not** detected by the random faults alone in a 60 s run. The race needs a stale
 report to arrive during the short flight of a newer attempt. This is why the directed
@@ -163,11 +178,13 @@ deterministic tests.
 make db
 make chaos                                            # 90 s
 go run ./bench/cmd/chaos -duration 5m -out bench/results
-go run ./bench/cmd/chaos -seed 1796395356785561000    # the same fault schedule
+go run ./bench/cmd/chaos -seed 1796484785574182000    # the same fault schedule
 ```
 
 The tool kills the PostgreSQL container named by `-pg-container` (default
-`wrongendpoint-dev-pg`). Do not point it at a database that you need. The same seed gives
+`wrongendpoint-dev-pg`). Do not point it at a database that you need. Before it starts, it
+checks that the container publishes the port of the database URL, and it stops if not.
+Use `-pg-container=` to run without the PostgreSQL fault. The same seed gives
 the same schedule of faults, but not the same timing, so a run is not bit-for-bit
 repeatable.
 
@@ -188,6 +205,8 @@ Each test uses a real PostgreSQL server. All are in `internal/integration`.
 | A destination never recovers | `TestDeadLetterManualRetryAndCancel`, `TestPoisonDeliveryDeadLetters` |
 | A destination is blocked by policy after it was saved (DNS rebinding) | `TestOutboundPolicyEnforcedAtDeliveryTime` |
 | Retention runs while deliveries are pending | `TestRetentionCleanup` |
+| Retention runs while an operator retries a dead delivery | `TestRetentionDoesNotDeleteARetriedDelivery` |
+| A worker completes while a user cancels | `TestCompleteAttemptAndCancelDoNotDeadlock` |
 | A client repeats a request after a lost answer | `TestIdempotencyKeys` |
 | A forwarding loop | `TestForwardingLoopProtection` |
 
@@ -213,5 +232,12 @@ after the delivery had finished through another path. Such rows are now closed (
   `synchronous_commit` are on).
 - Replication and failover of PostgreSQL were not tested. After a failover to a replica
   that lags, acknowledged events can be lost unless replication is synchronous.
-- The longest fault run was 20 minutes.
+- The longest fault run was 20 minutes, before the review. After the review the longest
+  run was 5 minutes.
 - The model covers one delivery. Rate limits, pause and ordering are not in the model.
+- No invariant checks the destination concurrency limit. The limit counts `running`
+  deliveries. A cancel, a late success or an expired lease frees a slot while the request of
+  that attempt can still be in flight, so the destination can briefly see more concurrent
+  requests than the limit.
+- Pause, rate limits, cancellation by archiving, and retention are not part of the fault
+  test. Retention and operator retry are covered by a deterministic test only.

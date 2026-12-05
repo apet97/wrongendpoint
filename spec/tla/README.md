@@ -1,8 +1,9 @@
 # TLA+ model of the delivery state machine
 
 `Delivery.tla` models the life of one delivery: claim, send, fenced completion, worker
-crash, lease expiry, reaping, cancellation and operator retry. It follows the SQL in
-`internal/store/deliveries.go`.
+crash, lease expiry, reaping, cancellation, operator retry, and deletion of the event by
+retention or by a user. It follows the SQL in `internal/store/deliveries.go`,
+`internal/store/lifecycle.go` and `internal/store/events.go`.
 
 ## Run it
 
@@ -26,7 +27,8 @@ retry. TLC explores the complete state graph.
 | `EveryRequestIsAnAttempt` | invariant | Each request to the destination belongs to a claimed attempt. |
 | `StaleOnlySucceeds` | action property | A task without the lease can change the delivery only by reporting a real success. |
 | `OpenSuccessIsRecorded` | action property | A 2xx answer that reaches the database while the delivery is open always finishes it. |
-| `SucceededIsFinal` | action property | No action can change `succeeded`. |
+| `SucceededIsFinal` | action property | No action except a deletion can change `succeeded`. |
+| `NoOpenDeliveryDeleted` | action property | A deletion of the event never removes a `pending` or `running` delivery, also when an operator retry runs at the same time. |
 | `AttemptMonotonic` | action property | The attempt counter never decreases. |
 | `EventuallyFinal` | liveness | With fair workers, the delivery reaches a final state and stays there. |
 
@@ -36,18 +38,45 @@ at-least-once behavior. Destinations must deduplicate on the `X-Wrongendpoint-De
 
 ## Last result
 
-Measured on 2026-12-04 with TLC 2 (tla2tools v1.8.0), Java 21:
+Measured on 2026-12-05 with TLC 2 (tla2tools v1.8.0), Java 21:
 
-- `MCDelivery.cfg`: 6,966,367 states generated, 1,165,786 distinct states, depth 31. No error.
+- `MCDelivery.cfg`: 25,015,197 states generated, 3,747,198 distinct states, depth 33. No error.
 - `MCDuplicates.cfg`: `AtMostOnce` is violated in 7 states (claim, lease expiry, reap, second
   claim, both tasks get 2xx), as expected.
 - Mutation check: with `attempt = tattempt[t]` removed from `Fence`, TLC reports that
   `FenceUnique` is violated. The model can detect a broken fence.
+- Mutation check: with the re-check removed from `RetentionDelete` (the deletion code of
+  commit 3dd81b5), TLC reports that `NoOpenDeliveryDeleted` is violated in 6 states: cancel,
+  retention reads its snapshot, operator retry, retention locks the event, retention deletes.
+
+## Deletion of an event
+
+Retention and the delete operation remove events, and the cascade removes their
+deliveries. They must not remove an open delivery. The model has three steps for this,
+because a PostgreSQL statement sees only the data that was committed when it started:
+
+1. `RetentionSnapshot`: the statement sees no open delivery.
+2. `RetentionLock`: it locks the event `FOR UPDATE`. The lock does not re-read the delivery.
+3. `RetentionDelete`: a later statement deletes the event only if it still has no open
+   delivery.
+
+`RetryDelivery` locks the event `FOR KEY SHARE` before it re-opens the delivery. In the
+model, `ManualRetry` is therefore disabled while the event is locked. Without this lock the
+model still holds, because it treats step 3 as one atomic step. In PostgreSQL the lock is
+what makes step 3 atomic with respect to a retry: without it, a retry that commits while
+the delete statement runs is not visible to that statement, and the cascade deletes the
+re-opened delivery. `TestRetentionDoesNotDeleteARetriedDelivery` checks this on the real SQL.
 
 ## Limits of the model
 
 - It covers one delivery. It does not model destination concurrency limits, rate limits,
-  pause, or backoff timing.
+  pause, or backoff timing. These only delay `Claim`; they change no other transition, so
+  they cannot break a safety property. They can delay liveness: a destination that stays
+  paused keeps its deliveries pending.
+- Each action is one atomic step. The model splits a SQL statement into smaller steps only
+  for the deletion of an event (see above). Other races between a statement snapshot and a
+  concurrent commit are not modelled; the fenced updates do not depend on a snapshot,
+  because PostgreSQL re-checks the `WHERE` clause of an `UPDATE` on the newest row version.
 - Time is abstract. A lease can expire at any moment, including while a healthy worker is
   still sending. This is stricter than reality.
 - The model is not generated from the code. The integration tests

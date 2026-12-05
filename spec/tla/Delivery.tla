@@ -17,7 +17,13 @@
 (*   Reap       ReapExpiredLeases: running -> pending or dead.             *)
 (*   Cancel     CancelDelivery: pending or running -> cancelled.           *)
 (*   ManualRetry RetryDelivery: dead or cancelled -> pending with a new    *)
-(*              attempt budget.                                            *)
+(*              attempt budget. It locks the event FOR KEY SHARE first.    *)
+(*   RetentionSnapshot, RetentionLock, RetentionDelete                     *)
+(*              DeleteExpiredEvents and DeleteEvents: lock the event FOR   *)
+(*              UPDATE when it has no open delivery, then, in a later      *)
+(*              statement, delete it (and by cascade the delivery) if it   *)
+(*              still has no open delivery. Two steps, because a statement *)
+(*              sees only what was committed when it started.              *)
 (*                                                                         *)
 (* A "task" is one goroutine that executes one claimed attempt. Several    *)
 (* tasks can belong to the same worker process and then share one          *)
@@ -49,13 +55,16 @@ VARIABLES
     tresult,        \* per task: what the destination answered
     received,       \* how many times the destination received the request
     accepted,       \* how many times the destination answered 2xx
-    manualRetries   \* operator retries used
+    manualRetries,  \* operator retries used
+    retention       \* deletion of the event: "idle", "saw" (snapshot read), "locked"
 
 vars == <<status, attempt, maxAttempts, owner, leaseExpired, tstate, tattempt,
-          tresult, received, accepted, manualRetries>>
+          tresult, received, accepted, manualRetries, retention>>
 
-Statuses == {"pending", "running", "succeeded", "dead", "cancelled"}
-Terminal == {"succeeded", "dead", "cancelled"}
+\* "deleted": the event, and by cascade the delivery, no longer exists.
+Statuses == {"pending", "running", "succeeded", "dead", "cancelled", "deleted"}
+Finished == {"succeeded", "dead", "cancelled"}
+Terminal == Finished \cup {"deleted"}
 Results  == {"ok", "retryable", "permanent"}
 
 AttemptLimit == MaxAttempts * (MaxManualRetries + 1)
@@ -72,6 +81,7 @@ TypeOK ==
     /\ received \in 0..AttemptLimit
     /\ accepted \in 0..AttemptLimit
     /\ manualRetries \in 0..MaxManualRetries
+    /\ retention \in {"idle", "saw", "locked"}
 
 Init ==
     /\ status = "pending"
@@ -85,6 +95,7 @@ Init ==
     /\ received = 0
     /\ accepted = 0
     /\ manualRetries = 0
+    /\ retention = "idle"
 
 (* The fence of CompleteAttempt. *)
 Fence(t) == status = "running" /\ owner = OwnerOf[t] /\ attempt = tattempt[t]
@@ -98,7 +109,7 @@ Claim(t) ==
     /\ leaseExpired' = FALSE
     /\ tstate' = [tstate EXCEPT ![t] = "claimed"]
     /\ tattempt' = [tattempt EXCEPT ![t] = attempt + 1]
-    /\ UNCHANGED <<maxAttempts, tresult, received, accepted, manualRetries>>
+    /\ UNCHANGED <<maxAttempts, tresult, received, accepted, manualRetries, retention>>
 
 Send(t, r) ==
     /\ tstate[t] = "claimed"
@@ -106,7 +117,7 @@ Send(t, r) ==
     /\ tresult' = [tresult EXCEPT ![t] = r]
     /\ received' = received + 1
     /\ accepted' = IF r = "ok" THEN accepted + 1 ELSE accepted
-    /\ UNCHANGED <<status, attempt, maxAttempts, owner, leaseExpired, tattempt, manualRetries>>
+    /\ UNCHANGED <<status, attempt, maxAttempts, owner, leaseExpired, tattempt, manualRetries, retention>>
 
 Complete(t) ==
     /\ tstate[t] = "sent"
@@ -124,21 +135,21 @@ Complete(t) ==
                 ELSE UNCHANGED <<status, owner, leaseExpired>>
     /\ tstate' = [tstate EXCEPT ![t] = "idle"]
     /\ tresult' = [tresult EXCEPT ![t] = "none"]
-    /\ UNCHANGED <<attempt, maxAttempts, tattempt, received, accepted, manualRetries>>
+    /\ UNCHANGED <<attempt, maxAttempts, tattempt, received, accepted, manualRetries, retention>>
 
 Crash(t) ==
     /\ tstate[t] # "idle"
     /\ tstate' = [tstate EXCEPT ![t] = "idle"]
     /\ tresult' = [tresult EXCEPT ![t] = "none"]
     /\ UNCHANGED <<status, attempt, maxAttempts, owner, leaseExpired, tattempt,
-                   received, accepted, manualRetries>>
+                   received, accepted, manualRetries, retention>>
 
 Expire ==
     /\ status = "running"
     /\ ~leaseExpired
     /\ leaseExpired' = TRUE
     /\ UNCHANGED <<status, attempt, maxAttempts, owner, tstate, tattempt, tresult,
-                   received, accepted, manualRetries>>
+                   received, accepted, manualRetries, retention>>
 
 Reap ==
     /\ status = "running"
@@ -147,7 +158,7 @@ Reap ==
     /\ owner' = None
     /\ leaseExpired' = FALSE
     /\ UNCHANGED <<attempt, maxAttempts, tstate, tattempt, tresult, received,
-                   accepted, manualRetries>>
+                   accepted, manualRetries, retention>>
 
 Cancel ==
     /\ status \in {"pending", "running"}
@@ -155,29 +166,62 @@ Cancel ==
     /\ owner' = None
     /\ leaseExpired' = FALSE
     /\ UNCHANGED <<attempt, maxAttempts, tstate, tattempt, tresult, received,
-                   accepted, manualRetries>>
+                   accepted, manualRetries, retention>>
 
 ManualRetry ==
     /\ status \in {"dead", "cancelled"}
+    /\ retention # "locked"   \* FOR KEY SHARE on the event waits for FOR UPDATE
     /\ manualRetries < MaxManualRetries
     /\ status' = "pending"
     /\ maxAttempts' = attempt + MaxAttempts
     /\ manualRetries' = manualRetries + 1
     /\ UNCHANGED <<attempt, owner, leaseExpired, tstate, tattempt, tresult,
-                   received, accepted>>
+                   received, accepted, retention>>
+
+(* Retention or an API deletion, step 1. The statement starts and sees,    *)
+(* in its snapshot, that the event has no open delivery ...                *)
+RetentionSnapshot ==
+    /\ retention = "idle"
+    /\ status \in Finished
+    /\ retention' = "saw"
+    /\ UNCHANGED <<status, attempt, maxAttempts, owner, leaseExpired, tstate, tattempt,
+                   tresult, received, accepted, manualRetries>>
+
+(* ... and then locks the event FOR UPDATE. The lock does not re-read the  *)
+(* delivery: an operator retry can have committed in between. (A retry     *)
+(* that still holds FOR KEY SHARE makes SKIP LOCKED skip the event; in the *)
+(* model a retry is one atomic step, so it holds no lock between steps.)   *)
+RetentionLock ==
+    /\ retention = "saw"
+    /\ retention' = "locked"
+    /\ UNCHANGED <<status, attempt, maxAttempts, owner, leaseExpired, tstate, tattempt,
+                   tresult, received, accepted, manualRetries>>
+
+(* Step 2, a later statement: delete only if there is still no open        *)
+(* delivery. Then commit, which releases the lock.                         *)
+RetentionDelete ==
+    /\ retention = "locked"
+    /\ status' = IF status \in Finished THEN "deleted" ELSE status
+    /\ retention' = "idle"
+    /\ UNCHANGED <<attempt, maxAttempts, owner, leaseExpired, tstate, tattempt,
+                   tresult, received, accepted, manualRetries>>
 
 Next ==
     \/ \E t \in Tasks : Claim(t) \/ Complete(t) \/ Crash(t)
     \/ \E t \in Tasks, r \in Results : Send(t, r)
     \/ Expire \/ Reap \/ Cancel \/ ManualRetry
+    \/ RetentionSnapshot \/ RetentionLock \/ RetentionDelete
 
-(* Crash, Cancel and ManualRetry are not fair: they need not happen.       *)
+(* Crash, Cancel, ManualRetry and RetentionSnapshot are not fair: they     *)
+(* need not happen. A deletion that has started finishes.                  *)
 Fairness ==
     /\ \A t \in Tasks : WF_vars(Claim(t))
     /\ \A t \in Tasks : WF_vars(\E r \in Results : Send(t, r))
     /\ \A t \in Tasks : WF_vars(Complete(t))
     /\ WF_vars(Expire)
     /\ WF_vars(Reap)
+    /\ WF_vars(RetentionLock)
+    /\ WF_vars(RetentionDelete)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -220,8 +264,13 @@ OpenSuccessIsRecorded ==
               => status' = "succeeded"]_vars
 
 (* "succeeded" is final. No action, including a stale completion, a reap,  *)
-(* a cancel or an operator retry, can change it.                           *)
-SucceededIsFinal == [][status = "succeeded" => status' = "succeeded"]_vars
+(* a cancel or an operator retry, can change it. Retention can delete it.  *)
+SucceededIsFinal == [][status = "succeeded" => status' \in {"succeeded", "deleted"}]_vars
+
+(* Retention and event deletion never delete an open delivery, also when an *)
+(* operator retry runs at the same time. Found by the review: the first    *)
+(* implementation checked and deleted in one statement, from a snapshot.   *)
+NoOpenDeliveryDeleted == [][(status # "deleted" /\ status' = "deleted") => status \in Finished]_vars
 
 (* The attempt counter never decreases.                                    *)
 AttemptMonotonic == [][attempt' >= attempt]_vars
@@ -229,7 +278,9 @@ AttemptMonotonic == [][attempt' >= attempt]_vars
 -----------------------------------------------------------------------------
 (* Liveness: with working workers, every delivery reaches a final state    *)
 (* and stays there. This needs the bound on operator retries and does not  *)
-(* cover a paused destination, which the model does not include.           *)
+(* cover a paused destination, which the model does not include. Pause,    *)
+(* the concurrency limit and the rate limit only delay Claim; they change  *)
+(* no other transition, so they cannot break a safety property.            *)
 EventuallyFinal == <>[](status \in Terminal)
 
 -----------------------------------------------------------------------------

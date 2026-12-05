@@ -58,7 +58,9 @@ Controls:
   user-defined URLs.
 - In `strict` mode (the default), the server refuses loopback, private, link-local,
   carrier-grade NAT, multicast, reserved and documentation ranges, for IPv4 and IPv6.
-  IPv4-mapped, IPv4-compatible and NAT64 addresses are unwrapped before the check.
+  IPv6 addresses outside the global unicast range 2000::/3 are refused, except NAT64.
+  IPv4-mapped, IPv4-compatible, IPv4-translated, 6to4 and NAT64 addresses are unwrapped,
+  and the IPv4 rules apply to the embedded address.
 - Cloud metadata addresses are refused in every mode, including `trusted`.
 - The check runs on the resolved address in the dialer, at connection time. This defeats
   DNS rebinding: a name that passes validation and then resolves to an internal address
@@ -90,13 +92,20 @@ Controls:
 
 - Destination ownership verification (`WE_DESTINATION_VERIFICATION=required`). A
   destination must answer a challenge or serve a well-known file before it receives
-  deliveries. This is the default when registration is open or demo mode is on.
+  deliveries. This is the default when registration is open. Demo mode turns it off,
+  because demo forwarding reaches only the built-in sink.
 - Per-destination rate limit and concurrency limit.
 - Bulk replays above 25 deliveries need an explicit confirmation.
 - Demo mode restricts forwarding to the built-in sink of the same installation.
 
 Residual risk: with verification `off`, a member can send requests to any public URL.
 This is the same capability as `curl`. Turn verification on for shared installations.
+
+Residual risk: when a member changes the URL of a destination, the stored credentials
+stay and are sent to the new URL. A member can thus obtain a credential that an
+administrator stored, by pointing the destination at their own server (with
+verification `required`, after proving that they own it). Give destination credentials
+only to destinations in workspaces whose members may use them.
 
 ### T3. Forwarding loops
 
@@ -142,8 +151,14 @@ Captured requests contain `Authorization` headers, cookies and personal data.
 
 Controls:
 
-- Credential headers are masked in every view by default.
-- Endpoints can define more headers, JSON fields and patterns to mask.
+- Credential headers and credential-like query parameters are masked by default in the
+  event detail, the event list, the live stream, delivery attempts and request previews.
+- Endpoints can define more headers, JSON fields and patterns to mask. The same masks
+  apply to delivery attempts and request previews.
+- A destination's `Set-Cookie` response header is masked in delivery attempts and in
+  stored test runs.
+- A test case created from an event leaves out credential headers, the redacted headers
+  and the values of credential-like query parameters, unless the user reveals them.
 - To see original values a user needs the member role, and an API token needs the
   `events:reveal` scope. Each reveal is written to the audit log.
 - The cURL export omits credentials unless the user reveals them.
@@ -156,10 +171,12 @@ Residual risk:
 
 - Redaction is a display filter. The original bytes are stored, because signature
   verification and replay need them.
-- Search matches the body text as received. If an endpoint masks a JSON field by
-  configuration, a user who can search can still test guesses about the value of that
-  field. Do not rely on configured redaction to hide a value from members of the
-  workspace.
+- Search matches the body text as received, and the values of headers that an endpoint
+  masks by configuration. A user who can search can test guesses about those values. Do
+  not rely on configured redaction to hide a value from members of the workspace.
+- A test case created with `include_sensitive_headers` keeps credential headers. The
+  reveal is audited once, when the test case is created; afterwards every viewer can read
+  the test case. A test case also keeps the exact body, including redacted fields.
 
 ### T7. Stored cross-site scripting through captured or configured content
 
@@ -192,9 +209,13 @@ Test: `TestCrossOriginProtection`.
 Controls:
 
 - Argon2id password hashing. Minimum password length.
-- Rate limit on login by client address.
+- Rate limit on login by client address and by account. The account limit also means
+  that anyone can slow down sign-in for a known email address.
 - Sessions are random, stored hashed, expire after 30 days, and can be revoked.
 - Invitations are single-use, expire after 7 days, and are stored hashed.
+- API tokens act with the current role of the user who owns them. Only that user can
+  rotate a token, and a token cannot rotate a token with wider scopes. Administrators can
+  revoke any token of the workspace.
 - The first account needs `WE_SETUP_TOKEN`.
 
 Not provided: multi-factor authentication, single sign-on, password reset by email. An

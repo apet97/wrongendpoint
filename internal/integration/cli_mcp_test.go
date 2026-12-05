@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -75,8 +76,12 @@ func TestCLI(t *testing.T) {
 	if code, out, errOut := r.runIn(context.Background(), token+"\n", "login", "--url", f.env.BaseURL, "--token-stdin"); code != 0 || !strings.Contains(out, "Acme") {
 		t.Fatalf("login: exit %d %s %s", code, out, errOut)
 	}
-	if st, err := os.Stat(r.config); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("config file must be 0600: %v %v", st.Mode(), err)
+	// Windows has no Unix permission bits; there the file is protected by the ACL of the
+	// user's configuration directory (os.UserConfigDir).
+	if st, err := os.Stat(r.config); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Fatalf("config file must be 0600: %v", st.Mode())
 	}
 	if out := r.ok("whoami"); !strings.Contains(out, "Acme") || !strings.Contains(out, "owner") {
 		t.Fatalf("whoami: %s", out)

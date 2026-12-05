@@ -127,11 +127,12 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows build and unit tests
+    name: Windows build, unit and integration tests
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
-      # No PostgreSQL in this job: the integration tests skip themselves.
+      # The unit test step runs without PostgreSQL; the integration tests skip themselves
+      # there and run in their own step against the PostgreSQL server of the runner image.
       WE_TEST_DATABASE_URL: ""
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +149,19 @@ jobs:
       # Without PostgreSQL the integration tests skip themselves; the unit tests run.
       - name: Unit tests
         run: go test ./... -short -count=1
+      # The CLI is the part of the product that people run on Windows, and the CLI tests
+      # are integration tests. The runner image has PostgreSQL installed but stopped.
+      - name: Start the PostgreSQL server of the runner image
+        shell: pwsh
+        run: |
+          $svc = Get-Service -Name 'postgresql*' | Select-Object -First 1
+          Set-Service -Name $svc.Name -StartupType Manual
+          Start-Service -Name $svc.Name
+          & "$env:PGBIN\pg_isready.exe" -h 127.0.0.1 -p 5432 -t 60
+      - name: Integration tests against PostgreSQL
+        env:
+          WE_TEST_DATABASE_URL: postgres://postgres:root@127.0.0.1:5432/postgres?sslmode=disable
+        run: go test ./internal/integration/ -short -count=1
 
   image:
     name: Container image builds

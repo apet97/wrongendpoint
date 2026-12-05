@@ -55,7 +55,7 @@ separately from the database.
 | `WE_OUTBOUND_ALLOW_PORTS` | empty | Allowed ports. Empty: 80 and 443 in `strict` mode, any port in `trusted` mode |
 | `WE_OUTBOUND_ALLOW_HOSTS` | empty | If set, only these host names are allowed |
 | `WE_OUTBOUND_REQUIRE_HTTPS` | `false` | Refuse `http://` destinations |
-| `WE_DESTINATION_VERIFICATION` | `required` when registration is open or demo mode is on, else `off` | `required`: a destination must prove ownership before it receives deliveries |
+| `WE_DESTINATION_VERIFICATION` | `required` when registration is open, else `off` | `required`: a destination must prove ownership before it receives deliveries. Demo mode always sets `off`, because demo forwarding reaches only the built-in sink |
 
 ## Limits and defaults for new workspaces
 

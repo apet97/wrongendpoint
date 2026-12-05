@@ -191,6 +191,7 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if bytes.Contains(body, []byte(`"staleok"`)) {
 		// Scripted behaviour for the late-success scenario: attempt 1 is accepted, but its
 		// worker is frozen before it reads the answer; attempt 2 fails.
+		// The destination of this scenario has a timeout of 30 s.
 		select {
 		case s.stage <- attempt:
 		default:
@@ -201,7 +202,7 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			s.record(id, seen{attempt, true, "scripted_ok", arrived, time.Time{}})
 		case 2:
-			time.Sleep(s.timeout * 9 / 10)
+			time.Sleep(1500 * time.Millisecond)
 			w.WriteHeader(http.StatusInternalServerError)
 			s.record(id, seen{attempt, false, "scripted_500_slow", arrived, time.Time{}})
 		default:
@@ -435,6 +436,15 @@ func main() {
 		"max_concurrency": 32, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &dest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": ep.ID, "name": "all", "destination_ids": []string{dest.ID}}, nil))
+	// The late-success scenario needs a timeout that outlasts a frozen worker, so that the
+	// worker reads the answer of the destination when it resumes (see lateSuccess).
+	var lateEp struct{ ID, URL string }
+	must(a.call("POST", "/endpoints", map[string]any{"name": "late success"}, &lateEp))
+	var lateDest struct{ ID string }
+	must(a.call("POST", "/destinations", map[string]any{"name": "sink, long timeout", "url": "http://" + ln.Addr().String() + "/late", "timeout_ms": 30000,
+		"max_concurrency": 4, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
+			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &lateDest))
+	must(a.call("POST", "/routes", map[string]any{"endpoint_id": lateEp.ID, "name": "all", "destination_ids": []string{lateDest.ID}}, nil))
 
 	rep := report{Date: time.Now().UTC().Format(time.RFC3339), Seed: seed, Duration: duration.String(), Workers: *workers, Postgres: pgVersion,
 		Faults: map[string]int{}, Deliveries: map[string]int{}, Attempts: map[string]int{}, Restarts: map[string]int{}}
@@ -656,11 +666,66 @@ faults:
 	for round := 0; round < *staleRoundsFlag; round++ {
 		staleRounds = append(staleRounds, directed("stale", round))
 	}
-	// The same race with a success: the destination accepted attempt 1, the frozen worker
-	// reports that success while attempt 2 is in flight, and attempt 2 then fails.
+	// Late success. The destination accepted attempt 1, but its worker is frozen before it
+	// reads the answer. An operator cancels and retries the delivery, a second worker sends
+	// attempt 2, and the first worker resumes while attempt 2 is in flight and reports its
+	// success. Attempt 2 then fails. A takeover through lease expiry cannot produce this
+	// deterministically: the request timer of the frozen worker always expires before its
+	// lease, and on resume the timeout usually wins over the buffered answer.
+	lateSuccess := func(round int) staleRound {
+		wa, wb := procs[1], procs[2]
+		defer func() {
+			for _, p := range procs[1:] {
+				p.signal(syscall.SIGCONT)
+			}
+		}()
+		for _, p := range procs[1:] {
+			p.signal(syscall.SIGSTOP)
+		}
+		wa.signal(syscall.SIGCONT)
+		time.Sleep(300 * time.Millisecond)
+		for len(sk.stage) > 0 {
+			<-sk.stage
+		}
+		req, _ := http.NewRequest("POST", lateEp.URL, strings.NewReader(fmt.Sprintf(`{"staleok":%d,"seed":%d}`, round, seed)))
+		resp, err := sender.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			return staleRound{"", fmt.Sprintf("round %d: the event was not accepted", round)}
+		}
+		resp.Body.Close()
+		sr := staleRound{eventID: resp.Header.Get("X-Wrongendpoint-Event-Id")}
+		if !waitStage(1, 15*time.Second) {
+			sr.note = "attempt 1 did not reach the destination"
+			return sr
+		}
+		wa.signal(syscall.SIGSTOP)         // frozen with attempt 1 in flight
+		time.Sleep(600 * time.Millisecond) // the destination answers 200 after 300 ms
+		var deliveryID string
+		if err := db.QueryRow(ctx, `SELECT id::text FROM deliveries WHERE event_id = $1`, sr.eventID).Scan(&deliveryID); err != nil {
+			sr.note = "the delivery was not found: " + err.Error()
+			return sr
+		}
+		if err := a.call("POST", "/deliveries/"+deliveryID+"/cancel", nil, nil); err != nil {
+			sr.note = "cancel: " + err.Error()
+			return sr
+		}
+		if err := a.call("POST", "/deliveries/"+deliveryID+"/retry", nil, nil); err != nil {
+			sr.note = "retry: " + err.Error()
+			return sr
+		}
+		wb.signal(syscall.SIGCONT)
+		if !waitStage(2, 30*time.Second) {
+			sr.note = "the second worker did not send attempt 2"
+			return sr
+		}
+		wa.signal(syscall.SIGCONT) // reads the 200 of attempt 1 while attempt 2 is in flight
+		fmt.Printf("  late-success round %d: worker-1 resumed while attempt 2 was in flight\n", round+1)
+		time.Sleep(4 * time.Second) // attempt 2 fails after 1.5 s; room for a wrong attempt 3
+		return sr
+	}
 	var lateRounds []staleRound
 	for round := 0; round < *staleRoundsFlag; round++ {
-		lateRounds = append(lateRounds, directed("staleok", round))
+		lateRounds = append(lateRounds, lateSuccess(round))
 	}
 	for _, p := range procs[1:] {
 		p.signal(syscall.SIGCONT)
@@ -838,7 +903,7 @@ faults:
 			}
 		}
 	}
-	add("I7", "Every request that the destination received belongs to an attempt that the database recorded before the request was sent. There are no unaccounted requests.", n, bad)
+	add("I7", "Every request that the destination received belongs to an attempt that the database recorded. There are no unaccounted requests.", n, bad)
 
 	// I8: one attempt is one request.
 	bad, n = nil, 0
@@ -890,7 +955,7 @@ faults:
 		}
 	}
 	sk.mu.Unlock()
-	add("I13", "Mutual exclusion: a new attempt of a delivery never reaches the destination while the previous attempt is still in flight inside its timeout. Only the holder of the lease acts on a delivery.", n, bad)
+	add("I13", "Mutual exclusion: a new attempt of a delivery never reaches the destination while the previous attempt is still in flight inside its timeout (the scenarios with an operator retry are excluded: a retry starts a new attempt on purpose).", n, bad)
 
 	// I9: the attempt history is complete and closed.
 	bad = nil
@@ -958,7 +1023,6 @@ faults:
 
 	// I15: the directed late-success scenario.
 	bad = nil
-	conclusive, inconclusive := 0, 0
 	for i, sr := range lateRounds {
 		if sr.note != "" {
 			bad = append(bad, fmt.Sprintf("late-success round %d could not be set up: %s", i+1, sr.note))
@@ -973,14 +1037,6 @@ faults:
 			bad = append(bad, fmt.Sprintf("late-success round %d: %v", i+1, err))
 			continue
 		}
-		// The frozen worker's request timer has expired when it resumes. If the timer wins
-		// the race against the buffered answer, the worker reports a timeout and the round
-		// says nothing about the late-success rule.
-		if len(rowsStatus) == 0 || rowsStatus[0] != "succeeded" {
-			inconclusive++
-			continue
-		}
-		conclusive++
 		sk.mu.Lock()
 		var got []string
 		for _, s := range sk.byID[id] {
@@ -989,12 +1045,12 @@ faults:
 		sk.mu.Unlock()
 		sort.Strings(got)
 		want := "1:scripted_ok 2:scripted_500_slow"
-		if status != "succeeded" || attempts != 2 || strings.Join(got, " ") != want {
+		if status != "succeeded" || attempts != 2 || strings.Join(got, " ") != want || strings.Join(rowsStatus, " ") != "succeeded failed" {
 			bad = append(bad, fmt.Sprintf("late-success round %d: delivery %s is %s after %d attempts, attempt rows %v, the destination saw [%s], expected [%s]",
 				i+1, id, status, attempts, rowsStatus, strings.Join(got, " "), want))
 		}
 	}
-	add("I15", fmt.Sprintf("Late success: a frozen worker reports a 2xx answer while a newer attempt is in flight, and the newer attempt fails. The delivery is succeeded after 2 attempts and no third attempt is sent (%d rounds were inconclusive because the stale worker reported its timeout first).", inconclusive), conclusive, bad)
+	add("I15", "Late success: the destination accepted attempt 1, its worker was frozen, an operator cancelled and retried the delivery, and the worker reported the success while attempt 2 was in flight. Attempt 2 then failed. The delivery is succeeded after 2 attempts and no third attempt is sent.", len(lateRounds), bad)
 
 	// I11: the system recovers by itself.
 	bad = nil

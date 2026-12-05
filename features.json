@@ -36,7 +36,7 @@
       "id": "6.delivery",
       "name": "Durable queue, leases, backoff, DLQ, cancel, pause, crash recovery, limits, graceful shutdown",
       "status": "done",
-      "verified": "internal/integration/delivery_test.go (12 tests), TestWorkerProcessKilledMidDelivery, TLA+ model (1,165,786 states), failure test with 14 invariants under process and PostgreSQL kills (bench/results/CHAOS.md)"
+      "verified": "internal/integration/delivery_test.go (12 tests), TestWorkerProcessKilledMidDelivery, TLA+ model (3,747,198 states), failure test with 15 invariants under process and PostgreSQL kills (bench/results/CHAOS.md), TestRetentionDoesNotDeleteARetriedDelivery, TestCompleteAttemptAndCancelDoNotDeadlock"
     },
     {
       "id": "7.replay",
@@ -120,7 +120,7 @@
       "id": "tla",
       "name": "TLA+ model of the delivery state machine",
       "status": "done",
-      "verified": "make tla: 1,165,786 distinct states, no error; mutation of the fence is detected"
+      "verified": "make tla: 3,747,198 distinct states, no error; mutations of the fence and of the retention re-check are detected"
     },
     {
       "id": "bench",
@@ -138,7 +138,7 @@
       "id": "failure",
       "name": "Correctness under failure: fault injection on real processes, invariants, mutation checks",
       "status": "done",
-      "verified": "bench/cmd/chaos: 5-minute run (106 faults) and 20-minute run on Linux (427 faults), 0 violations of 14 invariants; runs in CI on every push; 4 of 4 seeded defects detected; docs/failure-testing.md"
+      "verified": "bench/cmd/chaos: 5-minute run (106 faults) and 20-minute run on Linux (427 faults), 0 violations of 14 invariants (before I15 was added); runs in CI on every push with 15 invariants; 5 of 5 seeded defects detected; docs/failure-testing.md"
     },
     {
       "id": "deploy.image",

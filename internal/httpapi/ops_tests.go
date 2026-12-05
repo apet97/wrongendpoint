@@ -210,6 +210,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		for _, h := range resp.Headers {
 			obs.Headers = append(obs.Headers, api.Header{Name: h[0], Value: h[1]})
 		}
+
 	case "url":
 		fail("tests with a url target run on your machine with the CLI: `wrongendpoint test run`")
 	default:
@@ -231,7 +232,10 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		}
 		view := displayBody(body, false)
 		view.Size, view.Truncated = len(obs.Body), len(obs.Body) > len(body)
-		run.Response = &api.TestResponse{Status: obs.Status, Headers: obs.Headers, Body: view, DurationMs: obs.DurationMs, EventID: eventID}
+		// The run is stored and every viewer can read it. Assertions above saw the real
+		// headers; the stored copy masks credentials (a destination's Set-Cookie), as in
+		// delivery attempts.
+		run.Response = &api.TestResponse{Status: obs.Status, Headers: maskHeaders(obs.Headers, api.Redaction{}), Body: view, DurationMs: obs.DurationMs, EventID: eventID}
 	}
 	run.DurationMs = int(time.Since(start).Milliseconds())
 	saved, err := s.store.InsertTestRun(ctx, ws, run)

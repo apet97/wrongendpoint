@@ -32,7 +32,7 @@ for target in ${TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windo
   echo "building $name"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$out/wrongendpoint$ext" ./cmd/wrongendpoint
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$out/wrongendpoint-server$ext" ./cmd/wrongendpoint-server
-  cp LICENSE README.md "$out/"
+  cp LICENSE NOTICE README.md "$out/"
   if [ "$os" = windows ]; then
     (cd dist && zip -qr "$name.zip" "$name")
   else

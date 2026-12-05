@@ -5,7 +5,9 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // An administrator must not be able to take over the API token of another user by
@@ -117,8 +120,11 @@ func TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted(t *testing.T) {
 			t.Errorf("test case created without include_sensitive_headers contains %s: %.400s", s, got)
 		}
 	}
-	// The values are still delivered unchanged to the destination: only views are masked.
-	// (The sink is a plain server here; the attempt succeeded, which is enough.)
+	// A test run against the destination records the destination's response headers.
+	dtc := owner.Post("/test-cases", map[string]any{"name": "to destination", "target": map[string]any{"type": "destination", "id": destID},
+		"request": map[string]any{"method": "POST", "path": "/"}, "assertions": []map[string]any{{"type": "status", "op": "equals", "value": "2xx"}}}).Want(201).Str("id")
+	owner.Post("/test-cases/"+dtc+"/run", map[string]any{}).Want(200)
+	check("test run", viewer.Get("/test-runs?test_case_id="+dtc).Want(200).Raw)
 }
 
 // A retention pass must never delete a delivery that an operator retried. The retention
@@ -302,5 +308,35 @@ func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT d.status, a.status FROM deliveries d JOIN delivery_attempts a ON a.delivery_id = d.id WHERE d.id = $1`, claim[0].ID).Scan(&status, &attempt) //nolint:errcheck
 	if status != "cancelled" || attempt != "succeeded" {
 		t.Fatalf("delivery %s, attempt %s; want cancelled and succeeded", status, attempt)
+	}
+}
+
+// The configuration export must contain every resource, not the first page of 200.
+func TestConfigurationExportIsComplete(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	ctx := context.Background()
+	st, ws := f.env.App.Store, f.c.Workspace
+	epID, _ := f.endpoint(nil)
+	const n = 205
+	for i := 0; i < n; i++ {
+		tc := &api.TestCase{Name: fmt.Sprintf("case %d", i), Target: api.TestTarget{Type: "endpoint", ID: epID},
+			Request: api.TestRequest{Method: "POST", Path: "/"}, Assertions: []api.Assertion{{Type: "status", Op: "equals", Value: "2xx"}}}
+		if _, err := st.CreateTestCase(ctx, ws, tc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := f.c.Get("/export?type=configuration").Want(200).Raw
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("export line is not JSON: %v", err)
+		}
+		if m["kind"] == "test_case" {
+			count++
+		}
+	}
+	if count != n {
+		t.Fatalf("the configuration export has %d of %d test cases", count, n)
 	}
 }

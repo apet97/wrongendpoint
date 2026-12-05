@@ -5,8 +5,12 @@ ARG GO_IMAGE=golang:1.26.11-bookworm
 ARG NODE_IMAGE=node:26.13.0-bookworm-slim
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
+# The web and Go stages run on the build platform and cross-compile, so a multi-platform
+# build (linux/amd64 and linux/arm64) needs no emulation. The web bundle is the same for
+# every platform; Go builds for TARGETOS and TARGETARCH.
+
 # ---- web application
-FROM ${NODE_IMAGE} AS web
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
 WORKDIR /src
 RUN npm install -g pnpm@11.1.2
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -20,9 +24,10 @@ COPY web/ web/
 RUN mkdir -p internal/web/dist && pnpm --filter @wrongendpoint/web build
 
 # ---- Go binaries
-FROM ${GO_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
-ENV CGO_ENABLED=0 GOFLAGS=-trimpath
+ENV CGO_ENABLED=0 GOFLAGS=-trimpath GOOS=${TARGETOS} GOARCH=${TARGETARCH}
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .

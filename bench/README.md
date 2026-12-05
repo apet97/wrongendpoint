@@ -41,8 +41,9 @@ afterwards: `DROP DATABASE we_bench`.
 | Ingest with CEL filter and one delivery | Capture plus routing, in one transaction |
 | End-to-end delivery | Time until the destination has every event |
 | API list events | The read path that the inbox uses |
-| API search, rare term | Search answered from the trigram index |
-| API search, common term | The worst case for search |
+| API search, rare term | The newest rows hold no full page, so search also uses the trigram index. It pays for both steps |
+| API search, term in 2 % of events | The slowest case: the trigram index selects every match. Cost grows with the number of matches |
+| API search, common term | The newest rows hold a full page. The trigram index is not used |
 
 ## How to read the results
 
@@ -55,6 +56,9 @@ afterwards: `DROP DATABASE we_bench`.
   measures the server and not the limiter.
 - The results in this repository come from a small run (6000 requests per scenario). They
   show the order of magnitude. They are not a capacity plan.
+- The run of 2026-12-05 was made on a laptop that also ran other work (load average about
+  6 on 8 CPUs). Two runs made a few minutes apart differed by up to 50 % in one scenario.
+  Compare runs only when they come from the same quiet machine.
 
 The current results are in [results/RESULTS.md](results/RESULTS.md).
 

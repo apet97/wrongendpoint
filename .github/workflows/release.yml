@@ -2,18 +2,61 @@ name: Release
 
 # Builds release archives and a container image when a version tag is pushed.
 # Nothing runs until a maintainer pushes a tag such as v1.0.0.
+# The tests run first; nothing is published when they fail.
 on:
   push:
     tags: ['v*']
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
-  release:
+  verify:
+    name: Tests on the tagged commit
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      WE_TEST_DATABASE_URL: postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: wrongendpoint
+          POSTGRES_PASSWORD: devpassword
+          POSTGRES_DB: wrongendpoint
+        ports: ['55440:5432']
+        options: >-
+          --health-cmd "pg_isready -U wrongendpoint" --health-interval 5s
+          --health-timeout 3s --health-retries 20
+    steps:
+      - name: The tag is a version
+        run: |
+          if ! printf '%s' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: make build
+      - run: make lint
+      - run: make test
+      - run: make test-js
+
+  release:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,11 +72,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: make web
       - run: scripts/release.sh "${GITHUB_REF_NAME}"
+      # A tag with a suffix (v1.2.0-rc.1) is a pre-release: it is marked as such and does
+      # not move the "latest" image tag. Image names on ghcr.io must be lower case.
+      - name: Release kind and image tags
+        id: kind
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$image:$GITHUB_REF_NAME"
+          case "$GITHUB_REF_NAME" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) tags="$tags,$image:latest"; echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes --verify-tag
-      - uses: docker/setup-qemu-action@v3
+          PRERELEASE: ${{ steps.kind.outputs.prerelease }}
+        run: |
+          flag=""
+          if [ "$PRERELEASE" = true ]; then flag="--prerelease"; fi
+          gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes --verify-tag ${flag:+"$flag"}
+      # The Dockerfile cross-compiles on the build platform, so no emulation is needed.
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -46,6 +105,4 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: VERSION=${{ github.ref_name }}
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
+          tags: ${{ steps.kind.outputs.tags }}
