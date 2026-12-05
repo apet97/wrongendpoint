@@ -170,7 +170,7 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 	hash := h.Sum(nil)
 
 	c := ctx.Context()
-	stored, err := s.store.BeginIdempotent(c, p.WorkspaceID, key, hash)
+	stored, err := s.store.BeginIdempotent(c, p.WorkspaceID, p.ActorID(), key, hash)
 	switch {
 	case err != nil:
 		s.log.Error("idempotency lookup", "error", err)
@@ -202,10 +202,10 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 	}
 	wctx := context.WithoutCancel(c)
 	if st >= 500 {
-		_ = s.store.DeleteIdempotent(wctx, p.WorkspaceID, key)
+		_ = s.store.DeleteIdempotent(wctx, p.WorkspaceID, p.ActorID(), key)
 		return
 	}
-	if err := s.store.FinishIdempotent(wctx, p.WorkspaceID, key, st, cc.buf.Bytes()); err != nil {
+	if err := s.store.FinishIdempotent(wctx, p.WorkspaceID, p.ActorID(), key, st, cc.buf.Bytes()); err != nil {
 		s.log.Error("store idempotent response", "error", err)
 	}
 }

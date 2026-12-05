@@ -785,9 +785,13 @@ components:
           type: boolean
         auth:
           $ref: "#/components/schemas/DestinationAuth"
+          description: "Credentials for the destination. {\"type\": \"none\"} clears them."
         description:
           maxLength: 1000
           type: string
+        keep_auth:
+          description: Keep the stored credentials although the URL moves to a new origin. Requires the administrator role. The old and the new host are written to the audit log.
+          type: boolean
         max_concurrency:
           format: int64
           maximum: 100
@@ -814,7 +818,7 @@ components:
           minimum: 100
           type: integer
         url:
-          description: Changing the URL resets ownership verification.
+          description: Changing the URL resets ownership verification. Moving to a new origin (scheme, host or port) requires auth in the same request, or keep_auth.
           maxLength: 2048
           minLength: 8
           type: string
@@ -1560,6 +1564,9 @@ components:
       properties:
         name:
           type: string
+        sensitive:
+          description: True when the stored value is encrypted at rest and masked in this response. Request it with reveal=true (member role and the events:reveal scope).
+          type: boolean
         value:
           type: string
       required:
@@ -3316,6 +3323,9 @@ components:
           type:
             - array
             - "null"
+        body_redacted:
+          description: True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original.
+          type: boolean
         created_at:
           format: date-time
           type: string
@@ -5582,7 +5592,7 @@ paths:
   /events/{id}/test-case:
     post:
       description: |-
-        Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set.
+        Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked.
 
         Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: create-test-case-from-event
@@ -7018,7 +7028,10 @@ paths:
       x-required-role: viewer
       x-required-scope: tests:read
     post:
-      description: Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+      description: |-
+        Credential headers and the headers that the target endpoint redacts are stored encrypted and are returned masked, with sensitive true.
+
+        Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: create-test-case
       parameters:
         - description: Makes the request safe to retry. See the Idempotency section.
@@ -7096,6 +7109,13 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited.
+          explode: false
+          in: query
+          name: reveal
+          schema:
+            description: Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited.
+            type: boolean
       responses:
         "200":
           content:
@@ -7118,7 +7138,10 @@ paths:
       x-required-role: viewer
       x-required-scope: tests:read
     patch:
-      description: Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+      description: |-
+        A masked header value (sensitive true) keeps the stored value. A new value replaces it.
+
+        Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: update-test-case
       parameters:
         - description: Resource identifier.

@@ -21,9 +21,12 @@ type Page[T any] struct {
 }
 
 type Header struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	Sensitive bool   `json:"sensitive,omitempty" doc:"True when the stored value is encrypted at rest and masked in this response. Request it with reveal=true (member role and the events:reveal scope)."`
 }
+
+const SensitiveValueMask = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
 
 type User struct {
 	ID              string    `json:"id" format:"uuid"`
@@ -365,8 +368,9 @@ type DestinationPatch struct {
 	Name            *string           `json:"name,omitempty" minLength:"1" maxLength:"100"`
 	Description     *string           `json:"description,omitempty" maxLength:"1000"`
 	ProjectID       *string           `json:"project_id,omitempty"`
-	URL             *string           `json:"url,omitempty" minLength:"8" maxLength:"2048" doc:"Changing the URL resets ownership verification."`
-	Auth            *DestinationAuth  `json:"auth,omitempty"`
+	URL             *string           `json:"url,omitempty" minLength:"8" maxLength:"2048" doc:"Changing the URL resets ownership verification. Moving to a new origin (scheme, host or port) requires auth in the same request, or keep_auth."`
+	Auth            *DestinationAuth  `json:"auth,omitempty" doc:"Credentials for the destination. {\"type\": \"none\"} clears them."`
+	KeepAuth        bool              `json:"keep_auth,omitempty" doc:"Keep the stored credentials although the URL moves to a new origin. Requires the administrator role. The old and the new host are written to the audit log."`
 	TimeoutMs       *int              `json:"timeout_ms,omitempty" minimum:"100" maximum:"60000"`
 	MaxConcurrency  *int              `json:"max_concurrency,omitempty" minimum:"1" maximum:"100"`
 	RateLimitPerSec *float64          `json:"rate_limit_per_sec,omitempty" minimum:"0" maximum:"10000"`
@@ -730,6 +734,7 @@ type TestCase struct {
 	CreatedAt     time.Time    `json:"created_at"`
 	UpdatedAt     time.Time    `json:"updated_at"`
 	LastRun       *TestRun     `json:"last_run,omitempty" db:"-"`
+	BodyRedacted  bool         `json:"body_redacted,omitempty" db:"-" doc:"True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original."`
 }
 
 type TestCaseInput struct {

@@ -233,11 +233,13 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 		if dest.Paused || dest.Archived {
 			return nil
 		}
-		var running int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE destination_id = $1 AND status = 'running'`, destinationID).Scan(&running); err != nil {
+		var inFlight int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM deliveries d2 JOIN delivery_attempts a ON a.delivery_id = d2.id
+			WHERE d2.destination_id = $1 AND a.status IN ('running', 'lost')
+			AND coalesce(a.lease_expires_at, d2.lease_expires_at) > now()`, destinationID).Scan(&inFlight); err != nil {
 			return err
 		}
-		capacity := min(max, dest.MaxConcurrency-running)
+		capacity := min(max, dest.MaxConcurrency-inFlight)
 		var base time.Time
 		var interval time.Duration
 		if dest.RateLimitPerSec > 0 {
@@ -268,8 +270,9 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			claimed[i].AttemptID = ids.New()
 			claimed[i].Dest = dest
 			claimed[i].Auth = auth
-			b.Queue(`INSERT INTO delivery_attempts (id, workspace_id, delivery_id, attempt, status, worker_id) VALUES ($1, $2, $3, $4, 'running', $5)`,
-				claimed[i].AttemptID, claimed[i].WorkspaceID, claimed[i].ID, claimed[i].Attempt, workerID)
+			b.Queue(`INSERT INTO delivery_attempts (id, workspace_id, delivery_id, attempt, status, worker_id, lease_expires_at)
+				VALUES ($1, $2, $3, $4, 'running', $5, now() + $6::interval)`,
+				claimed[i].AttemptID, claimed[i].WorkspaceID, claimed[i].ID, claimed[i].Attempt, workerID, lease.String())
 		}
 		if dest.RateLimitPerSec > 0 {
 			b.Queue(`UPDATE destination_state SET rate_tat = $2 WHERE destination_id = $1`, destinationID, base.Add(time.Duration(len(claimed))*interval))

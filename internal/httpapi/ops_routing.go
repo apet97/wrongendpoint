@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	wauth "github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/outbound"
@@ -71,6 +72,24 @@ func hostOf(raw string) string {
 		return ""
 	}
 	return strings.ToLower(u.Host)
+}
+
+func originOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
 func (s *Server) invalidateRoutesOf(ctx context.Context, ws, destinationID string) {
@@ -226,9 +245,22 @@ func (s *Server) registerRouting() {
 					d.ProjectID = b.ProjectID
 				}
 			}
+			oldHost := hostOf(d.URL)
+			keptAuth := false
 			if b.URL != nil && *b.URL != d.URL {
 				if err := s.checkDestinationURL(ctx, *b.URL); err != nil {
 					return nil, err
+				}
+				if originOf(*b.URL) != originOf(d.URL) && d.AuthType != "none" && b.Auth == nil {
+					if !b.KeepAuth {
+						return nil, newError(http.StatusUnprocessableEntity, "auth_required_for_new_origin",
+							"The new URL is on a different origin and the destination has stored credentials. Send auth for the new origin, {\"type\": \"none\"} to clear the credentials, or keep_auth (administrator only) to keep them.")
+					}
+					if !wauth.RoleAtLeast(p.Role, api.RoleAdmin) {
+						return nil, errForbidden("Only an administrator can keep the stored credentials for a new origin.")
+					}
+					keptAuth = true
+					changed = append(changed, "keep_auth")
 				}
 				if s.requireVerified() && hostOf(*b.URL) != hostOf(d.URL) {
 					d.VerifiedAt, d.VerificationMethod = nil, ""
@@ -288,7 +320,11 @@ func (s *Server) registerRouting() {
 			if b.Paused != nil && !*b.Paused {
 				s.notifier.JobsQueued()
 			}
-			s.audit(ctx, "destination.update", "destination", d.ID, map[string]any{"changed": changed, "cancelled_deliveries": cancelled})
+			details := map[string]any{"changed": changed, "cancelled_deliveries": cancelled}
+			if keptAuth {
+				details["kept_auth_old_host"], details["kept_auth_new_host"] = oldHost, hostOf(d.URL)
+			}
+			s.audit(ctx, "destination.update", "destination", d.ID, details)
 			updated, err := s.store.GetDestination(ctx, p.WorkspaceID, d.ID, s.requireVerified())
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")

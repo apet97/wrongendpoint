@@ -15,8 +15,18 @@ The script needs Java 11 or later. It downloads `tla2tools.jar` on the first run
 
 ## What TLC checks
 
-Model: three tasks, two of them in the same worker process, three attempts, one operator
-retry. TLC explores the complete state graph.
+The model has two feature switches, set per configuration: `RetentionEnabled` and
+`ConcurrencyLimit` (0 means unlimited). Four configurations run; each property is
+checked by at least one:
+
+| Configuration | Model | What it checks |
+|---|---|---|
+| `MCDelivery.cfg` | 3 tasks, 2 in one worker, 3 attempts, 1 operator retry | Fence, budget, late success, liveness |
+| `MCRetention.cfg` | 2 tasks, deletion enabled | `NoOpenDeliveryDeleted`, finality, liveness |
+| `MCConcurrency.cfg` | 3 tasks, `ConcurrencyLimit = 1` | `InFlightWithinLimit`, `TasksInFlightWithinLimit`, `SlotHeldUntilOutcomeOrExpiry` |
+| `MCDuplicates.cfg` | 3 tasks, 2 attempts | Must fail: at-least-once allows duplicates |
+
+TLC explores the complete state graph of each configuration.
 
 | Property | Kind | Meaning |
 |---|---|---|
@@ -30,6 +40,8 @@ retry. TLC explores the complete state graph.
 | `SucceededIsFinal` | action property | No action except a deletion can change `succeeded`. |
 | `NoOpenDeliveryDeleted` | action property | A deletion of the event never removes a `pending` or `running` delivery, also when an operator retry runs at the same time. |
 | `AttemptMonotonic` | action property | The attempt counter never decreases. |
+| `InFlightWithinLimit`, `TasksInFlightWithinLimit` | invariant | With a concurrency limit, the number of attempts in flight (attempt rows that are open with an unexpired lease; tasks that hold such a row) never exceeds the limit. A cancel or a late success does not free the slot. |
+| `SlotHeldUntilOutcomeOrExpiry` | action property | A fresh open attempt row is closed only by its own worker recording an outcome. |
 | `EventuallyFinal` | liveness | With fair workers, the delivery reaches a final state and stays there. |
 
 The script also runs `MCDuplicates.cfg`. That run **must fail**: TLC must find a trace in
@@ -40,7 +52,9 @@ at-least-once behavior. Destinations must deduplicate on the `X-Wrongendpoint-De
 
 Measured on 2026-12-05 with TLC 2 (tla2tools v1.8.0), Java 21:
 
-- `MCDelivery.cfg`: 25,015,197 states generated, 3,747,198 distinct states, depth 33. No error.
+- `MCDelivery.cfg`: 6,966,367 states generated, 1,165,786 distinct states, depth 31. No error.
+- `MCRetention.cfg`: 1,147,567 states generated, 226,158 distinct states, depth 33. No error.
+- `MCConcurrency.cfg`: 14,080,531 states generated, 2,940,592 distinct states, depth 32. No error.
 - `MCDuplicates.cfg`: `AtMostOnce` is violated in 7 states (claim, lease expiry, reap, second
   claim, both tasks get 2xx), as expected.
 - Mutation check: with `attempt = tattempt[t]` removed from `Fence`, TLC reports that
@@ -48,6 +62,8 @@ Measured on 2026-12-05 with TLC 2 (tla2tools v1.8.0), Java 21:
 - Mutation check: with the re-check removed from `RetentionDelete` (the deletion code of
   commit 3dd81b5), TLC reports that `NoOpenDeliveryDeleted` is violated in 6 states: cancel,
   retention reads its snapshot, operator retry, retention locks the event, retention deletes.
+- Mutation check: with `Cancel` changed to close the open attempt rows (the concurrency
+  rule before this change), TLC reports that `SlotHeldUntilOutcomeOrExpiry` is violated.
 
 ## Deletion of an event
 
@@ -69,10 +85,12 @@ re-opened delivery. `TestRetentionDoesNotDeleteARetriedDelivery` checks this on 
 
 ## Limits of the model
 
-- It covers one delivery. It does not model destination concurrency limits, rate limits,
-  pause, or backoff timing. These only delay `Claim`; they change no other transition, so
-  they cannot break a safety property. They can delay liveness: a destination that stays
-  paused keeps its deliveries pending.
+- It covers one delivery. The concurrency limit is modelled for the attempts of that one
+  delivery (`MCConcurrency.cfg`); the in-flight rule is the same for attempts of
+  different deliveries, because the claim query counts attempt rows per destination. It
+  does not model rate limits, pause, or backoff timing. These only delay `Claim`; they
+  change no other transition, so they cannot break a safety property. They can delay
+  liveness: a destination that stays paused keeps its deliveries pending.
 - Each action is one atomic step. The model splits a SQL statement into smaller steps only
   for the deletion of an event (see above). Other races between a statement snapshot and a
   concurrent commit are not modelled; the fenced updates do not depend on a snapshot,

@@ -91,6 +91,119 @@ func (s *Server) validateTestCase(ctx context.Context, ws string, t *api.TestCas
 	return nil
 }
 
+func (s *Server) testCaseEndpointRedaction(ctx context.Context, ws string, t *api.TestCase) api.Redaction {
+	if t.Target.Type == "endpoint" && t.Target.ID != "" {
+		if e, err := s.store.GetEndpoint(ctx, ws, t.Target.ID); err == nil {
+			return e.Redaction
+		}
+	}
+	return api.Redaction{}
+}
+
+func sensitiveTestHeader(red api.Redaction, name string) bool {
+	if delivery.IsSensitiveHeader(name) {
+		return true
+	}
+	canon := http.CanonicalHeaderKey(name)
+	for _, n := range red.Headers {
+		if http.CanonicalHeaderKey(strings.TrimSpace(n)) == canon {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) splitSensitiveTestHeaders(ctx context.Context, ws string, t *api.TestCase, prior []api.Header) ([]api.Header, error) {
+	red := s.testCaseEndpointRedaction(ctx, ws, t)
+	stored := map[string][]string{}
+	for _, h := range prior {
+		canon := http.CanonicalHeaderKey(h.Name)
+		stored[canon] = append(stored[canon], h.Value)
+	}
+	var sensitive []api.Header
+	for i, h := range t.Request.Headers {
+		if !sensitiveTestHeader(red, h.Name) {
+			if h.Value == api.SensitiveValueMask {
+				return nil, errInvalid("request.headers", "The value of "+h.Name+" is masked. Send the real value.")
+			}
+			t.Request.Headers[i].Sensitive = false
+			continue
+		}
+		value := h.Value
+		if value == api.SensitiveValueMask {
+			canon := http.CanonicalHeaderKey(h.Name)
+			q := stored[canon]
+			if len(q) == 0 {
+				return nil, errInvalid("request.headers", "The value of "+h.Name+" is masked and no stored value exists. Send the real value.")
+			}
+			value, stored[canon] = q[0], q[1:]
+		}
+		sensitive = append(sensitive, api.Header{Name: h.Name, Value: value})
+		t.Request.Headers[i] = api.Header{Name: h.Name, Value: api.SensitiveValueMask, Sensitive: true}
+	}
+	return sensitive, nil
+}
+
+func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.TestCase) error {
+	masked := false
+	for _, h := range tc.Request.Headers {
+		if h.Sensitive {
+			masked = true
+			break
+		}
+	}
+	if !masked {
+		return nil
+	}
+	real, err := s.store.TestCaseSensitiveHeaders(ctx, ws, tc.ID)
+	if err != nil {
+		return err
+	}
+	stored := map[string][]string{}
+	for _, h := range real {
+		canon := http.CanonicalHeaderKey(h.Name)
+		stored[canon] = append(stored[canon], h.Value)
+	}
+	for i, h := range tc.Request.Headers {
+		if !h.Sensitive {
+			continue
+		}
+		canon := http.CanonicalHeaderKey(h.Name)
+		q := stored[canon]
+		if len(q) == 0 {
+			return errNotFound("The stored value of " + h.Name)
+		}
+		tc.Request.Headers[i] = api.Header{Name: h.Name, Value: q[0]}
+		stored[canon] = q[1:]
+	}
+	return nil
+}
+
+func (s *Server) displayTestCase(ctx context.Context, ws string, t *api.TestCase) {
+	red := s.testCaseEndpointRedaction(ctx, ws, t)
+	if len(red.JSONFields) == 0 && len(red.Patterns) == 0 {
+		return
+	}
+	body := []byte(t.Request.Body)
+	if t.Request.BodyEncoding == "base64" {
+		decoded, err := base64.StdEncoding.DecodeString(t.Request.Body)
+		if err != nil {
+			return
+		}
+		body = decoded
+	}
+	out, _, changed := redact.Body(body, red)
+	if !changed {
+		return
+	}
+	t.BodyRedacted = true
+	if t.Request.BodyEncoding == "base64" {
+		t.Request.Body = base64.StdEncoding.EncodeToString(out)
+	} else {
+		t.Request.Body = string(out)
+	}
+}
+
 func headerList(m map[string]string) []api.Header {
 	names := make([]string, 0, len(m))
 	for k := range m {
@@ -108,6 +221,15 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
+	if err := s.openTestCaseHeaders(ctx, ws, tc); err != nil {
+		run.Status, run.Error = "error", "the stored credential headers could not be read"
+		run.DurationMs = int(time.Since(start).Milliseconds())
+		saved, ierr := s.store.InsertTestRun(ctx, ws, run)
+		if ierr != nil {
+			return nil, s.mapStoreErr(ierr, "test run")
+		}
+		return saved, nil
+	}
 	var obs testkit.Observation
 	eventID := ""
 	fail := func(msg string) { run.Status, run.Error = "error", msg }
@@ -325,6 +447,7 @@ func (s *Server) registerTests() {
 			}
 			for i := range pg.Items {
 				pg.Items[i].LastRun = last[pg.Items[i].ID]
+				s.displayTestCase(ctx, ws, &pg.Items[i])
 			}
 			return out(pg), nil
 		})
@@ -351,16 +474,25 @@ func (s *Server) registerTests() {
 			if err := s.validateTestCase(ctx, ws, t); err != nil {
 				return nil, err
 			}
-			created, err := s.store.CreateTestCase(ctx, ws, t)
+			sensitive, err := s.splitSensitiveTestHeaders(ctx, ws, t, nil)
+			if err != nil {
+				return nil, err
+			}
+			created, err := s.store.CreateTestCase(ctx, ws, t, sensitive)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test case")
 			}
 			return out(*created), nil
-		}, status(http.StatusCreated), maxBody(8<<20), idempotent())
+		}, status(http.StatusCreated), maxBody(8<<20), idempotent(), describe("Credential headers and the headers that the target endpoint redacts are stored encrypted and are returned masked, with sensitive true."))
 
+	type getIn struct {
+		IDIn
+		Reveal bool `query:"reveal" doc:"Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited."`
+	}
 	reg(s, http.MethodGet, "/test-cases/{id}", "get-test-case", tag, "Get a test case", read,
-		func(ctx context.Context, in *IDIn) (*Out[api.TestCase], error) {
-			ws := mustPrincipal(ctx).WorkspaceID
+		func(ctx context.Context, in *getIn) (*Out[api.TestCase], error) {
+			p := mustPrincipal(ctx)
+			ws := p.WorkspaceID
 			t, err := s.store.GetTestCase(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
@@ -368,6 +500,17 @@ func (s *Server) registerTests() {
 			if last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID}); err == nil {
 				t.LastRun = last[t.ID]
 			}
+			if in.Reveal {
+				if !canReveal(p) {
+					return nil, newError(http.StatusForbidden, "reveal_not_permitted", "Revealing stored credential headers requires the member role and the events:reveal scope.")
+				}
+				if err := s.openTestCaseHeaders(ctx, ws, t); err != nil {
+					return nil, s.mapStoreErr(err, "The stored credential headers")
+				}
+				s.audit(ctx, "test_case.reveal", "test_case", t.ID, nil)
+				return out(*t), nil
+			}
+			s.displayTestCase(ctx, ws, t)
 			return out(*t), nil
 		})
 
@@ -407,12 +550,20 @@ func (s *Server) registerTests() {
 			if err := s.validateTestCase(ctx, ws, t); err != nil {
 				return nil, err
 			}
-			updated, err := s.store.UpdateTestCase(ctx, ws, t)
+			prior, err := s.store.TestCaseSensitiveHeaders(ctx, ws, t.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The test case")
+			}
+			sensitive, err := s.splitSensitiveTestHeaders(ctx, ws, t, prior)
+			if err != nil {
+				return nil, err
+			}
+			updated, err := s.store.UpdateTestCase(ctx, ws, t, sensitive)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
 			return out(*updated), nil
-		}, maxBody(8<<20))
+		}, maxBody(8<<20), describe("A masked header value (sensitive true) keeps the stored value. A new value replaces it."))
 
 	reg(s, http.MethodDelete, "/test-cases/{id}", "delete-test-case", tag, "Delete a test case and its run history", write,
 		func(ctx context.Context, in *IDIn) (*struct{}, error) {
@@ -464,22 +615,28 @@ func (s *Server) registerTests() {
 			}
 			query := ev.Query
 			redacted := map[string]bool{}
-			if !in.Body.IncludeSensitiveHeaders {
-				query = redact.RawQuery(query)
-				if endpoint != nil {
-					for _, name := range endpoint.Redaction.Headers {
-						redacted[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
-					}
+			if endpoint != nil {
+				for _, name := range endpoint.Redaction.Headers {
+					redacted[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
 				}
 			}
+			if !in.Body.IncludeSensitiveHeaders {
+				query = redact.RawQuery(query)
+			}
 			t.Request = api.TestRequest{Method: ev.Method, Path: ev.Path, Query: query}
+			var sensitive []api.Header
 			for _, h := range ev.Headers {
 				canon := http.CanonicalHeaderKey(h.Name)
 				if outbound.IsHopHeader(canon) || drop[canon] || strings.HasPrefix(canon, "X-Forwarded-") || canon == "X-Real-Ip" || canon == "Forwarded" ||
 					canon == "Accept-Encoding" || strings.HasPrefix(canon, "X-Wrongendpoint-") {
 					continue
 				}
-				if (delivery.IsSensitiveHeader(h.Name) || redacted[canon]) && !in.Body.IncludeSensitiveHeaders {
+				if delivery.IsSensitiveHeader(h.Name) || redacted[canon] {
+					if !in.Body.IncludeSensitiveHeaders {
+						continue
+					}
+					sensitive = append(sensitive, api.Header{Name: canon, Value: h.Value})
+					t.Request.Headers = append(t.Request.Headers, api.Header{Name: canon, Value: api.SensitiveValueMask, Sensitive: true})
 					continue
 				}
 				t.Request.Headers = append(t.Request.Headers, api.Header{Name: canon, Value: h.Value})
@@ -504,7 +661,7 @@ func (s *Server) registerTests() {
 			if err := s.validateTestCase(ctx, ws, t); err != nil {
 				return nil, err
 			}
-			created, err := s.store.CreateTestCase(ctx, ws, t)
+			created, err := s.store.CreateTestCase(ctx, ws, t, sensitive)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test case")
 			}
@@ -512,7 +669,7 @@ func (s *Server) registerTests() {
 				s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "test_case", "test_case_id": created.ID})
 			}
 			return out(*created), nil
-		}, status(http.StatusCreated), describe("Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set."))
+		}, status(http.StatusCreated), describe("Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked."))
 
 	type runIn struct {
 		IDIn

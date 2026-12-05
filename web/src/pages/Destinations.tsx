@@ -1,5 +1,5 @@
 import { CheckCircle2, CircleAlert, Pause, Play, Plus, Send, ShieldCheck, Target, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { atLeast, call, errorMessage, useGet, useInvalidate, type Destination } from '../api';
 import { BodyView } from '../components/BodyView';
 import { CodeBlock, Dialog, Empty, ErrorState, Field, HealthBadge, HttpStatus, Loading, Spinner, confirm, toast, toastError } from '../components/ui';
@@ -31,6 +31,19 @@ function DestinationForm({ destination, onClose }: { destination?: Destination; 
   const [retryNetwork, setRetryNetwork] = useState(p?.retry_on_network_error ?? true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const originOf = (raw: string) => {
+    try {
+      const u = new URL(raw);
+      return `${u.protocol}//${u.hostname.toLowerCase()}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`;
+    } catch {
+      return '';
+    }
+  };
+  const newOrigin = !!destination && destination.auth_type !== 'none' && originOf(url) !== '' && originOf(url) !== originOf(destination.url);
+  useEffect(() => {
+    if (newOrigin) setChangeAuth(true);
+  }, [newOrigin]);
 
   const schedule = () => {
     const out: string[] = [];
@@ -92,6 +105,11 @@ function DestinationForm({ destination, onClose }: { destination?: Destination; 
         </Field>
       </div>
       <h3>Authentication</h3>
+      {newOrigin && (
+        <p className="hint" role="status" data-testid="new-origin-auth">
+          The new URL is on a different origin. Enter the credentials for it, or choose None to clear the stored credentials.
+        </p>
+      )}
       {destination && !changeAuth ? (
         <div className="row">
           <span className="muted">{destination.auth_type === 'none' ? 'No authentication.' : `Stored: ${destination.auth_hint}`}</span>
@@ -112,7 +130,7 @@ function DestinationForm({ destination, onClose }: { destination?: Destination; 
               </select>
             )}
           </Field>
-          {authType === 'bearer' && <Field label="Token">{(id) => <input id={id} className="input mono" type="password" autoComplete="off" value={auth.token} onChange={(e) => setAuth({ ...auth, token: e.target.value })} />}</Field>}
+          {authType === 'bearer' && <Field label="Token">{(id) => <input id={id} className="input mono" type="password" autoComplete="off" required={newOrigin} value={auth.token} onChange={(e) => setAuth({ ...auth, token: e.target.value })} />}</Field>}
           {authType === 'basic' && (
             <>
               <Field label="User name">{(id) => <input id={id} className="input" autoComplete="off" value={auth.username} onChange={(e) => setAuth({ ...auth, username: e.target.value })} />}</Field>

@@ -92,6 +92,14 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		return nil, err
 	}
 	a.Store = store.New(pool, box)
+	if !opts.SkipMigrate {
+		if n, err := a.Store.MigrateTestCaseSensitiveHeaders(ctx, delivery.IsSensitiveHeader); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("encrypt stored test case credential headers: %w", err)
+		} else if n > 0 {
+			log.Info("encrypted credential headers of stored test cases", "test_cases", n)
+		}
+	}
 	a.Outbound = outbound.NewClient(OutboundPolicy(cfg), "WrongEndpoint/"+config.Version+" (+"+cfg.BaseURL.String()+")")
 
 	hub := live.NewHub()

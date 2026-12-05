@@ -284,7 +284,7 @@ func TestConfigurationExportIsComplete(t *testing.T) {
 	for i := 0; i < n; i++ {
 		tc := &api.TestCase{Name: fmt.Sprintf("case %d", i), Target: api.TestTarget{Type: "endpoint", ID: epID},
 			Request: api.TestRequest{Method: "POST", Path: "/"}, Assertions: []api.Assertion{{Type: "status", Op: "equals", Value: "2xx"}}}
-		if _, err := st.CreateTestCase(ctx, ws, tc); err != nil {
+		if _, err := st.CreateTestCase(ctx, ws, tc, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

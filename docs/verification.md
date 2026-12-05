@@ -58,8 +58,10 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | 5 | Filters, transformations, limits | `TestFilter`, `TestTransform`, `TestExpressionLimits`, `TestFormBodiesAreAddressable` |
 | 5 | Preview, several destinations | `TestRoutePreviewAndRoutingRules`, e2e "destinations, a route with a transformation and a dry run" |
 | 5 | Destination auth and health | `TestDeliverySuccessTransformAndHistory`, `TestDestinationOwnershipVerification`, `TestVerificationDoesNotUndoAConcurrentPause` |
+| 5 | Credentials on a URL change to a new origin | `TestDestinationURLChangeRequiresAuthForNewOrigin`, e2e "editing a destination URL to a new origin asks for credentials again" |
 | 6 | Retry with backoff, dead letter, manual retry, cancel | `TestRetryBackoffThenSuccess`, `TestDeadLetterManualRetryAndCancel`, `TestBackoffBounds`, `TestDecide`, `TestDecideInvariants`, `TestRetryAfter` |
 | 6 | Pause, concurrency limit, rate limit | `TestPauseResumeAndConcurrencyLimit`, `TestDestinationRateLimit` |
+| 6 | The concurrency limit counts requests in flight | `TestCancelDuringFlightDoesNotFreeTheConcurrencySlot`, failure test I16, TLA+ `InFlightWithinLimit` |
 | 6 | Several workers, no duplicate claim | `TestConcurrentEnginesDoNotDuplicate` |
 | 6 | Crash recovery | `TestWorkerCrashAfterDestinationProcessedRequest`, `TestWorkerProcessKilledMidDelivery` (a real process, `SIGKILL`), `TestPendingDeliveriesSurviveRestart` |
 | 6 | Fencing of stale workers | `TestStaleWorkerCannotOverwriteDelivery`, `TestLateSuccessFromStaleWorkerIsFinal`, `TestCompleteAttemptAndCancelDoNotDeadlock`, TLA+ `FenceUnique` and `StaleOnlySucceeds`, failure test I13, I14 and I15 |
@@ -70,11 +72,12 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 | 8 | Mock matching, parameters, sequences, faults, templates | `TestPattern`, `TestDeterministicResolution`, `TestValidateRule`, `TestMockEndpoints`, e2e "mock endpoint" |
 | 8 | OpenAPI import | `TestImportOpenAPI`, `TestMockOpenAPIImport` |
 | 9 | Templates, signing, schema, saved tests, CI output | `TestTestingTools`, `TestEvaluate`, `TestTemplatesAreWellFormed`, `TestRequestSchemaValidation`, e2e "save a captured event as a test" |
+| 9 | Credential headers in test cases are encrypted, masked and revealed under audit | `TestTestCaseCredentialHeadersAreEncrypted`, `TestTestCaseSensitiveHeaderBackfill` |
 | 10 | CLI commands, JSON output, exit codes | `TestCLI` (runs the CLI in the test process through `cli.Run`, not the built binary) |
 | 10 | Local forwarding | `TestCLIListenForwardsToLocalService` |
 | 11 | OpenAPI document is current and well-formed | `TestOpenAPIDocumentIsCurrent`, `TestOpenAPIDocumentShape` |
 | 11 | Every response matches the contract | The integration test client validates each API response against the OpenAPI schema |
-| 11 | Idempotency keys | `TestIdempotencyKeys` |
+| 11 | Idempotency keys, scoped to (workspace, actor) | `TestIdempotencyKeys` (two users) |
 | 11 | TypeScript SDK | 15 unit tests, `TestTypeScriptSDK` (3 tests against a real server), README examples are type-checked |
 | 12 | MCP server | `TestMCPServer` (an MCP client session over an in-memory transport, including scopes and the confirmation flow). The stdio transport was checked by hand: `initialize` and `tools/list` return 18 tools |
 | 13 | Metrics, health endpoints | `TestOperationalEndpointsAndHostSeparation`, e2e "operations dashboard" |
@@ -223,18 +226,20 @@ Read this section before you depend on the project.
 
 - Rate limits are per process and per client address. The sign-in limit is also per
   account: repeated failed attempts from anywhere slow down sign-in for that account.
-- The destination concurrency limit counts `running` deliveries. A cancel, a late success
-  or an expired lease frees a slot while the request of that attempt can still be in
-  flight. The destination can then briefly receive more concurrent requests than the limit.
+- The destination concurrency limit counts attempts in flight: an attempt holds a slot
+  until its worker records an outcome or its lease expires, whichever comes first. A
+  cancel or a late success does not free the slot early (invariant I16, TLA+
+  `MCConcurrency.cfg`, `TestCancelDuringFlightDoesNotFreeTheConcurrencySlot`).
 - Configured header redaction is a display filter too. Search matches the values of
   headers that an endpoint redacts by configuration (built-in credential headers are not
   indexed).
-- A test case created with `include_sensitive_headers` keeps the credential headers, and
-  every viewer of the workspace can read them. A test case keeps the exact body, also the
-  fields that the endpoint redacts.
-- When the URL of a destination changes, its stored credentials are kept and are sent to
-  the new URL. A member can therefore send a credential that an administrator stored to a
-  server of their choice (after ownership verification, if it is required).
+- A test case stores credential headers and endpoint-redacted headers encrypted; every
+  response masks them (`"sensitive": true`). The body is shown with the endpoint's body
+  redaction applied; `reveal=true` (member role, `events:reveal` scope, audited) returns
+  the originals.
+- When the URL of a destination moves to a new origin, the PATCH must carry `auth` for
+  the new origin, or clear the credentials, or an administrator sends `keep_auth` (which
+  is audited with the old and the new host). A path-only change keeps the credentials.
 - Search covers the first 64 KiB of a text body. A term that is neither rare nor common
   (in roughly 1 to 4 percent of the events) is the slowest case: the index selects all
   matching rows. A rare term pays for both steps of the search (the newest rows, then the

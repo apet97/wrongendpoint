@@ -672,7 +672,7 @@ export interface paths {
         put?: never;
         /**
          * Create a reproducible test case from a captured event
-         * @description Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set.
+         * @description Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -1272,7 +1272,9 @@ export interface paths {
         put?: never;
         /**
          * Save a test case
-         * @description Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+         * @description Credential headers and the headers that the target endpoint redacts are stored encrypted and are returned masked, with sensitive true.
+         *
+         *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
         post: operations["create-test-case"];
         delete?: never;
@@ -1304,7 +1306,9 @@ export interface paths {
         head?: never;
         /**
          * Update a test case
-         * @description Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+         * @description A masked header value (sensitive true) keeps the stored value. A new value replaces it.
+         *
+         *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
         patch: operations["update-test-case"];
         trace?: never;
@@ -1993,8 +1997,11 @@ export interface components {
         };
         DestinationPatch: {
             archived?: boolean;
+            /** @description Credentials for the destination. {"type": "none"} clears them. */
             auth?: components["schemas"]["DestinationAuth"];
             description?: string;
+            /** @description Keep the stored credentials although the URL moves to a new origin. Requires the administrator role. The old and the new host are written to the audit log. */
+            keep_auth?: boolean;
             /** Format: int64 */
             max_concurrency?: number;
             name?: string;
@@ -2005,7 +2012,7 @@ export interface components {
             retry_policy?: components["schemas"]["RetryPolicyInput"];
             /** Format: int64 */
             timeout_ms?: number;
-            /** @description Changing the URL resets ownership verification. */
+            /** @description Changing the URL resets ownership verification. Moving to a new origin (scheme, host or port) requires auth in the same request, or keep_auth. */
             url?: string;
         };
         DestinationTestResult: {
@@ -2365,6 +2372,8 @@ export interface components {
         };
         Header: {
             name: string;
+            /** @description True when the stored value is encrypted at rest and masked in this response. Request it with reveal=true (member role and the events:reveal scope). */
+            sensitive?: boolean;
             value: string;
         };
         Instance: {
@@ -3122,6 +3131,8 @@ export interface components {
         };
         TestCase: {
             assertions: components["schemas"]["Assertion"][] | null;
+            /** @description True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original. */
+            body_redacted?: boolean;
             /** Format: date-time */
             created_at: string;
             description: string;
@@ -6048,7 +6059,10 @@ export interface operations {
     };
     "get-test-case": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited. */
+                reveal?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */

@@ -12,18 +12,24 @@ if [ ! -f "$JAR" ]; then
 fi
 
 tlc() {
-  java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -deadlock -workers auto -metadir .cache/states -config "$1" MCDelivery.tla
+  java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -deadlock -workers auto -metadir .cache/states -config "$1" "$2"
 }
 
-echo "== 1/2 safety and liveness (must pass) =="
-out="$(tlc MCDelivery.cfg 2>&1)" || { echo "$out"; echo "FAIL: TLC reported an error"; exit 1; }
-echo "$out" | grep -E "states generated|distinct states found|No error has been found|depth of the complete" || true
-echo "$out" | grep -q "Model checking completed. No error has been found." || { echo "$out"; echo "FAIL"; exit 1; }
+pass() {
+  echo "== $1 (must pass) =="
+  out="$(tlc "$1" "$2" 2>&1)" || { echo "$out"; echo "FAIL: TLC reported an error for $1"; exit 1; }
+  echo "$out" | grep -E "states generated|distinct states found|No error has been found|depth of the complete" || true
+  echo "$out" | grep -q "Model checking completed. No error has been found." || { echo "$out"; echo "FAIL: $1"; exit 1; }
+}
 
-echo "== 2/2 at-most-once (must be violated) =="
-out="$(tlc MCDuplicates.cfg 2>&1)" && { echo "$out"; echo "FAIL: expected a counterexample, TLC found none"; exit 1; }
+pass MCDelivery.cfg MCDelivery.tla
+pass MCRetention.cfg MCRetention.tla
+pass MCConcurrency.cfg MCConcurrency.tla
+
+echo "== MCDuplicates.cfg (must be violated) =="
+out="$(tlc MCDuplicates.cfg MCDelivery.tla 2>&1)" && { echo "$out"; echo "FAIL: expected a counterexample, TLC found none"; exit 1; }
 echo "$out" | grep -q "Invariant AtMostOnce is violated" || { echo "$out"; echo "FAIL: unexpected TLC error"; exit 1; }
 echo "$out" | grep -E "Invariant AtMostOnce is violated|^State [0-9]+: " | head -12
-echo "OK: the model holds, and duplicates are possible as documented."
+echo "OK: every configuration holds, and duplicates are possible as documented."
 rm -rf .cache/states
 rm -f ./*_TTrace_*

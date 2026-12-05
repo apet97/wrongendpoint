@@ -93,6 +93,10 @@ Two scenarios are directed and not random, because random faults rarely hit thes
   takeover through lease expiry cannot set it up: the request timer of the frozen worker
   always expires before its lease, and on resume the timeout usually wins over the
   buffered answer.
+- Cancel in flight (I16): a destination with `max_concurrency` 1 answers slowly. An
+  operator cancels and retries the delivery while its request is in flight. The cancel
+  must not free the concurrency slot: the destination must never see two requests in
+  flight inside the timeout.
 
 ### Invariants
 
@@ -117,6 +121,7 @@ destination received.
 | I13 | A new attempt never reaches the destination while the previous one is still in flight inside its timeout | G6 |
 | I14 | In the stale-failure scenario, the stale report changes nothing: the destination sees attempts 1 and 2 only | G6 |
 | I15 | In the late-success scenario, the delivery is `succeeded` after 2 attempts and the destination sees no attempt 3 | G3, G6 |
+| I16 | A destination with `max_concurrency` 1 never has two requests in flight at the destination inside the timeout, also across a cancel and a retry | G6 |
 
 ### Result
 
@@ -129,7 +134,8 @@ on the code of the independent review:
 - 33,015 deliveries: 32,964 succeeded, 51 dead after 6 attempts each. None stuck.
 - The queue drained 17.8 s after the faults stopped.
 - 3 stale-failure rounds and 3 late-success rounds.
-- **All 15 invariants hold. 0 violations.**
+- **All 15 invariants of that time hold. 0 violations.** I16 was added later; the 90 s
+  run of 2026-12-05 checks all 16.
 
 A second, longer run was made on a GitHub-hosted Linux runner on 2026-12-04, before the
 review ([bench/results/SOAK.md](../bench/results/SOAK.md)). It checked the 14 invariants
@@ -156,8 +162,9 @@ Costs that the 5-minute run makes visible:
 
 ### Does the test detect a broken implementation?
 
-A test that always passes proves nothing. Five defects were introduced one at a time, and
-the same tool was run against each. M1 to M4 were run before the review, M5 during it:
+A test that always passes proves nothing. Six defects were introduced one at a time, and
+the same tool was run against each. M1 to M4 were run before the review, M5 during it,
+M6 when the concurrency rule changed:
 
 | Mutation | Detected by |
 |---|---|
@@ -166,6 +173,7 @@ the same tool was run against each. M1 to M4 were run before the review, M5 duri
 | M3. The acknowledgement is sent before the commit | I1 (371 acknowledged events were not stored) |
 | M4. A claim ignores the lease of a running delivery | I12, I13 (1,713 overlapping attempts), I9 |
 | M5. A late success is ignored (the strict fence of the first version) | I15 in 3 of 3 rounds (the destination received a third attempt). **None of I1 to I14 detected it**: the delivery is retried and accepted again, which at-least-once allows |
+| M6. A cancel frees the concurrency slot while the request is in flight (the claim counted `running` deliveries, the rule before this change) | I16 in 3 of 3 rounds (two requests in flight at a destination with `max_concurrency` 1). Also `TestCancelDuringFlightDoesNotFreeTheConcurrencySlot`, and the TLA+ property `SlotHeldUntilOutcomeOrExpiry` on the mutated model |
 
 M2 was **not** detected by the random faults alone in a 60 s run. The race needs a stale
 report to arrive during the short flight of a newer attempt. This is why the directed

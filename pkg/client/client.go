@@ -423,6 +423,10 @@ func (c *Client) GetTestCase(ctx context.Context, id string) (out api.TestCase, 
 	return out, c.get(ctx, "/test-cases/"+id, nil, &out)
 }
 
+func (c *Client) GetTestCaseRevealed(ctx context.Context, id string) (out api.TestCase, err error) {
+	return out, c.get(ctx, "/test-cases/"+id, url.Values{"reveal": {"true"}}, &out)
+}
+
 func (c *Client) CreateTestCaseFromEvent(ctx context.Context, eventID string, in api.TestFromEventInput) (out api.TestCase, err error) {
 	return out, c.Do(ctx, http.MethodPost, "/events/"+eventID+"/test-case", nil, in, &out)
 }

@@ -221,7 +221,7 @@ func (s *Server) SeedSynthetic(ctx context.Context, ws, userID, origin string) e
 				{Type: "header", Name: "Content-Type", Op: "contains", Value: "json"}}},
 	}
 	for i := range tests {
-		if _, err := s.store.CreateTestCase(ctx, ws, &tests[i]); err != nil {
+		if _, err := s.store.CreateTestCase(ctx, ws, &tests[i], nil); err != nil {
 			return err
 		}
 	}

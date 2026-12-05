@@ -2,10 +2,95 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
+
+func testCaseSensitiveContext(ws, id string) string { return "test_case_sensitive:" + ws + ":" + id }
+
+func (s *Store) sealTestCaseHeaders(ws, id string, headers []api.Header) ([]byte, error) {
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(headers)
+	if err != nil {
+		return nil, err
+	}
+	return s.Box.Seal(raw, testCaseSensitiveContext(ws, id))
+}
+
+func (s *Store) TestCaseSensitiveHeaders(ctx context.Context, ws, id string) ([]api.Header, error) {
+	var ct []byte
+	if err := s.Pool.QueryRow(ctx, `SELECT sensitive_ciphertext FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&ct); err != nil {
+		return nil, err
+	}
+	if len(ct) == 0 {
+		return nil, nil
+	}
+	raw, err := s.Box.Open(ct, testCaseSensitiveContext(ws, id))
+	if err != nil {
+		return nil, err
+	}
+	var headers []api.Header
+	if err := json.Unmarshal(raw, &headers); err != nil {
+		return nil, err
+	}
+	return headers, nil
+}
+
+func (s *Store) MigrateTestCaseSensitiveHeaders(ctx context.Context, isSensitive func(string) bool) (int, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT workspace_id::text, id::text, request FROM test_cases`)
+	if err != nil {
+		return 0, err
+	}
+	type row struct {
+		ws, id  string
+		request api.TestRequest
+	}
+	var todo []row
+	for rows.Next() {
+		var r row
+		var raw []byte
+		if err := rows.Scan(&r.ws, &r.id, &raw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if err := json.Unmarshal(raw, &r.request); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		for _, h := range r.request.Headers {
+			if isSensitive(h.Name) && !h.Sensitive && h.Value != api.SensitiveValueMask {
+				todo = append(todo, r)
+				break
+			}
+		}
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return 0, rows.Err()
+	}
+	for _, r := range todo {
+		var sensitive []api.Header
+		for i, h := range r.request.Headers {
+			if isSensitive(h.Name) && !h.Sensitive && h.Value != api.SensitiveValueMask {
+				sensitive = append(sensitive, h)
+				r.request.Headers[i] = api.Header{Name: h.Name, Value: api.SensitiveValueMask, Sensitive: true}
+			}
+		}
+		ct, err := s.sealTestCaseHeaders(r.ws, r.id, sensitive)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := s.Pool.Exec(ctx, `UPDATE test_cases SET request = $3, sensitive_ciphertext = $4 WHERE workspace_id = $1 AND id = $2`,
+			r.ws, r.id, r.request, ct); err != nil {
+			return 0, err
+		}
+	}
+	return len(todo), nil
+}
 
 const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, created_at, updated_at`
 
@@ -30,19 +115,28 @@ func (s *Store) CountTestCases(ctx context.Context, ws string) (int, error) {
 	return n, err
 }
 
-func (s *Store) CreateTestCase(ctx context.Context, ws string, t *api.TestCase) (*api.TestCase, error) {
+func (s *Store) CreateTestCase(ctx context.Context, ws string, t *api.TestCase, sensitive []api.Header) (*api.TestCase, error) {
 	if t.Assertions == nil {
 		t.Assertions = []api.Assertion{}
 	}
-	return queryOne[api.TestCase](ctx, s.Pool, `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING `+testCaseCols,
-		ids.New(), ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID)
+	id := ids.New()
+	ct, err := s.sealTestCaseHeaders(ws, id, sensitive)
+	if err != nil {
+		return nil, err
+	}
+	return queryOne[api.TestCase](ctx, s.Pool, `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id, sensitive_ciphertext)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING `+testCaseCols,
+		id, ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID, ct)
 }
 
-func (s *Store) UpdateTestCase(ctx context.Context, ws string, t *api.TestCase) (*api.TestCase, error) {
+func (s *Store) UpdateTestCase(ctx context.Context, ws string, t *api.TestCase, sensitive []api.Header) (*api.TestCase, error) {
+	ct, err := s.sealTestCaseHeaders(ws, t.ID, sensitive)
+	if err != nil {
+		return nil, err
+	}
 	return queryOne[api.TestCase](ctx, s.Pool, `UPDATE test_cases SET name = $3, description = $4, target = $5, request = $6, signing = $7,
-		assertions = $8, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING `+testCaseCols,
-		ws, t.ID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions)
+		assertions = $8, sensitive_ciphertext = $9, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING `+testCaseCols,
+		ws, t.ID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, ct)
 }
 
 func (s *Store) DeleteTestCase(ctx context.Context, ws, id string) error {

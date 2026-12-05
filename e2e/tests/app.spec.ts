@@ -242,6 +242,33 @@ test.describe('signed in', () => {
     await expect(detail.getByText('X-Wrongendpoint-Delivery-Id')).toBeVisible();
   });
 
+  test('editing a destination URL to a new origin asks for credentials again', async ({ page }) => {
+    await page.goto('/app/destinations');
+    await page.getByRole('button', { name: 'New destination' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name').fill('Auth service');
+    await dialog.getByLabel('URL').fill(`${state.mockUrl}/ok`);
+    await dialog.getByLabel('Method').selectOption('bearer');
+    await dialog.getByLabel('Token').fill('e2e-credential-token');
+    await dialog.getByRole('button', { name: 'Create destination' }).click();
+    await expect(page.getByRole('heading', { name: 'Auth service' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await expect(dialog.getByTestId('new-origin-auth')).toBeHidden();
+    const moved = new URL(state.mockUrl);
+    moved.port = String(Number(moved.port) + 1);
+    await dialog.getByLabel('URL').fill(`${moved.origin}/hook`);
+    await expect(dialog.getByTestId('new-origin-auth')).toContainText('different origin');
+    const token = dialog.getByLabel('Token');
+    await expect(token).toBeVisible();
+    await expect(token).toHaveAttribute('required', '');
+    await token.fill('credential-for-new-origin');
+    await expectAccessible(page, 'destination edit with new origin');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByLabel('Destination detail')).toContainText('Bearer');
+  });
+
   test('retry a dead letter, replay an event with a preview, see provenance', async ({ page }) => {
     await page.goto('/app/deliveries?status=dead');
     await page.getByRole('row').filter({ hasText: 'Broken service' }).click();

@@ -114,6 +114,7 @@ type seen struct {
 type sink struct {
 	mu       sync.Mutex
 	byID     map[string][]seen
+	c1       []seen
 	healthy  atomic.Bool
 	timeout  time.Duration
 	rnd      *rand.Rand
@@ -178,6 +179,21 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			s.record(id, seen{attempt, true, "scripted_extra_attempt", arrived, time.Time{}})
 		}
+		return
+	}
+	if bytes.Contains(body, []byte(`"cancelinflight"`)) {
+		select {
+		case s.stage <- attempt:
+		default:
+		}
+		time.Sleep(s.timeout * 6 / 5)
+		w.WriteHeader(http.StatusOK)
+		rec := seen{attempt, true, "scripted_slow_ok", arrived, time.Now()}
+		s.mu.Lock()
+		s.c1 = append(s.c1, rec)
+		s.byID[id] = append(s.byID[id], rec)
+		s.faults[rec.Fault]++
+		s.mu.Unlock()
 		return
 	}
 	if bytes.Contains(body, []byte(`"stale"`)) {
@@ -404,6 +420,13 @@ func main() {
 		"max_concurrency": 4, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &lateDest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": lateEp.ID, "name": "all", "destination_ids": []string{lateDest.ID}}, nil))
+	var c1Ep struct{ ID, URL string }
+	must(a.call("POST", "/endpoints", map[string]any{"name": "cancel in flight"}, &c1Ep))
+	var c1Dest struct{ ID string }
+	must(a.call("POST", "/destinations", map[string]any{"name": "sink, one slot", "url": "http://" + ln.Addr().String() + "/c1", "timeout_ms": int(destTimeout.Milliseconds()),
+		"max_concurrency": 1, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
+			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &c1Dest))
+	must(a.call("POST", "/routes", map[string]any{"endpoint_id": c1Ep.ID, "name": "all", "destination_ids": []string{c1Dest.ID}}, nil))
 
 	rep := report{Date: time.Now().UTC().Format(time.RFC3339), Seed: seed, Duration: duration.String(), Workers: *workers, Postgres: pgVersion,
 		Faults: map[string]int{}, Deliveries: map[string]int{}, Attempts: map[string]int{}, Restarts: map[string]int{}}
@@ -670,6 +693,47 @@ faults:
 		p.signal(syscall.SIGCONT)
 	}
 	time.Sleep(time.Second)
+
+	cancelInFlight := func(round int) staleRound {
+		for len(sk.stage) > 0 {
+			<-sk.stage
+		}
+		req, _ := http.NewRequest("POST", c1Ep.URL, strings.NewReader(fmt.Sprintf(`{"cancelinflight":%d,"seed":%d}`, round, seed)))
+		resp, err := sender.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			return staleRound{"", fmt.Sprintf("round %d: the event was not accepted", round)}
+		}
+		resp.Body.Close()
+		sr := staleRound{eventID: resp.Header.Get("X-Wrongendpoint-Event-Id")}
+		if !waitStage(1, 15*time.Second) {
+			sr.note = "attempt 1 did not reach the destination"
+			return sr
+		}
+		var deliveryID string
+		if err := db.QueryRow(ctx, `SELECT id::text FROM deliveries WHERE event_id = $1`, sr.eventID).Scan(&deliveryID); err != nil {
+			sr.note = "the delivery was not found: " + err.Error()
+			return sr
+		}
+		if err := a.call("POST", "/deliveries/"+deliveryID+"/cancel", nil, nil); err != nil {
+			sr.note = "cancel: " + err.Error()
+			return sr
+		}
+		if err := a.call("POST", "/deliveries/"+deliveryID+"/retry", nil, nil); err != nil {
+			sr.note = "retry: " + err.Error()
+			return sr
+		}
+		if !waitStage(2, 30*time.Second) {
+			sr.note = "attempt 2 did not reach the destination"
+			return sr
+		}
+		fmt.Printf("  cancel-in-flight round %d: cancelled and retried while attempt 1 was in flight\n", round+1)
+		time.Sleep(destTimeout * 2)
+		return sr
+	}
+	var cancelRounds []staleRound
+	for round := 0; round < *staleRoundsFlag; round++ {
+		cancelRounds = append(cancelRounds, cancelInFlight(round))
+	}
 
 	type delivery struct {
 		id, eventID, status string
@@ -972,6 +1036,29 @@ faults:
 		}
 	}
 	add("I15", "Late success: the destination accepted attempt 1, its worker was frozen, an operator cancelled and retried the delivery, and the worker reported the success while attempt 2 was in flight. Attempt 2 then failed. The delivery is succeeded after 2 attempts and no third attempt is sent.", len(lateRounds), bad)
+
+	bad = nil
+	for i, sr := range cancelRounds {
+		if sr.note != "" {
+			bad = append(bad, fmt.Sprintf("cancel-in-flight round %d could not be set up: %s", i+1, sr.note))
+		}
+	}
+	sk.mu.Lock()
+	c1 := append([]seen(nil), sk.c1...)
+	sk.mu.Unlock()
+	sort.Slice(c1, func(i, j int) bool { return c1[i].Arrived.Before(c1[j].Arrived) })
+	for i := 1; i < len(c1); i++ {
+		prev, cur := c1[i-1], c1[i]
+		release := prev.Done
+		if limit := prev.Arrived.Add(destTimeout); limit.Before(release) {
+			release = limit
+		}
+		if cur.Arrived.Before(release.Add(-20 * time.Millisecond)) {
+			bad = append(bad, fmt.Sprintf("the destination with max_concurrency 1 saw a request %d ms after the previous one, which was still in flight inside its timeout",
+				cur.Arrived.Sub(prev.Arrived).Milliseconds()))
+		}
+	}
+	add("I16", "Concurrency limit counts requests in flight: a destination with max_concurrency 1 never has two requests in flight at the sink inside the timeout, also when a delivery is cancelled and retried while its request is in flight.", len(cancelRounds)+max(0, len(c1)-1), bad)
 
 	bad = nil
 	if probeOK != probes {

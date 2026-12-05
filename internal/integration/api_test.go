@@ -249,6 +249,18 @@ func TestIdempotencyKeys(t *testing.T) {
 	c.Headers = map[string]string{"Idempotency-Key": "key-2"}
 	c.Post("/endpoints", map[string]any{"name": ""}).Want(422)
 	c.Post("/endpoints", map[string]any{"name": ""}).Want(422)
+	c.Headers = nil
+
+	member := invite(t, env, c, "member-idem@example.com", "member")
+	member.Headers = map[string]string{"Idempotency-Key": "key-1"}
+	other := member.Post("/endpoints", map[string]any{"name": "once by the member"}).Want(201)
+	if other.Header.Get("Idempotent-Replayed") == "true" || other.Str("id") == first.Str("id") {
+		t.Fatal("a key is scoped to the actor: another user must execute the request, not replay the stored response")
+	}
+	replayed := member.Post("/endpoints", map[string]any{"name": "once by the member"}).Want(201)
+	if replayed.Str("id") != other.Str("id") || replayed.Header.Get("Idempotent-Replayed") != "true" {
+		t.Fatal("the same user and key must replay")
+	}
 }
 
 func TestProjectsOrganizeResources(t *testing.T) {

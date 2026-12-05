@@ -96,6 +96,11 @@ wrongendpoint test run --all --target-url http://localhost:3000/webhooks --secre
 
 Formats: `text`, `json`, `junit`. The exit code is 1 when a test fails.
 
+A test case that stores encrypted credential headers runs on this machine only when the
+token has the member role and the `events:reveal` scope: the CLI fetches the stored
+values with `reveal=true`, which is audited. Without the scope the command stops with a
+usage error that names the missing scope.
+
 ## Exit codes
 
 | Code | Meaning |
