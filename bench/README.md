@@ -23,6 +23,7 @@ Options:
 |---|---|---|
 | `-events` | `6000` | Requests in each ingestion scenario |
 | `-concurrency` | `32` | Concurrent senders |
+| `-search-only` | unset | Reuse the completed million-event benchmark database; measure `all`, `rare`, `mid`, or `common` without resetting it |
 | `-db-conns` | `20` | Server database pool size |
 | `-db` | dev database URL | PostgreSQL URL used to create `we_bench` |
 | `-out` | `bench/results` | Output directory |
@@ -41,9 +42,9 @@ afterwards: `DROP DATABASE we_bench`.
 | Ingest with CEL filter and one delivery | Capture plus routing, in one transaction |
 | End-to-end delivery | Time until the destination has every event |
 | API list events | The read path that the inbox uses |
-| API search, rare term | The newest rows hold no full page, so search also uses the trigram index. It pays for both steps |
-| API search, term in 2 % of events | The slowest case: the trigram index selects every match. Cost grows with the number of matches |
-| API search, common term | The newest rows hold a full page. The trigram index is not used |
+| API search, rare term | The cursor window cannot fill the page. PostgreSQL can use the trigram index in the fallback |
+| API search, term in 2 % of events | Tests the fallback when the term is neither rare nor common |
+| API search, common term | A full page in the cursor window avoids the fallback |
 
 ## How to read the results
 
@@ -60,7 +61,7 @@ afterwards: `DROP DATABASE we_bench`.
   6 on 8 CPUs). Two runs made a few minutes apart differed by up to 50 % in one scenario.
   Compare runs only when they come from the same quiet machine.
 
-The current results are in [results/RESULTS.md](results/RESULTS.md).
+The small-run results are in [results/RESULTS.md](results/RESULTS.md). See [the million-event search comparison](results/SEARCH.md) for the matched parent, index-only and candidate runs.
 
 ## Large tables and long runs
 

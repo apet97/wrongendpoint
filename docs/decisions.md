@@ -156,3 +156,11 @@ window), so this is safe.
 **Decision.** Keep the existing action major versions but resolve each to a commit. Configure weekly Dependabot checks. Generate the notices from compiled Go dependencies for the five archive targets and the installed production web dependency graph, including Vite's bundled helper. CI regenerates and compares the notices.
 
 **Consequence.** Action updates require a reviewed change to the workflow. Dependency updates that change the notices must update the shipped text. The image path is `/usr/share/doc/wrongendpoint/`; the archives put the notices beside the binaries.
+
+## Phase 2: decide whether to use the cursor window inside one search statement
+
+**Context.** On a million-event fixture, the parent's p50 for a rare term was 7.797 ms, versus 4.515 ms with just its full-search query. A smaller probe alone still required two database round trips and missed the target.
+
+**Decision.** Sample twice the number of rows needed for a page plus its lookahead, in cursor order and with the same filters. Materialize the matching rows up to the lookahead. Return them only if they fill the page **and** its lookahead; otherwise run the full search. PostgreSQL evaluates the choice once, in the same statement and snapshot. The fallback still plans for the actual pattern.
+
+**Consequence.** A partial probe never decides `has_more` or hides older matches. Common terms can avoid the full search. Rare terms still pay for a small probe, but not another round trip. [Matched measurements and query plans](../bench/results/SEARCH.md) show which branch ran and the limits of the result.

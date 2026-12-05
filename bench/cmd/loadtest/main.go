@@ -202,14 +202,18 @@ func main() {
 	conc := flag.Int("concurrency", 32, "concurrent senders")
 	dbConns := flag.Int("db-conns", 20, "server database pool size")
 	preload := flag.Int("preload", 0, "extra 1 KiB events to store before the read scenarios, to measure reads on a large table")
+	searchOnly := flag.String("search-only", "", "reuse we_bench without resetting it; measure all, rare, mid, or common search")
 	flag.Parse()
 	ctx := context.Background()
 
 	conn, err := pgx.Connect(ctx, *admin)
 	must(err)
-	_, _ = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_bench WITH (FORCE)")
-	_, err = conn.Exec(ctx, "CREATE DATABASE we_bench")
-	must(err)
+	if *searchOnly == "" {
+		_, err = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_bench WITH (FORCE)")
+		must(err)
+		_, err = conn.Exec(ctx, "CREATE DATABASE we_bench")
+		must(err)
+	}
 	var pgVersion string
 	_ = conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion)
 	conn.Close(ctx)
@@ -228,10 +232,11 @@ func main() {
 		"WE_DEFAULT_MAX_EVENTS=100000000", "WE_API_RATE_PER_SEC=100000", "GOMAXPROCS="+envOr("BENCH_GOMAXPROCS", "0"))
 	server.Stderr = os.Stderr
 	must(server.Start())
-	defer func() {
+	stopServer := sync.OnceFunc(func() {
 		server.Process.Signal(syscall.SIGTERM) //nolint:errcheck
 		server.Wait()                          //nolint:errcheck
-	}()
+	})
+	defer stopServer()
 	for i := 0; ; i++ {
 		resp, err := http.Get(base + "/readyz")
 		if err == nil && resp.StatusCode == 200 {
@@ -249,6 +254,20 @@ func main() {
 	a := &api{base: base, http: &http.Client{Jar: jar, Timeout: 30 * time.Second}}
 	var me struct {
 		Workspaces []struct{ ID string } `json:"workspaces"`
+	}
+	if *searchOnly != "" {
+		err := a.call("POST", "/auth/login", map[string]string{"email": "bench@example.com", "password": "benchmark password"}, &me)
+		if err == nil {
+			if len(me.Workspaces) != 1 {
+				err = fmt.Errorf("expected one benchmark workspace, found %d", len(me.Workspaces))
+			} else {
+				a.ws = me.Workspaces[0].ID
+				err = searchBench(ctx, a, dbURL, pid, *out, *searchOnly)
+			}
+		}
+		stopServer()
+		must(err)
+		return
 	}
 	must(a.call("POST", "/auth/setup", map[string]any{"setup_token": "bench", "email": "bench@example.com", "name": "Bench", "password": "benchmark password"}, &me))
 	a.ws = me.Workspaces[0].ID
@@ -358,8 +377,8 @@ func main() {
 	must(err)
 	conn.Close(ctx)
 	run(drive("API search, term in 20 events", 400, 8, pid, func(int) error { return a.call("GET", "/events?limit=20&q=needle-7f3a9c", nil, nil) }), 0, "substring search answered from the trigram index; the benchmark runs `ANALYZE events` first, as autovacuum does shortly after a bulk load")
-	run(drive("API search, term in 2 % of events", 200, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=midterm-4b1e", nil, nil) }), 0, "every 50th of the newest 5000 events (and of the preloaded events) contains the term; the newest rows hold too few matches for a page, so the trigram index selects every match; cost grows with the number of matching events in the workspace")
-	run(drive("API search, term in every event", 100, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=payment_intent", nil, nil) }), 0, "the newest rows already hold a full page of matches, so the trigram index is not used")
+	run(drive("API search, term in 2 % of events", 200, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=midterm-4b1e", nil, nil) }), 0, "every 50th of the newest 5000 events (and of the preloaded events) contains the term; measures the full-search branch when the probe cannot fill a page")
+	run(drive("API search, common term", 100, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=payment_intent", nil, nil) }), 0, "most events contain the term; a full probe page lets PostgreSQL skip the fallback")
 
 	conn, err = pgx.Connect(ctx, dbURL)
 	must(err)

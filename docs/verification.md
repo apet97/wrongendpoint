@@ -243,11 +243,7 @@ Read this section before you depend on the project.
 - When the URL of a destination moves to a new origin, the PATCH must carry `auth` for
   the new origin, or clear the credentials, or an administrator sends `keep_auth` (which
   is audited with the old and the new host). A path-only change keeps the credentials.
-- Search covers the first 64 KiB of a text body. A term that is neither rare nor common
-  (in roughly 1 to 4 percent of the events) is the slowest case: the index selects all
-  matching rows. A rare term pays for both steps of the search (the newest rows, then the
-  index); in the benchmark of 2026-12-05 it took about twice as long as before the
-  newest-rows step was added.
+- Search covers the first 64 KiB of a text body. [Local million-event search measurements](../bench/results/SEARCH.md) passed the rare, common and 2% targets on one fixture. The worst candidate p95 across 15 workloads was 22 ms. This does not bound latency for arbitrary distributions, filters or hardware. `TestFilteredSearchAcrossCursorBoundaries` checks exact pages and `has_more` in both directions.
 - Export completion is explicit. `TestExportEndMarker` checks all 150 records on success and an incomplete end record after a read error on page two. A client must validate the end record even after HTTP 200.
 - Without `events:reveal`, `listen` omits masked values. `TestCLIListenWithoutRevealScopeOmitsMaskedValues` sends eight concurrent events and checks the forwarded headers, query parameters and single notice.
 - Configured body redaction is a display filter. Search still matches the original text.

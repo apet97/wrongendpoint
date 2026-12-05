@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"time"
 
@@ -149,20 +148,13 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 	}
 	args = append([]any{pgx.QueryExecModeExec}, args...)
 
-	if order == "DESC" {
-		window := min(max(25*(limit+1), 500), 2500)
-		rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM (
-				SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id DESC LIMIT `+strconv.Itoa(window)+`) ev
-			WHERE ev.search_text LIKE $8 ORDER BY ev.id DESC LIMIT $13`, args...)
-		if err != nil {
-			return api.Page[api.Event]{}, err
-		}
-		if len(rows) > limit {
-			return page(rows, limit, func(e api.Event) string { return e.ID }), nil
-		}
-	}
-	rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE `+filters+`
-		AND ev.search_text LIKE $8 ORDER BY ev.id `+order+` LIMIT $13`, args...)
+	rows, err := queryAll[api.Event](ctx, s.Pool, `WITH hits AS MATERIALIZED (
+		SELECT `+eventCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $14) ev
+		WHERE ev.search_text LIKE $8 ORDER BY ev.id `+order+` LIMIT $13
+	), choice AS (SELECT count(*) = $13 AS ready FROM hits)
+	SELECT * FROM hits WHERE (SELECT ready FROM choice)
+	UNION ALL (SELECT `+eventCols+` FROM events ev WHERE NOT (SELECT ready FROM choice) AND `+filters+`
+		AND ev.search_text LIKE $8 ORDER BY ev.id `+order+` LIMIT $13) ORDER BY id `+order, append(args, 2*(limit+1))...)
 	if err != nil {
 		return api.Page[api.Event]{}, err
 	}
