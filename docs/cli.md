@@ -67,7 +67,9 @@ wrongendpoint listen "Stripe test" --forward-to http://localhost:3000/webhooks/s
   addresses. Redirects are not followed.
 - After a connection loss, the client fetches the events that it missed.
 - The token needs the `events:read` scope. To forward credential headers such as
-  `Authorization`, it also needs `events:reveal`.
+  `Authorization`, the original values of credential-like query parameters, and the
+  original body bytes, it also needs `events:reveal`. Without it, an event whose body the
+  endpoint redacts, or whose body is binary or longer than 1 MiB, is not forwarded.
 
 ## Replay
 
