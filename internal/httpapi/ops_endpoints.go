@@ -10,12 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/ingest"
-	"github.com/wrongendpoint/wrongendpoint/internal/redact"
-	"github.com/wrongendpoint/wrongendpoint/internal/schema"
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/ingest"
+	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/schema"
+	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func (s *Server) finishEndpoint(e *api.Endpoint) *api.Endpoint {

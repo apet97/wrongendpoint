@@ -14,9 +14,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/auth"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 const (

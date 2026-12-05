@@ -7,14 +7,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/delivery"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/outbound"
-	"github.com/wrongendpoint/wrongendpoint/internal/rules"
-	"github.com/wrongendpoint/wrongendpoint/internal/secrets"
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/secrets"
+	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func (s *Server) requireVerified() bool { return s.cfg.DestinationVerification == "required" }

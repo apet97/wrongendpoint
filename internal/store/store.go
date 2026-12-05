@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/secrets"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/secrets"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // ErrNotFound is returned when a row does not exist in the caller's workspace.

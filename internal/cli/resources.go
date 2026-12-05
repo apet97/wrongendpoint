@@ -10,9 +10,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
-	"github.com/wrongendpoint/wrongendpoint/pkg/client"
+	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
 func (a *app) endpointsCmd() *cobra.Command {

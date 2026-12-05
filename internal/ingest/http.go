@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/netutil"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/netutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // MaxResponseDelay bounds the configured response delay.

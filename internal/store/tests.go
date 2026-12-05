@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, created_at, updated_at`

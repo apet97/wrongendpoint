@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // Overview computes the operational summary of one workspace for a time window.

@@ -3,8 +3,8 @@ package httpapi
 import (
 	"context"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/auth"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 type ctxKey int

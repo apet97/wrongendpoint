@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 VERSION="${1:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
-LDFLAGS="-s -w -X github.com/wrongendpoint/wrongendpoint/internal/config.Version=$VERSION"
+LDFLAGS="-s -w -X github.com/apet97/wrongendpoint/internal/config.Version=$VERSION"
 
 if [ ! -f internal/web/dist/index.html ]; then
   echo "internal/web/dist/index.html is missing. Run 'make web' first." >&2

@@ -17,11 +17,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/cli"
-	"github.com/wrongendpoint/wrongendpoint/internal/mcpserver"
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
-	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
-	"github.com/wrongendpoint/wrongendpoint/pkg/client"
+	"github.com/apet97/wrongendpoint/internal/cli"
+	"github.com/apet97/wrongendpoint/internal/mcpserver"
+	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
 type cliRunner struct {

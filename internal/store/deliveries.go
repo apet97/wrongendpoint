@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/rules"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 const deliveryCols = `dl.id, dl.event_id, dl.destination_id, ds.name AS destination_name, dl.route_id, dl.replay_id, dl.source_delivery_id,

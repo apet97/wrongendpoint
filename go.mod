@@ -1,4 +1,4 @@
-module github.com/wrongendpoint/wrongendpoint
+module github.com/apet97/wrongendpoint
 
 go 1.26.11
 

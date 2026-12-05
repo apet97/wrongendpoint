@@ -29,8 +29,8 @@ COPY . .
 COPY --from=web /src/internal/web/dist/ internal/web/dist/
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go build -ldflags "-s -w -X github.com/wrongendpoint/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint-server ./cmd/wrongendpoint-server && \
-    go build -ldflags "-s -w -X github.com/wrongendpoint/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint ./cmd/wrongendpoint
+    go build -ldflags "-s -w -X github.com/apet97/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint-server ./cmd/wrongendpoint-server && \
+    go build -ldflags "-s -w -X github.com/apet97/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint ./cmd/wrongendpoint
 
 # ---- runtime: no shell, no package manager, non-root user
 FROM ${RUNTIME_IMAGE}

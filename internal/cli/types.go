@@ -1,6 +1,6 @@
 package cli
 
-import "github.com/wrongendpoint/wrongendpoint/internal/rules"
+import "github.com/apet97/wrongendpoint/internal/rules"
 
 type (
 	ruleFilter    = rules.Filter

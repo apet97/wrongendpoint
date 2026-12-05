@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
 // janitorLockKey serializes cleanup across processes.

@@ -7,11 +7,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/ingest"
-	"github.com/wrongendpoint/wrongendpoint/internal/mock"
-	"github.com/wrongendpoint/wrongendpoint/internal/rules"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/ingest"
+	"github.com/apet97/wrongendpoint/internal/mock"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 const maxRulesPerMock = 500

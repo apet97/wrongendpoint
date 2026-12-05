@@ -19,17 +19,17 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/auth"
-	"github.com/wrongendpoint/wrongendpoint/internal/config"
-	"github.com/wrongendpoint/wrongendpoint/internal/db"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/ingest"
-	"github.com/wrongendpoint/wrongendpoint/internal/live"
-	"github.com/wrongendpoint/wrongendpoint/internal/metrics"
-	"github.com/wrongendpoint/wrongendpoint/internal/mock"
-	"github.com/wrongendpoint/wrongendpoint/internal/netutil"
-	"github.com/wrongendpoint/wrongendpoint/internal/outbound"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/ingest"
+	"github.com/apet97/wrongendpoint/internal/live"
+	"github.com/apet97/wrongendpoint/internal/metrics"
+	"github.com/apet97/wrongendpoint/internal/mock"
+	"github.com/apet97/wrongendpoint/internal/netutil"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 // APIVersion is the version of the REST contract.

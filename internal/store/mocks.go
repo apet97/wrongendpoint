@@ -5,8 +5,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 const mockCols = `m.id, m.project_id, m.name, m.description, m.token, m.enabled, m.record_requests, m.created_at, m.updated_at,

@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/secrets"
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/secrets"
+	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 const endpointCols = `e.id, e.project_id, e.name, e.description, e.token, e.response_status, e.response_headers, e.response_body,

@@ -18,17 +18,17 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/config"
-	"github.com/wrongendpoint/wrongendpoint/internal/delivery"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/live"
-	"github.com/wrongendpoint/wrongendpoint/internal/metrics"
-	"github.com/wrongendpoint/wrongendpoint/internal/redact"
-	"github.com/wrongendpoint/wrongendpoint/internal/rules"
-	"github.com/wrongendpoint/wrongendpoint/internal/schema"
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/live"
+	"github.com/apet97/wrongendpoint/internal/metrics"
+	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/schema"
+	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // Service is the ingest pipeline.

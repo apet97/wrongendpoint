@@ -14,11 +14,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/app"
-	"github.com/wrongendpoint/wrongendpoint/internal/config"
-	"github.com/wrongendpoint/wrongendpoint/internal/db"
-	"github.com/wrongendpoint/wrongendpoint/internal/httpapi"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/app"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/httpapi"
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
 const usage = `wrongendpoint-server — webhook engineering and API debugging platform

@@ -7,8 +7,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/outbound"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 // Error is the error body of every API response with a 4xx or 5xx status.

@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // Error is an API error response (RFC 9457 problem details with a stable code).

@@ -10,9 +10,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/config"
-	"github.com/wrongendpoint/wrongendpoint/internal/mcpserver"
-	"github.com/wrongendpoint/wrongendpoint/pkg/client"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/mcpserver"
+	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
 func (a *app) loginCmd() *cobra.Command {

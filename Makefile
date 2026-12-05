@@ -1,7 +1,7 @@
 # WrongEndpoint developer tasks. Run `make help`.
 SHELL := /bin/bash
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X github.com/wrongendpoint/wrongendpoint/internal/config.Version=$(VERSION)
+LDFLAGS := -s -w -X github.com/apet97/wrongendpoint/internal/config.Version=$(VERSION)
 
 .PHONY: help
 help: ## Show this help

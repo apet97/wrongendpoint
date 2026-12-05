@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // FuzzBody checks three properties of body redaction for arbitrary input:

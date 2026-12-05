@@ -11,19 +11,19 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/auth"
-	"github.com/wrongendpoint/wrongendpoint/internal/config"
-	"github.com/wrongendpoint/wrongendpoint/internal/delivery"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/ingest"
-	"github.com/wrongendpoint/wrongendpoint/internal/jsondiff"
-	"github.com/wrongendpoint/wrongendpoint/internal/live"
-	"github.com/wrongendpoint/wrongendpoint/internal/outbound"
-	"github.com/wrongendpoint/wrongendpoint/internal/redact"
-	"github.com/wrongendpoint/wrongendpoint/internal/rules"
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/ingest"
+	"github.com/apet97/wrongendpoint/internal/jsondiff"
+	"github.com/apet97/wrongendpoint/internal/live"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func storeEndpointFilter(projectID string, archived bool) store.EndpointFilter {

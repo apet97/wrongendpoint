@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/metrics"
-	"github.com/wrongendpoint/wrongendpoint/internal/outbound"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/internal/metrics"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // Delivery semantics

@@ -14,19 +14,19 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/config"
-	"github.com/wrongendpoint/wrongendpoint/internal/db"
-	"github.com/wrongendpoint/wrongendpoint/internal/delivery"
-	"github.com/wrongendpoint/wrongendpoint/internal/httpapi"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/ingest"
-	"github.com/wrongendpoint/wrongendpoint/internal/lifecycle"
-	"github.com/wrongendpoint/wrongendpoint/internal/live"
-	"github.com/wrongendpoint/wrongendpoint/internal/mock"
-	"github.com/wrongendpoint/wrongendpoint/internal/outbound"
-	"github.com/wrongendpoint/wrongendpoint/internal/secrets"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
-	"github.com/wrongendpoint/wrongendpoint/internal/web"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/httpapi"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/ingest"
+	"github.com/apet97/wrongendpoint/internal/lifecycle"
+	"github.com/apet97/wrongendpoint/internal/live"
+	"github.com/apet97/wrongendpoint/internal/mock"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/secrets"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/web"
 )
 
 // NewLogger builds the structured logger. Logs never contain payloads, headers or secrets.

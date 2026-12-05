@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/redact"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 // PostgreSQL notification channels.

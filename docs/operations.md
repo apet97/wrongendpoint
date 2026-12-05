@@ -7,7 +7,7 @@ This guide is for the person who runs a WrongEndpoint installation.
 Requirements: Docker with the Compose plugin, `openssl`, 1 GB of free memory.
 
 ```sh
-git clone https://github.com/wrongendpoint/wrongendpoint.git
+git clone https://github.com/apet97/wrongendpoint.git
 cd wrongendpoint
 scripts/init-env.sh                # writes .env with generated secrets
 docker compose up -d --build

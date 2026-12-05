@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestHeaders(t *testing.T) {

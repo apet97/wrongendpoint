@@ -3,7 +3,7 @@ package auth
 import (
 	"slices"
 
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // Scopes limit what an API token may do. A token's effective permissions are the

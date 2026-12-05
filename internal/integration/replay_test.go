@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
 func TestReplaySemantics(t *testing.T) {

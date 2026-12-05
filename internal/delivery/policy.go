@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 // DefaultRetryPolicy is applied to destinations that do not specify one.

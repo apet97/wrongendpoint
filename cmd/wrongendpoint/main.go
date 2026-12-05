@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/cli"
+	"github.com/apet97/wrongendpoint/internal/cli"
 )
 
 func main() {

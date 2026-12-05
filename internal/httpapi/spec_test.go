@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/auth"
 )
 
 // The committed OpenAPI document is generated from the server code. This test fails when

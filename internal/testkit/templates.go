@@ -1,6 +1,6 @@
 package testkit
 
-import "github.com/wrongendpoint/wrongendpoint/pkg/api"
+import "github.com/apet97/wrongendpoint/pkg/api"
 
 func h(pairs ...string) []api.Header {
 	out := make([]api.Header, 0, len(pairs)/2)

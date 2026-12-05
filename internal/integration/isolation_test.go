@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
-	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
 // TestWorkspaceIsolation builds a fully populated workspace A and then attacks it from

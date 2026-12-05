@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/delivery"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
-	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
 func TestDeliverySuccessTransformAndHistory(t *testing.T) {

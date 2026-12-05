@@ -3,7 +3,7 @@ package testkit
 import (
 	"testing"
 
-	"github.com/wrongendpoint/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestEvaluate(t *testing.T) {

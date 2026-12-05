@@ -3,7 +3,7 @@ package jsondiff
 import (
 	"testing"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/rules"
 )
 
 func TestDiff(t *testing.T) {

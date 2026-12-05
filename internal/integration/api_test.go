@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
 // invite creates an invitation and registers a new user with it.

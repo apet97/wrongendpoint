@@ -63,17 +63,6 @@ jobs:
         browser: [chromium, firefox, webkit]
     env:
       WE_BROWSER: ${{ matrix.browser }}
-    services:
-      postgres:
-        image: postgres:18.6
-        env:
-          POSTGRES_USER: wrongendpoint
-          POSTGRES_PASSWORD: devpassword
-          POSTGRES_DB: wrongendpoint
-        ports: ['55440:5432']
-        options: >-
-          --health-cmd "pg_isready -U wrongendpoint" --health-interval 5s
-          --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -86,6 +75,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @wrongendpoint/e2e exec playwright install --with-deps ${{ matrix.browser }}
+      # serve.sh creates its database through the development PostgreSQL container.
+      - run: make db
       - run: make e2e
       - uses: actions/upload-artifact@v4
         if: failure()

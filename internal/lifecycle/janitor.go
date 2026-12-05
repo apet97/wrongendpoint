@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/metrics"
-	"github.com/wrongendpoint/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/metrics"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 // Janitor periodically deletes expired data and samples queue metrics.

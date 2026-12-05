@@ -21,11 +21,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/app"
-	"github.com/wrongendpoint/wrongendpoint/internal/config"
-	"github.com/wrongendpoint/wrongendpoint/internal/delivery"
-	"github.com/wrongendpoint/wrongendpoint/internal/httpapi"
-	"github.com/wrongendpoint/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/app"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/httpapi"
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
 // AdminURL returns the PostgreSQL URL used to create test databases.

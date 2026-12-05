@@ -43,7 +43,7 @@ All screenshots come from the real application. The end-to-end test suite captur
 Requirements: Docker with the Compose plugin, and `openssl`.
 
 ```sh
-git clone https://github.com/wrongendpoint/wrongendpoint.git
+git clone https://github.com/apet97/wrongendpoint.git
 cd wrongendpoint
 scripts/init-env.sh              # writes .env with generated secrets
 docker compose up -d --build

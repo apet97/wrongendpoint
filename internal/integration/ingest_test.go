@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
 func raw(t testing.TB, method, url string, body []byte, headers map[string]string) (*http.Response, []byte) {

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
 // TestTypeScriptSDK runs the SDK's integration tests against a real server.

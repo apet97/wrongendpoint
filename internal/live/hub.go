@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/metrics"
+	"github.com/apet97/wrongendpoint/internal/metrics"
 )
 
 // Message is one notification for the subscribers of a workspace.

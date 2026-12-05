@@ -7,8 +7,8 @@ package api
 import (
 	"time"
 
-	"github.com/wrongendpoint/wrongendpoint/internal/rules"
-	"github.com/wrongendpoint/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/signature"
 )
 
 // Roles, ordered from most to least privileged.
