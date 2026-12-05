@@ -596,6 +596,13 @@ test.describe('signed in', () => {
     await expect(page.getByRole('heading', { name: 'Order service' })).toBeVisible();
   });
 
+  test('owner seals new events and sees the path-only search limit',async({page})=>{
+    await page.goto('/app/settings/workspace');await page.getByRole('button',{name:'Seal new event payloads'}).click();await expect(page.getByRole('button',{name:'Stop sealing new events'})).toBeEnabled();
+    try{const response=await page.request.post(state.endpointUrl+'/sealed-browser',{data:'unique-encrypted-browser-body'});expect(response.status()).toBe(200);const id=response.headers()['x-wrongendpoint-event-id'];expect(id).toBeTruthy();
+      await page.goto('/app/inbox');await expect(page.getByText('For sealed events, search checks only the path.',{exact:true})).toBeVisible();const who=await(await page.request.get('/api/v1/auth/me')).json();const headers={'X-WrongEndpoint-Workspace':who.workspaces[0].id};const match=await(await page.request.get('/api/v1/events?q=sealed-browser',{headers})).json();expect(match.items.some((e:{id:string;payload_sealed:boolean})=>e.id===id&&e.payload_sealed)).toBe(true);const misses=await(await page.request.get('/api/v1/events?q=unique-encrypted-browser-body',{headers})).json();expect(misses.items).toEqual([]);
+    }finally{await page.goto('/app/settings/workspace');await page.getByRole('button',{name:'Stop sealing new events'}).click();await expect(page.getByRole('button',{name:'Seal new event payloads'})).toBeEnabled()}
+  });
+
   test('setup account issues a private link and a member redeems it once',async({page,browser,baseURL})=>{
     const email='reset-fixture@example.org';const who=await (await page.request.get('/api/v1/auth/me')).json();
     const invitation=await page.request.post('/api/v1/workspace/invitations',{headers:{'X-WrongEndpoint-Workspace':who.workspaces[0].id},data:{email,role:'member'}});expect(invitation.status()).toBe(201);

@@ -137,9 +137,9 @@ Controls:
 - Passwords are hashed with Argon2id.
 - API tokens and session identifiers are stored as SHA-256 hashes.
 
-Residual risk: **event bodies and headers are stored in clear text.** A database dump
-exposes them. Use disk encryption and protect backups. Set a short retention. Keep
-`WE_SECRET_KEY` outside the database backup.
+Event headers, query strings and bodies are clear by default. A workspace owner can seal new event rows. AES-GCM uses a workspace-derived key and authenticates each part against its workspace, event ID and purpose. Sealed summaries do not need to read the body. Their search index contains only the lower-case path.
+
+The path, payload size, method, time and outcome remain visible. Earlier rows, delivery evidence, saved tests, exports and copies at destinations are separate data. This setting does not encrypt the entire database. Use disk encryption, protect backups and set a short retention. Keep `WE_SECRET_KEY` outside the backup: without that key sealed payloads cannot be recovered.
 
 ### T6. Secrets shown in the user interface or in exports
 
@@ -288,7 +288,7 @@ not give to the sender of the webhook.
 
 The product does **not** provide:
 
-- Encryption of event payloads at rest. Use disk encryption.
+- Retroactive encryption of old events or the whole database. Use disk encryption.
 - Multi-factor authentication, single sign-on, or SCIM.
 - Password reset by email. The server sends no email.
 - Tamper-proof audit logs. An operator with database access can change them.

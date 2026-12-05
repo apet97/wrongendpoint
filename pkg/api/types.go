@@ -49,6 +49,7 @@ type Session struct {
 }
 
 type Workspace struct {
+	EncryptEvents    bool       `json:"encrypt_events"`
 	RequireMFA       bool       `json:"require_mfa"`
 	ID               string     `json:"id" format:"uuid"`
 	Name             string     `json:"name"`
@@ -222,6 +223,7 @@ type EndpointSecret struct {
 }
 
 type Event struct {
+	PayloadSealed      bool      `json:"payload_sealed"`
 	ID                 string    `json:"id" format:"uuid"`
 	Source             string    `json:"source" enum:"endpoint,mock"`
 	EndpointID         *string   `json:"endpoint_id,omitempty" format:"uuid"`

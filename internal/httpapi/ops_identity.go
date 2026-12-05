@@ -464,6 +464,7 @@ func (s *Server) registerIdentity() {
 		Match
 		Body struct {
 			Name             *string `json:"name,omitempty" minLength:"1" maxLength:"100"`
+			EncryptEvents    *bool   `json:"encrypt_events,omitempty" doc:"Owner session only. Seal headers, query and body of new events; only their paths remain searchable."`
 			RequireMFA       *bool   `json:"require_mfa,omitempty" doc:"Only an owner with a verified MFA session can change this setting."`
 			RetentionDays    *int    `json:"retention_days,omitempty" minimum:"1" maximum:"3650" doc:"Events older than this are deleted."`
 			MaxEvents        *int64  `json:"max_events,omitempty" minimum:"0" doc:"Instance administrators only."`
@@ -501,6 +502,12 @@ func (s *Server) registerIdentity() {
 			set := func(name string, apply func()) { apply(); detail[name] = true }
 			if b.Name != nil {
 				set("name", func() { ws.Name = strings.TrimSpace(*b.Name) })
+			}
+			if b.EncryptEvents != nil {
+				if p.Role != api.RoleOwner || p.Kind != "user" {
+					return nil, errForbidden("Only an owner session can change event encryption.")
+				}
+				set("encrypt_events", func() { ws.EncryptEvents = *b.EncryptEvents })
 			}
 			if b.RequireMFA != nil {
 				if p.Kind != "user" || p.Role != api.RoleOwner || !p.MFAVerified {

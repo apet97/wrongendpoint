@@ -244,7 +244,7 @@ Read this section before you depend on the project.
 
 - Multi-factor authentication, single sign-on, password reset by email. The server sends
   no email. Invitations are links that an administrator passes on.
-- Encryption of event payloads at rest.
+- Retroactive encryption of old event rows.
 - Partitioning of the `events` table. Retention deletes rows in batches.
 - Published packages. The SDK is not on npm. There are no hosted binaries.
 - A public demo deployment. Demo mode exists and is tested, but nothing is deployed.
@@ -283,6 +283,7 @@ Read this section before you depend on the project.
 |---|---|
 | TOTP, stored credentials, challenge, member policy, API token compatibility | `TestTOTPMatchesRFC6238AndRejectsReusedSteps`, `TestMFAEnrollmentChallengeAndWorkspacePolicy`. On `8a369f9` the workspace schema rejected `require_mfa` as an unknown field. |
 | Administrator MFA reset | `TestMFAResetRespectsAccountAuthority` checks role, session, token and other-workspace boundaries, revoked sessions and committed audit. The parent returned 404 for the reset operation. |
+| Event encryption | `TestSealedEventsReadDeliverExportAndSearch` checks authority, raw stored bytes, normal masking, delivery, original export, binary fidelity, mixed history, path-only search and failure on substituted ciphertext. On `1cb85a4` the workspace PATCH returned 422 for an unknown field, not the expected 403. `TestCaptureWaitsForEncryptionPolicyCommit` tests the policy boundary with an in-flight capture and matches a sealed mock by its decrypted query. Playwright: “owner seals new events and sees the path-only search limit”. The [agent-browser walk](accessibility-sealed.json) checked 16 states, including the mobile endpoint inbox. [Paired benchmark](../bench/results/sealed-events.json). |
 | Password reset authority, expiry and consumption | `TestPasswordResetOnlySetupAccountAndOnce` checks ordinary administrators and tokens are denied, the one-hour hash, replacement, concurrent single use, old password/session/token revocation and instance audit. `TestResetPreservesMFAAndRequiresRecentAdministrator` verifies that a pending MFA challenge is invalidated but the enrolled factor survives. On `b242a32` reset-link creation returned 404 instead of the required scope denial. |
 | Reset browser | Playwright “setup account issues a private link and a member redeems it once” and [24 accessibility states](accessibility-reset.json). An intermediate walk found that reopening a fragment on the same document did not reinitialize the form; the test now covers that case. No reset link was retained. |
 | Generic OIDC | `TestOIDCLinksVerifiedEmailAndRequiresInvitation` checks PKCE exchange, single-use state tied to the browser, RS256/ES256, linking, no uninvited membership, local MFA and expired state. `TestOIDCRejectsUnverifiedIdentities` rejects wrong issuer, audience, expiry, nonce, signature, algorithm, unverified mail and disabled signup. `TestOIDCConfigurationRejectsPartialOrInsecureIssuer`, `TestOIDCDiscoveryUsesConfiguredIssuer` and the Playwright local issuer sign-in cover configuration and clients. Parent `811a420` did not advertise configured SSO. |

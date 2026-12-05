@@ -63,6 +63,10 @@ function WorkspaceTab() {
         )}
       </div>
       <div className="col">
+        <h2>Event encryption</h2>
+        <p>{ws.encrypt_events?'New event payloads are sealed.':'New event payloads are not sealed.'} Changing this setting does not rewrite existing events. For sealed events, search checks only the path.</p>
+        {ws.role==='owner' && !ws.is_demo && <button className="btn" disabled={busy} onClick={()=>void save({encrypt_events:!ws.encrypt_events})}>{ws.encrypt_events?'Stop sealing new events':'Seal new event payloads'}</button>}
+      </div><div className="col">
         <h2>Sign-in policy</h2>
         <p>{ws.require_mfa ? 'Members must use an authenticator.' : 'An authenticator is optional.'} This policy does not change API token access.</p>
         {ws.role === 'owner' && <button className="btn" disabled={busy || !me?.user.mfa_enabled || ws.is_demo} onClick={()=>void save({require_mfa:!ws.require_mfa})}>{ws.require_mfa?'Make MFA optional':'Require MFA'}</button>}

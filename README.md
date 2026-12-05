@@ -147,7 +147,7 @@ acknowledged event was lost and no delivery was stuck. See
 
 Limits that you must know:
 
-- Event payloads are stored in clear text in PostgreSQL. Use disk encryption.
+- By default, event payloads are stored in clear text. A workspace owner can seal new event headers, query strings and bodies in Settings. Search then checks only the path of those events. The setting does not change earlier events. Exports decrypt; protect them and use disk encryption.
 - [Authenticator MFA](docs/authentication.md) supports one-time codes, recovery codes and a workspace requirement for sessions. Optional OIDC single sign-on uses a trusted issuer and verified email. It is tested against a local issuer, not a hosted provider tenant.
 - No external security audit has been done. See the [tool results and finding dispositions](docs/security-review.md) and the [independent review findings](docs/verification.md#findings-of-the-independent-review).
 

@@ -2552,6 +2552,7 @@ export interface components {
             origin: "ingest" | "api" | "test" | "demo";
             /** @description Path below the endpoint URL. */
             path: string;
+            payload_sealed: boolean;
             proto: string;
             /** @description Raw query string. */
             query: string;
@@ -2652,6 +2653,7 @@ export interface components {
             origin: "ingest" | "api" | "test" | "demo";
             /** @description Path below the endpoint URL. */
             path: string;
+            payload_sealed: boolean;
             proto: string;
             /** @description Raw query string. */
             query: string;
@@ -3676,6 +3678,8 @@ export interface components {
             name?: string;
         };
         UpdateWorkspaceRequest: {
+            /** @description Owner session only. Seal headers, query and body of new events; only their paths remain searchable. */
+            encrypt_events?: boolean;
             /**
              * Format: int64
              * @description Instance administrators only.
@@ -3793,6 +3797,7 @@ export interface components {
         Workspace: {
             /** Format: date-time */
             created_at: string;
+            encrypt_events: boolean;
             /** Format: date-time */
             expires_at?: string;
             /** Format: uuid */
@@ -5403,6 +5408,7 @@ export interface operations {
                             origin?: "ingest" | "api" | "test" | "demo";
                             /** @description Path below the endpoint URL. */
                             path?: string;
+                            payload_sealed?: boolean;
                             proto?: string;
                             /** @description Raw query string. */
                             query?: string;

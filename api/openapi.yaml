@@ -1464,6 +1464,8 @@ components:
         path:
           description: Path below the endpoint URL.
           type: string
+        payload_sealed:
+          type: boolean
         proto:
           type: string
         query:
@@ -1512,6 +1514,7 @@ components:
             - error
           type: string
       required:
+        - payload_sealed
         - id
         - source
         - origin
@@ -1718,6 +1721,8 @@ components:
         path:
           description: Path below the endpoint URL.
           type: string
+        payload_sealed:
+          type: boolean
         proto:
           type: string
         query:
@@ -1794,6 +1799,7 @@ components:
         - query_params
         - body
         - redacted
+        - payload_sealed
         - id
         - source
         - origin
@@ -4161,6 +4167,9 @@ components:
     UpdateWorkspaceRequest:
       additionalProperties: false
       properties:
+        encrypt_events:
+          description: Owner session only. Seal headers, query and body of new events; only their paths remain searchable.
+          type: boolean
         ingest_rate_per_sec:
           description: Instance administrators only.
           format: int64
@@ -4364,6 +4373,8 @@ components:
         created_at:
           format: date-time
           type: string
+        encrypt_events:
+          type: boolean
         expires_at:
           format: date-time
           type: string
@@ -4412,6 +4423,7 @@ components:
           format: date-time
           type: string
       required:
+        - encrypt_events
         - require_mfa
         - id
         - name
@@ -6440,6 +6452,8 @@ paths:
                         path:
                           description: Path below the endpoint URL.
                           type: string
+                        payload_sealed:
+                          type: boolean
                         proto:
                           type: string
                         query:

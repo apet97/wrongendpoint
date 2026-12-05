@@ -46,6 +46,10 @@ afterwards: `DROP DATABASE we_bench`.
 | API search, term in 2 % of events | Tests the fallback when the term is neither rare nor common |
 | API search, common term | A full page in the cursor window avoids the fallback |
 
+## Event encryption
+
+Run `go run ./bench/cmd/loadtest -sealed -out /tmp/we-sealed-results` after `make build`. This resets the local `we_bench` database. After the read scenarios, the driver sends the same 1 KiB payload 6,000 times with sealing off, then on, at concurrency 32. In [one local run](results/sealed-events.json) both completed with zero errors: clear 2,371 requests/s (p95 21.7 ms), sealed 2,812/s (p95 16.7 ms). The sealed rows have a smaller search index. This is a sequential workload measurement, not evidence that encryption itself improves throughput.
+
 ## How to read the results
 
 - The load generator, the server and PostgreSQL share one machine. The numbers describe

@@ -311,6 +311,14 @@ window), so this is safe.
 
 **Consequence.** Two concurrent redemptions cannot both succeed. Operators must verify identity, deliver the link securely and arrange new automation tokens. A workspace administrator cannot use this flow against another workspace's owner.
 
+## Phase 5: event encryption is a write policy, not a display policy
+
+**Context.** A cached workspace setting could store a new capture in clear text after the owner enabled encryption. Event lists must not load large bodies just to display the original summary.
+
+**Decision.** Read the setting under a shared workspace row lock in the event insert transaction, including for mock captures. Seal the summary, details and binary body separately with a workspace-derived key. Index only the path of a sealed row. Open the relevant parts before normal authorization-dependent display masking; authorized exports still contain originals.
+
+**Consequence.** The setting affects new inserts only. Capture pays for the transaction and lock even when sealing is off. A metadata-only list opens the summary but not the body. Losing the instance key loses sealed content. Paths, attempts and saved requests have separate exposure; this is not volume encryption.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

@@ -92,7 +92,7 @@ func (s *Store) DeleteOtherSessions(ctx context.Context, userID, keepSessionID s
 }
 
 const workspaceCols = `w.id, w.name, w.retention_days, w.max_events, w.max_storage_bytes, w.max_body_bytes, w.max_endpoints,
-	w.max_destinations, w.max_mocks, w.ingest_rate_per_sec,w.require_mfa, w.is_demo, w.expires_at, w.created_at, w.updated_at`
+	w.max_destinations, w.max_mocks, w.ingest_rate_per_sec,w.require_mfa,w.encrypt_events, w.is_demo, w.expires_at, w.created_at, w.updated_at`
 
 type WorkspaceDefaults struct {
 	RetentionDays    int
@@ -134,7 +134,7 @@ func (s *Store) PatchWorkspace(ctx context.Context, w *api.Workspace, fields map
 	for _, field := range []struct {
 		name  string
 		value any
-	}{{"require_mfa", w.RequireMFA}, {"name", w.Name}, {"retention_days", w.RetentionDays}, {"max_events", w.MaxEvents}, {"max_storage_bytes", w.MaxStorageBytes}, {"max_body_bytes", w.MaxBodyBytes}, {"ingest_rate_per_sec", w.IngestRatePerSec}, {"max_endpoints", w.MaxEndpoints}, {"max_destinations", w.MaxDestinations}, {"max_mocks", w.MaxMocks}} {
+	}{{"encrypt_events", w.EncryptEvents}, {"require_mfa", w.RequireMFA}, {"name", w.Name}, {"retention_days", w.RetentionDays}, {"max_events", w.MaxEvents}, {"max_storage_bytes", w.MaxStorageBytes}, {"max_body_bytes", w.MaxBodyBytes}, {"ingest_rate_per_sec", w.IngestRatePerSec}, {"max_endpoints", w.MaxEndpoints}, {"max_destinations", w.MaxDestinations}, {"max_mocks", w.MaxMocks}} {
 		_, ok := fields[field.name]
 		c.set(ok, field.name, field.value)
 	}

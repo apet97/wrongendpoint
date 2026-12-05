@@ -205,6 +205,10 @@ func (c *Client) Workspace(ctx context.Context) (out api.Workspace, err error) {
 	return out, c.get(ctx, "/workspace", nil, &out)
 }
 
+func (c *Client) SetEventEncryption(ctx context.Context, enabled bool) (out api.Workspace, err error) {
+	return out, c.Do(ctx, http.MethodPatch, "/workspace", nil, map[string]bool{"encrypt_events": enabled}, &out)
+}
+
 func (c *Client) Usage(ctx context.Context) (out api.WorkspaceUsage, err error) {
 	return out, c.get(ctx, "/workspace/usage", nil, &out)
 }

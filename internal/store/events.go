@@ -15,16 +15,18 @@ import (
 
 const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id, ev.origin, ev.received_at, ev.method, ev.path, ev.query,
 	ev.content_type, ev.body_size, ev.remote_addr, ev.host, ev.proto, ev.tls, ev.user_agent, ev.request_id, ev.verification_status,
-	ev.schema_status, ev.accepted, ev.response_status, ev.response_delay_ms, ev.route_count`
+	ev.schema_status, ev.accepted, ev.response_status, ev.response_delay_ms, ev.route_count,ev.sealed_meta, (ev.sealed_meta IS NOT NULL) AS payload_sealed`
 
 type EventRow struct {
 	api.Event
-	WorkspaceID  string
-	Headers      []api.Header
-	Body         []byte
-	Verification *signature.Outcome
-	SchemaErrors []string
-	SearchText   string
+	WorkspaceID   string
+	Headers       []api.Header
+	Body          []byte
+	Verification  *signature.Outcome
+	SchemaErrors  []string
+	SearchText    string
+	SealedMeta    []byte
+	SealedDetails []byte
 }
 
 func (e *EventRow) Input() *rules.Input {
@@ -64,7 +66,7 @@ type RequestOverride struct {
 	HasBody       bool         `json:"has_body,omitempty"`
 }
 
-func QueueEvent(b *pgx.Batch, e *EventRow) {
+func queueEvent(b *pgx.Batch, e *EventRow) {
 	if e.Headers == nil {
 		e.Headers = []api.Header{}
 	}
@@ -73,11 +75,11 @@ func QueueEvent(b *pgx.Batch, e *EventRow) {
 	}
 	b.Queue(`INSERT INTO events (id, workspace_id, source, endpoint_id, mock_id, mock_rule_id, origin, received_at, method, path, query,
 		headers, body, body_size, search_text, content_type, remote_addr, host, proto, tls, user_agent, request_id, verification_status,
-		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
+		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count,sealed_meta,sealed_details)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32)`,
 		e.ID, e.WorkspaceID, e.Source, e.EndpointID, e.MockID, e.MockRuleID, e.Origin, e.ReceivedAt, e.Method, e.Path, e.Query,
-		e.Headers, e.Body, len(e.Body), e.SearchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
-		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount)
+		e.Headers, e.Body, e.BodySize, e.SearchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
+		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount, e.SealedMeta, e.SealedDetails)
 }
 
 func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
@@ -89,12 +91,26 @@ func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
 }
 
 func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deliveries []NewDelivery) error {
-	b := &pgx.Batch{}
-	QueueEvent(b, e)
-	for _, d := range deliveries {
-		QueueDelivery(b, e.WorkspaceID, d)
-	}
-	return s.Pool.SendBatch(ctx, b).Close()
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		var enabled bool
+		if err := tx.QueryRow(ctx, `select encrypt_events from workspaces where id=$1 for share`, e.WorkspaceID).Scan(&enabled); err != nil {
+			return err
+		}
+		row := *e
+		row.BodySize = len(row.Body)
+		if enabled {
+			if err := s.sealEvent(&row); err != nil {
+				return err
+			}
+		}
+		b := &pgx.Batch{}
+		queueEvent(b, &row)
+		for _, d := range deliveries {
+			QueueDelivery(b, row.WorkspaceID, d)
+		}
+		e.PayloadSealed = enabled
+		return tx.SendBatch(ctx, b).Close()
+	})
 }
 
 type EventFilter struct {
@@ -166,7 +182,7 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 		add("accepted =", f.Accepted)
 	}
 	if search == nil {
-		rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE `+filters+`
+		rows, err := s.readSummaries(ctx, ws, `SELECT `+eventCols+` FROM events ev WHERE `+filters+`
 			ORDER BY ev.id `+order+` LIMIT $2`, args...)
 		if err != nil {
 			return api.Page[api.Event]{}, err
@@ -177,13 +193,13 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 	unfiltered := f == (EventFilter{Search: f.Search}) && p.Cursor == ""
 	key := shortPageKey(ws, *search)
 	if unfiltered && s.shortSearch.recent(key, time.Now()) {
-		rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE ev.workspace_id=$1 AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1)
+		rows, err := s.readSummaries(ctx, ws, `SELECT `+eventCols+` FROM events ev WHERE ev.workspace_id=$1 AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1)
 		if err != nil {
 			return api.Page[api.Event]{}, err
 		}
 		return page(rows, limit, func(e api.Event) string { return e.ID }), nil
 	}
-	rows, err := queryAll[api.Event](ctx, s.Pool, `WITH hits AS MATERIALIZED (
+	rows, err := s.readSummaries(ctx, ws, `WITH hits AS MATERIALIZED (
 		SELECT `+eventCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $4) ev
 		WHERE ev.search_text LIKE $3 ORDER BY ev.id `+order+` LIMIT $2
 	), choice AS (SELECT count(*) = $2 AS ready FROM hits)
@@ -200,16 +216,23 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 }
 
 func (s *Store) EventSummaries(ctx context.Context, ws string, eventIDs []string) ([]api.Event, error) {
-	return queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
+	return s.readSummaries(ctx, ws, `SELECT `+eventCols+` FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
 }
 
 func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) {
-	return queryOne[EventRow](ctx, s.Pool, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors
+	v, err := queryOne[EventRow](ctx, s.Pool, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
 		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, id)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.openEvent(v); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 func (s *Store) GetEvents(ctx context.Context, ws string, eventIDs []string) ([]EventRow, error) {
-	return queryAll[EventRow](ctx, s.Pool, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors
+	return s.readFullEvents(ctx, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
 		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
 }
 

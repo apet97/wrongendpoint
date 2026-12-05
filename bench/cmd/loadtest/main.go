@@ -201,6 +201,7 @@ func main() {
 	events := flag.Int("events", 6000, "requests per ingestion scenario")
 	conc := flag.Int("concurrency", 32, "concurrent senders")
 	dbConns := flag.Int("db-conns", 20, "server database pool size")
+	sealedBenchmark := flag.Bool("sealed", false, "compare clear and sealed 1 KiB event capture after the read scenarios")
 	preload := flag.Int("preload", 0, "extra 1 KiB events to store before the read scenarios, to measure reads on a large table")
 	regularSearch := flag.Bool("regular-search-fixture", false, "check the exact 21,520-event default benchmark fixture instead of requiring a million events")
 	searchOnly := flag.String("search-only", "", "reuse we_bench without resetting it; measure all, rare, mid, or common search")
@@ -381,6 +382,16 @@ func main() {
 	run(drive("API search, term in 2 % of events", 200, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=midterm-4b1e", nil, nil) }), 0, "every 50th of the newest 5000 events (and of the preloaded events) contains the term; measures the full-search branch when the probe cannot fill a page")
 	run(drive("API search, common term", 100, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=payment_intent", nil, nil) }), 0, "most events contain the term; a full probe page lets PostgreSQL skip the fallback")
 
+	if *sealedBenchmark {
+		for _, seal := range []bool{false, true} {
+			must(a.call("PATCH", "/workspace", map[string]bool{"encrypt_events": seal}, nil))
+			name := "paired 1 KiB clear capture"
+			if seal {
+				name = "paired 1 KiB sealed capture"
+			}
+			run(drive(name, *events, *conc, pid, func(int) error { return post(plain, small, nil) }), len(small), "same endpoint and payload, after read scenarios; clear first, then sealed")
+		}
+	}
 	conn, err = pgx.Connect(ctx, dbURL)
 	must(err)
 	var size int64

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { CircleSlash, GitCompareArrows, Inbox, Pause, Play, RotateCw, Search, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, call, currentWorkspaceId, type Event } from '../api';
 import { ago, bytes, clock } from '../lib/format';
 import { useLiveStream, type LiveState } from '../lib/live';
@@ -36,6 +36,7 @@ export interface EventListProps {
 }
 
 export function EventList({ endpointId, mockId, selectedId, onSelect, initialSearch = '', onReplay, empty, canWrite }: EventListProps) {
+  const searchHint = useId();
   const qc = useQueryClient();
   const [search, setSearch] = useState(initialSearch);
   const [debounced, setDebounced] = useState(initialSearch);
@@ -167,7 +168,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
       <div className="pane-head" style={{ flexWrap: 'wrap' }}>
         <div className="search grow">
           <Search />
-          <input ref={searchRef} className="input" placeholder="Search body, path, headers" aria-label="Search events" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input ref={searchRef} className="input" placeholder="Search body, path, headers" aria-label="Search events" aria-describedby={searchHint} value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
         <button className="btn ghost icon" aria-label={paused ? 'Resume live updates' : 'Pause live updates'} title={paused ? 'Resume live updates' : 'Pause live updates'} onClick={() => setPaused(!paused)}>
           {paused ? <Play /> : <Pause />}
@@ -176,6 +177,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
           <RotateCw />
         </button>
       </div>
+      <p className="hint" id={searchHint}>For sealed events, search checks only the path.</p>
       <div className="toolbar">
         <select className="select" style={{ width: 96 }} aria-label="Filter by method" value={method} onChange={(e) => setMethod(e.target.value)}>
           <option value="">Method</option>

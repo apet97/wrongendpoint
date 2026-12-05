@@ -152,6 +152,7 @@ export class WrongEndpoint {
   };
 
   readonly workspace = {
+    update: (body: S['UpdateWorkspaceRequest'],o?:RequestOptions)=>this.http.call('patch','/workspace',{...o,body}),
     get: (o?: RequestOptions) => this.http.call('get', '/workspace', o),
     usage: (o?: RequestOptions) => this.http.call('get', '/workspace/usage', o),
     overview: (window?: Query<'get-metrics-overview'>['window'], o?: RequestOptions) => this.http.call('get', '/metrics/overview', { ...o, query: { window } }),

@@ -1,0 +1,130 @@
+[
+  {
+    "state": "off",
+    "width": 390,
+    "theme": "light",
+    "controls": 13,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "on",
+    "width": 390,
+    "theme": "light",
+    "controls": 14,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "search",
+    "width": 390,
+    "theme": "light",
+    "controls": 13,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "disabled",
+    "width": 390,
+    "theme": "light",
+    "controls": 14,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "off",
+    "width": 390,
+    "theme": "dark",
+    "controls": 13,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "on",
+    "width": 390,
+    "theme": "dark",
+    "controls": 14,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "search",
+    "width": 390,
+    "theme": "dark",
+    "controls": 13,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "disabled",
+    "width": 390,
+    "theme": "dark",
+    "controls": 14,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "off",
+    "width": 1440,
+    "theme": "light",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "on",
+    "width": 1440,
+    "theme": "light",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "search",
+    "width": 1440,
+    "theme": "light",
+    "controls": 27,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "disabled",
+    "width": 1440,
+    "theme": "light",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "off",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "on",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "search",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 27,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "disabled",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  }
+]

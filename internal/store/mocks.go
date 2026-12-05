@@ -147,7 +147,7 @@ func (s *Store) ServeMockByToken(ctx context.Context, token string) (*ServeMock,
 }
 
 func (s *Store) MockEvents(ctx context.Context, ws, mockID string, since any, limit int) ([]EventRow, error) {
-	return queryAll[EventRow](ctx, s.Pool, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors
+	return s.readFullEvents(ctx, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
 		FROM events ev WHERE ev.workspace_id = $1 AND ev.mock_id = $2 AND ($3::timestamptz IS NULL OR ev.received_at >= $3)
 		ORDER BY ev.id DESC LIMIT $4`, ws, mockID, since, limit)
 }
