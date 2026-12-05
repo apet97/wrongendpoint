@@ -1,3 +1,5 @@
+//go:build unix
+
 // Command chaos checks the delivery guarantees of WrongEndpoint under injected failures.
 //
 // It runs the real server binary as separate processes (one API process, several worker

@@ -130,6 +130,9 @@ jobs:
     name: Windows build and unit tests
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      # No PostgreSQL in this job: the integration tests skip themselves.
+      WE_TEST_DATABASE_URL: ""
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

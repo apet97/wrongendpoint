@@ -1,3 +1,5 @@
+//go:build unix
+
 // Command loadtest measures ingestion throughput, delivery throughput and resource use of
 // a WrongEndpoint server.
 //
