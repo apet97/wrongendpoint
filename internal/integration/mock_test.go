@@ -25,7 +25,6 @@ func TestMockEndpoints(t *testing.T) {
 		return resp, string(b)
 	}
 
-	// Path parameters, templates, query and header conditions.
 	rule(map[string]any{"name": "customer", "method": "GET", "path": "/v1/customers/{id}",
 		"responses": []map[string]any{{"status": 200, "template": true, "headers": map[string]string{"X-Request-Path": "{{ path }}"},
 			"json": map[string]any{"id": "{{ params.id }}", "expand": "{{ has(query.expand) ? query.expand : 'none' }}", "n": "{{ size(params.id) }}", "literal": 5}}}})
@@ -40,7 +39,6 @@ func TestMockEndpoints(t *testing.T) {
 		t.Fatalf("mock response headers: %v", resp.Header)
 	}
 
-	// Response sequences.
 	rule(map[string]any{"name": "cycle", "method": "POST", "path": "/v1/charges", "sequence_mode": "cycle",
 		"responses": []map[string]any{{"status": 201, "body": "one"}, {"status": 201, "body": "two"}, {"status": 402, "body": "declined"}}})
 	rule(map[string]any{"name": "hold", "method": "GET", "path": "/status", "sequence_mode": "hold_last",
@@ -62,7 +60,6 @@ func TestMockEndpoints(t *testing.T) {
 		t.Fatalf("hold_last sequence: %v", codes)
 	}
 
-	// Body conditions and priority override the general rule deterministically.
 	rule(map[string]any{"name": "review", "method": "POST", "path": "/v1/charges", "priority": 10,
 		"conditions": map[string]any{"body": []map[string]any{{"name": "amount", "op": "gt", "value": "100000"}}, "headers": []map[string]any{{"name": "X-Tenant", "op": "exists"}}},
 		"responses":  []map[string]any{{"status": 202, "body": "review"}}})
@@ -73,7 +70,6 @@ func TestMockEndpoints(t *testing.T) {
 		t.Fatal("all conditions must hold")
 	}
 
-	// Latency simulation and faults.
 	rule(map[string]any{"method": "GET", "path": "/slow", "responses": []map[string]any{{"status": 200, "delay_ms": 300}}})
 	start := time.Now()
 	if r, _ := get("GET", "/slow", "", nil); r.StatusCode != 200 || time.Since(start) < 300*time.Millisecond {
@@ -86,7 +82,6 @@ func TestMockEndpoints(t *testing.T) {
 		t.Fatalf("close_connection must drop the connection, got status %d", resp.StatusCode)
 	}
 
-	// Unmatched requests: a descriptive 404 that is recorded; automatic CORS preflight.
 	if r, b := get("DELETE", "/nothing/here", "", nil); r.StatusCode != 404 || !strings.Contains(b, "no_matching_rule") {
 		t.Fatalf("unmatched: %d %s", r.StatusCode, b)
 	}
@@ -94,7 +89,6 @@ func TestMockEndpoints(t *testing.T) {
 		t.Fatalf("preflight: %d %v", r.StatusCode, r.Header)
 	}
 
-	// Request history and verification.
 	history := f.c.Get("/events?limit=200&mock_id=" + id).Want(200).Items()
 	if len(history) < 15 || history[0]["source"] != "mock" {
 		t.Fatalf("history: %d", len(history))
@@ -116,7 +110,6 @@ func TestMockEndpoints(t *testing.T) {
 		t.Fatalf("verify range: %v", v)
 	}
 
-	// Rules are listed in resolution order; reset restarts sequences and can clear history.
 	listed := f.c.Get("/mocks/" + id + "/rules").Want(200).List()
 	if listed[0]["name"] != "review" {
 		t.Fatalf("resolution order must start with the highest priority: %v", listed[0]["name"])
@@ -129,7 +122,6 @@ func TestMockEndpoints(t *testing.T) {
 		t.Fatalf("history after reset: %d", n)
 	}
 
-	// Disabled rules and disabled mocks.
 	f.c.Patch("/mocks/"+id+"/rules/"+listed[0]["id"].(string), map[string]any{"enabled": false}).Want(200)
 	if r, _ := get("POST", "/v1/charges", `{"amount":500000}`, map[string]string{"Content-Type": "application/json", "X-Tenant": "t"}); r.StatusCode == 202 {
 		t.Fatal("a disabled rule must not match")
@@ -138,7 +130,6 @@ func TestMockEndpoints(t *testing.T) {
 	if r, _ := get("GET", "/status", "", nil); r.StatusCode != 503 {
 		t.Fatalf("disabled mock: %d", r.StatusCode)
 	}
-	// Validation.
 	for _, bad := range []map[string]any{
 		{"path": "no-slash", "responses": []map[string]any{{"status": 200}}},
 		{"path": "/x", "responses": []map[string]any{}},
@@ -199,7 +190,6 @@ components:
 	if err := json.Unmarshal(body, &list); err != nil || len(list) != 1 || list[0]["in_stock"] != true || list[0]["name"] != "string" {
 		t.Fatalf("generated response: %s", body)
 	}
-	// Replace swaps the whole rule set; invalid documents are rejected.
 	f.c.Post("/mocks/"+id+"/import-openapi", map[string]any{"document": doc, "replace": true}).Want(200)
 	if n := len(f.c.Get("/mocks/" + id + "/rules").Want(200).List()); n != 2 {
 		t.Fatalf("replace: %d rules", n)
@@ -216,7 +206,6 @@ func TestTestingTools(t *testing.T) {
 	dest := f.destination("d", sink.URL, nil)
 	f.route(epID, []string{dest}, nil)
 
-	// Templates for the supported providers.
 	templates := f.c.Get("/templates").Want(200).List()
 	providers := map[string]bool{}
 	var ping map[string]any
@@ -231,17 +220,14 @@ func TestTestingTools(t *testing.T) {
 			t.Errorf("no template for %s", p)
 		}
 	}
-	// Synthetic signature for a secret the user supplies; the result verifies on a real endpoint.
 	sig := f.c.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github", "secret": "gh-secret"}, "body": ping["body"]}).Want(200).Map()
 	h := sig["headers"].([]any)[0].(map[string]any)
 	_, viaHTTP := send(t, epURL, ping["body"].(string), map[string]string{h["name"].(string): h["value"].(string), "X-GitHub-Event": "ping"})
 	if ev := f.c.Get("/events/" + viaHTTP).Want(200).Map(); ev["verification_status"] != "valid" || ev["schema_status"] != "valid" {
 		t.Fatalf("generated signature must verify: %v %v", ev["verification_status"], ev["schema_status"])
 	}
-	// The signing operation never uses a stored secret.
 	f.c.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github"}, "endpoint_id": epID, "body": "x"}).Want(422)
 
-	// A reproducible test from a captured event: signature headers are regenerated at run time.
 	tc := f.c.Post("/events/"+viaHTTP+"/test-case", map[string]any{"name": "ping stays valid"}).Want(201).Map()
 	if tc["source_event_id"] != viaHTTP || tc["signing"].(map[string]any)["use_endpoint_policy"] != true || tc["request"].(map[string]any)["body"] != ping["body"] {
 		t.Fatalf("test case from event: %v", tc)
@@ -257,7 +243,6 @@ func TestTestingTools(t *testing.T) {
 	if run["response"].(map[string]any)["event_id"] == "" {
 		t.Fatal("the run must reference the event it produced")
 	}
-	// Assertions on routing, schema and response.
 	full := f.c.Post("/test-cases", map[string]any{"name": "full", "target": map[string]any{"type": "endpoint", "id": epID},
 		"request": map[string]any{"method": "POST", "path": "/hooks", "headers": []map[string]string{{"name": "X-GitHub-Event", "value": "ping"}}, "body": `{"zen":"ok"}`},
 		"signing": map[string]any{"provider": "github", "use_endpoint_policy": true},
@@ -266,7 +251,6 @@ func TestTestingTools(t *testing.T) {
 	if r := f.c.Post("/test-cases/"+full+"/run", map[string]any{}).Want(200).Map(); r["status"] != "passed" {
 		t.Fatalf("full test: %v", r["results"])
 	}
-	// A failing test reports which assertion failed and why.
 	failing := f.c.Post("/test-cases", map[string]any{"name": "unsigned is rejected by assertion", "target": map[string]any{"type": "endpoint", "id": epID},
 		"request": map[string]any{"method": "POST", "body": `{"nope":1}`}, "assertions": []map[string]any{{"type": "status", "value": "200"}, {"type": "verification"}, {"type": "schema_valid"}}}).Want(201).Str("id")
 	fr := f.c.Post("/test-cases/"+failing+"/run", map[string]any{}).Want(200).Map()
@@ -275,15 +259,12 @@ func TestTestingTools(t *testing.T) {
 		results[2].(map[string]any)["message"] == "" {
 		t.Fatalf("failing run: %v", fr)
 	}
-	// A per-run secret is used but not stored.
 	wrong := f.c.Post("/test-cases/"+full+"/run", map[string]any{"secret": "not-the-secret"}).Want(200).Map()
 	if wrong["status"] != "failed" {
 		t.Fatalf("run with a wrong secret must fail verification: %v", wrong["status"])
 	}
-	// Secrets cannot be saved in a test case.
 	f.c.Patch("/test-cases/"+full, map[string]any{"signing": map[string]any{"provider": "github", "secret": "leak"}}).Want(422)
 
-	// Mock and destination targets.
 	mock := f.c.Post("/mocks", map[string]any{"name": "m"}).Want(201).Map()
 	f.c.Post("/mocks/"+mock["id"].(string)+"/rules", map[string]any{"method": "POST", "path": "/orders", "responses": []map[string]any{{"status": 201, "json": map[string]any{"id": "o1", "items": []int{1, 2}}}}}).Want(201)
 	mockTest := f.c.Post("/test-cases", map[string]any{"name": "mock", "target": map[string]any{"type": "mock", "id": mock["id"]},
@@ -302,7 +283,6 @@ func TestTestingTools(t *testing.T) {
 		t.Fatalf("url targets run only from the CLI: %v", r)
 	}
 
-	// Suite run: machine-readable summary; url targets are left to the CLI.
 	suite := f.c.Post("/test-runs", map[string]any{}).Want(200).Map()
 	if suite["status"] != "failed" || suite["total"] != float64(5) || suite["passed"] != float64(4) || suite["failed"] != float64(1) || suite["errors"] != float64(0) {
 		t.Fatalf("suite: total %v passed %v failed %v errors %v", suite["total"], suite["passed"], suite["failed"], suite["errors"])
@@ -311,7 +291,6 @@ func TestTestingTools(t *testing.T) {
 	if green["status"] != "passed" || green["total"] != float64(3) {
 		t.Fatalf("selected suite: %v", green["status"])
 	}
-	// CLI-reported run and history.
 	f.c.Post("/test-runs/report", map[string]any{"test_case_id": urlTest, "status": "passed", "target_label": "http://localhost:3000/webhooks", "duration_ms": 12,
 		"results": []map[string]any{{"assertion": map[string]any{"type": "status", "value": "2xx"}, "passed": true, "actual": "200"}}}).Want(201)
 	history := f.c.Get("/test-runs?test_case_id=" + urlTest).Want(200).Items()

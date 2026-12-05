@@ -162,8 +162,6 @@ func (s *Server) registerMocks() {
 			return nil, nil
 		}, status(http.StatusNoContent))
 
-	// ---- rules
-
 	reg(s, http.MethodGet, "/mocks/{id}/rules", "list-mock-rules", tag, "List the rules of a mock in resolution order", read,
 		func(ctx context.Context, in *IDIn) (*Out[[]api.MockRule], error) {
 			ws := mustPrincipal(ctx).WorkspaceID

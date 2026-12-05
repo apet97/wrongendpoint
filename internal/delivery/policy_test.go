@@ -20,12 +20,10 @@ func TestNormalizePolicy(t *testing.T) {
 	if err != nil || p.MaxAttempts != 3 || p.InitialBackoffMs != 5000 || p.Jitter != 0 || p.RetryOnNetwork {
 		t.Fatalf("partial: %+v %v", p, err)
 	}
-	// An update keeps the fields that are not mentioned.
 	p2, err := NormalizePolicy(&api.RetryPolicyInput{MaxAgeSeconds: 60}, p)
 	if err != nil || p2.MaxAttempts != 3 || p2.MaxAgeSeconds != 60 || p2.RetryOnNetwork {
 		t.Fatalf("update: %+v %v", p2, err)
 	}
-	// A large initial backoff raises the cap instead of producing an inconsistent policy.
 	if p3, err := NormalizePolicy(&api.RetryPolicyInput{InitialBackoffMs: 100, MaxBackoffMs: 400}, DefaultRetryPolicy()); err != nil || p3.MaxBackoffMs != 400 {
 		t.Fatalf("explicit cap: %+v %v", p3, err)
 	}
@@ -49,8 +47,6 @@ func TestStatusMatches(t *testing.T) {
 	}
 }
 
-// Property: backoff is non-negative, never above max_backoff, and within the jitter band
-// around the exponential base.
 func TestBackoffBounds(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		p := api.RetryPolicy{
@@ -71,7 +67,6 @@ func TestBackoffBounds(t *testing.T) {
 			t.Fatalf("first backoff %s below the jitter band (%s)", d, lowest)
 		}
 	})
-	// Without jitter the schedule is exactly exponential and capped.
 	p := api.RetryPolicy{InitialBackoffMs: 1000, MaxBackoffMs: 8000, Multiplier: 2}
 	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second}
 	for i, w := range want {
@@ -123,7 +118,6 @@ func TestDecide(t *testing.T) {
 			t.Errorf("%s: delay %s, want %s", c.name, d.NextAt.Sub(now), c.wantDelay)
 		}
 	}
-	// Max age: a retry that would land after the deadline dead-letters instead.
 	if d := Decide(p, 1, 8, now.Add(3*time.Second), now, 500, "", 0, 0.5); d.NextStatus != "dead" {
 		t.Errorf("retry after deadline must dead-letter, got %+v", d)
 	}
@@ -134,8 +128,6 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// Property: Decide never schedules a retry beyond the attempt limit or the deadline, and
-// a pending decision is always in the future relative to now.
 func TestDecideInvariants(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		p := DefaultRetryPolicy()

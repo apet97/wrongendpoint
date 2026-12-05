@@ -18,7 +18,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
-// oldID returns a unique identifier whose embedded timestamp is `age` in the past.
 func oldID(age time.Duration, n int) string {
 	base := ids.FromTime(time.Now().Add(-age))
 	return base[:len(base)-4] + fmt.Sprintf("%04x", n)
@@ -42,7 +41,6 @@ func insertOldEvent(t testing.TB, st *store.Store, ws, endpointID string, age ti
 
 func TestRetentionCleanup(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
-	// A worker in the same process is not wanted here: deliveries must stay pending.
 	worker := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
 	janitor := worker.App.Janitor
 	worker.App.Engine.CrashBeforeRecord = nil
@@ -53,7 +51,7 @@ func TestRetentionCleanup(t *testing.T) {
 	ep1, _ := f.endpoint(map[string]any{"name": "default retention"})
 	ep2, _ := f.endpoint(map[string]any{"name": "short retention", "retention_days": 7})
 	dest := f.destination("d", sink.URL, nil)
-	f.c.Patch("/destinations/"+dest, map[string]any{"paused": true}).Want(200) // keep deliveries pending
+	f.c.Patch("/destinations/"+dest, map[string]any{"paused": true}).Want(200)
 	day := 24 * time.Hour
 	mk := func(status string) store.NewDelivery {
 		return store.NewDelivery{ID: ids.New(), DestinationID: dest, Trigger: "route", MaxAttempts: 3, DeadlineAt: time.Now().Add(time.Hour)}
@@ -102,11 +100,9 @@ func TestRetentionCleanup(t *testing.T) {
 	if u := f.c.Get("/workspace/usage").Want(200).Map(); u["event_count"] != float64(3) {
 		t.Errorf("usage after cleanup: %v", u["event_count"])
 	}
-	// The API refuses to delete an event with an active delivery, too.
 	if code := f.c.Delete("/events/" + active).Want(409).Code(); code != "active_deliveries" {
 		t.Errorf("delete with active delivery: %s", code)
 	}
-	// Once the delivery is finished, the next pass removes the event.
 	pending := f.deliveries("&event_id=" + active)[0]["id"].(string)
 	f.c.Post("/deliveries/"+pending+"/cancel", nil).Want(200)
 	if err := janitor.Once(ctx); err != nil {
@@ -116,7 +112,6 @@ func TestRetentionCleanup(t *testing.T) {
 		t.Error("the event must be removed after its delivery finished")
 	}
 
-	// Housekeeping: expired sessions and stale idempotency keys.
 	pool.Exec(ctx, `UPDATE sessions SET expires_at = now() - interval '1 minute'`)                                                                         //nolint:errcheck
 	pool.Exec(ctx, `INSERT INTO idempotency_keys (workspace_id, key, request_hash, created_at) VALUES ($1, 'old', '\x00', now() - interval '2 days')`, ws) //nolint:errcheck
 	if err := janitor.Once(ctx); err != nil {
@@ -161,7 +156,6 @@ func TestExportAndEndpointDeletion(t *testing.T) {
 	if !bytes.Equal(decoded, binary) || lines[1]["id"] != e2 {
 		t.Fatalf("export must contain the original bytes in chronological order: %v", lines[0]["body_base64"])
 	}
-	// Configuration export never contains secrets or credentials.
 	time.Sleep(50 * time.Millisecond)
 	cfg := f.c.Get("/export?type=configuration").Want(200)
 	text := string(cfg.Raw)
@@ -176,7 +170,6 @@ func TestExportAndEndpointDeletion(t *testing.T) {
 		}
 	}
 	f.c.Get("/export?type=deliveries").Want(200)
-	// The export limiter (3, then one per 10 s) protects the database.
 	if f.c.Get("/export?type=audit_log").Status != 429 {
 		t.Error("the fourth export in a row should be rate limited")
 	}
@@ -188,7 +181,6 @@ func TestExportAndEndpointDeletion(t *testing.T) {
 		t.Error("exports must be audited")
 	}
 
-	// Deleting an endpoint removes its events, routes and deliveries; the destination stays.
 	f.c.Delete("/endpoints/" + epID).Want(204)
 	if n := len(f.c.Get("/events").Want(200).Items()); n != 0 {
 		t.Errorf("events after endpoint deletion: %d", n)
@@ -206,7 +198,6 @@ func TestExportAndEndpointDeletion(t *testing.T) {
 	if resp, _ := raw(t, "POST", epURL, nil, nil); resp.StatusCode != 404 {
 		t.Errorf("deleted endpoint still accepts requests: %d", resp.StatusCode)
 	}
-	// Workspace deletion needs explicit confirmation and removes everything.
 	f.c.Delete("/workspace").Want(422)
 	f.c.Delete("/workspace?confirm=Acme").Want(204)
 	f.c.Get("/destinations").Want(404)
@@ -224,7 +215,6 @@ func TestMigrations(t *testing.T) {
 	if err != nil || len(all) == 0 {
 		t.Fatalf("migrations: %v", err)
 	}
-	// Concurrent starts (several replicas booting at once) apply each migration exactly once.
 	var wg sync.WaitGroup
 	results := make([][]string, 6)
 	errs := make([]error, 6)
@@ -254,7 +244,6 @@ func TestMigrations(t *testing.T) {
 	if err != nil || cur != want || cur != len(all) {
 		t.Fatalf("schema version %d, want %d (%v)", cur, want, err)
 	}
-	// A database from a newer release is refused instead of being used with old code.
 	if _, err := pool.Exec(ctx, `INSERT INTO schema_migrations (version, name) VALUES ($1, 'from_the_future')`, len(all)+1); err != nil {
 		t.Fatal(err)
 	}

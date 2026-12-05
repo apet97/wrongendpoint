@@ -1,6 +1,3 @@
-// Package redact produces display representations of captured requests with credentials
-// and personal data masked. It never modifies stored data: callers pass copies, and the
-// original bytes stay available for signature verification and replay.
 package redact
 
 import (
@@ -18,10 +15,8 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Mask replaces a redacted value.
 const Mask = "[REDACTED]"
 
-// Headers masks credential headers (always) and the additional configured names.
 func Headers(headers []api.Header, extra []string) (out []api.Header, redacted []string) {
 	more := map[string]bool{}
 	for _, name := range extra {
@@ -49,7 +44,6 @@ func sensitiveParam(name string) bool {
 		strings.Contains(l, "api_key") || strings.Contains(l, "apikey") || strings.Contains(l, "signature")
 }
 
-// Query parses a raw query string into ordered pairs and masks credential-like parameters.
 func Query(raw string, reveal bool) (out []api.Header, redacted []string) {
 	out = []api.Header{}
 	if raw == "" {
@@ -80,7 +74,6 @@ func Query(raw string, reveal bool) (out []api.Header, redacted []string) {
 	return out, redacted
 }
 
-// RawQuery returns the query string with credential-like parameter values masked.
 func RawQuery(raw string) string {
 	if raw == "" {
 		return raw
@@ -152,10 +145,6 @@ func (p patterns) apply(s string, hit map[string]bool) string {
 	return s
 }
 
-// Body returns the display representation of a body. JSON documents (and URL-encoded
-// forms are left as text) have matching fields replaced; the configured detectors run on
-// string values, or on the whole text for non-JSON bodies. changed reports whether the
-// result differs from the input.
 func Body(body []byte, cfg api.Redaction) (out []byte, fields []string, changed bool) {
 	var p patterns
 	for _, name := range cfg.Patterns {
@@ -302,24 +291,12 @@ func itoa(n int) string {
 	return string(b)
 }
 
-// ValidPattern reports whether name is a built-in detector.
 func ValidPattern(name string) bool {
 	return name == "email" || name == "credit_card" || name == "bearer_token"
 }
 
-// searchBodyLimit bounds the part of a body that is searchable.
 const searchBodyLimit = 64 << 10
 
-// SearchText builds the lower-case text that event search matches: the path, the query
-// string, the headers and the first part of a text body.
-//
-// Values that are always masked for display (credential headers and credential-like
-// query parameters) are left out. Otherwise a user without the reveal permission could
-// test guesses about a secret with substring searches, and the secret would be stored a
-// second time in clear text. Header names stay searchable.
-//
-// Body text is included as received. Fields that an endpoint masks by configuration are
-// therefore still matched by search; see docs/threat-model.md.
 func SearchText(path, rawQuery string, headers []api.Header, body []byte) string {
 	var sb strings.Builder
 	sb.WriteString(path)
@@ -337,17 +314,23 @@ func SearchText(path, rawQuery string, headers []api.Header, body []byte) string
 		}
 		sb.WriteByte('\n')
 	}
-	b := body
-	if len(b) > searchBodyLimit {
-		b = b[:searchBodyLimit]
-		// Do not end inside a multi-byte character.
-		for i := 0; i < 4 && len(b) > 0 && !utf8.Valid(b); i++ {
-			b = b[:len(b)-1]
-		}
-	}
-	if utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 {
+	if b := truncateToValidUTF8(body, searchBodyLimit); utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 {
 		sb.Write(b)
 	}
-	// PostgreSQL text accepts neither NUL nor invalid UTF-8.
-	return strings.ToLower(strings.ToValidUTF8(strings.ReplaceAll(sb.String(), "\x00", ""), ""))
+	return strings.ToLower(postgresText(sb.String()))
+}
+
+func truncateToValidUTF8(b []byte, limit int) []byte {
+	if len(b) <= limit {
+		return b
+	}
+	b = b[:limit]
+	for i := 0; i < 4 && len(b) > 0 && !utf8.Valid(b); i++ {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func postgresText(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
 }

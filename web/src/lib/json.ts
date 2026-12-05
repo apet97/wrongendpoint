@@ -1,7 +1,6 @@
 export interface JsonLine {
   depth: number;
   path: string;
-  /** Rendered key (object member) or undefined for array items and the root. */
   key?: string;
   kind: 'open' | 'close' | 'leaf' | 'collapsed';
   value?: unknown;
@@ -17,7 +16,6 @@ export function childPath(parent: string, key: string | number): string {
   return simpleKey.test(key) ? `${parent}.${key}` : `${parent}['${key.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}']`;
 }
 
-/** Flattens a JSON value into display lines, skipping the children of collapsed paths. */
 export function flatten(root: unknown, collapsed: ReadonlySet<string>, limit = 200_000): JsonLine[] {
   const out: JsonLine[] = [];
   const walk = (value: unknown, depth: number, path: string, key: string | undefined, comma: boolean) => {
@@ -45,7 +43,6 @@ export function flatten(root: unknown, collapsed: ReadonlySet<string>, limit = 2
   return out;
 }
 
-/** Paths that start collapsed: deep levels and long arrays, so large documents open fast. */
 export function initialCollapsed(root: unknown): Set<string> {
   const set = new Set<string>();
   let nodes = 0;
@@ -65,7 +62,6 @@ export function initialCollapsed(root: unknown): Set<string> {
   return set;
 }
 
-/** Parses `$.a.b[0]['x y']` or `a.b[0]` into segments. Returns null when the path is malformed. */
 export function parsePath(input: string): Array<string | number> | null {
   let p = input.trim();
   if (p.startsWith('$')) p = p.slice(1);
@@ -99,7 +95,6 @@ export function parsePath(input: string): Array<string | number> | null {
   return segs;
 }
 
-/** Resolves a path. Returns the canonical path string and the ancestors that must be expanded. */
 export function resolvePath(root: unknown, input: string): { found: boolean; path: string; ancestors: string[]; value?: unknown } {
   const segs = parsePath(input);
   if (!segs) return { found: false, path: '$', ancestors: [] };

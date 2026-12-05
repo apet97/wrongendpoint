@@ -1,4 +1,3 @@
-// Command wrongendpoint-server runs the WrongEndpoint API server and delivery worker.
 package main
 
 import (
@@ -190,7 +189,7 @@ func seed(args []string) error {
 		return err
 	}
 	a.Ingest.Usage.Flush(ctx)
-	time.Sleep(200 * time.Millisecond) // let the wake-up notification flush
+	time.Sleep(200 * time.Millisecond)
 	fmt.Printf("Seeded workspace %q. Destinations point at %s/demo/sink/*, which is served only when WE_DEMO=true.\n", wss[0].Name, cfg.IngestBaseURL)
 	return nil
 }

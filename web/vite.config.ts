@@ -7,7 +7,6 @@ const root = import.meta.dirname;
 const outDir = resolve(root, '../internal/web/dist');
 const api = process.env.WE_DEV_API ?? 'http://localhost:8480';
 
-// The Go binary embeds internal/web/dist. A placeholder keeps the directory in git.
 const keepPlaceholder = {
   name: 'keep-embed-placeholder',
   closeBundle() {
@@ -17,7 +16,6 @@ const keepPlaceholder = {
 
 export default defineConfig({
   plugins: [react(), keepPlaceholder],
-  // Use the SDK sources directly so that the application never runs against a stale SDK build.
   resolve: { alias: { '@wrongendpoint/sdk': resolve(root, '../sdk/typescript/src/index.ts') } },
   build: { outDir, emptyOutDir: true, sourcemap: false, chunkSizeWarningLimit: 900 },
   server: {

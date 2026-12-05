@@ -11,7 +11,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// DestinationRow is a destination with its mutable state.
 type DestinationRow struct {
 	api.Destination
 	ConsecutiveFailures int
@@ -55,7 +54,6 @@ func (r *DestinationRow) finish(requireVerified bool) *api.Destination {
 	return d
 }
 
-// DestinationFilter narrows destination listings.
 type DestinationFilter struct {
 	ProjectID       string
 	IncludeArchived bool
@@ -103,7 +101,6 @@ func (s *Store) sealAuth(ws, id string, auth *api.DestinationAuth) ([]byte, erro
 	return s.Box.Seal(raw, destinationAuthContext(ws, id))
 }
 
-// CreateDestination inserts a destination and its state row.
 func (s *Store) CreateDestination(ctx context.Context, ws string, d *api.Destination, auth *api.DestinationAuth, verified bool, method string) (string, error) {
 	id := ids.New()
 	ct, err := s.sealAuth(ws, id, auth)
@@ -129,8 +126,6 @@ func (s *Store) CreateDestination(ctx context.Context, ws string, d *api.Destina
 	return id, err
 }
 
-// UpdateDestination writes every mutable column. When auth is non-nil the stored
-// credentials are replaced.
 func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destination, auth *api.DestinationAuth) error {
 	if auth != nil {
 		ct, err := s.sealAuth(ws, d.ID, auth)
@@ -149,9 +144,6 @@ func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destina
 		d.VerifiedAt, d.VerificationMethod, d.ArchivedAt))
 }
 
-// MarkDestinationVerified records a successful ownership check. Only the verification
-// columns change, and only while the destination still has the URL that was checked:
-// a pause, an archive or a URL change made during the check is kept.
 func (s *Store) MarkDestinationVerified(ctx context.Context, ws, id, url, method string) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `UPDATE destinations SET verified_at = now(), verification_method = $4, updated_at = now()
 		WHERE workspace_id = $1 AND id = $2 AND url = $3`, ws, id, url, method)
@@ -165,7 +157,6 @@ func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
 	return affected(s.Pool.Exec(ctx, `DELETE FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
-// DestinationAuth returns the decrypted credentials of a destination.
 func (s *Store) DestinationAuth(ctx context.Context, ws, id string) (*api.DestinationAuth, error) {
 	var ct []byte
 	var authType string
@@ -194,8 +185,6 @@ func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAu
 	return &auth, nil
 }
 
-// ---- routes
-
 const routeCols = `r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at,
 	(SELECT coalesce(array_agg(rd.destination_id::text ORDER BY rd.destination_id), '{}') FROM route_destinations rd WHERE rd.route_id = r.id) AS destination_ids`
 
@@ -214,8 +203,6 @@ func (s *Store) GetRoute(ctx context.Context, ws, id string) (*api.Route, error)
 	return queryOne[api.Route](ctx, s.Pool, `SELECT `+routeCols+` FROM routes r WHERE r.workspace_id = $1 AND r.id = $2`, ws, id)
 }
 
-// SaveRoute inserts (when r.ID is empty) or updates a route and replaces its destination
-// set. Composite foreign keys reject an endpoint or destination of another workspace.
 func (s *Store) SaveRoute(ctx context.Context, ws string, r *api.Route) (string, error) {
 	id := r.ID
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
@@ -249,8 +236,6 @@ func (s *Store) DeleteRoute(ctx context.Context, ws, id string) error {
 	return affected(s.Pool.Exec(ctx, `DELETE FROM routes WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
-// RouteEndpointIDs returns the endpoints that have a route to the destination; used to
-// invalidate cached routing configuration.
 func (s *Store) RouteEndpointIDs(ctx context.Context, ws, destinationID string) ([]string, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT r.endpoint_id::text FROM routes r JOIN route_destinations rd ON rd.route_id = r.id
 		WHERE r.workspace_id = $1 AND rd.destination_id = $2`, ws, destinationID)

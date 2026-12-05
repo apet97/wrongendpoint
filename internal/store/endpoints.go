@@ -18,7 +18,6 @@ const endpointCols = `e.id, e.project_id, e.name, e.description, e.token, e.resp
 	e.rate_limit_per_sec, e.paused, e.archived_at, e.created_at, e.updated_at,
 	(SELECT count(*) FROM endpoint_secrets s WHERE s.endpoint_id = e.id AND (s.expires_at IS NULL OR s.expires_at > now()))::int AS secret_count`
 
-// EndpointFilter narrows endpoint listings.
 type EndpointFilter struct {
 	ProjectID       string
 	IncludeArchived bool
@@ -57,7 +56,6 @@ func (s *Store) CreateEndpoint(ctx context.Context, db DBTX, ws, createdBy strin
 		e.Verification, e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, nullable(createdBy))
 }
 
-// UpdateEndpoint writes every mutable column of e.
 func (s *Store) UpdateEndpoint(ctx context.Context, ws string, e *api.Endpoint) (*api.Endpoint, error) {
 	return queryOne[api.Endpoint](ctx, s.Pool, `UPDATE endpoints AS e SET project_id = $3, name = $4, description = $5, response_status = $6,
 		response_headers = $7, response_body = $8, response_delay_ms = $9, verification = $10, reject_invalid = $11, request_schema = $12,
@@ -67,7 +65,6 @@ func (s *Store) UpdateEndpoint(ctx context.Context, ws string, e *api.Endpoint) 
 		e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, e.Paused, e.ArchivedAt)
 }
 
-// DeleteEndpoint removes an endpoint with its events, routes and deliveries.
 func (s *Store) DeleteEndpoint(ctx context.Context, ws, id string) error {
 	return affected(s.Pool.Exec(ctx, `DELETE FROM endpoints WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
@@ -75,8 +72,6 @@ func (s *Store) DeleteEndpoint(ctx context.Context, ws, id string) error {
 func (s *Store) RotateEndpointToken(ctx context.Context, ws, id, token string) (*api.Endpoint, error) {
 	return queryOne[api.Endpoint](ctx, s.Pool, `UPDATE endpoints AS e SET token = $3, updated_at = now() WHERE e.workspace_id = $1 AND e.id = $2 RETURNING `+endpointCols, ws, id, token)
 }
-
-// ---- signing secrets
 
 func secretContext(ws, endpointID string) string { return "endpoint_secret:" + ws + ":" + endpointID }
 
@@ -99,15 +94,12 @@ func (s *Store) DeleteEndpointSecret(ctx context.Context, ws, endpointID, id str
 	return affected(s.Pool.Exec(ctx, `DELETE FROM endpoint_secrets WHERE workspace_id = $1 AND endpoint_id = $2 AND id = $3`, ws, endpointID, id))
 }
 
-// ExpireOtherEndpointSecrets schedules every other secret of the endpoint to expire,
-// which gives senders a grace period during rotation.
 func (s *Store) ExpireOtherEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID, keepID string, at time.Time) error {
 	_, err := db.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = $4 WHERE workspace_id = $1 AND endpoint_id = $2 AND id <> $3
 		AND (expires_at IS NULL OR expires_at > $4)`, ws, endpointID, keepID, at)
 	return err
 }
 
-// ActiveEndpointSecrets returns the decrypted, unexpired secrets, newest first.
 func (s *Store) ActiveEndpointSecrets(ctx context.Context, ws, endpointID string) ([]signature.Secret, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT id, ciphertext FROM endpoint_secrets
 		WHERE workspace_id = $1 AND endpoint_id = $2 AND (expires_at IS NULL OR expires_at > now()) ORDER BY id DESC`, ws, endpointID)
@@ -131,9 +123,6 @@ func (s *Store) ActiveEndpointSecrets(ctx context.Context, ws, endpointID string
 	return out, rows.Err()
 }
 
-// ---- ingest configuration
-
-// IngestEndpoint is everything the ingest path needs to know about an endpoint.
 type IngestEndpoint struct {
 	api.Endpoint
 	WorkspaceID      string
@@ -145,8 +134,6 @@ type IngestEndpoint struct {
 	WorkspaceExpired bool
 }
 
-// IngestEndpointByToken loads an endpoint by its public token. This is the only query
-// that is not scoped by a caller-supplied workspace: the token itself is the capability.
 func (s *Store) IngestEndpointByToken(ctx context.Context, token string) (*IngestEndpoint, error) {
 	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointCols+`, e.workspace_id, w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate, w.max_events AS ws_max_events, w.max_storage_bytes AS ws_max_storage,
@@ -154,23 +141,20 @@ func (s *Store) IngestEndpointByToken(ctx context.Context, token string) (*Inges
 		FROM endpoints e JOIN workspaces w ON w.id = e.workspace_id WHERE e.token = $1`, token)
 }
 
-// IngestRoute is an enabled route with the delivery parameters of its destinations.
 type IngestRoute struct {
 	api.Route
 	Destinations []IngestDestination `db:"-"`
 }
 
-// IngestDestination carries what is needed to schedule a delivery.
 type IngestDestination struct {
 	RouteID     string
 	ID          string
 	Name        string
 	URL         string
 	RetryPolicy api.RetryPolicy
-	Usable      bool // not archived and, when required, verified
+	Usable      bool
 }
 
-// IngestRoutes returns the enabled routes of an endpoint in evaluation order.
 func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, requireVerified bool) ([]IngestRoute, error) {
 	routes, err := queryAll[IngestRoute](ctx, s.Pool, `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at
 		FROM routes r WHERE r.workspace_id = $1 AND r.endpoint_id = $2 AND r.enabled ORDER BY r.position, r.id`, ws, endpointID)
@@ -198,8 +182,6 @@ func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, require
 	return routes, nil
 }
 
-// EventRedaction returns the redaction settings of the endpoint that captured an event.
-// Events recorded by a mock, and events whose endpoint is gone, have none.
 func (s *Store) EventRedaction(ctx context.Context, ws, eventID string) (api.Redaction, error) {
 	var r api.Redaction
 	err := s.Pool.QueryRow(ctx, `SELECT e.redaction FROM events ev JOIN endpoints e ON e.id = ev.endpoint_id

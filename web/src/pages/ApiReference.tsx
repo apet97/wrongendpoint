@@ -127,7 +127,6 @@ function TryIt({ method, path, op }: { method: string; path: string; op: Operati
       try {
         pretty = JSON.stringify(JSON.parse(text), null, 2);
       } catch {
-        // not JSON
       }
       setResult({ status: res.status, ms: Math.round(performance.now() - start), body: pretty.slice(0, 20_000) });
     } catch (err) {
@@ -253,7 +252,6 @@ function ParamRow({ p }: { p: Param }) {
   );
 }
 
-/** Interactive API reference rendered from the OpenAPI document that the server generates. */
 export default function ApiReference() {
   const q = useQuery({ queryKey: ['openapi'], queryFn: async () => (await fetch('/api/v1/openapi.json')).json() as Promise<Spec>, staleTime: Infinity });
   const [filter, setFilter] = useState('');

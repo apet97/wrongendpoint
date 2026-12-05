@@ -7,7 +7,6 @@ import { CodeBlock, DeliveryBadge, Method, Spinner, Tabs, VerificationBadge } fr
 import { Link, navigate } from '../router';
 import { useSession } from '../session';
 
-// Synthetic data for the interactive preview. Nothing here is sent to or read from a server.
 interface DemoEvent {
   id: number;
   method: string;

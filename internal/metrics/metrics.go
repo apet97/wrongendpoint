@@ -1,8 +1,3 @@
-// Package metrics defines the Prometheus metrics of the process.
-//
-// Labels are restricted to small fixed sets. Workspace, endpoint and destination
-// identifiers are never used as labels; per-tenant analysis is served from PostgreSQL
-// through the API instead.
 package metrics
 
 import (
@@ -10,7 +5,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
-// Registry is the process-wide registry served at /metrics.
 var Registry = prometheus.NewRegistry()
 
 var latencyBuckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}

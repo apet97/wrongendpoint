@@ -1,4 +1,3 @@
-// Package lifecycle runs data retention and housekeeping.
 package lifecycle
 
 import (
@@ -10,20 +9,17 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
-// Janitor periodically deletes expired data and samples queue metrics.
 type Janitor struct {
 	Store            *store.Store
 	Log              *slog.Logger
 	Interval         time.Duration
 	AuditRetention   time.Duration
 	TestRunRetention time.Duration
-	// OnDeleted is called with the usage delta after events were removed.
-	OnDeleted func(workspaceID string, events, bytes int64)
+	OnDeleted        func(workspaceID string, events, bytes int64)
 }
 
 const deleteBatch = 1000
 
-// Run executes cleanup passes until ctx is cancelled.
 func (j *Janitor) Run(ctx context.Context) {
 	if j.Interval <= 0 {
 		j.Interval = time.Minute
@@ -77,7 +73,6 @@ func (j *Janitor) pass(ctx context.Context, log *slog.Logger) {
 	}
 }
 
-// Once runs a single cleanup pass. It is exported for tests and for `wrongendpoint-server cleanup`.
 func (j *Janitor) Once(ctx context.Context) error {
 	log := j.Log.With("component", "janitor")
 	targets, err := j.Store.RetentionTargets(ctx)

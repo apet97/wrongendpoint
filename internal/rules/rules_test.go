@@ -100,7 +100,7 @@ func TestFilter(t *testing.T) {
 		{Body: []FieldMatch{{Name: "amount", Op: "lt", Value: "100"}}},
 		{Body: []FieldMatch{{Name: "currency", Op: "gt", Value: "1"}}},
 		{Expression: `body.amount > 10000`},
-		{Expression: `body.missing.field == 1`}, // evaluation error means no match
+		{Expression: `body.missing.field == 1`},
 	}
 	for i, f := range no {
 		if match(f) {
@@ -138,7 +138,6 @@ func TestFilterTrace(t *testing.T) {
 	}
 }
 
-// The expression engine must stop runaway work regardless of the input.
 func TestExpressionLimits(t *testing.T) {
 	big := make([]any, 3000)
 	for i := range big {
@@ -186,7 +185,6 @@ func TestTransform(t *testing.T) {
 		return "", false
 	}
 
-	// Zero transform: original bytes and headers, minus hop-by-hop and proxy headers.
 	in := input(order)
 	in.Headers = append(in.Headers, [2]string{"Connection", "keep-alive"}, [2]string{"X-Forwarded-For", "1.2.3.4"}, [2]string{"Host", "x"}, [2]string{"Content-Length", "5"})
 	out := apply(Transform{}, in, "https://example.com/hook")
@@ -248,7 +246,6 @@ func TestTransform(t *testing.T) {
 		}
 	}
 
-	// Rendered values cannot smuggle header line breaks or path traversal.
 	c, _ := CompileTransform(Transform{SetHeaders: map[string]string{"X-A": "{{ body.v }}"}})
 	if _, err := c.Apply(ctx, input(`{"v":"a\r\nX-Injected: 1"}`), "https://e.com"); err == nil {
 		t.Error("CRLF in a rendered header must be rejected")

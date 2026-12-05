@@ -32,10 +32,6 @@ func storeEndpointFilter(projectID string, archived bool) store.EndpointFilter {
 
 var httpMethods = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true, "OPTIONS": true}
 
-// resolveSigning produces the signature headers for a synthetic request.
-//
-// A stored endpoint secret is used only inside the server, for requests that are
-// delivered to that same endpoint. The explicit-secret form is used everywhere else.
 func (s *Server) resolveSigning(ctx context.Context, ws string, endpoint *api.Endpoint, spec *api.SigningSpec, body []byte, header func(string) string) (map[string]string, error) {
 	if spec == nil {
 		return nil, nil
@@ -81,7 +77,6 @@ func (s *Server) resolveSigning(ctx context.Context, ws string, endpoint *api.En
 	return headers, nil
 }
 
-// buildSend converts an API send request into an ingest request for an endpoint.
 func (s *Server) buildSend(ctx context.Context, ws string, e *api.Endpoint, in api.SendInput, origin string) (*ingest.Request, error) {
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
 	if method == "" {
@@ -156,8 +151,6 @@ func canReveal(p *auth.Principal) bool {
 	return auth.RoleAtLeast(p.Role, api.RoleMember) && p.HasScope("events:reveal")
 }
 
-// eventDetail builds the API representation of an event. Unless reveal is set, credential
-// headers, credential-like query parameters and the configured body fields are masked.
 func (s *Server) eventDetail(ctx context.Context, ev *store.EventRow, reveal bool) (*api.EventDetail, error) {
 	d := &api.EventDetail{Event: ev.Event, Verification: ev.Verification, SchemaErrors: ev.SchemaErrors}
 	if reveal {
@@ -194,7 +187,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// curlCommand renders an event as a cURL command line.
 func curlCommand(ev *store.EventRow, baseURL string, includeSensitive bool) api.CurlExport {
 	out := api.CurlExport{IncludeSensitive: includeSensitive}
 	query := ev.Query
@@ -337,8 +329,6 @@ func (s *Server) registerEvents() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "events")
 			}
-			// Summaries carry the query string; credential-like parameters are masked here as
-			// in the event detail. Originals are available only through an audited reveal.
 			for i := range pg.Items {
 				pg.Items[i].Query = redact.RawQuery(pg.Items[i].Query)
 			}
@@ -377,7 +367,6 @@ func (s *Server) registerEvents() {
 			}
 			s.audit(ctx, "event.download", "event", ev.ID, nil)
 			return &huma.StreamResponse{Body: func(hc huma.Context) {
-				// Untrusted bytes: force a download and forbid sniffing or rendering.
 				hc.SetHeader("Content-Type", "application/octet-stream")
 				hc.SetHeader("Content-Disposition", `attachment; filename="event-`+ev.ID+`.bin"`)
 				hc.SetHeader("X-Content-Type-Options", "nosniff")
@@ -453,7 +442,6 @@ func (s *Server) registerEvents() {
 			if err != nil {
 				return nil, err
 			}
-			// Compare the redacted representations so that a diff never leaks masked values.
 			return out(compareEvents(ld, rd, bodyBytes(ld.Body, left.Body), bodyBytes(rd.Body, right.Body))), nil
 		}, describe("JSON bodies are compared structurally (objects by key, arrays by index). The comparison uses redacted representations."))
 
@@ -549,7 +537,6 @@ func (s *Server) registerEvents() {
 		})
 }
 
-// bodyBytes returns the bytes to diff: the redacted text when redaction changed the body.
 func bodyBytes(display api.EventBody, original []byte) []byte {
 	if display.Redacted && display.Encoding == "utf8" {
 		return []byte(display.Data)
@@ -557,11 +544,6 @@ func bodyBytes(display api.EventBody, original []byte) []byte {
 	return original
 }
 
-// handleStream serves the live event stream as server-sent events.
-//
-//	event: event     data: Event summary (JSON)
-//	event: delivery  data: {"delivery_id": "...", "status": "..."}
-//	event: resync    data: {}   (the client may have missed messages; re-fetch lists)
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	p, apiErr := s.authenticate(r, true)
 	if apiErr != nil {
@@ -610,7 +592,6 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	heartbeat := time.NewTicker(20 * time.Second)
 	defer heartbeat.Stop()
-	// Re-check authorization periodically so that revoked access ends open streams.
 	recheck := time.NewTicker(time.Minute)
 	defer recheck.Stop()
 	for {

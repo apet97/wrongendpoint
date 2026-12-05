@@ -8,7 +8,6 @@ export type { components, operations, paths } from './generated/openapi.js';
 type S = components['schemas'];
 type Query<K extends keyof operations> = NonNullable<operations[K]['parameters']['query']>;
 
-// Resource types, re-exported under their contract names.
 export type Endpoint = S['Endpoint'];
 export type EndpointInput = S['EndpointInput'];
 export type EndpointPatch = S['EndpointPatch'];
@@ -65,20 +64,12 @@ export type AuditEntry = S['AuditEntry'];
 export type Member = S['Member'];
 export type Instance = S['Instance'];
 
-/** One page of a cursor-paginated collection. */
 export interface Page<T> {
   items: T[] | null;
   next_cursor?: string;
   has_more: boolean;
 }
 
-/**
- * Iterates over every item of a paginated collection, fetching pages on demand.
- *
- * ```ts
- * for await (const event of paginate((cursor) => client.events.list({ endpoint_id, cursor }))) { ... }
- * ```
- */
 export async function* paginate<T>(fetchPage: (cursor: string | undefined) => Promise<Page<T>>): AsyncGenerator<T, void, undefined> {
   let cursor: string | undefined;
   for (;;) {
@@ -89,7 +80,6 @@ export async function* paginate<T>(fetchPage: (cursor: string | undefined) => Pr
   }
 }
 
-/** A message of the live stream. */
 export type StreamMessage =
   | { type: 'event'; id: string; data: Event }
   | { type: 'delivery'; data: { delivery_id: string; status: Delivery['status'] } }
@@ -98,29 +88,17 @@ export type StreamMessage =
 export interface StreamOptions {
   endpointId?: string;
   mockId?: string;
-  /** Message types to receive. Default: all. */
   types?: Array<'event' | 'delivery'>;
   signal?: AbortSignal;
 }
 
-/**
- * Client of the WrongEndpoint API.
- *
- * ```ts
- * const we = new WrongEndpoint({ baseUrl: 'https://hooks.example.com', token: process.env.WRONGENDPOINT_TOKEN });
- * const endpoint = await we.endpoints.create({ name: 'Stripe test', verification: { provider: 'stripe' }, secret: 'whsec_...' });
- * for await (const event of we.events.iterate({ endpoint_id: endpoint.id })) console.log(event.method, event.path);
- * ```
- */
 export class WrongEndpoint {
-  /** Typed low-level access to every operation of the API. */
   readonly http: HttpClient;
 
   constructor(options: ClientOptions = {}) {
     this.http = new HttpClient(options);
   }
 
-  /** Describes the installation. Needs no authentication. */
   instance = (o?: RequestOptions) => this.http.call('get', '/instance', o);
 
   readonly workspace = {
@@ -138,7 +116,6 @@ export class WrongEndpoint {
     update: (id: string, body: EndpointPatch, o?: RequestOptions) => this.http.call('patch', '/endpoints/{id}', { ...o, path: { id }, body }),
     delete: (id: string, o?: RequestOptions) => this.http.call('delete', '/endpoints/{id}', { ...o, path: { id } }),
     rotateUrl: (id: string, o?: RequestOptions) => this.http.call('post', '/endpoints/{id}/rotate-url', { ...o, path: { id } }),
-    /** Submits a request through the ingest pipeline of an endpoint, optionally signed. */
     send: (id: string, body: SendInput, o?: RequestOptions) => this.http.call('post', '/endpoints/{id}/send', { ...o, path: { id }, body }),
     listSecrets: (id: string, o?: RequestOptions) => this.http.call('get', '/endpoints/{id}/secrets', { ...o, path: { id } }),
     addSecret: (id: string, body: S['AddEndpointSecretRequest'], o?: RequestOptions) => this.http.call('post', '/endpoints/{id}/secrets', { ...o, path: { id }, body }),
@@ -149,9 +126,7 @@ export class WrongEndpoint {
   readonly events = {
     list: (query?: Query<'list-events'>, o?: RequestOptions) => this.http.call('get', '/events', { ...o, query }),
     iterate: (query?: Omit<Query<'list-events'>, 'cursor'>, o?: RequestOptions) => paginate((cursor) => this.events.list({ ...query, cursor }, o)),
-    /** Returns the redacted representation unless `reveal` is set (audited; needs `events:reveal`). */
     get: (id: string, options?: { reveal?: boolean } & RequestOptions) => this.http.call('get', '/events/{id}', { ...options, path: { id }, query: { reveal: options?.reveal } }),
-    /** Downloads the exact bytes that were received. */
     body: async (id: string, o?: RequestOptions): Promise<Uint8Array> => {
       const response = await this.http.send('get', this.http.url('/events/{id}/body', { id }), undefined, o);
       return new Uint8Array(await response.arrayBuffer());
@@ -162,10 +137,6 @@ export class WrongEndpoint {
     delete: (id: string, o?: RequestOptions) => this.http.call('delete', '/events/{id}', { ...o, path: { id } }),
     deleteMany: (eventIds: string[], o?: RequestOptions) => this.http.call('post', '/events/delete', { ...o, body: { event_ids: eventIds } }),
     toTestCase: (id: string, body: S['TestFromEventInput'] = {}, o?: RequestOptions) => this.http.call('post', '/events/{id}/test-case', { ...o, path: { id }, body }),
-    /**
-     * Opens the live stream. The iterator ends when the connection closes or `signal` aborts.
-     * After a `resync` message (or a reconnect) fetch `events.list({ after })` to catch up.
-     */
     stream: (options: StreamOptions = {}): AsyncGenerator<StreamMessage, void, undefined> => this.stream(options),
   };
 
@@ -188,7 +159,6 @@ export class WrongEndpoint {
     create: (body: RouteInput, o?: RequestOptions) => this.http.call('post', '/routes', { ...o, body }),
     update: (id: string, body: RoutePatch, o?: RequestOptions) => this.http.call('patch', '/routes/{id}', { ...o, path: { id }, body }),
     delete: (id: string, o?: RequestOptions) => this.http.call('delete', '/routes/{id}', { ...o, path: { id } }),
-    /** Dry run: evaluates a route against a captured event and renders the request. Nothing is sent. */
     preview: (body: S['RoutePreviewInput'], o?: RequestOptions) => this.http.call('post', '/routes/preview', { ...o, body }),
   };
 
@@ -197,15 +167,12 @@ export class WrongEndpoint {
     iterate: (query?: Omit<Query<'list-deliveries'>, 'cursor'>, o?: RequestOptions) => paginate((cursor) => this.deliveries.list({ ...query, cursor }, o)),
     get: (id: string, o?: RequestOptions) => this.http.call('get', '/deliveries/{id}', { ...o, path: { id } }),
     request: (id: string, o?: RequestOptions) => this.http.call('get', '/deliveries/{id}/request', { ...o, path: { id } }),
-    /** Continues a dead or cancelled delivery under the same identifier. */
     retry: (id: string, o?: RequestOptions) => this.http.call('post', '/deliveries/{id}/retry', { ...o, path: { id } }),
     cancel: (id: string, o?: RequestOptions) => this.http.call('post', '/deliveries/{id}/cancel', { ...o, path: { id } }),
   };
 
   readonly replays = {
-    /** Shows what a replay would do. Nothing is sent or stored. */
     preview: (body: ReplayInput, o?: RequestOptions) => this.http.call('post', '/replays/preview', { ...o, body }),
-    /** Creates new deliveries for existing events. Pass `idempotencyKey` to make the call safe to retry. */
     create: (body: ReplayInput, o?: RequestOptions) => this.http.call('post', '/replays', { ...o, body }),
     list: (query?: Query<'list-replays'>, o?: RequestOptions) => this.http.call('get', '/replays', { ...o, query }),
     get: (id: string, o?: RequestOptions) => this.http.call('get', '/replays/{id}', { ...o, path: { id } }),
@@ -223,7 +190,6 @@ export class WrongEndpoint {
       this.http.call('patch', '/mocks/{id}/rules/{rule_id}', { ...o, path: { id, rule_id: ruleId }, body }),
     deleteRule: (id: string, ruleId: string, o?: RequestOptions) => this.http.call('delete', '/mocks/{id}/rules/{rule_id}', { ...o, path: { id, rule_id: ruleId } }),
     importOpenAPI: (id: string, body: S['MockImportInput'], o?: RequestOptions) => this.http.call('post', '/mocks/{id}/import-openapi', { ...o, path: { id }, body }),
-    /** Request verification: counts recorded requests that match and compares with the expectation. */
     verify: (id: string, body: MockVerifyInput = {}, o?: RequestOptions) => this.http.call('post', '/mocks/{id}/verify', { ...o, path: { id }, body }),
     reset: (id: string, options?: { deleteRequests?: boolean } & RequestOptions) =>
       this.http.call('post', '/mocks/{id}/reset', { ...options, path: { id }, body: { delete_requests: options?.deleteRequests } }),
@@ -231,7 +197,6 @@ export class WrongEndpoint {
 
   readonly tests = {
     templates: (o?: RequestOptions) => this.http.call('get', '/templates', o),
-    /** Computes signature headers for a secret that you supply. */
     sign: (body: S['SignatureInput'], o?: RequestOptions) => this.http.call('post', '/signatures', { ...o, body }),
     validateSchema: (body: S['SchemaValidateInput'], o?: RequestOptions) => this.http.call('post', '/schema/validate', { ...o, body }),
     list: (query?: Query<'list-test-cases'>, o?: RequestOptions) => this.http.call('get', '/test-cases', { ...o, query }),
@@ -240,7 +205,6 @@ export class WrongEndpoint {
     update: (id: string, body: S['TestCasePatch'], o?: RequestOptions) => this.http.call('patch', '/test-cases/{id}', { ...o, path: { id }, body }),
     delete: (id: string, o?: RequestOptions) => this.http.call('delete', '/test-cases/{id}', { ...o, path: { id } }),
     run: (id: string, options?: { secret?: string } & RequestOptions) => this.http.call('post', '/test-cases/{id}/run', { ...options, path: { id }, body: { secret: options?.secret } }),
-    /** Runs several test cases (or all) and returns a machine-readable summary for CI. */
     runSuite: (body: S['TestSuiteInput'] = {}, o?: RequestOptions) => this.http.call('post', '/test-runs', { ...o, body }),
     listRuns: (query?: Query<'list-test-runs'>, o?: RequestOptions) => this.http.call('get', '/test-runs', { ...o, query }),
   };
@@ -249,7 +213,6 @@ export class WrongEndpoint {
     const url = this.http.url('/stream' as never, undefined, { endpoint_id: options.endpointId, mock_id: options.mockId, types: options.types?.join(','), workspace_id: this.http.workspaceId });
     const response = await fetch(url, { headers: this.http.headers({ Accept: 'text/event-stream' }), signal: options.signal, credentials: 'same-origin' });
     if (!response.ok || !response.body) {
-      // Reuse the error mapping of the HTTP client.
       await this.http.send('get', url, undefined, { signal: options.signal });
       return;
     }

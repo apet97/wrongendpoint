@@ -1,7 +1,5 @@
 name: Scale
 
-# Large-database benchmark and long failure test. Started by hand:
-#   gh workflow run scale.yml -f events=1000000 -f soak=20m
 on:
   workflow_dispatch:
     inputs:

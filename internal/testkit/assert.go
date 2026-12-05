@@ -1,5 +1,3 @@
-// Package testkit contains the developer testing tools: provider sample events and the
-// assertion engine shared by the server-side test runner and the CLI.
 package testkit
 
 import (
@@ -13,24 +11,18 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Observation is everything assertions can inspect after a test request.
 type Observation struct {
-	Status     int
-	Headers    []api.Header
-	Body       []byte
-	DurationMs int
-	// SkipEventAssertions marks assertions about the ingest pipeline (verification,
-	// schema_valid, deliveries) as skipped. Set it when the request went to a service that
-	// is not a WrongEndpoint endpoint, for example a local application under test.
+	Status              int
+	Headers             []api.Header
+	Body                []byte
+	DurationMs          int
 	SkipEventAssertions bool
-	// The fields below are known only when the target is a WrongEndpoint endpoint.
-	HasEvent     bool
-	Verification string
-	SchemaStatus string
-	Deliveries   int
+	HasEvent            bool
+	Verification        string
+	SchemaStatus        string
+	Deliveries          int
 }
 
-// ValidateAssertions checks assertions for structural problems before they are saved.
 func ValidateAssertions(list []api.Assertion) error {
 	for i, a := range list {
 		fail := func(msg string) error { return fmt.Errorf("assertions[%d]: %s", i, msg) }
@@ -87,7 +79,6 @@ func defaultValue(a api.Assertion) string {
 	return a.Value
 }
 
-// Evaluate checks every assertion against the observation.
 func Evaluate(list []api.Assertion, o Observation) []api.AssertionResult {
 	out := make([]api.AssertionResult, 0, len(list))
 	for _, a := range list {
@@ -96,7 +87,6 @@ func Evaluate(list []api.Assertion, o Observation) []api.AssertionResult {
 	return out
 }
 
-// Passed reports whether all results passed.
 func Passed(results []api.AssertionResult) bool {
 	for _, r := range results {
 		if !r.Passed {

@@ -1,5 +1,4 @@
 ----------------------------- MODULE MCDelivery -----------------------------
-(* Model-checking instance: three tasks, two of them in the same worker.   *)
 EXTENDS Delivery, TLC
 
 CONSTANTS t1, t2, t3, w1, w2

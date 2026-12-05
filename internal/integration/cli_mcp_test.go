@@ -31,7 +31,6 @@ type cliRunner struct {
 	env    *testutil.Env
 }
 
-// run executes the CLI in-process and returns the exit code, stdout and stderr.
 func (r *cliRunner) run(args ...string) (int, string, string) {
 	r.t.Helper()
 	return r.runIn(context.Background(), "", args...)
@@ -65,19 +64,15 @@ func TestCLI(t *testing.T) {
 	token := f.c.Post("/tokens", map[string]any{"name": "cli", "scopes": []string{"*"}}).Want(201).Str("secret")
 	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "cfg", "config.json")}
 
-	// Not logged in: authentication exit code and a helpful message.
 	if code, _, errOut := r.run("endpoints", "list"); code != cli.ExitAuth || !strings.Contains(errOut, "wrongendpoint login") {
 		t.Fatalf("unauthenticated: exit %d, %s", code, errOut)
 	}
-	// Login validates the token and stores it with owner-only permissions.
 	if code, _, _ := r.run("login", "--url", f.env.BaseURL, "--token", "we_wrong"); code != cli.ExitAuth {
 		t.Fatalf("login with a bad token: exit %d", code)
 	}
 	if code, out, errOut := r.runIn(context.Background(), token+"\n", "login", "--url", f.env.BaseURL, "--token-stdin"); code != 0 || !strings.Contains(out, "Acme") {
 		t.Fatalf("login: exit %d %s %s", code, out, errOut)
 	}
-	// Windows has no Unix permission bits; there the file is protected by the ACL of the
-	// user's configuration directory (os.UserConfigDir).
 	if st, err := os.Stat(r.config); err != nil {
 		t.Fatal(err)
 	} else if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
@@ -90,7 +85,6 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("profiles: %s", out)
 	}
 
-	// Endpoints and payload submission.
 	var ep map[string]any
 	r.jsonOut(&ep, "endpoints", "create", "GitHub CI", "--provider", "github", "--secret", "cli-secret")
 	epID, epURL := ep["id"].(string), ep["url"].(string)
@@ -108,7 +102,6 @@ func TestCLI(t *testing.T) {
 	if code != 0 || sent2["verification_status"] != "invalid" {
 		t.Fatalf("send with a wrong secret: %d %v", code, sent2)
 	}
-	// Local signing matches what the server verifies.
 	var headers []map[string]string
 	code, out, _ = r.runIn(context.Background(), "payload", "sign", "--provider", "github", "--secret", "cli-secret", "-o", "json")
 	json.Unmarshal([]byte(out), &headers) //nolint:errcheck
@@ -120,7 +113,6 @@ func TestCLI(t *testing.T) {
 		t.Fatal("a locally computed signature must verify on the server")
 	}
 
-	// Event retrieval, inspection, comparison.
 	var events []map[string]any
 	r.jsonOut(&events, "events", "list", "--endpoint", "GitHub CI")
 	if len(events) != 3 {
@@ -146,7 +138,6 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("missing event: exit %d", code)
 	}
 
-	// Routing, delivery inspection and replay.
 	sink := newSink(t)
 	r.ok("destinations", "create", "ci-sink", sink.URL, "--max-attempts", "2")
 	r.ok("routes", "create", "GitHub CI", "--to", "ci-sink", "--filter", `headers["x-github-event"] == "push"`, "--body", `{"repo": body.repository.full_name}`)
@@ -180,7 +171,6 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("status: %s", out)
 	}
 
-	// Mocks: create, rule, request, verification with exit codes.
 	var mock map[string]any
 	r.jsonOut(&mock, "mocks", "create", "payments")
 	r.ok("mocks", "add-rule", "payments", "--method", "GET", "--path", "/v1/customers/{id}", "--json", `{"id":"{{ params.id }}"}`)
@@ -203,13 +193,11 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("rules: %s", out)
 	}
 
-	// Tests: from a captured event, server-side and local execution, CI formats and exit codes.
 	var tc map[string]any
 	r.jsonOut(&tc, "events", "save-test", first, "--name", "push is accepted")
 	if out := r.ok("test", "run", tc["id"].(string)); !strings.Contains(out, "PASS") || !strings.Contains(out, "1 passed, 0 failed") {
 		t.Fatalf("test run: %s", out)
 	}
-	// The same captured event as a test of a local service: the CLI signs with the supplied secret.
 	var localHits int
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		localHits++
@@ -231,7 +219,6 @@ func TestCLI(t *testing.T) {
 	if runs := f.c.Get("/test-runs?test_case_id=" + tc["id"].(string)).Want(200).Items(); len(runs) != 2 || runs[0]["runner"] != "cli" {
 		t.Fatalf("the local run must be reported to the server: %v", runs)
 	}
-	// A wrong secret makes the local service answer 401: the test fails with exit code 1 and JUnit output.
 	code, out, _ = r.run("test", "run", "--all", "--target-url", local.URL, "--secret", "wrong", "--format", "junit", "--no-report")
 	var junit struct {
 		Tests    int `xml:"tests,attr"`
@@ -241,7 +228,6 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("junit: exit %d, %v, %s", code, err, out)
 	}
 
-	// Usage errors, help and completion.
 	if code, _, errOut := r.run("events", "list", "--nope"); code != cli.ExitUsage || !strings.Contains(errOut, "unknown flag") {
 		t.Fatalf("usage error: exit %d %s", code, errOut)
 	}
@@ -256,7 +242,6 @@ func TestCLI(t *testing.T) {
 			t.Fatalf("completion %s is too short", shell)
 		}
 	}
-	// JSON errors for automation.
 	code, _, errOut = r.run("endpoints", "get", "does-not-exist", "-o", "json")
 	var e map[string]any
 	if json.Unmarshal([]byte(errOut), &e) != nil || code != cli.ExitNotFound || e["exit_code"] != float64(cli.ExitNotFound) {
@@ -289,7 +274,6 @@ func TestCLIListenForwardsToLocalService(t *testing.T) {
 	}))
 	defer local.Close()
 
-	// The forwarder refuses targets that are not on this machine.
 	for _, target := range []string{"https://example.com/hook", "http://8.8.8.8/x", "http://10.1.2.3/x", "ftp://localhost/x", "http://user:pw@localhost/x"} {
 		if code, _, errOut := r.run("listen", "stripe", "--forward-to", target); code != cli.ExitUsage {
 			t.Fatalf("listen --forward-to %s must be refused: exit %d %s", target, code, errOut)
@@ -302,7 +286,6 @@ func TestCLIListenForwardsToLocalService(t *testing.T) {
 	go func() {
 		done <- cli.Run(ctx, []string{"--config", r.config, "listen", epID, "--forward-to", local.URL + "/webhooks/stripe", "--forward-path", "-o", "json"}, strings.NewReader(""), &syncWriter{w: &out}, &syncWriter{w: &errOut})
 	}()
-	// Wait until the stream is connected, then send two signed events.
 	testutil.Eventually(t, 10*time.Second, "listener to connect", func() bool { return f.env.App != nil && hubCount(f) > 0 })
 	body := `{"id":"evt_1","type":"payment_intent.succeeded"}`
 	signed, _ := signature.Sign(signature.Policy{Provider: signature.Stripe}, "whsec_listen", signature.SignInput{Body: []byte(body)})
@@ -323,7 +306,6 @@ func TestCLIListenForwardsToLocalService(t *testing.T) {
 			second = g
 		}
 	}
-	// Original bytes, path, query and headers arrive, so the local service can verify the signature itself.
 	if string(first.Body) != body || first.Path != "/webhooks/stripe/v1/in?x=1" || first.Header.Get("Authorization") != "Bearer original-credential" {
 		t.Fatalf("forwarded request: %s %s %v", first.Path, first.Body, first.Header)
 	}
@@ -351,7 +333,6 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 }
 
 func hubCount(f *fixture) int {
-	// The overview of subscribers is not part of the public API; the Prometheus gauge is.
 	resp, err := http.Get(f.env.BaseURL + "/metrics")
 	if err != nil {
 		return 0
@@ -412,7 +393,6 @@ func TestMCPServer(t *testing.T) {
 	f.waitDeliveries("&event_id="+eventID, "succeeded", 1, 10*time.Second)
 	cs := mcpSession(t, f.env.BaseURL, full)
 
-	// Tool surface: compact, described, with read-only and consequence annotations.
 	tools, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +418,6 @@ func TestMCPServer(t *testing.T) {
 		}
 	}
 
-	// Discovery and inspection: bounded and redacted.
 	if out, _, isErr := callTool(t, cs, "list_endpoints", nil); isErr || len(out["endpoints"].([]any)) != 1 {
 		t.Fatalf("list_endpoints: %v", out)
 	}
@@ -464,7 +443,6 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("get_overview: %v", out)
 	}
 
-	// Externally consequential tools need explicit confirmation.
 	before := sink.Count()
 	out, _, isErr := callTool(t, cs, "replay", map[string]any{"event_ids": []string{eventID}})
 	if isErr || out["executed"] != false || out["confirmation_required"] != true || out["preview"].(map[string]any)["delivery_count"] != float64(1) {
@@ -486,7 +464,6 @@ func TestMCPServer(t *testing.T) {
 	}
 	testutil.Eventually(t, 10*time.Second, "replayed delivery", func() bool { return sink.Count() == before+1 })
 
-	// Mock management and test execution.
 	mock, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "from assistant"})
 	if _, _, isErr := callTool(t, cs, "add_mock_rule", map[string]any{"mock_id": mock["id"], "method": "GET", "path": "/items/{id}", "json": map[string]any{"id": "{{ params.id }}"}}); isErr {
 		t.Fatal("add_mock_rule failed")
@@ -501,7 +478,6 @@ func TestMCPServer(t *testing.T) {
 		t.Fatalf("run_tests against a mock needs no confirmation: %v", run)
 	}
 
-	// Permissions come from the token: a read-only token cannot mutate, and errors are tool errors.
 	ro := mcpSession(t, f.env.BaseURL, readonly)
 	if _, _, isErr := callTool(t, ro, "list_events", nil); isErr {
 		t.Fatal("read-only token must be able to read")

@@ -264,7 +264,6 @@ function CompareWithDialog({ event, onClose }: { event: EventDetail; onClose: ()
   );
 }
 
-/** The request inspector: payload, headers, query, verification, deliveries and timeline of one event. */
 export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; onClose?: () => void; onDeleted?: () => void }) {
   const ws = useWorkspace();
   const canWrite = atLeast(ws, 'member');

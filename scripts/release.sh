@@ -1,11 +1,4 @@
 #!/bin/sh
-# Builds release archives for the server and the CLI into dist/.
-#
-#   scripts/release.sh v1.2.3
-#
-# The web application must be built first (`make web`), because the server embeds it.
-# The script builds only. It does not publish anything.
-# Set TARGETS to build a subset, for example TARGETS="linux/amd64".
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -17,8 +10,6 @@ if [ ! -f internal/web/dist/index.html ]; then
   exit 1
 fi
 
-# KEEP_DIST=1 adds to an existing dist/ directory. Use it to build one target at a time
-# on a machine with little disk space.
 [ "${KEEP_DIST:-}" = 1 ] || rm -rf dist
 mkdir -p dist
 for target in ${TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64}; do

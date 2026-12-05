@@ -3,7 +3,6 @@ import type { paths } from './generated/openapi.js';
 
 export type HttpMethod = 'get' | 'post' | 'patch' | 'delete';
 
-/** Paths of the OpenAPI document that support method M. */
 export type PathsWith<M extends HttpMethod> = {
   [P in keyof paths]: paths[P] extends Record<M, { responses: unknown }> ? P : never;
 }[keyof paths];
@@ -13,7 +12,6 @@ type QueryOf<O> = O extends { parameters: { query?: infer Q } } ? NonNullable<Q>
 type PathParamsOf<O> = O extends { parameters: { path: infer X } } ? X : never;
 type BodyOf<O> = O extends { requestBody?: { content: { 'application/json': infer B } } } ? B : never;
 type JsonOf<R, S extends number> = R extends Record<S, { content: { 'application/json': infer T } }> ? T : never;
-/** JSON body of the success response of an operation (200 or 201), or void. */
 export type ResultOf<O> = O extends { responses: infer R }
   ? [JsonOf<R, 200>] extends [never]
     ? [JsonOf<R, 201>] extends [never]
@@ -23,11 +21,8 @@ export type ResultOf<O> = O extends { responses: infer R }
   : never;
 
 export interface RequestOptions {
-  /** Cancels the request (and any pending retry). */
   signal?: AbortSignal;
-  /** Makes a POST safe to retry. The server replays the stored response for 24 hours. */
   idempotencyKey?: string;
-  /** Overrides the client timeout for this request. */
   timeoutMs?: number;
 }
 
@@ -38,22 +33,12 @@ export type CallInit<P extends keyof paths, M extends HttpMethod> = RequestOptio
 };
 
 export interface ClientOptions {
-  /** URL of the installation, for example `https://hooks.example.com`. Empty uses the page origin (browser). */
   baseUrl?: string;
-  /** API token (`we_...`). Omit in the browser to use the session cookie. */
   token?: string;
-  /** Workspace to act in. Needed with session cookies only; tokens are bound to a workspace. */
   workspaceId?: string;
-  /**
-   * Retries after 429, 502, 503, 504 and connection errors. Only GET requests and
-   * requests with an idempotency key are retried. Default 2.
-   */
   maxRetries?: number;
-  /** Timeout of one attempt in milliseconds. Default 30000. */
   timeoutMs?: number;
-  /** Custom fetch implementation. */
   fetch?: typeof fetch;
-  /** Appended to the User-Agent header (ignored by browsers). */
   userAgent?: string;
 }
 
@@ -74,7 +59,6 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** Low-level typed HTTP client. Every method of the SDK goes through {@link HttpClient.call}. */
 export class HttpClient {
   readonly baseUrl: string;
   workspaceId: string | undefined;
@@ -94,7 +78,6 @@ export class HttpClient {
     this.userAgent = ['wrongendpoint-sdk-ts/0.1.0', options.userAgent].filter(Boolean).join(' ');
   }
 
-  /** Builds the absolute URL of an API path with path and query parameters applied. */
   url(path: string, pathParams?: Record<string, unknown>, query?: Record<string, unknown>): string {
     let resolved = path.replace(/\{([a-z_]+)\}/g, (_, name: string) => {
       const value = pathParams?.[name];
@@ -119,10 +102,6 @@ export class HttpClient {
     return headers;
   }
 
-  /**
-   * Calls an operation of the API. Method, path, parameters, body and result are checked
-   * against the OpenAPI contract at compile time.
-   */
   async call<M extends HttpMethod, P extends PathsWith<M>>(method: M, path: P, init: CallInit<P, M> = {} as CallInit<P, M>): Promise<ResultOf<Operation<P, M>>> {
     const response = await this.send(method, this.url(path, init.path as Record<string, unknown>, init.query as Record<string, unknown>), init.body, init);
     if (response.status === 204 || response.headers.get('content-length') === '0') return undefined as ResultOf<Operation<P, M>>;
@@ -131,7 +110,6 @@ export class HttpClient {
     return (await response.json()) as ResultOf<Operation<P, M>>;
   }
 
-  /** Sends a request with retries and returns the successful response. */
   async send(method: string, url: string, body: unknown, options: RequestOptions = {}): Promise<Response> {
     const retryable = method.toLowerCase() === 'get' || Boolean(options.idempotencyKey);
     const headers = this.headers();
@@ -170,7 +148,6 @@ export class HttpClient {
           : new ConnectionError(`request to ${this.baseUrl || 'the server'} failed: ${(err as Error)?.message ?? err}`, { cause: err });
       }
       if (!retryable || attempt >= this.maxRetries) throw failure;
-      // Exponential backoff with jitter: 200 ms, 400 ms, 800 ms ... plus up to 100 ms.
       await sleep(waitMs ?? 200 * 2 ** attempt + Math.random() * 100, options.signal);
     }
   }
@@ -181,7 +158,6 @@ async function toError(response: Response): Promise<WrongEndpointError> {
   try {
     problem = (await response.json()) as typeof problem;
   } catch {
-    // Not a JSON error body (for example a proxy error page).
   }
   const retryAfter = Number(response.headers.get('retry-after'));
   return new WrongEndpointError({

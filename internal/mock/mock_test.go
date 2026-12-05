@@ -55,7 +55,6 @@ func rule(id, method, path string, priority int, conds rules.Conditions) api.Moc
 		Responses: []api.MockResponse{{Status: 200, Body: id}}}
 }
 
-// Overlapping rules resolve the same way regardless of the order in which they are stored.
 func TestDeterministicResolution(t *testing.T) {
 	base := []api.MockRule{
 		rule("01-wild", "*", "/*", 0, rules.Conditions{}),
@@ -89,13 +88,13 @@ func TestDeterministicResolution(t *testing.T) {
 		want                string
 	}
 	for _, c := range []tc{
-		{"GET", "/users/me", "", nil, "03-literal"},                       // literal beats param; older twin wins; specific method beats *
-		{"GET", "/users/me", "", [][2]string{{"X-Beta", "1"}}, "05-cond"}, // more conditions win among equals
-		{"POST", "/users/me", "", nil, "04-anymethod"},                    // only * accepts POST on the literal path
-		{"GET", "/users/42", "", nil, "02-param"},                         // param rule
-		{"GET", "/users/me", "force=1", nil, "06-prio"},                   // priority beats specificity
-		{"DELETE", "/users/42", "", nil, "01-wild"},                       // wildcard is the fallback
-		{"HEAD", "/users/42", "", nil, "02-param"},                        // HEAD is served by GET rules
+		{"GET", "/users/me", "", nil, "03-literal"},
+		{"GET", "/users/me", "", [][2]string{{"X-Beta", "1"}}, "05-cond"},
+		{"POST", "/users/me", "", nil, "04-anymethod"},
+		{"GET", "/users/42", "", nil, "02-param"},
+		{"GET", "/users/me", "force=1", nil, "06-prio"},
+		{"DELETE", "/users/42", "", nil, "01-wild"},
+		{"HEAD", "/users/42", "", nil, "02-param"},
 		{"GET", "/elsewhere/deep/path", "", nil, "01-wild"},
 	} {
 		for _, order := range orders {
@@ -233,7 +232,6 @@ func TestImportOpenAPI(t *testing.T) {
 	if !found {
 		t.Fatalf("external references must be reported, not fetched: %v", warnings)
 	}
-	// Recursive schemas terminate (Pet -> Owner -> Pet ...).
 	for _, bad := range []string{"", "{}", `{"swagger":"2.0","paths":{}}`, `{"openapi":"3.0.0"}`, "not: [valid"} {
 		if _, _, err := ImportOpenAPI(bad); err == nil {
 			t.Errorf("%q must be rejected", bad)

@@ -3,7 +3,6 @@ import { WrongEndpoint, WrongEndpointError, type CallInit, type HttpMethod, type
 
 export * from '@wrongendpoint/sdk';
 
-/** The web application uses the public SDK with the session cookie. */
 export const we = new WrongEndpoint({ baseUrl: '' });
 export const api = we.http;
 
@@ -33,7 +32,6 @@ export const queryClient = new QueryClient({
   },
 });
 
-/** Typed GET query bound to the OpenAPI contract. The workspace is part of the cache key. */
 export function useGet<P extends PathsWith<'get'>>(path: P, init?: CallInit<P, 'get'>, options?: { enabled?: boolean; refetchInterval?: number | false; staleTime?: number }) {
   return useQuery({
     queryKey: [api.workspaceId ?? '', path, init?.path ?? null, init?.query ?? null],

@@ -11,20 +11,17 @@ import (
 	"sync"
 )
 
-// FieldMatch is one condition on a named value: a header, a query parameter or a JSON path.
 type FieldMatch struct {
 	Name  string `json:"name" minLength:"1" maxLength:"256" doc:"Header name, query parameter name, or JSON path such as data.object.status."`
 	Op    string `json:"op" enum:"equals,not_equals,contains,not_contains,prefix,suffix,regex,exists,not_exists,gt,gte,lt,lte,in" doc:"Comparison operator."`
 	Value string `json:"value,omitempty" maxLength:"2048" doc:"Comparison value. For in, a comma-separated list. Unused for exists and not_exists."`
 }
 
-// StringMatch is a condition on a single string such as the request path.
 type StringMatch struct {
 	Op    string `json:"op" enum:"equals,prefix,suffix,contains,glob,regex" doc:"Comparison operator."`
 	Value string `json:"value" maxLength:"2048"`
 }
 
-// Filter decides whether a route applies to an event. All present conditions must hold.
 type Filter struct {
 	Methods      []string     `json:"methods,omitempty" maxItems:"10" doc:"Accepted HTTP methods. Empty accepts any method."`
 	Path         *StringMatch `json:"path,omitempty" doc:"Condition on the request path below the endpoint URL."`
@@ -35,7 +32,6 @@ type Filter struct {
 	Verification string       `json:"verification,omitempty" enum:"any,valid" doc:"Set to valid to route only events whose signature was verified."`
 }
 
-// Conditions are the request conditions of a mock rule.
 type Conditions struct {
 	Headers    []FieldMatch `json:"headers,omitempty" maxItems:"20"`
 	Query      []FieldMatch `json:"query,omitempty" maxItems:"20"`
@@ -43,7 +39,6 @@ type Conditions struct {
 	Expression string       `json:"expression,omitempty" maxLength:"4096" doc:"CEL expression that must evaluate to true. Variables: method, path, params, query, headers, body, raw, content_type."`
 }
 
-// Count returns the number of individual conditions; used for specificity ordering.
 func (c Conditions) Count() int {
 	n := len(c.Headers) + len(c.Query) + len(c.Body)
 	if strings.TrimSpace(c.Expression) != "" {
@@ -52,7 +47,6 @@ func (c Conditions) Count() int {
 	return n
 }
 
-// MatchStep records the outcome of one condition for previews and debugging.
 type MatchStep struct {
 	Condition string `json:"condition" doc:"Readable description of the condition."`
 	Matched   bool   `json:"matched"`
@@ -70,7 +64,7 @@ func compileRegex(pattern string) (*regexp.Regexp, error) {
 	if v, ok := regexCache.Load(pattern); ok {
 		return v.(*regexp.Regexp), nil
 	}
-	re, err := regexp.Compile(pattern) // RE2: linear-time matching, no catastrophic backtracking
+	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, fmt.Errorf("invalid regular expression: %w", err)
 	}
@@ -155,8 +149,6 @@ func (c *compiledField) eval(in *Input) MatchStep {
 	return c.evalValue(actual, present)
 }
 
-// Compare applies a condition operator to a value. It is the comparison used by filters
-// and is shared with test assertions so that both behave identically.
 func Compare(op, expected string, actual any, present bool) (matched bool, err error) {
 	c, err := compileField(kindHeader, FieldMatch{Name: "value", Op: op, Value: expected})
 	if err != nil {
@@ -290,13 +282,11 @@ func (c *compiledString) match(s string) bool {
 	return false
 }
 
-// CompiledConditions is the executable form of Conditions.
 type CompiledConditions struct {
 	fields []*compiledField
 	expr   *Expression
 }
 
-// CompileConditions validates and compiles conditions.
 func CompileConditions(c Conditions) (*CompiledConditions, error) {
 	out := &CompiledConditions{}
 	for kind, list := range map[fieldKind][]FieldMatch{kindHeader: c.Headers, kindQuery: c.Query, kindBody: c.Body} {
@@ -308,7 +298,6 @@ func CompileConditions(c Conditions) (*CompiledConditions, error) {
 			out.fields = append(out.fields, cf)
 		}
 	}
-	// Stable evaluation order: headers, query, body.
 	sortFields(out.fields)
 	if strings.TrimSpace(c.Expression) != "" {
 		e, err := CompileExpression(c.Expression, true)
@@ -328,7 +317,6 @@ func sortFields(f []*compiledField) {
 	}
 }
 
-// NeedsBody reports whether evaluation reads the request body.
 func (c *CompiledConditions) NeedsBody() bool {
 	if c.expr != nil {
 		return true
@@ -341,8 +329,6 @@ func (c *CompiledConditions) NeedsBody() bool {
 	return false
 }
 
-// Match evaluates the conditions. When trace is non-nil every step is appended to it and
-// evaluation does not stop at the first failure.
 func (c *CompiledConditions) Match(ctx context.Context, in *Input, trace *[]MatchStep) bool {
 	ok := true
 	for _, f := range c.fields {
@@ -373,7 +359,6 @@ func (c *CompiledConditions) Match(ctx context.Context, in *Input, trace *[]Matc
 	return ok
 }
 
-// CompiledFilter is the executable form of Filter.
 type CompiledFilter struct {
 	methods      map[string]bool
 	path         *compiledString
@@ -381,7 +366,6 @@ type CompiledFilter struct {
 	verification string
 }
 
-// CompileFilter validates and compiles a route filter.
 func CompileFilter(f Filter) (*CompiledFilter, error) {
 	out := &CompiledFilter{verification: f.Verification}
 	if len(f.Methods) > 0 {
@@ -414,7 +398,6 @@ func CompileFilter(f Filter) (*CompiledFilter, error) {
 	return out, nil
 }
 
-// Match evaluates the filter against an event. See CompiledConditions.Match for trace.
 func (c *CompiledFilter) Match(ctx context.Context, in *Input, trace *[]MatchStep) bool {
 	ok := true
 	record := func(s MatchStep) bool {

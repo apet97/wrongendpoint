@@ -1,4 +1,3 @@
-// Package db owns the PostgreSQL connection pool and schema migrations.
 package db
 
 import (
@@ -17,10 +16,8 @@ import (
 //go:embed migrations/*.sql
 var migrationFS embed.FS
 
-// migrationLockKey is an arbitrary application-wide advisory lock identifier.
-const migrationLockKey int64 = 0x57456e64706f696e // "WEndpoin"
+const migrationLockKey int64 = 0x57456e64706f696e
 
-// Connect opens a pool with conservative defaults suited to small servers.
 func Connect(ctx context.Context, url string, maxConns int) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -37,7 +34,6 @@ func Connect(ctx context.Context, url string, maxConns int) (*pgxpool.Pool, erro
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "wrongendpoint"
-	// Bound runaway queries and stuck transactions; long jobs set their own limits.
 	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
 	}
@@ -57,14 +53,12 @@ func Connect(ctx context.Context, url string, maxConns int) (*pgxpool.Pool, erro
 	return pool, nil
 }
 
-// Migration is one embedded schema change.
 type Migration struct {
 	Version int
 	Name    string
 	SQL     string
 }
 
-// Migrations returns the embedded migrations in version order.
 func Migrations() ([]Migration, error) {
 	entries, err := fs.ReadDir(migrationFS, "migrations")
 	if err != nil {
@@ -95,8 +89,6 @@ func Migrations() ([]Migration, error) {
 	return out, nil
 }
 
-// Migrate applies pending migrations. Each migration runs in its own transaction.
-// A session-level advisory lock makes concurrent starts safe.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err error) {
 	migrations, err := Migrations()
 	if err != nil {
@@ -148,7 +140,6 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err err
 	return applied, nil
 }
 
-// SchemaVersion returns the applied and the expected schema version.
 func SchemaVersion(ctx context.Context, pool *pgxpool.Pool) (current, expected int, err error) {
 	migrations, err := Migrations()
 	if err != nil {
@@ -158,7 +149,6 @@ func SchemaVersion(ctx context.Context, pool *pgxpool.Pool) (current, expected i
 	return current, len(migrations), err
 }
 
-// InTx runs fn in a transaction and commits when fn returns nil.
 func InTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

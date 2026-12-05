@@ -1,14 +1,3 @@
-// Package signature verifies and generates webhook signatures.
-//
-// Provider behavior follows the official specifications:
-//   - GitHub:   X-Hub-Signature-256 = "sha256=" + hex(HMAC-SHA256(secret, body))
-//   - Stripe:   Stripe-Signature "t=<unix>,v1=<hex>"; signed payload "<t>.<body>"
-//   - Shopify:  X-Shopify-Hmac-Sha256 = base64(HMAC-SHA256(secret, body))
-//   - Standard Webhooks: webhook-id / webhook-timestamp / webhook-signature "v1,<base64>";
-//     signed payload "<id>.<timestamp>.<body>"; key = base64-decoded secret without "whsec_".
-//
-// All comparisons use crypto/hmac.Equal (constant time). Verification always runs on the
-// original request bytes.
 package signature
 
 import (
@@ -26,7 +15,6 @@ import (
 	"time"
 )
 
-// Provider names.
 const (
 	None             = "none"
 	GitHub           = "github"
@@ -36,7 +24,6 @@ const (
 	HMAC             = "hmac"
 )
 
-// Outcome values.
 const (
 	StatusNone    = "none"
 	StatusValid   = "valid"
@@ -46,18 +33,14 @@ const (
 	StatusError   = "error"
 )
 
-// DefaultTolerance is the timestamp tolerance used by Stripe and the Standard Webhooks
-// reference libraries.
 const DefaultTolerance = 300
 
-// Policy is a verification policy.
 type Policy struct {
 	Provider         string      `json:"provider" enum:"none,github,stripe,shopify,standard_webhooks,hmac" doc:"Signature scheme."`
 	ToleranceSeconds int         `json:"tolerance_seconds,omitempty" minimum:"0" maximum:"86400" doc:"Accepted timestamp age. 0 selects the provider default (300 s)."`
 	HMAC             *HMACPolicy `json:"hmac,omitempty" doc:"Settings for the generic HMAC scheme."`
 }
 
-// HMACPolicy describes a custom HMAC scheme.
 type HMACPolicy struct {
 	Header          string `json:"header" minLength:"1" maxLength:"100" doc:"Header that carries the signature."`
 	Algorithm       string `json:"algorithm" enum:"sha256,sha512,sha1" doc:"Hash function."`
@@ -68,19 +51,16 @@ type HMACPolicy struct {
 	SecretEncoding  string `json:"secret_encoding,omitempty" enum:"utf8,base64,hex" doc:"How the stored secret text maps to key bytes. Default utf8."`
 }
 
-// Secret is one candidate signing secret. Several can be active during rotation.
 type Secret struct {
 	ID    string
 	Value string
 }
 
-// Request is the part of an HTTP request that signature schemes read.
 type Request struct {
-	Header func(name string) string // case-insensitive lookup; "" when absent
+	Header func(name string) string
 	Body   []byte
 }
 
-// Outcome is the outcome of one verification.
 type Outcome struct {
 	Status          string `json:"status" enum:"none,valid,invalid,missing,expired,error"`
 	Provider        string `json:"provider"`
@@ -94,7 +74,6 @@ type Outcome struct {
 	SecretsTried    int    `json:"secrets_tried,omitempty"`
 }
 
-// Validate checks a policy for internal consistency.
 func (c Policy) Validate() error {
 	switch c.Provider {
 	case None, "", GitHub, Stripe, Shopify, StandardWebhooks:
@@ -185,7 +164,6 @@ func encodeSig(encoding string, b []byte) string {
 	}
 }
 
-// standardWebhooksKey decodes a Standard Webhooks secret ("whsec_" + base64).
 func standardWebhooksKey(secret string) ([]byte, error) {
 	raw := strings.TrimPrefix(secret, "whsec_")
 	key, err := base64.StdEncoding.DecodeString(raw)
@@ -212,13 +190,12 @@ func hmacKey(h *HMACPolicy, secret string) ([]byte, error) {
 	}
 }
 
-// parseTimestamp accepts Unix seconds or milliseconds.
 func parseTimestamp(s string) (int64, error) {
 	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 	if err != nil || n <= 0 {
 		return 0, errors.New("timestamp is not a positive integer")
 	}
-	if n > 100_000_000_000 { // later than year 5138 in seconds: treat as milliseconds
+	if n > 100_000_000_000 {
 		n /= 1000
 	}
 	return n, nil
@@ -263,10 +240,6 @@ func hmacPayload(h *HMACPolicy, req Request, timestamp string) []byte {
 	return out
 }
 
-// Verify checks req against the policy with every candidate secret.
-//
-// Evaluation order: missing header, malformed header, signature mismatch, then timestamp
-// tolerance. "expired" therefore always means an authentic request with a stale timestamp.
 func Verify(cfg Policy, secrets []Secret, req Request, now time.Time) Outcome {
 	res := Outcome{Provider: cfg.Provider, Status: StatusNone}
 	if cfg.Provider == "" || cfg.Provider == None {
@@ -282,7 +255,6 @@ func Verify(cfg Policy, secrets []Secret, req Request, now time.Time) Outcome {
 		return fail(StatusError, "no signing secret is configured for this endpoint")
 	}
 
-	// candidates: decoded signatures presented by the sender.
 	var candidates [][]byte
 	var timestamp string
 	var expected func(secret string) ([]byte, error)
@@ -366,7 +338,7 @@ func Verify(cfg Policy, secrets []Secret, req Request, now time.Time) Outcome {
 		for _, entry := range strings.Fields(sigs) {
 			ver, b64, ok := strings.Cut(entry, ",")
 			if !ok || ver != "v1" {
-				continue // other versions (for example asymmetric v1a) are not HMAC signatures
+				continue
 			}
 			if sig, err := decodeSig("base64", b64); err == nil {
 				candidates = append(candidates, sig)
@@ -431,8 +403,6 @@ func Verify(cfg Policy, secrets []Secret, req Request, now time.Time) Outcome {
 		return fail(StatusError, "unsupported provider "+cfg.Provider)
 	}
 
-	// Compare every presented signature against every active secret. All secrets are always
-	// evaluated so that timing does not reveal which one matched.
 	var secretErr error
 	for _, s := range secrets {
 		want, err := expected(s.Value)
@@ -481,16 +451,13 @@ func sorted(s []string) []string {
 	return s
 }
 
-// SignInput is the data needed to produce signature headers.
 type SignInput struct {
 	Body      []byte
 	Timestamp time.Time
-	MessageID string                   // Standard Webhooks webhook-id
-	Header    func(name string) string // used by custom payload templates; may be nil
+	MessageID string
+	Header    func(name string) string
 }
 
-// Sign returns the headers a sender following the policy would attach.
-// It exists so that users can produce correctly signed test requests for their own endpoints.
 func Sign(cfg Policy, secret string, in SignInput) (map[string]string, error) {
 	if in.Timestamp.IsZero() {
 		in.Timestamp = time.Now()

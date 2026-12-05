@@ -1,9 +1,3 @@
-# Public demonstration: overlay for docker-compose.yml.
-#
-#   docker compose -f docker-compose.yml -f deploy/compose.demo.yml up -d
-#
-# Demo mode gives every visitor a private, temporary workspace with synthetic data,
-# strict quotas, and forwarding restricted to the built-in sink of this installation.
 services:
   server:
     environment:

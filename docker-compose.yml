@@ -1,10 +1,3 @@
-# WrongEndpoint: production-style self-hosted stack (server + PostgreSQL).
-#
-#   scripts/init-env.sh          # once: writes .env with generated secrets
-#   docker compose up -d --build
-#
-# Configuration comes from .env. TLS is terminated by a reverse proxy;
-# see deploy/compose.caddy.yml for an example with automatic certificates.
 name: wrongendpoint
 
 services:
@@ -22,7 +15,6 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-    # Settings for a small server. See docs/operations.md for sizing.
     command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=60", "-c", "wal_compression=on", "-c", "autovacuum_naptime=20s"]
     deploy:
       resources:
@@ -54,7 +46,6 @@ services:
       WE_METRICS_TOKEN: ${WE_METRICS_TOKEN:-}
       WE_DEMO: ${WE_DEMO:-false}
     ports:
-      # Bound to loopback: put a TLS-terminating reverse proxy in front for public access.
       - "${WE_PUBLISH:-127.0.0.1:8080}:8080"
     read_only: true
     cap_drop: [ALL]
@@ -70,7 +61,6 @@ volumes:
   pgdata:
 
 networks:
-  # PostgreSQL is reachable only from the server container.
   internal:
     internal: true
   egress:

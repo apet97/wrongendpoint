@@ -1,5 +1,3 @@
-// Package integration contains system tests that run the real application against
-// PostgreSQL. They need a reachable PostgreSQL server (see internal/testutil).
 package integration
 
 import (
@@ -15,7 +13,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
-// received is one request seen by a Sink.
 type received struct {
 	Method     string
 	Path       string
@@ -25,15 +22,13 @@ type received struct {
 	Attempt    string
 }
 
-// Sink is a controllable webhook destination.
 type Sink struct {
 	*httptest.Server
 	mu          sync.Mutex
 	requests    []received
 	inFlight    atomic.Int32
 	maxInFlight atomic.Int32
-	// Handle decides the response; nil answers 200.
-	Handle func(n int, r received) (status int, body string, delay time.Duration)
+	Handle      func(n int, r received) (status int, body string, delay time.Duration)
 }
 
 func newSink(t testing.TB) *Sink {
@@ -93,7 +88,6 @@ func (s *Sink) PerDelivery() map[string]int {
 	return out
 }
 
-// fastRetry is a retry policy with short delays for tests.
 func fastRetry(maxAttempts int) map[string]any {
 	return map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 400, "multiplier": 2, "jitter": 0,
 		"max_age_seconds": 600, "retry_on_status": []string{"408", "429", "5xx"}, "retry_on_network_error": true}
@@ -140,7 +134,6 @@ func (f *fixture) route(endpointID string, destIDs []string, extra map[string]an
 	return f.c.Post("/routes", body).Want(201).Str("id")
 }
 
-// send posts a webhook to an ingest URL and returns the status and event id.
 func send(t testing.TB, url, body string, headers map[string]string) (int, string) {
 	t.Helper()
 	req, _ := http.NewRequest("POST", url, bytes.NewReader([]byte(body)))
@@ -157,13 +150,11 @@ func send(t testing.TB, url, body string, headers map[string]string) (int, strin
 	return resp.StatusCode, resp.Header.Get("X-Wrongendpoint-Event-Id")
 }
 
-// deliveries returns the deliveries of the workspace filtered by a query string.
 func (f *fixture) deliveries(query string) []map[string]any {
 	f.t.Helper()
 	return f.c.Get("/deliveries?limit=200" + query).Want(200).Items()
 }
 
-// waitDeliveries waits until n deliveries matching the query have the given status.
 func (f *fixture) waitDeliveries(query, status string, n int, timeout time.Duration) []map[string]any {
 	f.t.Helper()
 	var last []map[string]any

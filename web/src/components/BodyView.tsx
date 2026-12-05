@@ -13,7 +13,6 @@ function formPairs(text: string): Array<[string, string]> {
   return out;
 }
 
-/** Displays a request or response body: formatted, raw text, or a hex dump for binary data. */
 export function BodyView({ body, contentType = '', actions, compact }: { body: EventBody; contentType?: string; actions?: React.ReactNode; compact?: boolean }) {
   const isText = body.encoding === 'utf8';
   const parsed = useMemo(() => {

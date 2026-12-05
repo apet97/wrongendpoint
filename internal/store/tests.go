@@ -75,7 +75,6 @@ func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*api.TestRun, er
 	return queryOne[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM test_runs WHERE workspace_id = $1 AND id = $2`, ws, id)
 }
 
-// LastTestRuns returns the newest run of each given test case.
 func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string) (map[string]*api.TestRun, error) {
 	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT DISTINCT ON (test_case_id) `+testRunCols+` FROM test_runs
 		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) ORDER BY test_case_id, id DESC`, ws, testCaseIDs)

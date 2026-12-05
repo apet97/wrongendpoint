@@ -1,4 +1,3 @@
-// Package cli implements the wrongendpoint command-line client.
 package cli
 
 import (
@@ -22,17 +21,15 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
-// Exit codes.
 const (
 	ExitOK          = 0
-	ExitFailure     = 1 // general failure, including failed tests
+	ExitFailure     = 1
 	ExitUsage       = 2
-	ExitAuth        = 3 // authentication or permission problem
+	ExitAuth        = 3
 	ExitNotFound    = 4
-	ExitUnavailable = 5 // network problem or server unavailable
+	ExitUnavailable = 5
 )
 
-// exitError carries an exit code without printing an extra message.
 type exitError struct {
 	code int
 	msg  string
@@ -40,13 +37,11 @@ type exitError struct {
 
 func (e *exitError) Error() string { return e.msg }
 
-// Profile is one saved installation and credential.
 type Profile struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
 }
 
-// Config is the content of the CLI configuration file.
 type Config struct {
 	Current  string             `json:"current"`
 	Profiles map[string]Profile `json:"profiles"`
@@ -100,7 +95,6 @@ func (a *app) saveConfig(cfg *Config) error {
 		return err
 	}
 	raw, _ := json.MarshalIndent(cfg, "", "  ")
-	// The file contains an API token: owner-only permissions.
 	return os.WriteFile(path, append(raw, '\n'), 0o600)
 }
 
@@ -116,7 +110,6 @@ func (a *app) profileName(cfg *Config) string {
 	return "default"
 }
 
-// client resolves the installation URL and token: flags, then environment, then profile.
 func (a *app) client() (*client.Client, error) {
 	cfg, err := a.loadConfig()
 	if err != nil {
@@ -146,7 +139,6 @@ func (a *app) client() (*client.Client, error) {
 
 func (a *app) json() bool { return a.output == "json" }
 
-// render prints v as JSON, or as a table built by table().
 func (a *app) render(v any, table func(w *tabwriter.Writer)) error {
 	if a.json() {
 		enc := json.NewEncoder(a.out)
@@ -188,7 +180,6 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// resolveEndpoint accepts an endpoint identifier or an exact (case-insensitive) name.
 func resolveEndpoint(ctx context.Context, c *client.Client, ref string) (string, error) {
 	if ids.Valid(ref) {
 		return ref, nil
@@ -231,7 +222,6 @@ func resolveByName[T any](ref, kind string, items []T, name func(T) string, id f
 	return "", &exitError{ExitUsage, fmt.Sprintf("%d %ss are named %q; use the identifier", len(matches), kind, ref)}
 }
 
-// exitCode maps an error to a process exit code.
 func exitCode(err error) int {
 	var ee *exitError
 	if errors.As(err, &ee) {
@@ -255,7 +245,6 @@ func exitCode(err error) int {
 	return ExitFailure
 }
 
-// Run executes the CLI and returns the process exit code.
 func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
 	a := &app{out: out, errOut: errOut, in: in}
 	root := a.rootCommand()

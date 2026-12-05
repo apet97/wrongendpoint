@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// FuzzParsePath checks that the path parser never panics, that parsing is bounded, and
-// that a parsed path can be applied to arbitrary JSON without panicking.
 func FuzzParsePath(f *testing.F) {
 	for _, seed := range []string{"$", "$.a.b[0]", "a.b[12].c", "$['x y'].z", "$.a[", "$..", "[0][1]", "$['it\\'s']", "$[\"q\"]", "a.-1", "$.a[99999999999999999999]", ""} {
 		f.Add(seed, `{"a":{"b":[{"c":1}]},"x y":{"z":true}}`)

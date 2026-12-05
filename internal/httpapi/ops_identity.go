@@ -49,7 +49,6 @@ func (s *Server) cookie(value string, ttl time.Duration) http.Cookie {
 	return c
 }
 
-// startSession creates a session row and returns the cookie and the caller's profile.
 func (s *Server) startSession(ctx context.Context, userID string, ttl time.Duration) (*sessionOut, error) {
 	secret := ids.Token(32)
 	info := infoFrom(ctx)
@@ -125,7 +124,6 @@ func (s *Server) registerIdentity() {
 			}
 			var user *api.User
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
-				// Serialize concurrent setup attempts.
 				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(871263541)`); err != nil {
 					return err
 				}
@@ -232,7 +230,6 @@ func (s *Server) registerIdentity() {
 	reg(s, http.MethodPost, "/auth/login", "log-in", tagAuth, "Sign in", permPublic,
 		func(ctx context.Context, in *loginIn) (*sessionOut, error) {
 			email := strings.ToLower(strings.TrimSpace(in.Body.Email))
-			// Limit by client address and by account to slow down guessing from many addresses.
 			if !s.loginLimiter.Allow("ip:"+infoFrom(ctx).IP) || !s.loginLimiter.Allow("email:"+email) {
 				return nil, newError(http.StatusTooManyRequests, "", "Too many sign-in attempts. Wait and try again.")
 			}
@@ -348,8 +345,6 @@ func (s *Server) registerIdentity() {
 			}, describe("Creates a temporary workspace with synthetic data, strict quotas and forwarding restricted to the built-in sink. Available only on demo installations."))
 	}
 
-	// ---- invitations (invitee side)
-
 	type invTokenIn struct {
 		Token string `path:"token" maxLength:"200"`
 	}
@@ -391,8 +386,6 @@ func (s *Server) registerIdentity() {
 			}
 			return out(*me), nil
 		})
-
-	// ---- workspaces
 
 	reg(s, http.MethodGet, "/workspaces", "list-workspaces", tagWs, "List the workspaces of the signed-in user", permAccount,
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.Workspace], error) {
@@ -476,7 +469,6 @@ func (s *Server) registerIdentity() {
 			quota := b.MaxEvents != nil || b.MaxStorageBytes != nil || b.MaxBodyBytes != nil || b.IngestRatePerSec != nil ||
 				b.MaxEndpoints != nil || b.MaxDestinations != nil || b.MaxMocks != nil
 			if quota {
-				// Quotas protect the installation; tenants cannot raise their own.
 				u, err := s.store.UserByID(ctx, p.UserID)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "user")
@@ -557,8 +549,6 @@ func (s *Server) registerIdentity() {
 			return out(*u), nil
 		})
 
-	// ---- members
-
 	reg(s, http.MethodGet, "/workspace/members", "list-members", tagWs, "List members", perm(api.RoleViewer, "workspace:read"),
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.Member], error) {
 			list, err := s.store.ListMembers(ctx, mustPrincipal(ctx).WorkspaceID)
@@ -577,9 +567,6 @@ func (s *Server) registerIdentity() {
 			Role string `json:"role" enum:"owner,admin,member,viewer"`
 		}
 	}
-	// changeMember applies the membership rules shared by role changes and removals:
-	// admins manage members and viewers; only owners manage admins and owners; the last
-	// owner cannot be demoted or removed.
 	changeMember := func(ctx context.Context, targetID, newRole string) error {
 		p := mustPrincipal(ctx)
 		if p.IsDemo {
@@ -634,8 +621,6 @@ func (s *Server) registerIdentity() {
 			}
 			return nil, s.mapStoreErr(changeMember(ctx, in.UserID, ""), "The member")
 		}, status(http.StatusNoContent), describe("Any member can remove themselves. Removing someone else requires the admin role. API tokens created by the removed user stop working."))
-
-	// ---- invitations (workspace side)
 
 	reg(s, http.MethodGet, "/workspace/invitations", "list-invitations", tagWs, "List pending invitations", perm(api.RoleAdmin, "workspace:admin"),
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.Invitation], error) {
@@ -692,8 +677,6 @@ func (s *Server) registerIdentity() {
 			return nil, nil
 		}, status(http.StatusNoContent))
 
-	// ---- API tokens
-
 	const tagTokens = "API tokens"
 	visibleTokens := func(p *auth.Principal, list []api.APIToken) []api.APIToken {
 		if auth.RoleAtLeast(p.Role, api.RoleAdmin) {
@@ -742,7 +725,6 @@ func (s *Server) registerIdentity() {
 				if !auth.ValidScope(sc) {
 					return nil, errInvalid("scopes", "Unknown scope "+sc+".")
 				}
-				// A token cannot mint a token with scopes it does not hold itself.
 				if p.Kind == "token" && sc != "*" && !p.HasScope(sc) {
 					return nil, errForbidden("An API token cannot create a token with scopes it does not have.")
 				}
@@ -791,13 +773,9 @@ func (s *Server) registerIdentity() {
 			if err != nil {
 				return nil, err
 			}
-			// Rotation returns the new secret, and a token acts with the role of its owner.
-			// Rotating the token of another user would hand over that user's role (an
-			// administrator would act as an owner). Administrators can revoke such tokens.
 			if cur.UserID != p.UserID {
 				return nil, errNotFound("The token")
 			}
-			// The rule of token creation: a token cannot obtain scopes that it does not hold.
 			if p.Kind == "token" && !p.HasScope("*") {
 				for _, sc := range cur.Scopes {
 					if sc == "*" || !p.HasScope(sc) {
@@ -815,8 +793,6 @@ func (s *Server) registerIdentity() {
 			return out(*t), nil
 		}, describe("The previous secret stops working immediately. Only the user who owns a token can rotate it. An API token can rotate only a token whose scopes it holds itself."))
 
-	// ---- audit log
-
 	type auditIn struct {
 		PageIn
 		Action string `query:"action" maxLength:"100" doc:"Filter by action prefix, for example token. or endpoint.delete."`
@@ -829,8 +805,6 @@ func (s *Server) registerIdentity() {
 			}
 			return out(pg), nil
 		})
-
-	// ---- projects
 
 	const tagProjects = "Projects"
 	reg(s, http.MethodGet, "/projects", "list-projects", tagProjects, "List projects", perm(api.RoleViewer, "workspace:read"),
@@ -892,7 +866,6 @@ func (s *Server) registerIdentity() {
 		}, status(http.StatusNoContent), describe("Resources of the project are kept and become unassigned."))
 }
 
-// mapConflict exposes the store's constraint mapping for callers that inspect raw errors.
 func mapConflict(err error) error {
 	if errors.Is(err, store.ErrConflict) {
 		return store.ErrConflict
@@ -900,7 +873,6 @@ func mapConflict(err error) error {
 	return err
 }
 
-// checkProject verifies that an optional project reference belongs to the workspace.
 func (s *Server) checkProject(ctx context.Context, ws string, projectID *string) error {
 	if projectID == nil || *projectID == "" {
 		return nil
@@ -918,8 +890,6 @@ func (s *Server) checkProject(ctx context.Context, ws string, projectID *string)
 	return nil
 }
 
-// configChanged invalidates cached ingest and mock configuration here and, through the
-// notifier, in every other process.
 func (s *Server) configChanged(key string) {
 	s.ingest.Invalidate(key)
 	s.mocks.Invalidate(key)

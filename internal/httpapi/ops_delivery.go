@@ -16,7 +16,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Replay limits.
 const (
 	replayConfirmThreshold = 25
 	replayMaxDeliveries    = 5000
@@ -24,9 +23,8 @@ const (
 	replayRenderedItems    = 10
 )
 
-var replayLimiter = netutil.NewKeyedLimiter(0.5, 20, 100_000) // per workspace
+var replayLimiter = netutil.NewKeyedLimiter(0.5, 20, 100_000)
 
-// replayPlan is the resolved effect of a replay request.
 type replayPlan struct {
 	kind       string
 	target     string
@@ -74,9 +72,6 @@ func toOverride(m *api.ReplayModifications) (*store.RequestOverride, []byte, err
 	return ov, body, nil
 }
 
-// planReplay resolves a replay request into concrete deliveries without writing anything.
-// Authorization, workspace scoping and destination restrictions are applied here, so the
-// preview and the execution cannot disagree.
 func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) (*replayPlan, error) {
 	if (len(in.EventIDs) == 0) == (len(in.DeliveryIDs) == 0) {
 		return nil, errInvalid("", "Provide either event_ids or delivery_ids.")
@@ -129,7 +124,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 			if req, err := s.renderPreview(ctx, ws, ev, t, o, body, d); err == nil {
 				it.Request = req
 			} else {
-				it.Skipped = "" // still scheduled; the error will surface on the attempt
+				it.Skipped = ""
 			}
 		}
 		addItem(it)
@@ -196,7 +191,6 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 					}
 					cache[*ev.EndpointID] = er
 				}
-				// Filters see the request as edited, as if the edited request had arrived.
 				input := delivery.ApplyOverride(ev, ov, bodyOv)
 				matched := false
 				for ri, r := range er.routes {
@@ -293,8 +287,6 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 
 func (s *Server) attemptView(a *store.AttemptRow, cfg api.Redaction) api.Attempt {
 	out := a.Attempt
-	// The stored request is what was sent. Views mask it like the event detail. The
-	// response headers can carry credentials of the destination (Set-Cookie).
 	out.RequestURL = maskURL(out.RequestURL)
 	out.RequestHeaders = maskHeaders(out.RequestHeaders, cfg)
 	out.ResponseHeaders = maskHeaders(out.ResponseHeaders, api.Redaction{})
@@ -421,8 +413,6 @@ func (s *Server) registerDeliveries() {
 			}
 			return out(*d), nil
 		}, describe("No further attempts are made. A request that is already in flight cannot be recalled; its outcome is recorded on the attempt but does not change the cancelled state."))
-
-	// ---- replays
 
 	const rtag = "Replays"
 	rwrite := perm(api.RoleMember, "replays:write")

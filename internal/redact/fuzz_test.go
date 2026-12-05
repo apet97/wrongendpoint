@@ -8,9 +8,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// FuzzBody checks three properties of body redaction for arbitrary input:
-// it never panics, an unchanged result is byte-identical to the input, and a configured
-// JSON field never keeps its value in a document that is valid JSON.
 func FuzzBody(f *testing.F) {
 	for _, seed := range []string{
 		`{"password":"hunter2","user":{"email":"a@example.com"}}`,
@@ -43,8 +40,6 @@ func FuzzBody(f *testing.F) {
 	})
 }
 
-// assertMasked fails when any object member named "password" keeps a value other than
-// the mask.
 func assertMasked(t *testing.T, v any, in, out []byte) {
 	switch x := v.(type) {
 	case map[string]any:

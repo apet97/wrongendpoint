@@ -75,7 +75,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @wrongendpoint/e2e exec playwright install --with-deps ${{ matrix.browser }}
-      # serve.sh creates its database through the development PostgreSQL container.
       - run: make db
       - run: make e2e
       - uses: actions/upload-artifact@v4
@@ -116,7 +115,6 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The test kills PostgreSQL, so it starts its own container and not a service.
       - run: make db
       - run: make chaos
       - uses: actions/upload-artifact@v4
@@ -131,8 +129,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      # The unit test step runs without PostgreSQL; the integration tests skip themselves
-      # there and run in their own step against the PostgreSQL server of the runner image.
       WE_TEST_DATABASE_URL: ""
     steps:
       - uses: actions/checkout@v4
@@ -146,11 +142,8 @@ jobs:
           ./bin/wrongendpoint.exe --version
           ./bin/wrongendpoint-server.exe version
           ./bin/wrongendpoint.exe sign --provider github --secret s3cret --data "{}"
-      # Without PostgreSQL the integration tests skip themselves; the unit tests run.
       - name: Unit tests
         run: go test ./... -short -count=1
-      # The CLI is the part of the product that people run on Windows, and the CLI tests
-      # are integration tests. The runner image has PostgreSQL installed but stopped.
       - name: Start the PostgreSQL server of the runner image
         shell: pwsh
         run: |

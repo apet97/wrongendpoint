@@ -19,7 +19,6 @@ import (
 
 func (s *Server) requireVerified() bool { return s.cfg.DestinationVerification == "required" }
 
-// validateAuth checks destination credentials and returns a non-secret description.
 func validateAuth(a *api.DestinationAuth) (hint string, err error) {
 	if a == nil {
 		return "", nil
@@ -56,8 +55,6 @@ func validateAuth(a *api.DestinationAuth) (hint string, err error) {
 	return "", errInvalid("auth.type", "Unknown authentication type.")
 }
 
-// checkDestinationURL applies the outbound policy to a destination URL when it is saved.
-// The same policy is enforced again on every connection.
 func (s *Server) checkDestinationURL(ctx context.Context, raw string) error {
 	if _, err := s.outbound.Policy().CheckURL(raw); err != nil {
 		return newError(http.StatusUnprocessableEntity, "destination_not_allowed", err.Error())
@@ -76,7 +73,6 @@ func hostOf(raw string) string {
 	return strings.ToLower(u.Host)
 }
 
-// invalidateRoutesOf drops cached routing for every endpoint that routes to a destination.
 func (s *Server) invalidateRoutesOf(ctx context.Context, ws, destinationID string) {
 	endpoints, err := s.store.RouteEndpointIDs(ctx, ws, destinationID)
 	if err != nil {
@@ -88,8 +84,6 @@ func (s *Server) invalidateRoutesOf(ctx context.Context, ws, destinationID strin
 	}
 }
 
-// renderPreview renders the outbound request for an event and destination with
-// credentials masked, and with the masks of the event detail applied (see redaction.go).
 func (s *Server) renderPreview(ctx context.Context, ws string, ev *store.EventRow, t *rules.Transform, ov *store.RequestOverride, bodyOv []byte, dest *api.Destination) (*api.RequestPreview, error) {
 	req, err := delivery.BuildRequest(ctx, ev, t, ov, bodyOv, dest.URL)
 	if err != nil {
@@ -236,7 +230,6 @@ func (s *Server) registerRouting() {
 				if err := s.checkDestinationURL(ctx, *b.URL); err != nil {
 					return nil, err
 				}
-				// Ownership was proven for the old host only.
 				if s.requireVerified() && hostOf(*b.URL) != hostOf(d.URL) {
 					d.VerifiedAt, d.VerificationMethod = nil, ""
 				}
@@ -293,7 +286,7 @@ func (s *Server) registerRouting() {
 			}
 			s.invalidateRoutesOf(ctx, p.WorkspaceID, d.ID)
 			if b.Paused != nil && !*b.Paused {
-				s.notifier.JobsQueued() // resume: wake workers for the waiting deliveries
+				s.notifier.JobsQueued()
 			}
 			s.audit(ctx, "destination.update", "destination", d.ID, map[string]any{"changed": changed, "cancelled_deliveries": cancelled})
 			updated, err := s.store.GetDestination(ctx, p.WorkspaceID, d.ID, s.requireVerified())
@@ -323,8 +316,6 @@ func (s *Server) registerRouting() {
 			}
 			res := s.verifyOwnership(ctx, d)
 			if res.Verified {
-				// The check can take 20 seconds. Write only the verification columns, so that
-				// changes made meanwhile are kept, and only for the URL that was checked.
 				ok, err := s.store.MarkDestinationVerified(ctx, p.WorkspaceID, d.ID, d.URL, res.Method)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The destination")
@@ -385,8 +376,6 @@ func (s *Server) registerRouting() {
 			return out(o), nil
 		})
 
-	// ---- routes
-
 	const rtag = "Routes"
 	rread, rwrite := perm(api.RoleViewer, "routes:read"), perm(api.RoleMember, "routes:write")
 
@@ -403,7 +392,6 @@ func (s *Server) registerRouting() {
 			return out(pg), nil
 		})
 
-	// validateRoute compiles the filter and transform and checks the referenced resources.
 	validateRoute := func(ctx context.Context, ws string, r *api.Route) error {
 		if _, err := rules.CompileFilter(r.Filter); err != nil {
 			return errInvalid("filter", err.Error())
@@ -602,7 +590,6 @@ func (s *Server) registerRouting() {
 		}, describe("Nothing is sent. The response lists the outcome of every filter condition and, when the filter matches, the exact request that would be delivered (credentials masked)."))
 }
 
-// verifyOwnership runs the destination ownership checks through the policy-enforcing client.
 func (s *Server) verifyOwnership(ctx context.Context, d *api.Destination) api.DestinationVerification {
 	if !s.requireVerified() {
 		return api.DestinationVerification{Verified: true, Method: "not_required", Detail: "This installation does not require destination verification."}

@@ -1,8 +1,3 @@
-// Package secrets encrypts values at rest with AES-256-GCM.
-//
-// Ciphertext layout: version byte (1) | 12-byte nonce | GCM output.
-// The associated data binds a ciphertext to its owner so that a value copied
-// to another row or workspace fails to decrypt.
 package secrets
 
 import (
@@ -17,12 +12,10 @@ import (
 
 const version1 = 1
 
-// Box encrypts and decrypts secrets with a key derived from the instance key.
 type Box struct {
 	aead cipher.AEAD
 }
 
-// New derives the data-encryption key from the 32-byte instance secret.
 func New(instanceKey []byte) (*Box, error) {
 	if len(instanceKey) != 32 {
 		return nil, errors.New("secrets: instance key must be 32 bytes")
@@ -42,7 +35,6 @@ func New(instanceKey []byte) (*Box, error) {
 	return &Box{aead: aead}, nil
 }
 
-// Seal encrypts plaintext bound to the given context (for example "endpoint_secret:<workspace>").
 func (b *Box) Seal(plaintext []byte, context string) ([]byte, error) {
 	nonce := make([]byte, b.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
@@ -54,7 +46,6 @@ func (b *Box) Seal(plaintext []byte, context string) ([]byte, error) {
 	return b.aead.Seal(out, nonce, plaintext, []byte(context)), nil
 }
 
-// Open decrypts a value produced by Seal with the same context.
 func (b *Box) Open(ciphertext []byte, context string) ([]byte, error) {
 	ns := b.aead.NonceSize()
 	if len(ciphertext) < 1+ns+b.aead.Overhead() {
@@ -70,12 +61,10 @@ func (b *Box) Open(ciphertext []byte, context string) ([]byte, error) {
 	return plain, nil
 }
 
-// DeriveKey returns an independent sub-key for another purpose (for example cookie signing).
 func DeriveKey(instanceKey []byte, purpose string, n int) ([]byte, error) {
 	return hkdf.Key(sha256.New, instanceKey, nil, "wrongendpoint/"+purpose, n)
 }
 
-// Hint returns a short non-secret suffix that helps users identify a stored secret.
 func Hint(secret string) string {
 	if len(secret) <= 8 {
 		return "…"

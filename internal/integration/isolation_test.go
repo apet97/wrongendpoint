@@ -13,16 +13,12 @@ import (
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
-// TestWorkspaceIsolation builds a fully populated workspace A and then attacks it from
-// workspace B through every API operation that takes an identifier, with a session and
-// with an unrestricted API token. No operation may succeed, and A must be unchanged.
 func TestWorkspaceIsolation(t *testing.T) {
 	env := testutil.Start(t, testutil.Options{Config: func(c *testutilConfig) { c.Registration = "open" }})
 	a := env.Setup()
 	fa := &fixture{t: t, env: env, c: a}
 	sink := newSink(t)
 
-	// ---- workspace A: one of everything
 	const marker = "TENANT-A-SECRET-MARKER"
 	project := a.Post("/projects", map[string]any{"name": "A project"}).Want(201).Str("id")
 	epID, epURL := fa.endpoint(map[string]any{"name": "A endpoint", "verification": map[string]any{"provider": "github"}, "secret": "a-secret", "project_id": project})
@@ -43,7 +39,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 	ownerA := a.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
 	sessionA := a.Get("/auth/sessions").Want(200).List()[0]["id"].(string)
 
-	// ---- workspace B: a different user with their own workspace and an unrestricted token
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
 	b.Workspace = me["workspaces"].([]any)[0].(map[string]any)["id"].(string)
@@ -55,7 +50,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 	bEndpoint, _ := fb.endpoint(nil)
 	bDest := fb.destination("B destination", sink.URL, nil)
 
-	// B selecting A's workspace directly is "not found".
 	spoof := *b
 	spoof.Workspace = a.Workspace
 	spoof.Get("/endpoints").Want(404)
@@ -103,7 +97,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("no identifier mapping for %s {%s}", path, param)
 		return ""
 	}
-	// Bodies that pass validation, so the request reaches the resource lookup.
 	bodies := map[string]any{
 		"update-endpoint": map[string]any{"name": "pwned"}, "add-endpoint-secret": map[string]any{"secret": "x"},
 		"send-to-endpoint": map[string]any{"body": "{}"}, "verify-event": map[string]any{}, "update-destination": map[string]any{"name": "pwned"},
@@ -134,8 +127,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 			}
 			resp := client.Do(op.Method, path, body)
 			attacked++
-			// 404 is the expected answer. 403 is acceptable only for the account/role rules
-			// that are evaluated before the lookup.
 			if resp.Status != 404 && resp.Status != 403 {
 				t.Errorf("%s (%s %s) as %s from another workspace: status %d, want 404\n%.300s", op.ID, op.Method, path, name, resp.Status, resp.Raw)
 			}
@@ -148,7 +139,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("the sweep covered only %d requests; operations are missing", attacked)
 	}
 
-	// Cross-workspace references in request bodies are rejected.
 	b.Post("/routes", map[string]any{"endpoint_id": epID, "name": "x", "destination_ids": []string{bDest}}).Want(422)
 	b.Post("/routes", map[string]any{"endpoint_id": bEndpoint, "name": "x", "destination_ids": []string{destID}}).Want(422)
 	b.Post("/replays", map[string]any{"event_ids": []string{eventID}, "target": "destination", "destination_id": bDest}).Want(404)
@@ -163,7 +153,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 	b.Post("/endpoints", map[string]any{"name": "x", "project_id": project}).Want(422)
 	b.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github", "secret": "s"}, "endpoint_id": epID, "body": "x"}).Want(404)
 
-	// Listings, search, metrics and export of B contain nothing of A.
 	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases", "/test-runs", "/audit-log?limit=200"} {
 		resp := b.Get(path).Want(200)
 		if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), eventID) || strings.Contains(string(resp.Raw), "A endpoint") {
@@ -184,7 +173,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 		}
 	}
 
-	// The live stream of B never carries events of A.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", env.BaseURL+"/api/v1/stream", nil)
@@ -201,7 +189,6 @@ func TestWorkspaceIsolation(t *testing.T) {
 			got <- sc.Text()
 		}
 	}()
-	// Requesting A's endpoint on B's stream is just a filter that never matches.
 	time.Sleep(200 * time.Millisecond)
 	send(t, epURL, `{"marker":"`+marker+`","live":true}`, nil)
 	timeout := time.After(1500 * time.Millisecond)
@@ -217,7 +204,6 @@ loop:
 		}
 	}
 
-	// A is unchanged after the sweep.
 	if e := a.Get("/endpoints/" + epID).Want(200).Map(); e["name"] != "A endpoint" || e["secret_count"] != float64(1) {
 		t.Errorf("endpoint of A was modified: %v", e)
 	}
@@ -238,7 +224,6 @@ loop:
 	}
 	a.WithToken(tokenA.Str("secret")).Get("/endpoints").Want(200)
 
-	// Defense in depth: the database itself rejects cross-workspace references.
 	pool := env.App.Pool
 	_, err = pool.Exec(ctx, `INSERT INTO routes (id, workspace_id, endpoint_id, name) VALUES ($1, $2, $3, 'cross')`, ids.New(), b.Workspace, epID)
 	if err == nil {

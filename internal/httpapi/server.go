@@ -1,5 +1,3 @@
-// Package httpapi serves the public REST API, the live stream, the ingest and mock
-// endpoints and the embedded web application.
 package httpapi
 
 import (
@@ -32,10 +30,8 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
-// APIVersion is the version of the REST contract.
 const APIVersion = "1.0.0"
 
-// Server holds the dependencies of the HTTP layer.
 type Server struct {
 	cfg      *config.Config
 	store    *store.Store
@@ -55,7 +51,6 @@ type Server struct {
 	ready        func(context.Context) error
 }
 
-// OperationInfo describes a registered API operation (used by tests and documentation).
 type OperationInfo struct {
 	ID     string
 	Method string
@@ -63,7 +58,6 @@ type OperationInfo struct {
 	Perm   auth.Permission
 }
 
-// Deps are the collaborators of the server.
 type Deps struct {
 	Config   *config.Config
 	Store    *store.Store
@@ -73,15 +67,14 @@ type Deps struct {
 	Mocks    *mock.Service
 	Outbound *outbound.Client
 	Log      *slog.Logger
-	Static   fs.FS // built web application; nil serves the API only
+	Static   fs.FS
 }
 
-// New builds a server and registers every operation.
 func New(d Deps) *Server {
 	s := &Server{
 		cfg: d.Config, store: d.Store, hub: d.Hub, notifier: d.Notifier, ingest: d.Ingest, mocks: d.Mocks,
 		outbound: d.Outbound, log: d.Log.With("component", "http"), static: d.Static,
-		loginLimiter: netutil.NewKeyedLimiter(0.2, 10, 100_000), // 10 attempts, then one per 5 s
+		loginLimiter: netutil.NewKeyedLimiter(0.2, 10, 100_000),
 		demoLimiter:  netutil.NewKeyedLimiter(1.0/60, 3, 100_000),
 	}
 	rate := d.Config.APIRatePerSec
@@ -102,10 +95,8 @@ func New(d Deps) *Server {
 	return s
 }
 
-// Operations lists every registered API operation.
 func (s *Server) Operations() []OperationInfo { return s.ops }
 
-// OpenAPI returns the generated OpenAPI document.
 func (s *Server) OpenAPI() *huma.OpenAPI { return s.api.OpenAPI() }
 
 const workspaceHeader = "X-Wrongendpoint-Workspace"
@@ -140,12 +131,11 @@ API requests are limited per client address (default 50 per second, burst 200; o
 to 1 MiB unless an operation documents otherwise. Rate-limited requests receive ` + "`429`" + ` with ` + "`Retry-After`" + `.
 `
 
-// Handler builds the root HTTP handler.
 func (s *Server) Handler() http.Handler {
 	apiMux := http.NewServeMux()
 	hc := huma.DefaultConfig("WrongEndpoint API", APIVersion)
-	hc.CreateHooks = nil // no $schema links in response bodies
-	hc.DocsPath = ""     // the web application renders the interactive reference
+	hc.CreateHooks = nil
+	hc.DocsPath = ""
 	hc.OpenAPIPath = "/openapi"
 	hc.SchemasPath = ""
 	hc.Info.Description = apiDescription
@@ -164,8 +154,6 @@ func (s *Server) Handler() http.Handler {
 		writeError(w, r, newError(http.StatusNotFound, "", "No such API operation."))
 	})
 
-	// Cross-origin protection for cookie-authenticated requests (Sec-Fetch-Site / Origin).
-	// Requests that carry an Authorization header have no ambient credentials and are exempt.
 	cop := http.NewCrossOriginProtection()
 	_ = cop.AddTrustedOrigin(s.cfg.BaseURL.Scheme + "://" + s.cfg.BaseURL.Host)
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +202,6 @@ func (s *Server) Handler() http.Handler {
 	return s.outer(root)
 }
 
-// schemaNames gives public names to types whose Go names are too generic for an API contract.
 var schemaNames = map[string]string{
 	"Policy": "VerificationPolicy", "Outcome": "VerificationOutcome", "Filter": "RouteFilter", "Transform": "RouteTransform",
 	"Conditions": "MockConditions", "TestOut": "DestinationTestResult", "BulkDeleteOut": "DeleteEventsResult",
@@ -235,8 +222,6 @@ func schemaNamer(t reflect.Type, hint string) string {
 	return name
 }
 
-// metricsHandler serves Prometheus metrics. With WE_METRICS_TOKEN set, the token is
-// required; otherwise only loopback clients may scrape.
 func (s *Server) metricsHandler() http.Handler {
 	h := promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -280,8 +265,6 @@ func (w *statusWriter) Flush() {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// outer is the outermost middleware: request identifiers, panic recovery, host separation,
-// security headers and access logging.
 func (s *Server) outer(next http.Handler) http.Handler {
 	ingestHost := strings.ToLower(s.cfg.IngestBaseURL.Host)
 	separate := s.cfg.SeparateIngestOrigin()
@@ -316,7 +299,6 @@ func (s *Server) outer(next http.Handler) http.Handler {
 				if untrusted || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/metrics" || !strings.HasPrefix(r.URL.Path, "/api/") {
 					lvl = slog.LevelDebug
 				}
-				// Paths can contain endpoint tokens; log the route group only for untrusted traffic.
 				path := r.URL.Path
 				if untrusted {
 					path = path[:strings.Index(path[1:], "/")+2] + "…"
@@ -350,7 +332,6 @@ func (s *Server) outer(next http.Handler) http.Handler {
 	})
 }
 
-// writeError writes an API error outside of Huma handlers.
 func writeError(w http.ResponseWriter, r *http.Request, e *Error) {
 	if info := infoFrom(r.Context()); info != nil {
 		e.RequestID = info.ID
@@ -360,7 +341,6 @@ func writeError(w http.ResponseWriter, r *http.Request, e *Error) {
 	json.NewEncoder(w).Encode(e) //nolint:errcheck
 }
 
-// spaHandler serves the embedded web application with history-API fallback.
 func (s *Server) spaHandler() http.Handler {
 	if s.static == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -399,8 +379,6 @@ func (s *Server) spaHandler() http.Handler {
 	})
 }
 
-// ---------------------------------------------------------------- registration helpers
-
 type opOption func(*huma.Operation)
 
 func status(code int) opOption      { return func(o *huma.Operation) { o.DefaultStatus = code } }
@@ -415,8 +393,6 @@ var (
 
 func perm(role, scope string) auth.Permission { return auth.Permission{Role: role, Scope: scope} }
 
-// reg registers one operation. Every operation must declare its permission; the
-// authorization middleware refuses operations without one.
 func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Permission, h func(context.Context, *I) (*O, error), opts ...opOption) {
 	op := huma.Operation{
 		OperationID: id, Method: method, Path: path, Summary: summary, Tags: []string{tag},
@@ -457,19 +433,16 @@ func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Perm
 
 func ptr[T any](v T) *T { return &v }
 
-// Out is a response with a JSON body.
 type Out[T any] struct {
 	Body T
 }
 
 func out[T any](v T) *Out[T] { return &Out[T]{Body: v} }
 
-// IDIn addresses one resource.
 type IDIn struct {
 	ID string `path:"id" format:"uuid" doc:"Resource identifier."`
 }
 
-// PageIn carries the pagination parameters.
 type PageIn struct {
 	Cursor string `query:"cursor" format:"uuid" doc:"Cursor returned as next_cursor by the previous page."`
 	Limit  int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum number of items."`

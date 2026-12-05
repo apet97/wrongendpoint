@@ -7,7 +7,6 @@ import { Link } from '../router';
 
 type Window = '1h' | '6h' | '24h' | '7d';
 
-/** Stacked bar chart: events received (background) and delivery attempts by outcome. Plain SVG. */
 function Chart({ data }: { data: Overview }) {
   const buckets = data.buckets ?? [];
   const W = 960;

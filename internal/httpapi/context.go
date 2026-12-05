@@ -14,7 +14,6 @@ const (
 	principalKey
 )
 
-// requestInfo is per-request metadata set by the outermost middleware.
 type requestInfo struct {
 	ID        string
 	IP        string
@@ -32,8 +31,6 @@ func principalFrom(ctx context.Context) *auth.Principal {
 	return p
 }
 
-// mustPrincipal returns the authenticated caller. Handlers of non-public operations can
-// rely on it because the authorization middleware runs first.
 func mustPrincipal(ctx context.Context) *auth.Principal {
 	p := principalFrom(ctx)
 	if p == nil {
@@ -42,8 +39,6 @@ func mustPrincipal(ctx context.Context) *auth.Principal {
 	return p
 }
 
-// audit appends an entry to the workspace audit log. Failures are logged, not returned:
-// the audited action has already happened.
 func (s *Server) audit(ctx context.Context, action, targetType, targetID string, detail map[string]any) {
 	p := principalFrom(ctx)
 	if p == nil || p.WorkspaceID == "" {

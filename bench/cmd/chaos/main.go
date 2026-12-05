@@ -1,25 +1,5 @@
 //go:build unix
 
-// Command chaos checks the delivery guarantees of WrongEndpoint under injected failures.
-//
-// It runs the real server binary as separate processes (one API process, several worker
-// processes) against a real PostgreSQL server, sends events, and injects faults while
-// they flow:
-//
-//   - SIGKILL of a worker process
-//   - SIGSTOP of a worker process for longer than the delivery lease, then SIGCONT
-//     (the worker continues with stale leases, like after a long pause or a partition)
-//   - SIGKILL of the API process
-//   - SIGKILL of PostgreSQL (crash recovery from the write-ahead log)
-//   - a destination that answers 500, answers too late, closes the connection before it
-//     processes the request, or processes the request and then closes the connection
-//
-// When the load ends, the faults stop, the system settles, and the tool compares three
-// independent records: what the senders saw (acknowledgements), what the database holds,
-// and what the destination received. It then checks the invariants listed in
-// docs/failure-testing.md and exits with status 1 if one does not hold.
-//
-//	go run ./bench/cmd/chaos -duration 90s -out bench/results
 package main
 
 import (
@@ -69,10 +49,6 @@ func freeAddr() string {
 	return ln.Addr().String()
 }
 
-// ------------------------------------------------------------------ processes
-
-// proc supervises one server process: it restarts the process whenever it exits, the way
-// a container restart policy or systemd would.
 type proc struct {
 	name string
 	bin  string
@@ -127,18 +103,14 @@ func (p *proc) stop() {
 	}
 }
 
-// ------------------------------------------------------------------ destination
-
 type seen struct {
 	Attempt  int
-	Accepted bool // the destination processed the request (it would have applied its side effect)
+	Accepted bool
 	Fault    string
 	Arrived  time.Time
-	Done     time.Time // when the destination finished handling the request
+	Done     time.Time
 }
 
-// sink is the destination. It keeps its own record of every request, independent of the
-// database, and misbehaves on purpose until heal() is called.
 type sink struct {
 	mu       sync.Mutex
 	byID     map[string][]seen
@@ -148,7 +120,7 @@ type sink struct {
 	rndMu    sync.Mutex
 	faults   map[string]int
 	requests atomic.Int64
-	stage    chan int // attempt numbers of the scripted scenario
+	stage    chan int
 }
 
 func (s *sink) pick() string {
@@ -189,9 +161,6 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get("X-Wrongendpoint-Delivery-Id")
 	attempt, _ := strconv.Atoi(r.Header.Get("X-Wrongendpoint-Attempt"))
 	if bytes.Contains(body, []byte(`"staleok"`)) {
-		// Scripted behaviour for the late-success scenario: attempt 1 is accepted, but its
-		// worker is frozen before it reads the answer; attempt 2 fails.
-		// The destination of this scenario has a timeout of 30 s.
 		select {
 		case s.stage <- attempt:
 		default:
@@ -212,7 +181,6 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if bytes.Contains(body, []byte(`"stale"`)) {
-		// Scripted behaviour for the stale-worker scenario (see staleWorkerScenario).
 		select {
 		case s.stage <- attempt:
 		default:
@@ -244,7 +212,6 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
 	case "ok_slow":
-		// A healthy but slow destination: it answers 200 inside the timeout.
 		time.Sleep(s.timeout * 7 / 10)
 		w.WriteHeader(http.StatusOK)
 		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
@@ -252,7 +219,6 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		s.record(id, seen{attempt, false, fault, arrived, time.Time{}})
 	case "answer_after_timeout":
-		// The destination does its work and answers 200, but too late for the sender.
 		time.Sleep(s.timeout + 500*time.Millisecond)
 		w.WriteHeader(http.StatusOK)
 		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
@@ -264,8 +230,6 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.record(id, seen{attempt, false, fault, arrived, time.Time{}})
 	}
 }
-
-// ------------------------------------------------------------------ API helper
 
 type api struct {
 	base string
@@ -298,8 +262,6 @@ func (a *api) call(method, path string, body, out any) error {
 	}
 	return nil
 }
-
-// ------------------------------------------------------------------ report
 
 type check struct {
 	ID         string `json:"id"`
@@ -354,7 +316,6 @@ func main() {
 	ctx := context.Background()
 	must(os.MkdirAll(*out, 0o755))
 
-	// Fresh database.
 	conn, err := pgx.Connect(ctx, *admin)
 	must(err)
 	_, _ = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_chaos WITH (FORCE)")
@@ -373,6 +334,9 @@ func main() {
 	defer os.Remove(logf.Name())
 
 	const destTimeout = time.Second
+	const leaseDuration = destTimeout + time.Second
+	const frozenWorkerPause = leaseDuration + 2*time.Second
+	const timeoutThatOutlastsAFrozenWorker = 30 * time.Second
 	apiAddr := freeAddr()
 	base := "http://" + apiAddr
 	common := append(os.Environ(), "WE_DATABASE_URL="+dbURL, "WE_BASE_URL="+base,
@@ -384,7 +348,6 @@ func main() {
 		procs = append(procs, &proc{name: fmt.Sprintf("worker-%d", i+1), bin: *bin, logf: logf,
 			env: append(append([]string{}, common...), "WE_ROLE=worker", "WE_LISTEN_ADDR="+freeAddr())})
 	}
-	// Start the API process first so that it applies the migrations alone.
 	go procs[0].run()
 	defer func() {
 		for _, p := range procs {
@@ -413,13 +376,11 @@ func main() {
 		go p.run()
 	}
 
-	// Destination.
 	sk := &sink{byID: map[string][]seen{}, timeout: destTimeout, rnd: rand.New(rand.NewPCG(seed, 7)), faults: map[string]int{}, stage: make(chan int, 16)}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
 	go http.Serve(ln, sk) //nolint:errcheck
 
-	// Workspace, endpoint, destination, route.
 	jar, _ := cookiejar.New(nil)
 	a := &api{base: base, http: &http.Client{Jar: jar, Timeout: 20 * time.Second}}
 	var me struct {
@@ -436,24 +397,21 @@ func main() {
 		"max_concurrency": 32, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &dest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": ep.ID, "name": "all", "destination_ids": []string{dest.ID}}, nil))
-	// The late-success scenario needs a timeout that outlasts a frozen worker, so that the
-	// worker reads the answer of the destination when it resumes (see lateSuccess).
 	var lateEp struct{ ID, URL string }
 	must(a.call("POST", "/endpoints", map[string]any{"name": "late success"}, &lateEp))
 	var lateDest struct{ ID string }
-	must(a.call("POST", "/destinations", map[string]any{"name": "sink, long timeout", "url": "http://" + ln.Addr().String() + "/late", "timeout_ms": 30000,
+	must(a.call("POST", "/destinations", map[string]any{"name": "sink, long timeout", "url": "http://" + ln.Addr().String() + "/late", "timeout_ms": int(timeoutThatOutlastsAFrozenWorker.Milliseconds()),
 		"max_concurrency": 4, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &lateDest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": lateEp.ID, "name": "all", "destination_ids": []string{lateDest.ID}}, nil))
 
 	rep := report{Date: time.Now().UTC().Format(time.RFC3339), Seed: seed, Duration: duration.String(), Workers: *workers, Postgres: pgVersion,
 		Faults: map[string]int{}, Deliveries: map[string]int{}, Attempts: map[string]int{}, Restarts: map[string]int{}}
-	fmt.Printf("seed %d, %s of load at %d events/s, %d worker processes, lease %s\n", seed, *duration, *rate, *workers, destTimeout+time.Second)
+	fmt.Printf("seed %d, %s of load at %d events/s, %d worker processes, lease %s\n", seed, *duration, *rate, *workers, leaseDuration)
 
-	// ---------------------------------------------------------------- load
 	var (
 		ackMu sync.Mutex
-		acked = map[int]string{} // n -> event id from the acknowledgement
+		acked = map[int]string{}
 		sent  atomic.Int64
 	)
 	sender := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 64}}
@@ -490,7 +448,6 @@ func main() {
 		}
 	}()
 
-	// ---------------------------------------------------------------- faults
 	docker := func(args ...string) error { return exec.Command("docker", args...).Run() }
 	var faultMu sync.Mutex
 	inject := func(name string) {
@@ -511,7 +468,6 @@ faults:
 		}
 		w := procs[1+rnd.IntN(len(procs)-1)]
 		x := rnd.Float64()
-		// The first four faults are one of each kind, so that every run covers all of them.
 		if firstRound := []float64{0.1, 0.5, 0.8, 0.95}; faultNo < len(firstRound) {
 			x = firstRound[faultNo]
 			if faultNo == 3 {
@@ -524,10 +480,10 @@ faults:
 			inject("SIGKILL " + w.name)
 			w.signal(syscall.SIGKILL)
 		case x < 0.70:
-			inject("SIGSTOP " + w.name + " for 4s (longer than the lease)")
+			inject(fmt.Sprintf("SIGSTOP %s for %s (longer than the lease)", w.name, frozenWorkerPause))
 			w.signal(syscall.SIGSTOP)
 			pauses.Add(1)
-			go func() { defer pauses.Done(); time.Sleep(4 * time.Second); w.signal(syscall.SIGCONT) }()
+			go func() { defer pauses.Done(); time.Sleep(frozenWorkerPause); w.signal(syscall.SIGCONT) }()
 		case x < 0.85:
 			inject("SIGKILL api")
 			procs[0].signal(syscall.SIGKILL)
@@ -547,7 +503,6 @@ faults:
 	wg.Wait()
 	pauses.Wait()
 
-	// ---------------------------------------------------------------- settle
 	faultsStopped := time.Now()
 	for _, p := range procs {
 		p.signal(syscall.SIGCONT)
@@ -569,7 +524,6 @@ faults:
 	for time.Since(faultsStopped) < 4*time.Minute {
 		var open int
 		if err := db.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending', 'running')`).Scan(&open); err == nil && open == 0 {
-			// Stable twice in a row, so that a claim in progress is not missed.
 			time.Sleep(1500 * time.Millisecond)
 			if err := db.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending', 'running')`).Scan(&open); err == nil && open == 0 {
 				settled = true
@@ -579,10 +533,8 @@ faults:
 		time.Sleep(500 * time.Millisecond)
 	}
 	rep.SettleSecs = time.Since(faultsStopped).Seconds()
-	// Late answers of the destination and late completions of resumed workers.
 	time.Sleep(destTimeout + 2*time.Second)
 
-	// Recovery probe: after all faults, the system must work without any manual step.
 	probeOK := 0
 	const probes = 25
 	if waitReady(30 * time.Second) {
@@ -605,11 +557,6 @@ faults:
 	rep.Recovery = fmt.Sprintf("%d of %d events sent after the faults were accepted and delivered", probeOK, probes)
 	time.Sleep(time.Second)
 
-	// ---------------------------------------------------------------- stale worker
-	// A directed scenario for the race that random faults rarely hit: a worker is frozen
-	// with an attempt in flight, another worker takes the delivery over, and the first
-	// worker wakes up and reports its old failure exactly while the new attempt is in
-	// flight. The report must not change the delivery.
 	type staleRound struct{ eventID, note string }
 	var staleRounds []staleRound
 	waitStage := func(want int, d time.Duration) bool {
@@ -625,8 +572,6 @@ faults:
 			}
 		}
 	}
-	// directed runs one round of a directed scenario. The marker selects the scripted
-	// behaviour of the destination.
 	directed := func(marker string, round int) staleRound {
 		wa, wb := procs[1], procs[2]
 		for _, p := range procs[1:] {
@@ -648,16 +593,16 @@ faults:
 		case !waitStage(1, 15*time.Second):
 			sr.note = "attempt 1 did not reach the destination"
 		default:
-			wa.signal(syscall.SIGSTOP) // frozen with attempt 1 in flight
+			wa.signal(syscall.SIGSTOP)
 			wb.signal(syscall.SIGCONT)
 			if !waitStage(2, 30*time.Second) {
 				sr.note = "the second worker did not take the delivery over"
 			} else {
-				wa.signal(syscall.SIGCONT) // wakes up and reports attempt 1 while attempt 2 is in flight
+				wa.signal(syscall.SIGCONT)
 				fmt.Printf("  %s round %d: worker-1 resumed while attempt 2 was in flight\n", marker, round+1)
 			}
 		}
-		time.Sleep(destTimeout + 2500*time.Millisecond) // attempt 2 finishes; room for a wrong attempt 3
+		time.Sleep(destTimeout + 2500*time.Millisecond)
 		for _, p := range procs[1:] {
 			p.signal(syscall.SIGCONT)
 		}
@@ -666,12 +611,6 @@ faults:
 	for round := 0; round < *staleRoundsFlag; round++ {
 		staleRounds = append(staleRounds, directed("stale", round))
 	}
-	// Late success. The destination accepted attempt 1, but its worker is frozen before it
-	// reads the answer. An operator cancels and retries the delivery, a second worker sends
-	// attempt 2, and the first worker resumes while attempt 2 is in flight and reports its
-	// success. Attempt 2 then fails. A takeover through lease expiry cannot produce this
-	// deterministically: the request timer of the frozen worker always expires before its
-	// lease, and on resume the timeout usually wins over the buffered answer.
 	lateSuccess := func(round int) staleRound {
 		wa, wb := procs[1], procs[2]
 		defer func() {
@@ -698,8 +637,8 @@ faults:
 			sr.note = "attempt 1 did not reach the destination"
 			return sr
 		}
-		wa.signal(syscall.SIGSTOP)         // frozen with attempt 1 in flight
-		time.Sleep(600 * time.Millisecond) // the destination answers 200 after 300 ms
+		wa.signal(syscall.SIGSTOP)
+		time.Sleep(600 * time.Millisecond)
 		var deliveryID string
 		if err := db.QueryRow(ctx, `SELECT id::text FROM deliveries WHERE event_id = $1`, sr.eventID).Scan(&deliveryID); err != nil {
 			sr.note = "the delivery was not found: " + err.Error()
@@ -718,9 +657,9 @@ faults:
 			sr.note = "the second worker did not send attempt 2"
 			return sr
 		}
-		wa.signal(syscall.SIGCONT) // reads the 200 of attempt 1 while attempt 2 is in flight
+		wa.signal(syscall.SIGCONT)
 		fmt.Printf("  late-success round %d: worker-1 resumed while attempt 2 was in flight\n", round+1)
-		time.Sleep(4 * time.Second) // attempt 2 fails after 1.5 s; room for a wrong attempt 3
+		time.Sleep(4 * time.Second)
 		return sr
 	}
 	var lateRounds []staleRound
@@ -732,12 +671,11 @@ faults:
 	}
 	time.Sleep(time.Second)
 
-	// ---------------------------------------------------------------- verify
 	type delivery struct {
 		id, eventID, status string
 		attempts, max       int
 	}
-	stored := map[int][]string{} // n -> event ids
+	stored := map[int][]string{}
 	eventN := map[string]int{}
 	rows, err := db.Query(ctx, `SELECT id::text, (convert_from(body, 'UTF8')::jsonb->>'n')::int FROM events WHERE convert_from(body, 'UTF8')::jsonb ? 'n'`)
 	must(err)
@@ -762,7 +700,7 @@ faults:
 		rep.Deliveries[d.status]++
 	}
 	must(rows.Err())
-	attemptRows := map[string]map[int]string{} // delivery -> attempt -> status
+	attemptRows := map[string]map[int]string{}
 	rows, err = db.Query(ctx, `SELECT delivery_id::text, attempt, status FROM delivery_attempts`)
 	must(err)
 	for rows.Next() {
@@ -770,7 +708,7 @@ faults:
 		var n int
 		must(rows.Scan(&id, &n, &status))
 		if _, ok := deliveries[id]; !ok {
-			continue // probe events
+			continue
 		}
 		if attemptRows[id] == nil {
 			attemptRows[id] = map[int]string{}
@@ -798,7 +736,6 @@ faults:
 	}
 	var bad []string
 
-	// I1: durability of acknowledged events.
 	bad = nil
 	for n, id := range acked {
 		ids := stored[n]
@@ -808,7 +745,6 @@ faults:
 	}
 	add("I1", "Every acknowledged request is stored exactly once, under the event identifier that the acknowledgement named. This includes requests acknowledged just before PostgreSQL or the API process was killed.", len(acked), bad)
 
-	// I2: nothing is stored that was not sent, and nothing is stored twice.
 	bad = nil
 	for n, ids := range stored {
 		if n < 0 || n >= total || len(ids) != 1 {
@@ -820,7 +756,6 @@ faults:
 	}
 	add("I2", "Every stored event belongs to exactly one request that was sent. No request is stored twice.", len(stored), bad)
 
-	// I3: the event and its delivery are created atomically.
 	bad = nil
 	for id, n := range eventN {
 		if perEvent[id] != 1 {
@@ -829,7 +764,6 @@ faults:
 	}
 	add("I3", "Every stored event has exactly one delivery for the one matching route. An event without its delivery does not exist, also when the process died right after the commit.", len(eventN), bad)
 
-	// I4: every delivery reaches a final state.
 	bad = nil
 	for _, d := range deliveries {
 		if d.status != "succeeded" && d.status != "dead" {
@@ -841,7 +775,6 @@ faults:
 	}
 	add("I4", "After the faults stop, every delivery reaches a final state (succeeded or dead) without any manual step. No delivery is stuck in pending or running.", len(deliveries), bad)
 
-	// I5: a delivery is reported as succeeded only if the destination really accepted it.
 	bad = nil
 	sk.mu.Lock()
 	accepted := map[string]int{}
@@ -864,7 +797,6 @@ faults:
 	}
 	add("I5", "At-least-once: every delivery with the status succeeded was accepted by the destination at least once, according to the destination's own record.", n, bad)
 
-	// I6: nothing is given up early.
 	bad, n = nil, 0
 	for _, d := range deliveries {
 		if d.status != "dead" {
@@ -880,7 +812,6 @@ faults:
 	}
 	add("I6", fmt.Sprintf("A delivery is dead-lettered only after it used its complete budget of %d attempts. No delivery is dropped early.", maxAttempts), n, bad)
 
-	// I12: the attempt budget is never exceeded.
 	bad = nil
 	for _, d := range deliveries {
 		if d.attempts > d.max || d.attempts < 1 {
@@ -889,12 +820,11 @@ faults:
 	}
 	add("I12", "No delivery has more attempts than its budget allows, also when stale workers report late.", len(deliveries), bad)
 
-	// I7: every request at the destination belongs to a recorded attempt.
 	bad, n = nil, 0
 	for id, list := range sk.byID {
 		d := deliveries[id]
 		if d == nil {
-			continue // probe events
+			continue
 		}
 		for _, s := range list {
 			n++
@@ -905,7 +835,6 @@ faults:
 	}
 	add("I7", "Every request that the destination received belongs to an attempt that the database recorded. There are no unaccounted requests.", n, bad)
 
-	// I8: one attempt is one request.
 	bad, n = nil, 0
 	for id, list := range sk.byID {
 		if deliveries[id] == nil {
@@ -929,7 +858,6 @@ faults:
 	add("I8", "No attempt is sent twice. Two workers never send the same attempt of the same delivery, also not after a worker was frozen for longer than its lease.", n, bad)
 	sk.mu.Unlock()
 
-	// I13: attempts of one delivery do not overlap inside the timeout.
 	bad, n = nil, 0
 	sk.mu.Lock()
 	for id, list := range sk.byID {
@@ -941,9 +869,6 @@ faults:
 		for i := 1; i < len(sorted); i++ {
 			n++
 			prev, cur := sorted[i-1], sorted[i]
-			// The sender of the previous attempt knows an outcome when the destination has
-			// finished, or when its own timeout has passed, whichever is first. Before that
-			// moment only the lease holder may act, and the lease is longer than the timeout.
 			release := prev.Done
 			if limit := prev.Arrived.Add(destTimeout); limit.Before(release) {
 				release = limit
@@ -957,7 +882,6 @@ faults:
 	sk.mu.Unlock()
 	add("I13", "Mutual exclusion: a new attempt of a delivery never reaches the destination while the previous attempt is still in flight inside its timeout (the scenarios with an operator retry are excluded: a retry starts a new attempt on purpose).", n, bad)
 
-	// I9: the attempt history is complete and closed.
 	bad = nil
 	for id, d := range deliveries {
 		for i := 1; i <= d.attempts; i++ {
@@ -974,7 +898,6 @@ faults:
 	}
 	add("I9", "The attempt history of every delivery is complete (attempts 1 to n, no gap) and closed (no attempt is left marked running).", len(deliveries), bad)
 
-	// I10: every duplicate is explained by a lost outcome.
 	bad, n = nil, 0
 	sk.mu.Lock()
 	for id, list := range sk.byID {
@@ -990,7 +913,6 @@ faults:
 	sk.mu.Unlock()
 	add("I10", "Duplicates stay inside the at-least-once bound: a delivery is never accepted more often than it has recorded attempts.", n, bad)
 
-	// I14: the directed stale-worker scenario.
 	bad = nil
 	for i, sr := range staleRounds {
 		if sr.note != "" {
@@ -1021,7 +943,6 @@ faults:
 	}
 	add("I14", "Fencing: a worker that was frozen with an attempt in flight wakes up and reports its old failure while another worker has a newer attempt in flight. The report does not requeue the delivery: the destination sees exactly attempts 1 and 2, and the delivery succeeds with 2 attempts.", len(staleRounds), bad)
 
-	// I15: the directed late-success scenario.
 	bad = nil
 	for i, sr := range lateRounds {
 		if sr.note != "" {
@@ -1052,7 +973,6 @@ faults:
 	}
 	add("I15", "Late success: the destination accepted attempt 1, its worker was frozen, an operator cancelled and retried the delivery, and the worker reported the success while attempt 2 was in flight. Attempt 2 then failed. The delivery is succeeded after 2 attempts and no third attempt is sent.", len(lateRounds), bad)
 
-	// I11: the system recovers by itself.
 	bad = nil
 	if probeOK != probes {
 		bad = append(bad, rep.Recovery)
@@ -1067,7 +987,6 @@ faults:
 		}
 	}
 
-	// ---------------------------------------------------------------- output
 	raw, _ := json.MarshalIndent(rep, "", "  ")
 	must(os.WriteFile(filepath.Join(*out, "chaos-latest.json"), append(raw, '\n'), 0o644))
 	var md strings.Builder
@@ -1077,8 +996,8 @@ faults:
 	}
 	fmt.Fprintf(&md, "# Failure test results\n\nGenerated by `make chaos` (`bench/cmd/chaos`) on %s. Result: **%s**.\n\n", rep.Date, verdict)
 	fmt.Fprintf(&md, "Method and invariants: [docs/failure-testing.md](../../docs/failure-testing.md).\n\n")
-	fmt.Fprintf(&md, "- Seed of the fault schedule: `%d`\n- Load: %s at %d events per second\n- Processes: 1 API process, %d worker processes, PostgreSQL %s\n- Delivery lease: %s. A frozen worker is frozen for 4 s.\n\n",
-		rep.Seed, rep.Duration, *rate, rep.Workers, rep.Postgres, destTimeout+time.Second)
+	fmt.Fprintf(&md, "- Seed of the fault schedule: `%d`\n- Load: %s at %d events per second\n- Processes: 1 API process, %d worker processes, PostgreSQL %s\n- Delivery lease: %s. A frozen worker is frozen for %s.\n\n",
+		rep.Seed, rep.Duration, *rate, rep.Workers, rep.Postgres, leaseDuration, frozenWorkerPause)
 	md.WriteString("## Faults injected\n\n| Fault | Count |\n|---|---:|\n")
 	kinds := map[string]int{}
 	for name, c := range rep.Faults {
@@ -1137,7 +1056,6 @@ faults:
 	}
 	fmt.Println("wrote", filepath.Join(*out, "CHAOS.md"), "-", verdict)
 	if rep.Pass {
-		// Free the disk space. After a failure the database is kept for diagnosis.
 		for _, p := range procs {
 			p.stop()
 		}
@@ -1149,7 +1067,6 @@ faults:
 		}
 	}
 	if !rep.Pass {
-		// Keep the server log for diagnosis.
 		keep := filepath.Join(os.TempDir(), "we-chaos-failed.log")
 		if data, err := os.ReadFile(logf.Name()); err == nil {
 			os.WriteFile(keep, data, 0o644) //nolint:errcheck
@@ -1164,10 +1081,6 @@ faults:
 
 var start = time.Now()
 
-// checkContainerServes makes sure that the container to kill is the PostgreSQL server of
-// the test. Without this check, a database URL that points elsewhere would make the tool
-// kill an unrelated container and report PostgreSQL faults that the system under test
-// never saw.
 func checkContainerServes(container, dbURL string) error {
 	u, err := url.Parse(dbURL)
 	if err != nil {

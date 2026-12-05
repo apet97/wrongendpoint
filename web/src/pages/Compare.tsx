@@ -106,7 +106,6 @@ function Side({ event, changed, side }: { event: EventDetail; changed: Map<strin
   );
 }
 
-/** Side-by-side comparison of two events with structural JSON differences. */
 export default function Compare() {
   const { left = '', right = '' } = useParams('/app/compare/:left/:right');
   const diff = useGet('/events/{id}/compare/{other_id}', { path: { id: left, other_id: right } });

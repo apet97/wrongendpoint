@@ -1,8 +1,5 @@
 package integration
 
-// Regression tests for the defects found by the independent review (December 2026).
-// Each test failed on commit 3dd81b5.
-
 import (
 	"context"
 	"encoding/json"
@@ -24,38 +21,29 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// An administrator must not be able to take over the API token of another user by
-// rotating it. Rotation returns the new secret, and the token acts with the role of its
-// owner: an administrator who rotates the token of an owner acts as an owner.
 func TestRotateTokenOfAnotherUserIsRefused(t *testing.T) {
 	env := testutil.Start(t, testutil.Options{})
 	owner := env.Setup()
 	admin := invite(t, env, owner, "admin@example.com", "admin")
 	tok := owner.Post("/tokens", map[string]any{"name": "owner ci", "scopes": []string{"*"}}).Want(201).Map()
 
-	// The administrator can see and revoke the token (documented), but not rotate it.
 	r := admin.Post("/tokens/"+tok["id"].(string)+"/rotate", nil)
 	if r.Status == 200 {
 		stolen := owner.WithToken(r.Str("secret"))
 		members := stolen.Get("/workspace/members").Want(200).List()
 		for _, m := range members {
 			if m["role"] == "admin" {
-				// With the owner's token the administrator can promote itself.
 				stolen.Patch("/workspace/members/"+m["user_id"].(string), map[string]any{"role": "owner"})
 			}
 		}
 		t.Fatalf("an administrator rotated the token of an owner and received its secret")
 	}
 	r.Want(404)
-	// The owner's original secret still works.
 	owner.WithToken(tok["secret"].(string)).Get("/endpoints").Want(200)
-	// Rotating one's own token still works.
 	own := admin.Post("/tokens", map[string]any{"name": "admin ci", "scopes": []string{"endpoints:read"}}).Want(201).Str("id")
 	admin.Post("/tokens/"+own+"/rotate", nil).Want(200)
 }
 
-// A token with a narrow set of scopes must not obtain a broader token by rotating a
-// sibling token of the same user. Creation already enforces this rule.
 func TestRotateCannotWidenScopes(t *testing.T) {
 	env := testutil.Start(t, testutil.Options{})
 	owner := env.Setup()
@@ -70,9 +58,6 @@ func TestRotateCannotWidenScopes(t *testing.T) {
 	r.Want(403)
 }
 
-// Every response that carries a request derived from a captured event must mask the
-// same values that the event detail masks: credential-like query parameters, the
-// endpoint's configured headers and body fields, and credential headers.
 func TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted(t *testing.T) {
 	env := testutil.Start(t, testutil.Options{})
 	owner := env.Setup()
@@ -104,15 +89,12 @@ func TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted(t *testing.T) {
 			}
 		}
 	}
-	// The event detail is the reference: it masks all of them.
 	check("event detail", viewer.Get("/events/"+eventID).Want(200).Raw)
 	check("delivery detail", viewer.Get("/deliveries/"+deliveryID).Want(200).Raw)
 	check("delivery request preview", viewer.Get("/deliveries/"+deliveryID+"/request").Want(200).Raw)
 	check("route preview", viewer.Post("/routes/preview", map[string]any{"event_id": eventID, "route_id": routeID}).Want(200).Raw)
 	check("replay preview", owner.Post("/replays/preview", map[string]any{"event_ids": []string{eventID}}).Want(200).Raw)
 
-	// A test case created without include_sensitive_headers must not copy credential query
-	// parameters or the configured headers. Viewers can read every test case.
 	tc := owner.Post("/events/"+eventID+"/test-case", map[string]any{"name": "from event"}).Want(201).Str("id")
 	got := viewer.Get("/test-cases/" + tc).Want(200).Raw
 	for _, s := range []string{"SEKRET-QUERY", "SEKRET-HEADER", "SEKRET-AUTH"} {
@@ -120,17 +102,12 @@ func TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted(t *testing.T) {
 			t.Errorf("test case created without include_sensitive_headers contains %s: %.400s", s, got)
 		}
 	}
-	// A test run against the destination records the destination's response headers.
 	dtc := owner.Post("/test-cases", map[string]any{"name": "to destination", "target": map[string]any{"type": "destination", "id": destID},
 		"request": map[string]any{"method": "POST", "path": "/"}, "assertions": []map[string]any{{"type": "status", "op": "equals", "value": "2xx"}}}).Want(201).Str("id")
 	owner.Post("/test-cases/"+dtc+"/run", map[string]any{}).Want(200)
 	check("test run", viewer.Get("/test-runs?test_case_id="+dtc).Want(200).Raw)
 }
 
-// A retention pass must never delete a delivery that an operator retried. The retention
-// query decides from a snapshot that the delivery is dead; the operator retry commits
-// before the cascade delete reaches the row. Before the fix the retried delivery
-// disappeared although the retry call had succeeded.
 func TestRetentionDoesNotDeleteARetriedDelivery(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
 	ctx := context.Background()
@@ -145,8 +122,6 @@ func TestRetentionDoesNotDeleteARetriedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A third transaction holds the delivery row, so that both the retry and the
-	// retention pass must wait for it. This makes the interleaving deterministic.
 	hold, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +151,6 @@ func TestRetentionDoesNotDeleteARetriedDelivery(t *testing.T) {
 		n, _, err := st.DeleteExpiredEvents(ctx, store.RetentionTarget{WorkspaceID: ws, RetentionDays: 30}, time.Now().Add(-30*24*time.Hour), 100)
 		retention <- result{n, err}
 	}()
-	// Let the retention pass take its snapshot and reach the row (or skip it).
 	time.Sleep(500 * time.Millisecond)
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -197,8 +171,6 @@ func TestRetentionDoesNotDeleteARetriedDelivery(t *testing.T) {
 	}
 }
 
-// Ownership verification takes up to 20 seconds. It must not write back a stale copy of
-// the destination: a pause or an archive made while it runs must survive.
 func TestVerificationDoesNotUndoAConcurrentPause(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.DestinationVerification = "required" }})
 	var code atomic.Value
@@ -243,10 +215,6 @@ func TestVerificationDoesNotUndoAConcurrentPause(t *testing.T) {
 	}
 }
 
-// CompleteAttempt and CancelDelivery (and the reaper) lock the same two rows. Before the
-// fix CompleteAttempt locked the attempt row first and the delivery row second, and the
-// other two used the opposite order, so PostgreSQL could abort one of them with a
-// deadlock. The second transaction below uses exactly the statements of CancelDelivery.
 func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
 	sink := newSink(t)
@@ -262,7 +230,6 @@ func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 	}
 	_ = eventID
 
-	// The cancel transaction locks the delivery row first.
 	cancelTx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +239,6 @@ func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 		completed_at = now(), updated_at = now() WHERE workspace_id = $1 AND id = $2 AND status IN ('pending', 'running')`, ws, claim[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	// The worker reports its outcome meanwhile.
 	ok := 200
 	completeErr := make(chan error, 1)
 	go func() {
@@ -284,7 +250,6 @@ func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 		pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n) //nolint:errcheck
 		return n > 0
 	})
-	// The cancel transaction then closes the attempt rows, as CancelDelivery does.
 	_, err = cancelTx.Exec(ctx, `UPDATE delivery_attempts a SET status = 'lost', finished_at = now() WHERE a.status = 'running'
 		AND a.workspace_id = $1 AND a.delivery_id = $2`, ws, claim[0].ID)
 	var pgErr *pgconn.PgError
@@ -303,7 +268,6 @@ func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	// Cancelled is final; the attempt row keeps the real outcome.
 	var status, attempt string
 	pool.QueryRow(ctx, `SELECT d.status, a.status FROM deliveries d JOIN delivery_attempts a ON a.delivery_id = d.id WHERE d.id = $1`, claim[0].ID).Scan(&status, &attempt) //nolint:errcheck
 	if status != "cancelled" || attempt != "succeeded" {
@@ -311,7 +275,6 @@ func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// The configuration export must contain every resource, not the first page of 200.
 func TestConfigurationExportIsComplete(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	ctx := context.Background()

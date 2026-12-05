@@ -1,5 +1,3 @@
-// Package schema validates JSON documents against JSON Schema (draft 2020-12 by default).
-// Schemas are self-contained: references to files or URLs are refused.
 package schema
 
 import (
@@ -23,14 +21,12 @@ func (denyLoader) Load(url string) (any, error) {
 	return nil, fmt.Errorf("external schema references are not allowed (%s)", url)
 }
 
-// Schema is a compiled JSON Schema.
 type Schema struct {
 	s *jsonschema.Schema
 }
 
 const maxSchemaBytes = 256 << 10
 
-// Compile compiles a schema given as decoded JSON (map, bool, ...).
 func Compile(doc any) (*Schema, error) {
 	if doc == nil {
 		return nil, errors.New("schema is empty")
@@ -63,8 +59,6 @@ func clean(err error) string {
 	return strings.ReplaceAll(err.Error(), "urn:wrongendpoint:schema", "schema")
 }
 
-// ValidateBytes validates a JSON document. It returns a list of readable violations;
-// an empty list means the document is valid.
 func (s *Schema) ValidateBytes(data []byte) []string {
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
@@ -73,7 +67,6 @@ func (s *Schema) ValidateBytes(data []byte) []string {
 	return s.validate(inst)
 }
 
-// Validate validates a decoded JSON value.
 func (s *Schema) Validate(doc any) []string {
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -105,7 +98,6 @@ func (s *Schema) validate(inst any) []string {
 	return out
 }
 
-// collect gathers the leaf causes, which carry the specific messages.
 func collect(ve *jsonschema.ValidationError, out *[]string) {
 	if len(ve.Causes) == 0 {
 		loc := "/" + strings.Join(ve.InstanceLocation, "/")

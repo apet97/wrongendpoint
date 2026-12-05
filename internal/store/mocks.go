@@ -86,7 +86,6 @@ func (s *Store) DeleteMockRules(ctx context.Context, db DBTX, ws, mockID string)
 	return err
 }
 
-// ResetMock clears response-sequence positions and, optionally, the recorded requests.
 func (s *Store) ResetMock(ctx context.Context, ws, mockID string, deleteRequests bool) (deleted int, bytes int64, err error) {
 	if _, err = s.Pool.Exec(ctx, `UPDATE mock_rules SET hit_count = 0 WHERE workspace_id = $1 AND mock_id = $2`, ws, mockID); err != nil {
 		return 0, 0, err
@@ -98,9 +97,6 @@ func (s *Store) ResetMock(ctx context.Context, ws, mockID string, deleteRequests
 	return deleted, bytes, err
 }
 
-// NextMockHit atomically advances the sequence position of a rule and returns the
-// zero-based index of this hit. The single UPDATE makes sequences deterministic across
-// concurrent requests and processes.
 func (s *Store) NextMockHit(ctx context.Context, ws, ruleID string) (int64, error) {
 	var n int64
 	err := s.Pool.QueryRow(ctx, `UPDATE mock_rules SET hit_count = hit_count + 1 WHERE workspace_id = $1 AND id = $2 RETURNING hit_count - 1`, ws, ruleID).Scan(&n)
@@ -110,7 +106,6 @@ func (s *Store) NextMockHit(ctx context.Context, ws, ruleID string) (int64, erro
 	return n, err
 }
 
-// ServeMock is the configuration needed to serve a mock.
 type ServeMock struct {
 	ID               string
 	WorkspaceID      string
@@ -123,7 +118,6 @@ type ServeMock struct {
 	WorkspaceExpired bool
 }
 
-// ServeMockByToken loads a mock by its public token (the token is the capability).
 func (s *Store) ServeMockByToken(ctx context.Context, token string) (*ServeMock, []api.MockRule, error) {
 	m, err := queryOne[ServeMock](ctx, s.Pool, `SELECT m.id, m.workspace_id, m.enabled, m.record_requests, w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate, w.max_events AS ws_max_events, w.max_storage_bytes AS ws_max_storage,
@@ -136,7 +130,6 @@ func (s *Store) ServeMockByToken(ctx context.Context, token string) (*ServeMock,
 	return m, rules, err
 }
 
-// MockEvents returns recorded requests of a mock, newest first, for verification.
 func (s *Store) MockEvents(ctx context.Context, ws, mockID string, since any, limit int) ([]EventRow, error) {
 	return queryAll[EventRow](ctx, s.Pool, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors
 		FROM events ev WHERE ev.workspace_id = $1 AND ev.mock_id = $2 AND ($3::timestamptz IS NULL OR ev.received_at >= $3)

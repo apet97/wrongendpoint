@@ -24,13 +24,6 @@ const (
 	sessionTTL    = 30 * 24 * time.Hour
 )
 
-// authenticate resolves the caller of a request.
-//
-//   - "Authorization: Bearer we_..." selects an API token. The token fixes the workspace.
-//   - Otherwise the session cookie selects a user; the workspace comes from the
-//     X-WrongEndpoint-Workspace header (or the workspace_id query parameter, for
-//     EventSource and download links that cannot set headers) and membership is checked
-//     against the database on every request.
 func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Principal, *Error) {
 	ctx := r.Context()
 	wsParam := r.Header.Get(workspaceHeader)
@@ -77,7 +70,6 @@ func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Princi
 	}
 	ws, err := s.store.WorkspaceForUser(ctx, wsParam, su.UserID)
 	if errors.Is(err, store.ErrNotFound) {
-		// Not a member and "does not exist" are indistinguishable on purpose.
 		return nil, newError(http.StatusNotFound, "workspace_not_found", "The workspace was not found.")
 	}
 	if err != nil {
@@ -100,7 +92,6 @@ func (s *Server) writeHumaError(ctx huma.Context, e *Error) {
 	json.NewEncoder(ctx.BodyWriter()).Encode(e) //nolint:errcheck
 }
 
-// authorize is the single enforcement point for authentication and permissions.
 func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 	perm, ok := ctx.Operation().Metadata["perm"].(auth.Permission)
 	if !ok {
@@ -132,8 +123,6 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 	next(huma.WithValue(ctx, principalKey, p))
 }
 
-// ---------------------------------------------------------------- idempotency
-
 type humaContext = huma.Context
 
 type captureContext struct {
@@ -153,8 +142,6 @@ func (c *captureContext) BodyWriter() io.Writer {
 
 func (c *captureContext) Unwrap() huma.Context { return c.humaContext }
 
-// idempotency implements the Idempotency-Key contract for operations that opt in.
-// It runs after authorize, so keys are scoped to the caller's workspace.
 func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 	key := ctx.Header("Idempotency-Key")
 	if _, enabled := ctx.Operation().Metadata["idempotent"]; !enabled || key == "" {
@@ -215,7 +202,6 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 	}
 	wctx := context.WithoutCancel(c)
 	if st >= 500 {
-		// Do not pin a server failure to the key: let the client retry for real.
 		_ = s.store.DeleteIdempotent(wctx, p.WorkspaceID, key)
 		return
 	}

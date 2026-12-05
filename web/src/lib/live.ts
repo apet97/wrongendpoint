@@ -4,12 +4,6 @@ import { currentWorkspaceId, type Event } from '../api';
 
 export type LiveState = 'connecting' | 'live' | 'reconnecting' | 'paused';
 
-/**
- * Subscribes to the live stream of the workspace (server-sent events).
- * `onEvent` receives event summaries; delivery changes invalidate the delivery queries.
- * EventSource reconnects on its own; after a reconnect the lists are re-fetched because
- * messages may have been missed.
- */
 export function useLiveStream(options: { endpointId?: string; mockId?: string; paused?: boolean; onEvent: (event: Event) => void }): LiveState {
   const qc = useQueryClient();
   const [state, setState] = useState<LiveState>('connecting');
@@ -33,7 +27,6 @@ export function useLiveStream(options: { endpointId?: string; mockId?: string; p
       void qc.invalidateQueries({ predicate: (q) => typeof q.queryKey[1] === 'string' && ((q.queryKey[1] as string).startsWith('/events') || (q.queryKey[1] as string).startsWith('/deliveries')) });
     };
     const refreshDeliveries = () => {
-      // Coalesce bursts of delivery updates into one refetch.
       if (timer) return;
       timer = setTimeout(() => {
         timer = undefined;
@@ -50,7 +43,6 @@ export function useLiveStream(options: { endpointId?: string; mockId?: string; p
       try {
         onEvent.current(JSON.parse((e as MessageEvent<string>).data) as Event);
       } catch {
-        // Ignore malformed messages.
       }
     });
     source.addEventListener('delivery', refreshDeliveries);

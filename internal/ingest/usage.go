@@ -9,12 +9,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
-// UsageTracker enforces workspace storage quotas without a per-request counter update.
-//
-// Each process accumulates deltas in memory and flushes them to workspace_usage every few
-// seconds. Quota checks use the last value read from the database plus the local delta.
-// The quota is therefore soft: with several API processes a workspace can overshoot by the
-// traffic of one refresh interval. The janitor reconciles the counters with the real totals.
 type UsageTracker struct {
 	store *store.Store
 	log   *slog.Logger
@@ -24,8 +18,8 @@ type UsageTracker struct {
 }
 
 type usage struct {
-	baseCount, baseBytes   int64 // last values read from the database
-	deltaCount, deltaBytes int64 // not yet flushed
+	baseCount, baseBytes   int64
+	deltaCount, deltaBytes int64
 	loaded                 time.Time
 }
 
@@ -34,13 +28,10 @@ const (
 	usageFlush   = 2 * time.Second
 )
 
-// NewUsageTracker returns a tracker; call Run to start flushing.
 func NewUsageTracker(st *store.Store, log *slog.Logger) *UsageTracker {
 	return &UsageTracker{store: st, log: log, ws: map[string]*usage{}}
 }
 
-// Allow reports whether the workspace can store another event of the given size.
-// Limits of 0 mean unlimited.
 func (t *UsageTracker) Allow(ctx context.Context, workspaceID string, maxEvents, maxBytes int64, size int) bool {
 	t.mu.Lock()
 	u := t.ws[workspaceID]
@@ -50,7 +41,7 @@ func (t *UsageTracker) Allow(ctx context.Context, workspaceID string, maxEvents,
 		count, bytes, err := t.store.ReadUsage(ctx, workspaceID)
 		if err != nil {
 			t.log.Warn("read workspace usage", "error", err, "workspace_id", workspaceID)
-			return true // fail open: a counter problem must not drop webhooks
+			return true
 		}
 		t.mu.Lock()
 		if u = t.ws[workspaceID]; u == nil {
@@ -72,7 +63,6 @@ func (t *UsageTracker) Allow(ctx context.Context, workspaceID string, maxEvents,
 	return true
 }
 
-// Add records stored (positive) or deleted (negative) events.
 func (t *UsageTracker) Add(workspaceID string, count, bytes int64) {
 	t.mu.Lock()
 	u := t.ws[workspaceID]
@@ -85,9 +75,6 @@ func (t *UsageTracker) Add(workspaceID string, count, bytes int64) {
 	t.mu.Unlock()
 }
 
-// Resync flushes pending deltas, recomputes the counters of a workspace from the events
-// table and drops the cached value. Call it after bulk deletions (cascades) whose size is
-// not known to the caller.
 func (t *UsageTracker) Resync(ctx context.Context, workspaceID string) {
 	t.Flush(ctx)
 	if err := t.store.ReconcileUsage(ctx, workspaceID); err != nil {
@@ -98,7 +85,6 @@ func (t *UsageTracker) Resync(ctx context.Context, workspaceID string) {
 	t.mu.Unlock()
 }
 
-// Flush writes pending deltas.
 func (t *UsageTracker) Flush(ctx context.Context) {
 	type delta struct {
 		ws           string
@@ -124,7 +110,6 @@ func (t *UsageTracker) Flush(ctx context.Context) {
 	}
 }
 
-// Run flushes periodically until ctx is done, then flushes once more.
 func (t *UsageTracker) Run(ctx context.Context) {
 	tick := time.NewTicker(usageFlush)
 	defer tick.Stop()

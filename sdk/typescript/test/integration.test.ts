@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WrongEndpoint, WrongEndpointError } from '../src/index.js';
 
-// Runs against a real server when WRONGENDPOINT_TEST_URL and WRONGENDPOINT_TEST_TOKEN are
-// set (the Go integration suite starts one and sets them; see internal/integration).
 const baseUrl = process.env.WRONGENDPOINT_TEST_URL;
 const token = process.env.WRONGENDPOINT_TEST_TOKEN;
 
@@ -35,7 +33,6 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
     expect(diff.body_kind).toBe('json');
     expect(diff.body?.map((d) => d.path)).toContain('$.extra');
 
-    // Mock endpoint with a templated response, then request verification.
     const mock = await we.mocks.create({ name: `sdk mock ${Date.now()}` });
     await we.mocks.addRule(mock.id, { method: 'GET', path: '/users/{id}', responses: [{ status: 200, template: true, json: { id: '{{ params.id }}' } }] });
     const response = await fetch(`${mock.url}/users/42`);
@@ -43,7 +40,6 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
     const verified = await we.mocks.verify(mock.id, { method: 'GET', path: '/users/{id}', exactly: 1 });
     expect(verified.passed).toBe(true);
 
-    // Replay to the mock as a destination, then follow the delivery.
     const destination = await we.destinations.create({ name: `sdk dest ${Date.now()}`, url: `${mock.url}/users/replayed` });
     const preview = await we.replays.preview({ event_ids: [sent.event_id], target: 'destination', destination_id: destination.id });
     expect(preview.delivery_count).toBe(1);
@@ -54,13 +50,11 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
       const page = await we.deliveries.list({ replay_id: replay.id });
       status = page.items?.[0]?.status ?? 'pending';
     }
-    // The mock only has a GET rule, so the replayed POST is answered 404: a permanent failure.
     expect(status).toBe('dead');
     const [delivery] = (await we.deliveries.list({ replay_id: replay.id })).items ?? [];
     const full = await we.deliveries.get(delivery!.id);
     expect(full.attempts?.[0]?.response_status).toBe(404);
 
-    // Saved test built from the captured event.
     const testCase = await we.events.toTestCase(sent.event_id, { name: 'sdk regression' });
     const run = await we.tests.run(testCase.id);
     expect(run.status).toBe('passed');
@@ -97,7 +91,6 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
           }
         }
       } catch {
-        // aborted
       }
     })();
     await new Promise((r) => setTimeout(r, 300));

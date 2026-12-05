@@ -1,7 +1,3 @@
-// Package api defines the resource types of the WrongEndpoint public REST API (v1).
-//
-// The server builds its OpenAPI 3.1 document from these types, and the Go client used by
-// the CLI and the MCP server uses the same types, so the three cannot drift apart.
 package api
 
 import (
@@ -11,7 +7,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/signature"
 )
 
-// Roles, ordered from most to least privileged.
 const (
 	RoleOwner  = "owner"
 	RoleAdmin  = "admin"
@@ -19,20 +14,16 @@ const (
 	RoleViewer = "viewer"
 )
 
-// Page is one page of a cursor-paginated collection.
 type Page[T any] struct {
 	Items      []T    `json:"items"`
 	NextCursor string `json:"next_cursor,omitempty" doc:"Pass as the cursor query parameter to fetch the next page. Absent on the last page."`
 	HasMore    bool   `json:"has_more"`
 }
 
-// Header is one HTTP header or query parameter, in received order.
 type Header struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
-
-// ---------------------------------------------------------------- identity
 
 type User struct {
 	ID              string    `json:"id" format:"uuid"`
@@ -143,10 +134,6 @@ type Project struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// ---------------------------------------------------------------- inbox
-
-// Redaction controls which values are hidden in display representations. The stored
-// request bytes are never altered.
 type Redaction struct {
 	Headers    []string `json:"headers,omitempty" maxItems:"50" doc:"Additional header names to redact. Credentials such as Authorization and Cookie are always redacted."`
 	JSONFields []string `json:"json_fields,omitempty" maxItems:"50" doc:"JSON field names or paths to redact, for example password or card.number. A bare name matches at any depth."`
@@ -250,7 +237,6 @@ type Event struct {
 	RouteCount         int       `json:"route_count" doc:"Number of deliveries scheduled when the event arrived."`
 }
 
-// EventBody is a display representation of the request body.
 type EventBody struct {
 	Encoding  string `json:"encoding" enum:"utf8,base64" doc:"utf8 when the bytes are valid UTF-8 text, otherwise base64."`
 	Data      string `json:"data"`
@@ -277,7 +263,6 @@ type CurlExport struct {
 	IncludeSensitive bool     `json:"include_sensitive"`
 }
 
-// DiffEntry is one structural difference between two JSON documents.
 type DiffEntry struct {
 	Path  string `json:"path"`
 	Kind  string `json:"kind" enum:"added,removed,changed"`
@@ -298,9 +283,6 @@ type EventComparison struct {
 	Identical     bool        `json:"identical"`
 }
 
-// ---------------------------------------------------------------- routing
-
-// RetryPolicy controls automatic retries of failed delivery attempts.
 type RetryPolicy struct {
 	MaxAttempts      int      `json:"max_attempts" minimum:"1" maximum:"50" doc:"Total attempts including the first."`
 	InitialBackoffMs int      `json:"initial_backoff_ms" minimum:"100" maximum:"3600000"`
@@ -312,7 +294,6 @@ type RetryPolicy struct {
 	RetryOnNetwork   bool     `json:"retry_on_network_error" doc:"Retry DNS, connection, TLS and timeout failures."`
 }
 
-// RetryPolicyInput sets a retry policy. Omitted fields keep their current (or default) value.
 type RetryPolicyInput struct {
 	MaxAttempts      int      `json:"max_attempts,omitempty" minimum:"1" maximum:"50" doc:"Total attempts including the first. Default 8."`
 	InitialBackoffMs int      `json:"initial_backoff_ms,omitempty" minimum:"100" maximum:"3600000" doc:"Default 5000."`
@@ -324,8 +305,6 @@ type RetryPolicyInput struct {
 	RetryOnNetwork   *bool    `json:"retry_on_network_error,omitempty" doc:"Default true."`
 }
 
-// DestinationAuth configures how deliveries authenticate to a destination. Secret values
-// are write-only.
 type DestinationAuth struct {
 	Type     string `json:"type" enum:"none,bearer,basic,header,hmac"`
 	Token    string `json:"token,omitempty" maxLength:"4096" doc:"bearer: the token."`
@@ -434,7 +413,6 @@ type RoutePatch struct {
 	DestinationIDs *[]string        `json:"destination_ids,omitempty" maxItems:"20"`
 }
 
-// RequestPreview is an outbound request as it would be sent. Credentials are masked.
 type RequestPreview struct {
 	Method       string    `json:"method"`
 	URL          string    `json:"url"`
@@ -457,8 +435,6 @@ type RoutePreview struct {
 	Request *RequestPreview   `json:"request,omitempty" doc:"Present when the filter matched and a destination is known."`
 	Error   string            `json:"error,omitempty" doc:"Transformation error, if any."`
 }
-
-// ---------------------------------------------------------------- delivery
 
 type Delivery struct {
 	ID               string     `json:"id" format:"uuid"`
@@ -511,7 +487,6 @@ type DeliveryDetail struct {
 	Attempts []Attempt `json:"attempts"`
 }
 
-// ReplayModifications are explicit edits applied to a replayed request.
 type ReplayModifications struct {
 	Method        string   `json:"method,omitempty" enum:"GET,POST,PUT,PATCH,DELETE"`
 	SetHeaders    []Header `json:"set_headers,omitempty" maxItems:"50"`
@@ -561,8 +536,6 @@ type Replay struct {
 	ActorLabel    string               `json:"actor_label"`
 	CreatedAt     time.Time            `json:"created_at"`
 }
-
-// ---------------------------------------------------------------- mocks
 
 type MockResponse struct {
 	Status   int               `json:"status" minimum:"100" maximum:"599"`
@@ -670,8 +643,6 @@ type MockVerifyResult struct {
 	Incomplete bool     `json:"incomplete" doc:"True when more requests exist than the inspection limit."`
 	EventIDs   []string `json:"event_ids" doc:"Identifiers of the first matching requests."`
 }
-
-// ---------------------------------------------------------------- testing tools
 
 type Template struct {
 	ID          string   `json:"id"`
@@ -853,8 +824,6 @@ type SchemaValidateResult struct {
 	Errors []string `json:"errors"`
 }
 
-// ---------------------------------------------------------------- observability
-
 type TimeBucket struct {
 	Start     time.Time `json:"start"`
 	Events    int64     `json:"events"`
@@ -905,7 +874,6 @@ type Overview struct {
 	Destinations      []ActivityRow `json:"destinations"`
 }
 
-// Instance describes the installation to unauthenticated clients.
 type Instance struct {
 	Version                 string `json:"version"`
 	SetupRequired           bool   `json:"setup_required" doc:"True until the first account is created."`

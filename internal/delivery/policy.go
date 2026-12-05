@@ -1,4 +1,3 @@
-// Package delivery implements the durable, at-least-once delivery engine.
 package delivery
 
 import (
@@ -12,8 +11,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// DefaultRetryPolicy is applied to destinations that do not specify one.
-// Schedule with defaults: 5 s, 10 s, 20 s, ... capped at 1 h, at most 8 attempts within 24 h.
 func DefaultRetryPolicy() api.RetryPolicy {
 	return api.RetryPolicy{
 		MaxAttempts:      8,
@@ -27,8 +24,6 @@ func DefaultRetryPolicy() api.RetryPolicy {
 	}
 }
 
-// NormalizePolicy applies the given fields on top of base and validates the result.
-// Pass DefaultRetryPolicy() as base for new destinations and the current policy for updates.
 func NormalizePolicy(in *api.RetryPolicyInput, base api.RetryPolicy) (api.RetryPolicy, error) {
 	out := base
 	if in != nil {
@@ -95,7 +90,6 @@ func parseStatusPattern(s string) (lo, hi int, err error) {
 	return n, n, nil
 }
 
-// StatusMatches reports whether an HTTP status matches one of the patterns ("429", "5xx").
 func StatusMatches(patterns []string, status int) bool {
 	for _, p := range patterns {
 		lo, hi, err := parseStatusPattern(p)
@@ -106,11 +100,6 @@ func StatusMatches(patterns []string, status int) bool {
 	return false
 }
 
-// Backoff returns the delay before the attempt that follows failed attempt number
-// `attempt` (1-based). rnd must be uniform in [0, 1).
-//
-//	base  = min(max_backoff, initial_backoff * multiplier^(attempt-1))
-//	delay = base * (1 - jitter + 2*jitter*rnd)        // base ± jitter, never above max_backoff
 func Backoff(p api.RetryPolicy, attempt int, rnd float64) time.Duration {
 	if attempt < 1 {
 		attempt = 1
@@ -130,7 +119,6 @@ func Backoff(p api.RetryPolicy, attempt int, rnd float64) time.Duration {
 	return time.Duration(delay * float64(time.Millisecond))
 }
 
-// RetryAfter parses a Retry-After header (delta seconds or HTTP date).
 func RetryAfter(value string, now time.Time) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {

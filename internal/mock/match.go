@@ -1,4 +1,3 @@
-// Package mock serves programmable mock HTTP endpoints.
 package mock
 
 import (
@@ -16,11 +15,9 @@ import (
 
 type segment struct {
 	literal string
-	param   string // non-empty for {param}
+	param   string
 }
 
-// Pattern is a parsed path pattern: literal segments, {param} segments and an optional
-// trailing /* wildcard that matches any remainder (including none).
 type Pattern struct {
 	segs     []segment
 	wildcard bool
@@ -28,7 +25,6 @@ type Pattern struct {
 	params   int
 }
 
-// ParsePattern validates and parses a path pattern such as /users/{id}/orders/*.
 func ParsePattern(p string) (*Pattern, error) {
 	if !strings.HasPrefix(p, "/") {
 		return nil, errors.New("the path must start with /")
@@ -73,7 +69,6 @@ func ParsePattern(p string) (*Pattern, error) {
 	return out, nil
 }
 
-// Match tests an escaped request path and returns the path parameters.
 func (p *Pattern) Match(escapedPath string) (map[string]string, bool) {
 	parts := strings.Split(strings.TrimPrefix(escapedPath, "/"), "/")
 	if len(parts) == 1 && parts[0] == "" {
@@ -117,7 +112,6 @@ type compiledRule struct {
 	responses []compiledResponse
 }
 
-// ValidateRule checks a rule and returns its compiled form.
 func ValidateRule(r api.MockRule) error {
 	_, err := compileRule(r)
 	return err
@@ -192,16 +186,6 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 	return c, nil
 }
 
-// sortRules orders rules for deterministic resolution of overlaps. The first rule in this
-// order that matches a request serves it:
-//
-//  1. higher priority
-//  2. more literal path segments (more specific path)
-//  3. no trailing wildcard before wildcard
-//  4. fewer path parameters
-//  5. a specific method before "*"
-//  6. more conditions
-//  7. older rule (identifiers are time ordered)
 func sortRules(list []*compiledRule) {
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
@@ -223,7 +207,6 @@ func sortRules(list []*compiledRule) {
 	})
 }
 
-// resolve returns the rule that serves the request, or nil.
 func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compiledRule, map[string]string) {
 	method := strings.ToUpper(in.Method)
 	for _, r := range list {
@@ -243,8 +226,6 @@ func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compi
 	return nil, nil
 }
 
-// Ordered returns rules in resolution order (the order in which they are tried). Rules
-// that do not compile are placed last.
 func Ordered(list []api.MockRule) []api.MockRule {
 	compiled := make([]*compiledRule, 0, len(list))
 	var broken []api.MockRule

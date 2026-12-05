@@ -1,8 +1,3 @@
-// Package store contains every SQL statement of the application.
-//
-// Workspace isolation rule: every method that reads or writes tenant data takes the
-// workspace identifier as an explicit argument and includes it in the WHERE clause, even
-// when a globally unique identifier would be sufficient to find the row.
 package store
 
 import (
@@ -17,13 +12,10 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// ErrNotFound is returned when a row does not exist in the caller's workspace.
 var ErrNotFound = errors.New("not found")
 
-// ErrConflict is returned when a uniqueness rule is violated.
 var ErrConflict = errors.New("conflict")
 
-// DBTX is satisfied by *pgxpool.Pool and pgx.Tx.
 type DBTX interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -31,18 +23,15 @@ type DBTX interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
-// Store provides data access.
 type Store struct {
 	Pool *pgxpool.Pool
 	Box  *secrets.Box
 }
 
-// New returns a store bound to a pool.
 func New(pool *pgxpool.Pool, box *secrets.Box) *Store {
 	return &Store{Pool: pool, Box: box}
 }
 
-// Tx runs fn inside a transaction.
 func (s *Store) Tx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -85,7 +74,6 @@ func queryOne[T any](ctx context.Context, db DBTX, sql string, args ...any) (*T,
 	return v, nil
 }
 
-// mapErr converts constraint violations to sentinel errors.
 func mapErr(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
@@ -93,7 +81,7 @@ func mapErr(err error) error {
 		case "23505":
 			return ErrConflict
 		case "23503":
-			return ErrNotFound // a referenced row does not exist (or was removed concurrently)
+			return ErrNotFound
 		}
 	}
 	return err
@@ -109,7 +97,6 @@ func affected(tag pgconn.CommandTag, err error) error {
 	return nil
 }
 
-// PageParams are the common cursor pagination inputs.
 type PageParams struct {
 	Cursor string
 	Limit  int
@@ -125,7 +112,6 @@ func (p PageParams) limit() int {
 	return p.Limit
 }
 
-// page converts limit+1 fetched rows into a page.
 func page[T any](rows []T, limit int, id func(T) string) api.Page[T] {
 	out := api.Page[T]{Items: rows}
 	if len(rows) > limit {
@@ -139,7 +125,6 @@ func page[T any](rows []T, limit int, id func(T) string) api.Page[T] {
 	return out
 }
 
-// nullable converts "" to nil for nullable uuid/text parameters.
 func nullable(s string) *string {
 	if s == "" {
 		return nil

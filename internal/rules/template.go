@@ -7,13 +7,11 @@ import (
 	"strings"
 )
 
-// Template is text with {{ expression }} placeholders.
 type Template struct {
-	literal []string      // len(parts)+1 literals around the expressions
-	parts   []*Expression // compiled placeholders
+	literal []string
+	parts   []*Expression
 }
 
-// CompileTemplate parses text. Text without placeholders compiles to a constant.
 func CompileTemplate(text string) (*Template, error) {
 	t := &Template{}
 	rest := text
@@ -40,15 +38,12 @@ func CompileTemplate(text string) (*Template, error) {
 	}
 }
 
-// Constant reports whether the template has no placeholders.
 func (t *Template) Constant() bool { return len(t.parts) == 0 }
 
-// single reports whether the template is exactly one placeholder with no surrounding text.
 func (t *Template) single() bool {
 	return len(t.parts) == 1 && t.literal[0] == "" && t.literal[1] == ""
 }
 
-// Render evaluates the placeholders and joins the result as text.
 func (t *Template) Render(ctx context.Context, vars map[string]any) (string, error) {
 	if t.Constant() {
 		return t.literal[0], nil
@@ -66,8 +61,6 @@ func (t *Template) Render(ctx context.Context, vars map[string]any) (string, err
 	return sb.String(), nil
 }
 
-// Value evaluates the template. A template that is exactly one placeholder keeps the
-// type of its result (number, object, ...); otherwise the result is a string.
 func (t *Template) Value(ctx context.Context, vars map[string]any) (any, error) {
 	if t.single() {
 		return t.parts[0].Eval(ctx, vars)
@@ -75,12 +68,10 @@ func (t *Template) Value(ctx context.Context, vars map[string]any) (any, error) 
 	return t.Render(ctx, vars)
 }
 
-// JSONTemplate is a JSON document whose string leaves may contain placeholders.
 type JSONTemplate struct {
-	root any // string leaves replaced by *Template where they have placeholders
+	root any
 }
 
-// CompileJSONTemplate walks doc (decoded JSON) and compiles every templated string.
 func CompileJSONTemplate(doc any) (*JSONTemplate, error) {
 	count := 0
 	root, err := compileNode(doc, &count, 0)
@@ -128,7 +119,6 @@ func compileNode(n any, count *int, depth int) (any, error) {
 	return n, nil
 }
 
-// Render produces the concrete JSON value.
 func (j *JSONTemplate) Render(ctx context.Context, vars map[string]any) (any, error) {
 	return renderNode(ctx, j.root, vars)
 }

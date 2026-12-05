@@ -1,4 +1,3 @@
-// Package app wires the components of the server process together.
 package app
 
 import (
@@ -29,7 +28,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/web"
 )
 
-// NewLogger builds the structured logger. Logs never contain payloads, headers or secrets.
 func NewLogger(cfg *config.Config) *slog.Logger {
 	level := slog.LevelInfo
 	switch cfg.LogLevel {
@@ -47,14 +45,12 @@ func NewLogger(cfg *config.Config) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
 }
 
-// OutboundPolicy converts configuration into the outbound network policy.
 func OutboundPolicy(cfg *config.Config) outbound.Policy {
 	return outbound.Policy{Mode: cfg.Outbound.Mode, AllowCIDRs: cfg.Outbound.AllowCIDRs, DenyCIDRs: cfg.Outbound.DenyCIDRs,
 		AllowPorts: cfg.Outbound.AllowPorts, RequireHTTPS: cfg.Outbound.RequireHTTPS, AllowHosts: cfg.Outbound.AllowHosts,
 		AllowURLPrefixes: cfg.Outbound.AllowURLPrefixes}
 }
 
-// App is a running server process.
 type App struct {
 	Config   *config.Config
 	Log      *slog.Logger
@@ -66,17 +62,14 @@ type App struct {
 	Ingest   *ingest.Service
 	Janitor  *lifecycle.Janitor
 	Outbound *outbound.Client
-	Listener net.Listener // optional pre-bound listener (tests)
+	Listener net.Listener
 }
 
-// Options adjust how the app is built.
 type Options struct {
 	SkipMigrate bool
-	Engine      delivery.Config // overrides for tests
+	Engine      delivery.Config
 }
 
-// New connects to the database, applies migrations and builds the components selected by
-// the configured role.
 func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options) (*App, error) {
 	pool, err := db.Connect(ctx, cfg.DatabaseURL, cfg.DBMaxConns)
 	if err != nil {
@@ -148,15 +141,11 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	return a, nil
 }
 
-// Close releases resources.
 func (a *App) Close() {
 	a.Outbound.Close()
 	a.Pool.Close()
 }
 
-// Run serves until ctx is cancelled, then shuts down gracefully: the HTTP server stops
-// accepting connections and finishes in-flight requests, the delivery engine drains, and
-// pending usage counters are flushed.
 func (a *App) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	errc := make(chan error, 4)
@@ -175,7 +164,7 @@ func (a *App) Run(ctx context.Context) error {
 			Handler:           a.Server.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       60 * time.Second,
-			WriteTimeout:      90 * time.Second, // streams extend their deadline per write
+			WriteTimeout:      90 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			MaxHeaderBytes:    64 << 10,
 			ErrorLog:          slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn),

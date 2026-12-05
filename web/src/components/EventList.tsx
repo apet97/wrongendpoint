@@ -30,13 +30,11 @@ export interface EventListProps {
   selectedId?: string;
   onSelect: (id: string) => void;
   initialSearch?: string;
-  /** Opens the replay dialog for the checked events. Omit to hide the bulk replay action. */
   onReplay?: (eventIds: string[]) => void;
   empty: ReactNode;
   canWrite: boolean;
 }
 
-/** Chronological, filterable, virtualized event list with live updates and keyboard navigation. */
 export function EventList({ endpointId, mockId, selectedId, onSelect, initialSearch = '', onReplay, empty, canWrite }: EventListProps) {
   const qc = useQueryClient();
   const [search, setSearch] = useState(initialSearch);
@@ -48,8 +46,6 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  // Screen readers learn about live events through a polite live region. Arrivals are
-  // counted for one second and announced together, so that a burst is one message.
   const [announcement, setAnnouncement] = useState('');
   const arrivals = useRef<{ count: number; last: string; timer?: ReturnType<typeof setTimeout> }>({ count: 0, last: '' });
   const announce = useCallback((ev: Event) => {
@@ -93,7 +89,6 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
     onEvent: useCallback(
       (ev: Event) => {
         if (filtered) {
-          // The server evaluates filters; a refetch keeps the filtered list exact.
           void qc.invalidateQueries({ queryKey });
           return;
         }
@@ -123,7 +118,6 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
     if (lastIndex >= events.length - 10 && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
   }, [lastIndex, events.length, query]);
 
-  // Keyboard: j / k or arrows move the selection, "/" focuses search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;

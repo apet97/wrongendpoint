@@ -31,15 +31,10 @@ func TestOutboundPolicyOnDestinations(t *testing.T) {
 		}
 	}
 	ok := f.c.Post("/destinations", map[string]any{"name": "public", "url": "https://203.0.114.10/hook"}).Want(201).Str("id")
-	// Changing a destination to a forbidden URL is refused as well.
 	f.c.Patch("/destinations/"+ok, map[string]any{"url": "http://127.0.0.1:8080/"}).Want(422)
-	// Server-side test requests go through the same policy.
 	f.c.Post("/test-cases", map[string]any{"name": "t", "target": map[string]any{"type": "destination", "id": ok}, "request": map[string]any{"method": "GET"}, "assertions": []any{}}).Want(201)
 }
 
-// The policy is enforced when the connection is made, whatever is stored: a destination
-// that was saved under a permissive policy (or whose DNS name now points elsewhere) is
-// blocked at delivery time and nothing reaches the forbidden address.
 func TestOutboundPolicyEnforcedAtDeliveryTime(t *testing.T) {
 	dbURL := testutil.NewDatabase(t)
 	sink := newSink(t)
@@ -90,7 +85,6 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 		t.Fatalf("new destination must be unverified: %v", d)
 	}
 	f.route(epID, []string{id}, nil)
-	// Unverified: not routed, not replayable, not testable.
 	_, e1 := send(t, epURL, `{}`, nil)
 	if ev := f.c.Get("/events/" + e1).Want(200).Map(); ev["route_count"] != float64(0) {
 		t.Fatalf("events must not be routed to an unverified destination: %v", ev["route_count"])
@@ -98,7 +92,6 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 	f.c.Post("/replays", map[string]any{"event_ids": []string{e1}, "target": "destination", "destination_id": id}).Want(409)
 	f.c.Post("/destinations/"+id+"/test", nil).Want(409)
 
-	// An echo service does not pass: the code is never sent to the destination.
 	sink.Handle = func(_ int, r received) (int, string, time.Duration) {
 		return 200, string(r.Body) + r.Header.Get("User-Agent"), 0
 	}
@@ -110,7 +103,6 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 			t.Fatal("the verification code was sent to the destination")
 		}
 	}
-	// The owner returns the code: verified.
 	sink.Handle = func(_ int, r received) (int, string, time.Duration) {
 		if r.Header.Get("X-Wrongendpoint-Verification-Request") == "1" {
 			return 200, `{"verification":"` + code + `"}`, 0
@@ -123,7 +115,6 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 	_, e2 := send(t, epURL, `{}`, nil)
 	f.waitDeliveries("&event_id="+e2, "succeeded", 1, 10*time.Second)
 	f.c.Post("/destinations/"+id+"/test", nil).Want(200)
-	// Changing the host resets verification; changing only the path does not.
 	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": sink.URL + "/other"}).Want(200).Map(); d["verified"] != true {
 		t.Fatal("same host must stay verified")
 	}
@@ -131,7 +122,6 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": other.URL + "/hook"}).Want(200).Map(); d["verified"] != false {
 		t.Fatal("a new host must be verified again")
 	}
-	// Alternative: well-known file.
 	other.Handle = func(_ int, r received) (int, string, time.Duration) {
 		if r.Path == "/.well-known/wrongendpoint-verification" {
 			return 200, code, 0
@@ -174,7 +164,6 @@ func TestOperationalEndpointsAndHostSeparation(t *testing.T) {
 	}
 	ingestHost := "ingest.localhost:" + env.Cfg.BaseURL.Port()
 	token := epURL[strings.LastIndex(epURL, "/")+1:]
-	// The application origin does not serve ingest paths, and the ingest origin serves nothing else.
 	if s, _ := get("/in/"+token, "", nil); s != 404 {
 		t.Errorf("ingest path on the application origin: %d", s)
 	}
@@ -187,7 +176,6 @@ func TestOperationalEndpointsAndHostSeparation(t *testing.T) {
 	if s, _ := get("/", ingestHost, nil); s != 404 {
 		t.Errorf("application on the ingest origin: %d", s)
 	}
-	// Health and metrics.
 	if s, body := get("/healthz", "", nil); s != 200 || !strings.Contains(body, "ok") {
 		t.Errorf("healthz: %d", s)
 	}
@@ -201,7 +189,6 @@ func TestOperationalEndpointsAndHostSeparation(t *testing.T) {
 	if s != 200 || !strings.Contains(body, "wrongendpoint_ingest_requests_total") {
 		t.Errorf("metrics: %d", s)
 	}
-	// Metric labels are low-cardinality: no workspace, endpoint or token values.
 	if strings.Contains(body, c.Workspace) || strings.Contains(body, token) {
 		t.Error("metrics expose tenant identifiers")
 	}
@@ -239,7 +226,6 @@ func TestDemoMode(t *testing.T) {
 	if me["user"].(map[string]any)["is_demo"] != true || ws["is_demo"] != true || ws["role"] != "member" || ws["max_events"] != float64(500) || ws["expires_at"] == nil {
 		t.Fatalf("demo workspace: %v", ws)
 	}
-	// Synthetic data is present and deliveries flow to the built-in sink only.
 	if n := len(c.Get("/endpoints").Want(200).Items()); n != 3 {
 		t.Fatalf("demo endpoints: %d", n)
 	}
@@ -262,7 +248,6 @@ func TestDemoMode(t *testing.T) {
 			t.Fatalf("demo destination outside the sink: %v", d["url"])
 		}
 	}
-	// Forwarding anywhere else is impossible; administration and export are closed.
 	for _, u := range []string{"https://example.com/hook", "http://127.0.0.1:9/x", "https://attacker.example/collect", env.BaseURL + "/api/v1/instance",
 		env.BaseURL + "/demo/sink/../../api/v1/instance", env.BaseURL + "/demo/sink/%2e%2e/x", env.BaseURL + "/in/abc", "http://localhost:" + env.Cfg.BaseURL.Port() + "/demo/sink/ok"} {
 		c.Post("/destinations", map[string]any{"name": "x", "url": u}).Want(422)
@@ -273,9 +258,7 @@ func TestDemoMode(t *testing.T) {
 	c.Post("/workspace/invitations", map[string]any{"email": "a@example.com", "role": "member"}).Want(403)
 	c.Post("/workspaces", map[string]any{"name": "more"}).Want(403)
 	c.Patch("/auth/me", map[string]any{"name": "x"}).Want(403)
-	// Demo accounts cannot be used to sign in with a password.
 	c.Post("/auth/login", map[string]any{"email": me["user"].(map[string]any)["email"], "password": "!"}).Want(401)
-	// Two visitors get separate workspaces.
 	c2 := env.NewClient()
 	me2 := c2.Post("/auth/demo", nil).Want(200).Map()
 	if me2["workspaces"].([]any)[0].(map[string]any)["id"] == c.Workspace {
@@ -283,7 +266,6 @@ func TestDemoMode(t *testing.T) {
 	}
 	c2.Workspace = c.Workspace
 	c2.Get("/events").Want(404)
-	// Expired demo workspaces are removed by housekeeping.
 	ctx := context.Background()
 	env.App.Pool.Exec(ctx, `UPDATE workspaces SET expires_at = now() - interval '1 minute' WHERE id = $1`, c.Workspace) //nolint:errcheck
 	if err := env.App.Janitor.Once(ctx); err != nil {
@@ -292,8 +274,6 @@ func TestDemoMode(t *testing.T) {
 	c.Get("/events").Want(404)
 }
 
-// TestWorkerProcessKilledMidDelivery kills a real worker process with SIGKILL while a
-// delivery is in flight and checks that another worker recovers the delivery.
 func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs the server binary")
@@ -343,7 +323,6 @@ func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 		t.Fatalf("after the kill the delivery is still leased to the dead worker, got %v", d["status"])
 	}
 
-	// A new worker starts; the lease (5 s timeout + 1 s margin) expires and the delivery is recovered.
 	testutil.Start(t, testutil.Options{DBURL: dbURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
 	done := f.waitDeliveries("&event_id="+eventID, "succeeded", 1, 30*time.Second)[0]
 	attempts := f.c.Get("/deliveries/" + done["id"].(string)).Want(200).Map()["attempts"].([]any)

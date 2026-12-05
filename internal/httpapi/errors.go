@@ -11,8 +11,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
-// Error is the error body of every API response with a 4xx or 5xx status.
-// It follows RFC 9457 (problem details) and adds a stable machine-readable code.
 type Error struct {
 	Status    int                 `json:"status" doc:"HTTP status code."`
 	Code      string              `json:"code" doc:"Stable machine-readable error code."`
@@ -25,7 +23,6 @@ type Error struct {
 func (e *Error) Error() string  { return e.Detail }
 func (e *Error) GetStatus() int { return e.Status }
 
-// ContentType implements huma.ContentTypeFilter.
 func (e *Error) ContentType(ct string) string {
 	if ct == "application/json" {
 		return "application/problem+json"
@@ -93,7 +90,6 @@ func errConflict(code, msg string) error {
 	return newError(http.StatusConflict, code, msg)
 }
 
-// errInvalid reports a semantic validation failure on a field.
 func errInvalid(field, msg string) error {
 	e := newError(http.StatusUnprocessableEntity, "", msg)
 	if field != "" {
@@ -106,8 +102,6 @@ func errLimit(msg string) error {
 	return newError(http.StatusUnprocessableEntity, "limit_exceeded", msg)
 }
 
-// mapStoreErr converts storage errors into API errors. Rows of other workspaces are
-// reported exactly like rows that do not exist.
 func (s *Server) mapStoreErr(err error, what string) error {
 	switch {
 	case err == nil:
@@ -124,7 +118,6 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return apiErr
 	}
 	if errors.Is(err, context.Canceled) {
-		// The client went away; nobody reads this response and it is not a server fault.
 		return newError(499, "client_closed_request", "The request was cancelled by the client.")
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

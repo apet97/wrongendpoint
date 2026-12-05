@@ -12,11 +12,8 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// MaxResponseDelay bounds the configured response delay.
 const MaxResponseDelay = 30 * time.Second
 
-// HeadersFromRequest returns the request headers in a stable order. net/http does not
-// expose the original header order, so headers are sorted by name; values keep their order.
 func HeadersFromRequest(r *http.Request) []api.Header {
 	names := make([]string, 0, len(r.Header))
 	for name := range r.Header {
@@ -43,7 +40,6 @@ func sortStrings(s []string) {
 	}
 }
 
-// SplitTokenPath splits "/in/<token>/rest" (after the prefix was removed) into token and rest.
 func SplitTokenPath(escapedPath, prefix string) (token, rest string) {
 	p := strings.TrimPrefix(escapedPath, prefix)
 	token, rest, found := strings.Cut(p, "/")
@@ -55,9 +51,8 @@ func SplitTokenPath(escapedPath, prefix string) (token, rest string) {
 	return token, rest
 }
 
-// Handler serves POST|GET|... /in/{token}[/path].
 func (s *Service) Handler() http.Handler {
-	scanLimiter := netutil.NewKeyedLimiter(2, 20, 100_000) // unknown-token probes per client address
+	scanLimiter := netutil.NewKeyedLimiter(2, 20, 100_000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, rest := SplitTokenPath(r.URL.EscapedPath(), "/in/")
 		ip := netutil.ClientIP(r, s.cfg.TrustedProxies)

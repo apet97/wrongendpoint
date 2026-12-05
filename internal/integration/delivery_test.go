@@ -44,7 +44,6 @@ func TestDeliverySuccessTransformAndHistory(t *testing.T) {
 	if gotPlain == nil || gotShaped == nil {
 		t.Fatalf("both destinations must receive the event: %+v", sink.Requests())
 	}
-	// Untransformed forwarding sends the original bytes and headers, plus identity and auth.
 	if string(gotPlain.Body) != body || gotPlain.Method != "POST" || gotPlain.Header.Get("X-Custom") != "kept" {
 		t.Errorf("plain forward altered the request: %s %q", gotPlain.Method, gotPlain.Body)
 	}
@@ -54,18 +53,15 @@ func TestDeliverySuccessTransformAndHistory(t *testing.T) {
 	if gotPlain.Header.Get("X-Wrongendpoint-Event-Id") != eventID || gotPlain.DeliveryID == "" || gotPlain.Attempt != "1" {
 		t.Errorf("identity headers missing: %v", gotPlain.Header)
 	}
-	// Transformed forwarding.
 	var shapedBody map[string]any
 	json.Unmarshal(gotShaped.Body, &shapedBody) //nolint:errcheck
 	if gotShaped.Method != "PUT" || shapedBody["order"] != "ord_1" || shapedBody["cents"] != float64(4250) || gotShaped.Header.Get("X-Order") != "ord_1" {
 		t.Errorf("transform not applied: %s %s %v", gotShaped.Method, gotShaped.Body, gotShaped.Header)
 	}
-	// HMAC destination auth is a Standard Webhooks signature whose id is the delivery id.
 	if gotShaped.Header.Get("Webhook-Id") != gotShaped.DeliveryID || !strings.HasPrefix(gotShaped.Header.Get("Webhook-Signature"), "v1,") {
 		t.Errorf("standard webhooks signature missing: %v", gotShaped.Header)
 	}
 
-	// Attempt history: request as sent with credentials masked, response captured.
 	for _, d := range done {
 		detail := f.c.Get("/deliveries/" + d["id"].(string)).Want(200).Map()
 		attempts := detail["attempts"].([]any)
@@ -114,14 +110,12 @@ func TestRetryBackoffThenSuccess(t *testing.T) {
 			t.Errorf("attempt %d: %v", i+1, a)
 		}
 	}
-	// Backoff without jitter: 100 ms, then 200 ms (allow scheduling slack, never early).
 	if gap := starts[1].Sub(starts[0]); gap < 100*time.Millisecond {
 		t.Errorf("second attempt came %s after the first; backoff is 100 ms", gap)
 	}
 	if gap := starts[2].Sub(starts[1]); gap < 200*time.Millisecond {
 		t.Errorf("third attempt came %s after the second; backoff is 200 ms", gap)
 	}
-	// All attempts carry the same delivery id and increasing attempt numbers.
 	reqs := sink.Requests()
 	if reqs[0].DeliveryID != reqs[2].DeliveryID || reqs[0].Attempt != "1" || reqs[2].Attempt != "3" {
 		t.Errorf("identity across retries: %+v", reqs)
@@ -152,7 +146,6 @@ func TestDeadLetterManualRetryAndCancel(t *testing.T) {
 	if n := sink.Count(); n != 3 {
 		t.Fatalf("destination must see exactly max_attempts requests, got %d", n)
 	}
-	// A permanent 4xx dead-letters immediately, without retries.
 	sink404 := newSink(t)
 	sink404.Handle = func(int, received) (int, string, time.Duration) { return 404, "no", 0 }
 	ep2, ep2URL := f.endpoint(nil)
@@ -162,11 +155,9 @@ func TestDeadLetterManualRetryAndCancel(t *testing.T) {
 	if d404["attempt_count"] != float64(1) || sink404.Count() != 1 {
 		t.Fatalf("404 must not be retried: %v", d404)
 	}
-	// Retrying a succeeded delivery is refused; cancelling a finished one too.
 	if code := f.c.Post("/deliveries/"+id+"/cancel", nil).Want(409).Code(); code != "not_cancellable" {
 		t.Fatalf("cancel dead: %s", code)
 	}
-	// Manual retry keeps the delivery id and continues the attempt numbering.
 	mu.Lock()
 	healthy = true
 	mu.Unlock()
@@ -179,7 +170,6 @@ func TestDeadLetterManualRetryAndCancel(t *testing.T) {
 		t.Fatalf("retry succeeded: %s", code)
 	}
 
-	// Cancel a pending delivery: no (further) attempts are made.
 	mu.Lock()
 	healthy = false
 	mu.Unlock()
@@ -244,14 +234,11 @@ func TestDestinationRateLimit(t *testing.T) {
 	}
 	f.waitDeliveries("&destination_id="+dest, "succeeded", n, 20*time.Second)
 	elapsed := time.Since(start)
-	// 20 sends at 5/s with a burst of 5 need at least (20-5)/5 = 3 s.
 	if elapsed < 2800*time.Millisecond {
 		t.Fatalf("rate limit of 5/s not honored: %d deliveries in %s", n, elapsed)
 	}
 }
 
-// Several engines work on the same queue. With a healthy destination every delivery is
-// sent exactly once, and the concurrency limit holds across engines.
 func TestConcurrentEnginesDoNotDuplicate(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
@@ -261,7 +248,6 @@ func TestConcurrentEnginesDoNotDuplicate(t *testing.T) {
 	destB := f.destination("b", sink.URL+"/b", map[string]any{"max_concurrency": 3})
 	f.route(epID, []string{destA, destB}, nil)
 
-	// Three more worker processes (in-process engines with their own pools) on the same database.
 	for i := 0; i < 3; i++ {
 		testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker" }, Quiet: true})
 	}
@@ -292,7 +278,6 @@ func TestConcurrentEnginesDoNotDuplicate(t *testing.T) {
 			t.Fatalf("delivery %s was sent %d times", id, count)
 		}
 	}
-	// Two destinations with limit 3 each share one sink: at most 6 in flight in total.
 	if max := sink.maxInFlight.Load(); max > 6 {
 		t.Fatalf("concurrency limits were exceeded across engines: %d in flight", max)
 	}
@@ -306,9 +291,6 @@ func TestConcurrentEnginesDoNotDuplicate(t *testing.T) {
 	}
 }
 
-// The destination processes the request, but the worker dies before recording the outcome.
-// The lease expires, the attempt is marked lost, and the delivery is attempted again with
-// the same delivery id: at-least-once, with the information a destination needs to de-duplicate.
 func TestWorkerCrashAfterDestinationProcessedRequest(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
@@ -323,12 +305,10 @@ func TestWorkerCrashAfterDestinationProcessedRequest(t *testing.T) {
 	f.route(epID, []string{f.destination("d", sink.URL, map[string]any{"timeout_ms": 500})}, nil)
 	_, eventID := send(t, epURL, `{"important":true}`, nil)
 	<-crashed
-	// Right after the crash the delivery is still leased.
 	d := f.deliveries("&event_id=" + eventID)[0]
 	if d["status"] != "running" {
 		t.Fatalf("delivery should still be leased, got %v", d["status"])
 	}
-	// Lease = timeout (0.5 s) + margin (2 s in tests). Then the reaper recovers it.
 	done := f.waitDeliveries("&event_id="+eventID, "succeeded", 1, 15*time.Second)[0]
 	if done["attempt_count"] != float64(2) {
 		t.Fatalf("want 2 attempts, got %v", done["attempt_count"])
@@ -347,8 +327,6 @@ func TestWorkerCrashAfterDestinationProcessedRequest(t *testing.T) {
 	}
 }
 
-// A delivery that kills its worker on every attempt must not loop forever: attempts are
-// counted when claimed, so it dead-letters after max_attempts.
 func TestPoisonDeliveryDeadLetters(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
@@ -362,8 +340,6 @@ func TestPoisonDeliveryDeadLetters(t *testing.T) {
 	}
 }
 
-// Events and pending deliveries survive a restart: the acknowledged event is in
-// PostgreSQL, and a new process picks the delivery up.
 func TestPendingDeliveriesSurviveRestart(t *testing.T) {
 	dbURL := testutil.NewDatabase(t)
 	sink := newSink(t)
@@ -380,7 +356,6 @@ func TestPendingDeliveriesSurviveRestart(t *testing.T) {
 		}
 		eventIDs = append(eventIDs, id)
 	}
-	// No worker is running: everything is acknowledged and pending.
 	if n := len(f.deliveries("&status=pending")); n != 5 || sink.Count() != 0 {
 		t.Fatalf("want 5 pending deliveries and no requests, got %d and %d", n, sink.Count())
 	}
@@ -403,7 +378,6 @@ func TestPendingDeliveriesSurviveRestart(t *testing.T) {
 	}
 }
 
-// Graceful shutdown lets in-flight attempts finish and records their outcome.
 func TestGracefulShutdownFinishesInFlight(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
@@ -423,7 +397,6 @@ func TestGracefulShutdownFinishesInFlight(t *testing.T) {
 	_ = st
 	stopped := make(chan struct{})
 	go func() { f.env.Stop(); close(stopped) }()
-	// Stop() closes the pool after shutdown, so inspect with a fresh connection.
 	<-stopped
 	_ = pool
 	env2 := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "api" }})
@@ -437,8 +410,6 @@ func TestGracefulShutdownFinishesInFlight(t *testing.T) {
 	}
 }
 
-// Unit-level check of the fencing rule on real PostgreSQL: a worker whose lease was
-// reaped cannot overwrite the state written by the next attempt.
 func TestStaleWorkerCannotOverwriteDelivery(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
 	sink := newSink(t)
@@ -453,11 +424,10 @@ func TestStaleWorkerCannotOverwriteDelivery(t *testing.T) {
 	if err != nil || len(claimA) != 1 {
 		t.Fatalf("claim a: %v %d", err, len(claimA))
 	}
-	// A second claim while the lease is held gets nothing.
 	if again, _ := st.ClaimForDestination(ctx, destID, "worker-b", 5, time.Second); len(again) != 0 {
 		t.Fatal("a leased delivery was claimed twice")
 	}
-	time.Sleep(300 * time.Millisecond) // lease (100 ms + 50 ms) expires
+	time.Sleep(300 * time.Millisecond)
 	reaped, err := st.ReapExpiredLeases(ctx, 10)
 	if err != nil || len(reaped) != 1 || reaped[0].Status != "pending" {
 		t.Fatalf("reap: %v %+v", err, reaped)
@@ -469,7 +439,6 @@ func TestStaleWorkerCannotOverwriteDelivery(t *testing.T) {
 	if err != nil || len(claimB) != 1 || claimB[0].Attempt != 2 {
 		t.Fatalf("claim b: %v %+v", err, claimB)
 	}
-	// Worker A wakes up late and reports a failure for attempt 1: fenced out.
 	applied, err := st.CompleteAttempt(ctx, &claimA[0], "worker-a", store.AttemptOutcome{Status: "failed", NextStatus: "dead", ErrorKind: "timeout", ErrorMessage: "late"})
 	if err != nil || applied {
 		t.Fatalf("stale completion must not apply: applied=%v err=%v", applied, err)
@@ -479,13 +448,11 @@ func TestStaleWorkerCannotOverwriteDelivery(t *testing.T) {
 	if status != "running" || owner != "worker-b" {
 		t.Fatalf("worker b must keep its lease: %s %s", status, owner)
 	}
-	// Worker B completes normally.
 	code := 200
 	applied, err = st.CompleteAttempt(ctx, &claimB[0], "worker-b", store.AttemptOutcome{Status: "succeeded", NextStatus: "succeeded", ResponseStatus: &code})
 	if err != nil || !applied {
 		t.Fatalf("owner completion must apply: %v %v", applied, err)
 	}
-	// The late report of worker A is kept on its own attempt row for diagnosis.
 	var a1 string
 	f.env.App.Pool.QueryRow(ctx, `SELECT status FROM delivery_attempts WHERE delivery_id = $1 AND attempt = 1`, claimA[0].ID).Scan(&a1) //nolint:errcheck
 	if a1 != "failed" {
@@ -493,10 +460,6 @@ func TestStaleWorkerCannotOverwriteDelivery(t *testing.T) {
 	}
 }
 
-// A stale worker that got a 2xx from the destination reports it after its lease was
-// reaped and while a newer attempt is already in flight. The success is a fact: the
-// delivery must become succeeded, the newer attempt must not be able to requeue or
-// dead-letter it, and a late success must never re-open a dead or cancelled delivery.
 func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
 	sink := newSink(t)
@@ -513,7 +476,6 @@ func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 		}
 		return
 	}
-	// staleClaim returns worker A's claim of attempt 1 after the lease was reaped.
 	staleClaim := func(eventID string) store.ClaimedDelivery {
 		t.Helper()
 		claim, err := st.ClaimForDestination(ctx, destID, "worker-a", 1, 50*time.Millisecond)
@@ -530,7 +492,6 @@ func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 		return claim[0]
 	}
 
-	// Case 1: a newer attempt is running when the late success arrives.
 	_, ev1 := send(t, epURL, `{"case":1}`, nil)
 	a := staleClaim(ev1)
 	b, err := st.ClaimForDestination(ctx, destID, "worker-b", 1, 10*time.Second)
@@ -544,7 +505,6 @@ func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 	if status, _, owner := state(ev1); status != "succeeded" || owner != nil {
 		t.Fatalf("a late success must finish the delivery and drop the lease: %s %v", status, owner)
 	}
-	// Worker B fails afterwards. It must not requeue or dead-letter a succeeded delivery.
 	applied, err = st.CompleteAttempt(ctx, &b[0], "worker-b", store.AttemptOutcome{Status: "failed", NextStatus: "dead", ErrorKind: "timeout", ErrorMessage: "late failure"})
 	if err != nil || applied {
 		t.Fatalf("the newer attempt lost its lease to the success: applied=%v err=%v", applied, err)
@@ -562,8 +522,6 @@ func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 		t.Fatalf("each attempt row keeps its own outcome: %s %s", a1, a2)
 	}
 
-	// Case 1b: the newer attempt never reports, because its worker is gone. Its attempt row
-	// must not stay 'running' for ever: the reaper only looks at running deliveries.
 	_, ev1b := send(t, epURL, `{"case":"1b"}`, nil)
 	a = staleClaim(ev1b)
 	if b, err = st.ClaimForDestination(ctx, destID, "worker-b", 1, 10*time.Second); err != nil || len(b) != 1 {
@@ -577,7 +535,6 @@ func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 		t.Fatalf("the abandoned attempt must be closed: delivery %s, attempt 2 %s", status, a2)
 	}
 
-	// Case 2: the delivery was dead-lettered before the late success arrives. It stays dead.
 	_, ev2 := send(t, epURL, `{"case":2}`, nil)
 	a = staleClaim(ev2)
 	b, err = st.ClaimForDestination(ctx, destID, "worker-b", 1, 10*time.Second)
@@ -594,7 +551,6 @@ func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 		t.Fatalf("a late success must not re-open a dead delivery: %s", status)
 	}
 
-	// Case 3: the delivery was cancelled by a user. It stays cancelled.
 	_, ev3 := send(t, epURL, `{"case":3}`, nil)
 	a = staleClaim(ev3)
 	var ws string
@@ -611,8 +567,6 @@ func TestLateSuccessFromStaleWorkerIsFinal(t *testing.T) {
 		t.Fatalf("a late success must not re-open a cancelled delivery: %s", status)
 	}
 
-	// Case 4: a delivery is cancelled while an attempt is in flight and the worker never
-	// reports. No attempt row may stay 'running'.
 	_, ev4 := send(t, epURL, `{"case":4}`, nil)
 	c4, err := st.ClaimForDestination(ctx, destID, "worker-a", 1, 10*time.Second)
 	if err != nil || len(c4) != 1 {

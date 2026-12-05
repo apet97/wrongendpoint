@@ -14,7 +14,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
-// PostgreSQL notification channels.
 const (
 	chanEvents     = "we_events"
 	chanDeliveries = "we_deliveries"
@@ -22,8 +21,6 @@ const (
 	chanConfig     = "we_config"
 )
 
-// Notifier coalesces notifications and relays them through PostgreSQL LISTEN/NOTIFY so
-// that every process (API replicas, workers) learns about changes made by any other.
 type Notifier struct {
 	pool  *pgxpool.Pool
 	store *store.Store
@@ -31,19 +28,16 @@ type Notifier struct {
 	log   *slog.Logger
 
 	mu         sync.Mutex
-	events     map[string][]string // workspace -> event ids
-	deliveries map[string][]string // workspace -> "id:status"
+	events     map[string][]string
+	deliveries map[string][]string
 	config     map[string]struct{}
 	wake       bool
 	kick       chan struct{}
 
-	// OnWake is called when deliveries were queued somewhere (worker processes set it).
-	OnWake func()
-	// OnConfig is called with "kind:id" when configuration changed in another process.
+	OnWake   func()
 	OnConfig func(key string)
 }
 
-// NewNotifier builds a notifier. hub may be nil in worker-only processes.
 func NewNotifier(pool *pgxpool.Pool, st *store.Store, hub *Hub, log *slog.Logger) *Notifier {
 	return &Notifier{pool: pool, store: st, hub: hub, log: log.With("component", "notifier"),
 		events: map[string][]string{}, deliveries: map[string][]string{}, config: map[string]struct{}{}, kick: make(chan struct{}, 1)}
@@ -56,7 +50,6 @@ func (n *Notifier) signal() {
 	}
 }
 
-// EventCommitted announces a committed event.
 func (n *Notifier) EventCommitted(workspaceID, eventID string) {
 	n.mu.Lock()
 	n.events[workspaceID] = append(n.events[workspaceID], eventID)
@@ -64,7 +57,6 @@ func (n *Notifier) EventCommitted(workspaceID, eventID string) {
 	n.signal()
 }
 
-// DeliveryChanged announces a delivery state change.
 func (n *Notifier) DeliveryChanged(workspaceID, deliveryID, status string) {
 	n.mu.Lock()
 	n.deliveries[workspaceID] = append(n.deliveries[workspaceID], deliveryID+":"+status)
@@ -72,7 +64,6 @@ func (n *Notifier) DeliveryChanged(workspaceID, deliveryID, status string) {
 	n.signal()
 }
 
-// JobsQueued wakes delivery workers.
 func (n *Notifier) JobsQueued() {
 	n.mu.Lock()
 	n.wake = true
@@ -80,8 +71,6 @@ func (n *Notifier) JobsQueued() {
 	n.signal()
 }
 
-// ConfigChanged tells other processes to drop cached configuration ("endpoint:<id>",
-// "mock:<id>", "workspace:<id>").
 func (n *Notifier) ConfigChanged(key string) {
 	n.mu.Lock()
 	n.config[key] = struct{}{}
@@ -89,7 +78,6 @@ func (n *Notifier) ConfigChanged(key string) {
 	n.signal()
 }
 
-// Run flushes pending notifications and listens for notifications from other processes.
 func (n *Notifier) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -108,7 +96,6 @@ func (n *Notifier) flushLoop(ctx context.Context) {
 			return
 		case <-n.kick:
 		}
-		// Short delay so that a burst of commits becomes one NOTIFY.
 		select {
 		case <-ctx.Done():
 		case <-time.After(flushDelay):
@@ -144,7 +131,6 @@ func (n *Notifier) flush(ctx context.Context) {
 			n.log.Warn("notify failed", "channel", channel, "error", err)
 		}
 	}
-	// A NOTIFY payload is limited to 8000 bytes; 150 UUIDs fit comfortably.
 	for ws, list := range events {
 		for _, part := range chunk(list, 150) {
 			send(chanEvents, ws+"|"+strings.Join(part, ","))
@@ -189,7 +175,6 @@ func (n *Notifier) listen(ctx context.Context, reconnect bool) error {
 	if err != nil {
 		return err
 	}
-	// The connection is dedicated to LISTEN; close it instead of returning it to the pool.
 	defer func() {
 		raw := conn.Hijack()
 		raw.Close(context.WithoutCancel(ctx)) //nolint:errcheck
@@ -200,7 +185,6 @@ func (n *Notifier) listen(ctx context.Context, reconnect bool) error {
 		}
 	}
 	if reconnect {
-		// Notifications may have been missed while disconnected.
 		if n.hub != nil {
 			n.hub.PublishAll(Message{Type: "resync", Data: []byte(`{}`)})
 		}
@@ -236,12 +220,10 @@ func (n *Notifier) listen(ctx context.Context, reconnect bool) error {
 func (n *Notifier) fanOutEvents(ctx context.Context, payload string) {
 	ws, list, ok := strings.Cut(payload, "|")
 	if !ok || n.hub == nil || !n.hub.HasSubscribers(ws) {
-		return // nobody is watching: skip the summary query entirely
+		return
 	}
 	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	// The query is scoped to the workspace named in the notification, and the hub only
-	// delivers to subscribers of that workspace.
 	events, err := n.store.EventSummaries(qctx, ws, strings.Split(list, ","))
 	if err != nil {
 		n.log.Warn("load event summaries for live stream", "error", err)
@@ -249,7 +231,6 @@ func (n *Notifier) fanOutEvents(ctx context.Context, payload string) {
 		return
 	}
 	for _, ev := range events {
-		// The stream goes to every subscriber with events:read. Mask what the API masks.
 		ev.Query = redact.RawQuery(ev.Query)
 		data, err := json.Marshal(ev)
 		if err != nil {

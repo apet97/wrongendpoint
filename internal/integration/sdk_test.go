@@ -9,7 +9,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
-// TestTypeScriptSDK runs the SDK's integration tests against a real server.
 func TestTypeScriptSDK(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs the TypeScript test suite")

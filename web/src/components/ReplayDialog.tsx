@@ -7,14 +7,9 @@ import { Dialog, Field, Segment, Spinner, toast } from './ui';
 export interface ReplayRequest {
   eventIds?: string[];
   deliveryIds?: string[];
-  /** Original body, offered for editing when a single event is replayed. */
   body?: string;
 }
 
-/**
- * Replay flow: choose the target, optionally edit a single request, review the preview
- * the server computed, then confirm. Bulk replays must be confirmed explicitly.
- */
 export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onClose: () => void }) {
   const single = (request.eventIds?.length ?? 0) + (request.deliveryIds?.length ?? 0) === 1;
   const isEvents = (request.eventIds?.length ?? 0) > 0;
@@ -53,7 +48,6 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
   };
 
   const ready = !isEvents || target === 'routes' || destinationId !== '';
-  // Recompute the preview whenever the plan changes.
   useEffect(() => {
     setAck(false);
     if (!ready) {
@@ -79,7 +73,6 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
       stale = true;
       clearTimeout(t);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, destinationId, edit, body, method, headers, ready]);
 
   const submit = async () => {

@@ -12,15 +12,8 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// MaxImportedRules bounds the number of rules created by one import.
 const MaxImportedRules = 500
 
-// ImportOpenAPI converts an OpenAPI 3.0 or 3.1 document into mock rules: one rule per
-// operation, answering with the documented example (or a sample generated from the
-// response schema) of its first successful response.
-//
-// Only local references ("#/components/...") are resolved. External references are never
-// fetched; they produce a warning.
 func ImportOpenAPI(document string) ([]api.MockRule, []string, error) {
 	var doc map[string]any
 	trimmed := strings.TrimSpace(document)
@@ -112,8 +105,6 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-// normalizeYAML converts YAML maps with non-string keys (for example status codes) into
-// string-keyed maps.
 func normalizeYAML(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -135,7 +126,6 @@ func normalizeYAML(v any) any {
 	return v
 }
 
-// deref follows local $ref pointers (bounded to avoid cycles).
 func (i *importer) deref(v any) any {
 	for hops := 0; hops < 20; hops++ {
 		m, ok := v.(map[string]any)
@@ -175,7 +165,6 @@ func (i *importer) response(op map[string]any, label string) api.MockResponse {
 	if len(responses) == 0 {
 		return out
 	}
-	// Preference: 200, 201, lowest other 2xx, default, lowest remaining.
 	codes := sortedKeys(responses)
 	pick := ""
 	for _, want := range []string{"200", "201"} {
@@ -260,7 +249,6 @@ func (i *importer) response(op map[string]any, label string) api.MockResponse {
 	return out
 }
 
-// sample generates a representative value for a schema.
 func (i *importer) sample(schema any, depth int, budget *int) any {
 	*budget--
 	s, _ := i.deref(schema).(map[string]any)
@@ -300,7 +288,7 @@ func (i *importer) sample(schema any, depth int, budget *int) any {
 		}
 	}
 	typ, _ := s["type"].(string)
-	if list, ok := s["type"].([]any); ok { // OpenAPI 3.1: type may be an array
+	if list, ok := s["type"].([]any); ok {
 		for _, t := range list {
 			if ts, _ := t.(string); ts != "" && ts != "null" {
 				typ = ts

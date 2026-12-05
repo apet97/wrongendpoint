@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Writes .env with freshly generated secrets for docker compose.
-# Usage: scripts/init-env.sh [base-url]        (default http://localhost:8080)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

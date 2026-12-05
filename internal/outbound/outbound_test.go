@@ -17,14 +17,12 @@ func TestCheckAddrStrict(t *testing.T) {
 		"100.64.0.1", "100.100.100.200", "0.0.0.0", "0.1.2.3", "224.0.0.1", "239.255.255.255", "240.0.0.1", "255.255.255.255",
 		"192.0.2.1", "198.51.100.7", "203.0.113.9", "198.18.0.1", "192.0.0.192", "192.88.99.1", "168.63.129.16",
 		"::1", "::", "fe80::1", "fc00::1", "fd00:ec2::254", "fd12:3456::1", "ff02::1", "2001:db8::1", "fec0::1", "100::1",
-		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", // IPv4-mapped
-		"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", // NAT64 of 127.0.0.1, 10.0.0.1, 169.254.169.254
-		"2002:7f00:1::", "2002:a00:1::1", "2002:c0a8:101::", // 6to4 of 127.0.0.1, 10.0.0.1, 192.168.1.1
-		"::127.0.0.1", "::10.0.0.1", // IPv4-compatible
-		"2001::1", // Teredo range
+		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254",
+		"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe",
+		"2002:7f00:1::", "2002:a00:1::1", "2002:c0a8:101::",
+		"::127.0.0.1", "::10.0.0.1",
+		"2001::1",
 		"64:ff9b:1::1",
-		// IPv4-translated (SIIT, RFC 6145) and other IPv6 space outside 2000::/3. A
-		// translator can route ::ffff:0:7f00:1 to 127.0.0.1. Found by the review.
 		"::ffff:0:7f00:1", "::ffff:0:a00:1", "::ffff:0:a9fe:a9fe", "::1:7f00:1", "1::", "4000::1", "::ffff:ffff:7f00:1",
 	}
 	for _, s := range blocked {
@@ -47,13 +45,11 @@ func TestCheckAddrTrustedAndLists(t *testing.T) {
 			t.Errorf("%s must be allowed in trusted mode: %v", s, err)
 		}
 	}
-	// Metadata services stay blocked in trusted mode; the deny list always wins.
 	for _, s := range []string{"169.254.169.254", "::ffff:169.254.169.254", "::ffff:0:a9fe:a9fe", "fd00:ec2::254", "100.100.100.200", "168.63.129.16", "10.9.1.1", "::ffff:10.9.1.1", "0.0.0.0", "224.0.0.1"} {
 		if err := p.CheckAddr(netip.MustParseAddr(s)); err == nil {
 			t.Errorf("%s must be blocked in trusted mode", s)
 		}
 	}
-	// An explicit allow entry opens exactly that range, even in strict mode ...
 	p = &Policy{Mode: "strict", AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24"), netip.MustParsePrefix("169.254.169.254/32")},
 		DenyCIDRs: []netip.Prefix{netip.MustParsePrefix("10.20.0.99/32")}}
 	if err := p.CheckAddr(netip.MustParseAddr("10.20.0.7")); err != nil {
@@ -62,7 +58,6 @@ func TestCheckAddrTrustedAndLists(t *testing.T) {
 	if err := p.CheckAddr(netip.MustParseAddr("169.254.169.254")); err != nil {
 		t.Errorf("explicitly allow-listed metadata address blocked: %v", err)
 	}
-	// ... but not its neighbours, and deny still wins over allow.
 	for _, s := range []string{"10.20.1.7", "10.20.0.99", "169.254.169.253"} {
 		if err := p.CheckAddr(netip.MustParseAddr(s)); err == nil {
 			t.Errorf("%s must be blocked", s)
@@ -76,7 +71,7 @@ func TestCheckURL(t *testing.T) {
 		"ftp://example.com/x", "file:///etc/passwd", "gopher://example.com", "//example.com", "example.com/hook", "http://", "https://user:pw@example.com/",
 		"http://127.0.0.1/", "http://[::1]/", "http://169.254.169.254/latest/meta-data", "http://[::ffff:10.0.0.1]/", "http://10.0.0.1:80/",
 		"https://example.com:8443/", "http://example.com:22/", "https://example.com/#frag", "http://exa mple.com/",
-		"http://0x7f.0.0.1/", // not an IP literal for Go: resolved (and then blocked) at dial time
+		"http://0x7f.0.0.1/",
 	}
 	for _, u := range bad[:len(bad)-1] {
 		if _, err := p.CheckURL(u); err == nil {
@@ -108,20 +103,15 @@ func TestCheckURL(t *testing.T) {
 	}
 }
 
-// The policy is enforced on the address that is actually dialed. A hostname that resolves
-// to a forbidden address (the DNS rebinding case) is blocked even though the URL itself
-// looks harmless.
 func TestDialTimeEnforcement(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("internal")) }))
 	defer srv.Close()
 	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
 
 	strict := NewClient(Policy{Mode: "trusted", DenyCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}}, "test")
-	// "localhost" passes the static URL check (it is a name, not an address) ...
 	if _, err := strict.Policy().CheckURL("http://localhost:" + port + "/"); err != nil {
 		t.Fatalf("static check should pass for a hostname: %v", err)
 	}
-	// ... and is blocked when the connection is made.
 	_, err := strict.Do(context.Background(), Request{Method: "GET", URL: "http://localhost:" + port + "/", Timeout: 5 * time.Second})
 	var oe *Error
 	if err == nil {
@@ -213,7 +203,6 @@ func TestResponseBoundsAndClassification(t *testing.T) {
 	}
 }
 
-// Environment proxies would bypass the address checks, so they must be ignored.
 func TestEnvironmentProxyIsIgnored(t *testing.T) {
 	proxyHit := false
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxyHit = true }))
@@ -223,7 +212,6 @@ func TestEnvironmentProxyIsIgnored(t *testing.T) {
 	t.Setenv("HTTP_PROXY", proxy.URL)
 	t.Setenv("http_proxy", proxy.URL)
 	c := NewClient(Policy{Mode: "trusted"}, "test")
-	// 127.0.0.1 is normally excluded from proxying, so use the machine-independent check on the transport.
 	if c.transport.Proxy != nil {
 		t.Fatal("the transport must not use a proxy function")
 	}

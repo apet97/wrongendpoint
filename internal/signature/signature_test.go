@@ -19,7 +19,6 @@ func req(body string, headers map[string]string) Request {
 
 func one(secret string) []Secret { return []Secret{{ID: "s1", Value: secret}} }
 
-// Vector from the GitHub documentation, "Validating webhook deliveries" (testing section).
 func TestGitHubDocumentedVector(t *testing.T) {
 	r := req("Hello, World!", map[string]string{"X-Hub-Signature-256": "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"})
 	out := Verify(Policy{Provider: GitHub}, one("It's a Secret to Everybody"), r, time.Now())
@@ -32,8 +31,6 @@ func TestGitHubDocumentedVector(t *testing.T) {
 	}
 }
 
-// Vector from the Standard Webhooks reference test suite, reproduced independently with
-// Node.js crypto and OpenSSL (see docs/verification.md).
 func TestStandardWebhooksReferenceVector(t *testing.T) {
 	headers := map[string]string{"webhook-id": "msg_p5jXN8AQM9LWM0D4loKWxJek", "webhook-timestamp": "1614265330",
 		"webhook-signature": "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="}
@@ -43,17 +40,14 @@ func TestStandardWebhooksReferenceVector(t *testing.T) {
 	if out := Verify(Policy{Provider: StandardWebhooks}, secret, req(body, headers), at); out.Status != StatusValid {
 		t.Fatalf("want valid, got %+v", out)
 	}
-	// Negative vector: last character altered.
 	headers["webhook-signature"] = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OA="
 	if out := Verify(Policy{Provider: StandardWebhooks}, secret, req(body, headers), at); out.Status != StatusInvalid {
 		t.Fatalf("want invalid, got %+v", out)
 	}
-	// Several signatures (rotation) and unknown versions are tolerated.
 	headers["webhook-signature"] = "v1a,ZWQyNTUxOQ== v1,AAAA v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
 	if out := Verify(Policy{Provider: StandardWebhooks}, secret, req(body, headers), at); out.Status != StatusValid {
 		t.Fatalf("want valid with multiple signatures, got %+v", out)
 	}
-	// Timestamp tolerance in both directions.
 	if out := Verify(Policy{Provider: StandardWebhooks}, secret, req(body, headers), at.Add(301*time.Second)); out.Status != StatusExpired {
 		t.Fatalf("want expired, got %+v", out)
 	}
@@ -69,9 +63,6 @@ func TestStandardWebhooksReferenceVector(t *testing.T) {
 	}
 }
 
-// Fixture generated with OpenSSL and Node.js:
-//
-//	printf '1700000000.%s' "$BODY" | openssl dgst -sha256 -hmac whsec_test_secret_for_fixture
 func TestStripeFixture(t *testing.T) {
 	body := `{"id":"evt_test_webhook","object":"event","type":"payment_intent.succeeded"}`
 	const sig = "347356fea7dbdbffe23a2bda1b02a2190ff6706198b0b2a46ac2391938a9bfe9"
@@ -84,7 +75,6 @@ func TestStripeFixture(t *testing.T) {
 	if out := Verify(Policy{Provider: Stripe}, secret, req(body, h), at.Add(6*time.Minute)); out.Status != StatusExpired {
 		t.Fatalf("want expired, got %+v", out)
 	}
-	// Changing the timestamp without re-signing must fail: the timestamp is part of the signed payload.
 	if out := Verify(Policy{Provider: Stripe}, secret, req(body, map[string]string{"Stripe-Signature": "t=1700000001,v1=" + sig}), at); out.Status != StatusInvalid {
 		t.Fatalf("want invalid, got %+v", out)
 	}
@@ -98,7 +88,6 @@ func TestStripeFixture(t *testing.T) {
 	}
 }
 
-// Fixture: printf '%s' "$BODY" | openssl dgst -sha256 -hmac shpss_fixture_client_secret -binary | base64
 func TestShopifyFixture(t *testing.T) {
 	body := `{"id":820982911946154508,"email":"sam@example.com"}`
 	h := map[string]string{"X-Shopify-Hmac-Sha256": "+AdWXPY50hYeleBRbI6EwELJLhVdYU0JUVjix8njUAE="}
@@ -110,7 +99,6 @@ func TestShopifyFixture(t *testing.T) {
 	}
 }
 
-// Fixture: printf '1700000000.hello' | openssl dgst -sha512 -hmac custom-secret -binary | base64
 func TestGenericHMAC(t *testing.T) {
 	p := Policy{Provider: HMAC, HMAC: &HMACPolicy{Header: "X-Signature", Algorithm: "sha512", Encoding: "base64", Prefix: "v1=", TimestampHeader: "X-Timestamp"}}
 	if err := p.Validate(); err != nil {
@@ -173,8 +161,6 @@ func TestStandardWebhooksSecretFormat(t *testing.T) {
 	}
 }
 
-// Property: for every provider, a request signed by Sign verifies, and any change to the
-// body or the secret makes verification fail.
 func TestSignVerifyRoundTrip(t *testing.T) {
 	policies := []Policy{
 		{Provider: GitHub}, {Provider: Stripe}, {Provider: Shopify}, {Provider: StandardWebhooks},

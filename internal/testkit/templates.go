@@ -10,9 +10,6 @@ func h(pairs ...string) []api.Header {
 	return out
 }
 
-// Templates are synthetic sample events shaped like real provider webhooks. All
-// identifiers, names and addresses are invented. Signature headers are not included:
-// they are computed for the chosen secret when the event is sent.
 var Templates = []api.Template{
 	{
 		ID: "github.push", Provider: "github", Name: "GitHub · push", Method: "POST", ContentType: "application/json",
@@ -264,7 +261,6 @@ var Templates = []api.Template{
 	},
 }
 
-// TemplateByID returns a template.
 func TemplateByID(id string) (api.Template, bool) {
 	for _, t := range Templates {
 		if t.ID == id {

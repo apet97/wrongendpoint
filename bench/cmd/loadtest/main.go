@@ -1,14 +1,5 @@
 //go:build unix
 
-// Command loadtest measures ingestion throughput, delivery throughput and resource use of
-// a WrongEndpoint server.
-//
-// It starts the server binary as a child process against an empty database, drives load
-// against it, samples the resident memory and CPU time of the server process, and writes
-// a Markdown report and a JSON file with the raw numbers. Nothing is estimated: every
-// figure in the report is measured in the run that produced it.
-//
-//	go run ./bench/cmd/loadtest -out bench/results
 package main
 
 import (
@@ -73,7 +64,6 @@ func must(err error) {
 	}
 }
 
-// procStats returns resident memory (MiB) and cumulative CPU time (s) of a process via ps.
 func procStats(pid int) (rssMiB, cpuSec float64) {
 	out, err := exec.Command("ps", "-o", "rss=,time=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
@@ -84,7 +74,6 @@ func procStats(pid int) (rssMiB, cpuSec float64) {
 		return 0, 0
 	}
 	kb, _ := strconv.ParseFloat(fields[0], 64)
-	// time is [[dd-]hh:]mm:ss[.cc]
 	parts := strings.Split(strings.ReplaceAll(fields[1], "-", ":"), ":")
 	var secs float64
 	for _, p := range parts {
@@ -96,13 +85,13 @@ func procStats(pid int) (rssMiB, cpuSec float64) {
 
 type sampler struct {
 	pid  int
-	peak atomic.Uint64 // KiB
+	peak atomic.Uint64
 	stop chan struct{}
 }
 
 func startSampler(pid int) *sampler {
 	s := &sampler{pid: pid, stop: make(chan struct{})}
-	s.sample() // a scenario can end before the first tick
+	s.sample()
 	go func() {
 		t := time.NewTicker(200 * time.Millisecond)
 		defer t.Stop()
@@ -139,7 +128,6 @@ func percentile(sorted []time.Duration, p float64) float64 {
 	return float64(sorted[i].Microseconds()) / 1000
 }
 
-// drive sends n requests with the given concurrency and returns latency statistics.
 func drive(name string, n, concurrency int, pid int, do func(i int) error) scenario {
 	lat := make([]time.Duration, n)
 	var errs atomic.Int64
@@ -217,7 +205,6 @@ func main() {
 	flag.Parse()
 	ctx := context.Background()
 
-	// Fresh database.
 	conn, err := pgx.Connect(ctx, *admin)
 	must(err)
 	_, _ = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_bench WITH (FORCE)")
@@ -306,23 +293,19 @@ func main() {
 		fmt.Printf("%-44s %8.0f req/s  p50 %6.2f ms  p99 %7.2f ms  errors %d  peak RSS %.0f MiB\n", sc.Name, sc.PerSecond, sc.P50Ms, sc.P99Ms, sc.Errors, sc.PeakRSSMiB)
 	}
 
-	// 1. Plain ingestion, 1 KiB bodies.
 	_, plain := newEndpoint(map[string]any{"name": "plain"})
 	small := payload(1024)
 	run(drive("ingest 1 KiB, no verification, no routes", *events, *conc, pid, func(int) error { return post(plain, small, nil) }), len(small), "each request is acknowledged after the event row is committed")
 
-	// 2. Ingestion with signature verification.
 	_, signed := newEndpoint(map[string]any{"name": "signed", "verification": map[string]any{"provider": "github"}, "secret": "bench-secret"})
 	sigOut, err := exec.Command("sh", "-c", fmt.Sprintf("printf '%%s' '%s' | openssl dgst -sha256 -hmac bench-secret | awk '{print $NF}'", string(small))).Output()
 	must(err)
 	sig := map[string]string{"X-Hub-Signature-256": "sha256=" + strings.TrimSpace(string(sigOut))}
 	run(drive("ingest 1 KiB, GitHub signature verified", *events, *conc, pid, func(int) error { return post(signed, small, sig) }), len(small), "HMAC-SHA256 verification on every request")
 
-	// 3. Larger bodies.
 	big := payload(64 << 10)
 	run(drive("ingest 64 KiB", *events/4, *conc, pid, func(int) error { return post(plain, big, nil) }), len(big), "")
 
-	// 4. Ingestion with routing and delivery to a local sink.
 	var delivered atomic.Int64
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body) //nolint:errcheck
@@ -349,9 +332,6 @@ func main() {
 	run(scenario{Name: "end-to-end delivery (ingest to destination)", Requests: n, Concurrency: 64, Seconds: total.Seconds(), PerSecond: float64(delivered.Load()) / total.Seconds(),
 		Errors: int64(n) - delivered.Load(), PeakRSSMiB: smp.done(), CPUSeconds: cpu1 - cpu0}, len(small), "time from the first request until the last delivery reached the destination; destination concurrency 64, one worker process")
 
-	// A search term in every 50th event (2 %), for the search scenario below. The newest
-	// rows then hold too few matches for one page, so search uses the trigram index and
-	// reads every match. This is the slowest case that docs/verification.md names.
 	mid := []byte(`{"id":"evt_mid","type":"invoice.created","note":"midterm-4b1e"}`)
 	midOrSmall := func(i int) []byte {
 		if i%50 == 0 {
@@ -359,24 +339,19 @@ func main() {
 		}
 		return small
 	}
-	// Optional: grow the table before the read scenarios.
 	if *preload > 0 {
 		run(drive(fmt.Sprintf("ingest 1 KiB, sustained for %d events", *preload), *preload, *conc, pid, func(i int) error { return post(plain, midOrSmall(i), nil) }), len(small),
 			"the same request as the first scenario, sent until the table has the stated size; every 50th event carries the search term of the 2 % scenario")
 	}
 
-	// 5. Read path: event listing while data is present.
 	run(drive("API list events (100 per page)", 2000, 16, pid, func(int) error { return a.call("GET", "/events?limit=100", nil, nil) }), 0, "authenticated session, workspace-scoped query")
-	// Search: a term that 20 events contain, and a term that every event contains.
 	rare := []byte(`{"id":"evt_rare","type":"invoice.paid","note":"needle-7f3a9c"}`)
 	for i := 0; i < 20; i++ {
 		must(post(plain, rare, nil))
 	}
-	// The 2 % term also in the newest 5000 events, so that the scenario exists without -preload.
 	for i := 0; i < 5000; i++ {
 		must(post(plain, midOrSmall(i), nil))
 	}
-	// Refresh planner statistics, as autovacuum does about a minute after a bulk load.
 	conn, err = pgx.Connect(ctx, dbURL)
 	must(err)
 	_, err = conn.Exec(ctx, "ANALYZE events")

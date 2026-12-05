@@ -8,8 +8,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Overview computes the operational summary of one workspace for a time window.
-// Every query is bounded by workspace and by time through an index.
 func (s *Store) Overview(ctx context.Context, ws string, window, bucket time.Duration) (*api.Overview, error) {
 	now := time.Now().UTC()
 	since := now.Add(-window).Truncate(bucket)
@@ -119,7 +117,6 @@ func (s *Store) Overview(ctx context.Context, ws string, window, bucket time.Dur
 	return out, nil
 }
 
-// WorkspaceQueue returns the delivery queue state of one workspace.
 func (s *Store) WorkspaceQueue(ctx context.Context, ws string) (*api.QueueStats, error) {
 	q := &api.QueueStats{}
 	var oldest *float64

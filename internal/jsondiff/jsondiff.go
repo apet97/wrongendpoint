@@ -1,4 +1,3 @@
-// Package jsondiff computes structural differences between JSON documents.
 package jsondiff
 
 import (
@@ -10,11 +9,8 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// MaxEntries bounds the size of a diff.
 const MaxEntries = 500
 
-// Diff returns the differences between two decoded JSON values. Objects are compared by
-// key, arrays by index. truncated is true when the result was cut at MaxEntries.
 func Diff(left, right any) (entries []api.DiffEntry, truncated bool) {
 	d := &differ{}
 	d.walk("$", left, right)

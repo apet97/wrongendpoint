@@ -21,13 +21,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// demoSink is the only destination demo workspaces can forward to. It is a controlled
-// receiver with predictable behavior:
-//
-//	/demo/sink/ok     200
-//	/demo/sink/flaky  503 about half of the time
-//	/demo/sink/fail   500 always
-//	/demo/sink/slow   200 after 1.5 s
 func demoSink() http.Handler {
 	limiter := netutil.NewKeyedLimiter(20, 100, 50_000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,9 +61,6 @@ func demoSink() http.Handler {
 	})
 }
 
-// createDemo creates an isolated demo user and workspace filled with synthetic data.
-// Demo workspaces have strict quotas, expire automatically and can only forward to demoSink
-// (enforced by the outbound host allow-list that demo mode installs).
 func (s *Server) createDemo(ctx context.Context) (string, error) {
 	var userID, wsID string
 	expires := time.Now().Add(s.cfg.DemoTTL)
@@ -87,7 +77,6 @@ func (s *Server) createDemo(ctx context.Context) (string, error) {
 		if _, err := tx.Exec(ctx, `UPDATE workspaces SET max_endpoints = 6, max_destinations = 6, max_mocks = 3 WHERE id = $1`, ws.ID); err != nil {
 			return err
 		}
-		// Demo visitors are members, not owners: workspace administration stays closed.
 		if _, err := tx.Exec(ctx, `UPDATE memberships SET role = 'member' WHERE workspace_id = $1 AND user_id = $2`, ws.ID, u.ID); err != nil {
 			return err
 		}
@@ -103,10 +92,6 @@ func (s *Server) createDemo(ctx context.Context) (string, error) {
 	return userID, nil
 }
 
-// SeedSynthetic fills a workspace with a synthetic dataset: endpoints, destinations that
-// point at the built-in sink, routes, captured events (valid, invalid and expired
-// signatures), a mock API and saved tests. It is used for demo sessions and by
-// `wrongendpoint-server seed`.
 func (s *Server) SeedSynthetic(ctx context.Context, ws, userID, origin string) error {
 	sink := s.cfg.IngestBaseURL.String() + "/demo/sink/"
 	fast := api.RetryPolicy{MaxAttempts: 4, InitialBackoffMs: 2000, MaxBackoffMs: 15000, Multiplier: 2, Jitter: 0.2, MaxAgeSeconds: 3600,
@@ -199,7 +184,6 @@ func (s *Server) SeedSynthetic(ctx context.Context, ws, userID, origin string) e
 	send(orders, "generic.order.created", nil)
 	send(stripe, "stripe.payment_intent.succeeded", endpointSigned)
 
-	// A mock API.
 	m, err := s.store.CreateMock(ctx, ws, &api.Mock{Name: "Payments API (mock)", Description: "A small programmable API.", Token: ids.Token(16), RecordRequests: true})
 	if err != nil {
 		return err
@@ -225,7 +209,6 @@ func (s *Server) SeedSynthetic(ctx context.Context, ws, userID, origin string) e
 		}
 	}
 
-	// Saved tests.
 	pi, _ := testkit.TemplateByID("stripe.payment_intent.succeeded")
 	tests := []api.TestCase{
 		{Name: "Signed Stripe payment is accepted and routed", Target: api.TestTarget{Type: "endpoint", ID: stripe.ID},

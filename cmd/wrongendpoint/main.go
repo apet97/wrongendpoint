@@ -1,4 +1,3 @@
-// Command wrongendpoint is the command-line client of WrongEndpoint.
 package main
 
 import (

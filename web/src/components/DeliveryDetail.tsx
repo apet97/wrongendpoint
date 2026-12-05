@@ -113,7 +113,6 @@ export function DeliveryActions({ delivery, canWrite, onReplay }: { delivery: De
   );
 }
 
-/** A delivery with its complete attempt history. */
 export function DeliveryDetail({ id, canWrite, onReplay, showEventLink }: { id: string; canWrite: boolean; onReplay?: (deliveryId: string) => void; showEventLink?: boolean }) {
   const [active, setActive] = useState(true);
   const q = useGet('/deliveries/{id}', { path: { id } }, { refetchInterval: active ? 2000 : false });

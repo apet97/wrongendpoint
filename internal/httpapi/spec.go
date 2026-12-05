@@ -11,8 +11,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/mock"
 )
 
-// SpecServer builds a server that is only good for inspecting the registered operations
-// and the OpenAPI document. It has no database.
 func SpecServer() *Server {
 	base, _ := url.Parse("http://localhost:8080")
 	cfg := &config.Config{BaseURL: base, IngestBaseURL: base, Demo: true, Registration: "invite", DestinationVerification: "off",
@@ -24,7 +22,6 @@ func SpecServer() *Server {
 	return s
 }
 
-// Spec returns the OpenAPI 3.1 document of the API as YAML or indented JSON.
 func Spec(asJSON bool) ([]byte, error) {
 	s := SpecServer()
 	if asJSON {

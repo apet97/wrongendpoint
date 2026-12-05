@@ -1,6 +1,3 @@
-// Package client is the Go client of the WrongEndpoint REST API. The CLI and the MCP
-// server are built on it. It uses the resource types of package api, which are the same
-// types the server generates its OpenAPI document from.
 package client
 
 import (
@@ -21,7 +18,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Error is an API error response (RFC 9457 problem details with a stable code).
 type Error struct {
 	Status    int    `json:"status"`
 	Code      string `json:"code"`
@@ -47,29 +43,23 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s [%d %s]", msg, e.Status, e.Code)
 }
 
-// IsNotFound reports whether err is a 404 API error.
 func IsNotFound(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
-// Client talks to one WrongEndpoint installation with one API token.
 type Client struct {
 	BaseURL    string
 	Token      string
 	HTTP       *http.Client
 	UserAgent  string
-	MaxRetries int // retries of safe requests after 429, 5xx or a transport error (default 2)
+	MaxRetries int
 }
 
-// New returns a client. baseURL is the installation URL, for example https://hooks.example.com.
 func New(baseURL, token string) *Client {
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{Timeout: 60 * time.Second}, UserAgent: "wrongendpoint-go", MaxRetries: 2}
 }
 
-// Do performs a request below /api/v1. Safe (GET) requests are retried with backoff on
-// 429, 502, 503, 504 and transport errors; other methods are sent exactly once unless
-// idempotencyKey is set.
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	return c.do(ctx, method, path, query, body, out, "")
 }
@@ -160,7 +150,6 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 	return c.do(ctx, http.MethodGet, path, q, nil, out, "")
 }
 
-// ListOptions are the common pagination parameters.
 type ListOptions struct {
 	Cursor string
 	Limit  int
@@ -183,7 +172,6 @@ func set(q url.Values, key, value string) {
 	}
 }
 
-// All collects every item of a paginated collection, following cursors up to max items.
 func All[T any](ctx context.Context, max int, fetch func(cursor string) (api.Page[T], error)) ([]T, error) {
 	var out []T
 	cursor := ""
@@ -206,8 +194,6 @@ func All[T any](ctx context.Context, max int, fetch func(cursor string) (api.Pag
 	}
 }
 
-// ---------------------------------------------------------------- operations
-
 func (c *Client) Instance(ctx context.Context) (out api.Instance, err error) {
 	return out, c.get(ctx, "/instance", nil, &out)
 }
@@ -225,8 +211,6 @@ func (c *Client) Overview(ctx context.Context, window string) (out api.Overview,
 	set(q, "window", window)
 	return out, c.get(ctx, "/metrics/overview", q, &out)
 }
-
-// Endpoints.
 
 func (c *Client) ListEndpoints(ctx context.Context, o ListOptions, includeArchived bool) (out api.Page[api.Endpoint], err error) {
 	q := o.values()
@@ -256,9 +240,6 @@ func (c *Client) Send(ctx context.Context, endpointID string, in api.SendInput) 
 	return out, c.Do(ctx, http.MethodPost, "/endpoints/"+endpointID+"/send", nil, in, &out)
 }
 
-// Events.
-
-// EventQuery filters event listings.
 type EventQuery struct {
 	ListOptions
 	EndpointID, MockID, Method, Verification, Search, After string
@@ -290,7 +271,6 @@ func (c *Client) GetEvent(ctx context.Context, id string, reveal bool) (out api.
 	return out, c.get(ctx, "/events/"+id, q, &out)
 }
 
-// EventBody downloads the original request bytes.
 func (c *Client) EventBody(ctx context.Context, id string) ([]byte, error) {
 	var raw []byte
 	err := c.get(ctx, "/events/"+id+"/body", nil, &raw)
@@ -313,8 +293,6 @@ func (c *Client) CompareEvents(ctx context.Context, left, right string) (out api
 func (c *Client) DeleteEvent(ctx context.Context, id string) error {
 	return c.Do(ctx, http.MethodDelete, "/events/"+id, nil, nil, nil)
 }
-
-// Destinations and routes.
 
 func (c *Client) ListDestinations(ctx context.Context, o ListOptions) (out api.Page[api.Destination], err error) {
 	return out, c.get(ctx, "/destinations", o.values(), &out)
@@ -354,9 +332,6 @@ func (c *Client) PreviewRoute(ctx context.Context, in api.RoutePreviewInput) (ou
 	return out, c.Do(ctx, http.MethodPost, "/routes/preview", nil, in, &out)
 }
 
-// Deliveries and replays.
-
-// DeliveryQuery filters delivery listings.
 type DeliveryQuery struct {
 	ListOptions
 	Status, DestinationID, EventID, ReplayID, EndpointID string
@@ -388,7 +363,6 @@ func (c *Client) PreviewReplay(ctx context.Context, in api.ReplayInput) (out api
 	return out, c.Do(ctx, http.MethodPost, "/replays/preview", nil, in, &out)
 }
 
-// CreateReplay starts a replay. A non-empty idempotencyKey makes the call safe to retry.
 func (c *Client) CreateReplay(ctx context.Context, in api.ReplayInput, idempotencyKey string) (out api.Replay, err error) {
 	return out, c.do(ctx, http.MethodPost, "/replays", nil, in, &out, idempotencyKey)
 }
@@ -396,8 +370,6 @@ func (c *Client) CreateReplay(ctx context.Context, in api.ReplayInput, idempoten
 func (c *Client) ListReplays(ctx context.Context, o ListOptions) (out api.Page[api.Replay], err error) {
 	return out, c.get(ctx, "/replays", o.values(), &out)
 }
-
-// Mocks.
 
 func (c *Client) ListMocks(ctx context.Context, o ListOptions) (out api.Page[api.Mock], err error) {
 	return out, c.get(ctx, "/mocks", o.values(), &out)
@@ -439,8 +411,6 @@ func (c *Client) ResetMock(ctx context.Context, mockID string, deleteRequests bo
 	return c.Do(ctx, http.MethodPost, "/mocks/"+mockID+"/reset", nil, map[string]bool{"delete_requests": deleteRequests}, nil)
 }
 
-// Testing tools.
-
 func (c *Client) Templates(ctx context.Context) (out []api.Template, err error) {
 	return out, c.get(ctx, "/templates", nil, &out)
 }
@@ -469,18 +439,12 @@ func (c *Client) ReportTestRun(ctx context.Context, in api.TestRunReport) (out a
 	return out, c.Do(ctx, http.MethodPost, "/test-runs/report", nil, in, &out)
 }
 
-// ---------------------------------------------------------------- live stream
-
-// StreamMessage is one server-sent event of the live stream.
 type StreamMessage struct {
-	Type string // event | delivery | resync
+	Type string
 	ID   string
 	Data json.RawMessage
 }
 
-// Stream opens the live stream and calls fn for every message until ctx is cancelled or
-// the connection ends. It does not reconnect; see the CLI's listen command for a
-// reconnect loop with catch-up.
 func (c *Client) Stream(ctx context.Context, endpointID string, types string, connected func(), fn func(StreamMessage)) error {
 	q := url.Values{}
 	set(q, "endpoint_id", endpointID)
@@ -492,7 +456,7 @@ func (c *Client) Stream(ctx context.Context, endpointID string, types string, co
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("User-Agent", c.UserAgent)
-	streamClient := &http.Client{Transport: c.HTTP.Transport} // no overall timeout for a stream
+	streamClient := &http.Client{Transport: c.HTTP.Transport}
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		return err

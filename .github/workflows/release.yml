@@ -1,8 +1,5 @@
 name: Release
 
-# Builds release archives and a container image when a version tag is pushed.
-# Nothing runs until a maintainer pushes a tag such as v1.0.0.
-# The tests run first; nothing is published when they fail.
 on:
   push:
     tags: ['v*']
@@ -72,8 +69,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: make web
       - run: scripts/release.sh "${GITHUB_REF_NAME}"
-      # A tag with a suffix (v1.2.0-rc.1) is a pre-release: it is marked as such and does
-      # not move the "latest" image tag. Image names on ghcr.io must be lower case.
       - name: Release kind and image tags
         id: kind
         run: |
@@ -92,7 +87,6 @@ jobs:
           flag=""
           if [ "$PRERELEASE" = true ]; then flag="--prerelease"; fi
           gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes --verify-tag ${flag:+"$flag"}
-      # The Dockerfile cross-compiles on the build platform, so no emulation is needed.
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:

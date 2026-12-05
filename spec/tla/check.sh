@@ -1,11 +1,4 @@
 #!/bin/sh
-# Model-checks the delivery state machine with TLC.
-#
-#   1. MCDelivery.cfg must pass: all safety and liveness properties hold.
-#   2. MCDuplicates.cfg must fail: TLC must find a trace in which the destination
-#      accepts one delivery twice. Delivery is at-least-once, not exactly-once.
-#
-# Needs Java 11 or later. Downloads tla2tools.jar (about 4 MB) on the first run.
 set -eu
 cd "$(dirname "$0")"
 

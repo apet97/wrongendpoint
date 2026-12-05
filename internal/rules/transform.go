@@ -12,8 +12,6 @@ import (
 	"strings"
 )
 
-// Transform describes how an event becomes an outbound request. The zero value forwards
-// the original method, headers and body bytes unchanged.
 type Transform struct {
 	Method         string            `json:"method,omitempty" enum:"GET,POST,PUT,PATCH,DELETE" doc:"Override the HTTP method."`
 	Path           string            `json:"path,omitempty" maxLength:"1024" doc:"Text appended to the destination URL path. Supports {{ expression }} placeholders."`
@@ -25,23 +23,19 @@ type Transform struct {
 	BodyTemplate   any               `json:"body_template,omitempty" doc:"JSON document whose string values may contain {{ expression }} placeholders. Mutually exclusive with body_expression."`
 }
 
-// IsZero reports whether the transform changes nothing.
 func (t Transform) IsZero() bool {
 	return t.Method == "" && t.Path == "" && !t.ForwardPath && !t.ForwardQuery && len(t.SetHeaders) == 0 &&
 		len(t.RemoveHeaders) == 0 && t.BodyExpression == "" && t.BodyTemplate == nil
 }
 
-// OutRequest is a fully resolved outbound request.
 type OutRequest struct {
-	Method  string
-	URL     string
-	Headers [][2]string
-	Body    []byte
-	// BodyModified is true when the body differs from the original event bytes.
+	Method       string
+	URL          string
+	Headers      [][2]string
+	Body         []byte
 	BodyModified bool
 }
 
-// droppedForwardHeaders describe the hop into WrongEndpoint and are not forwarded.
 var droppedForwardHeaders = map[string]bool{
 	"Forwarded": true, "X-Forwarded-For": true, "X-Forwarded-Host": true, "X-Forwarded-Proto": true,
 	"X-Forwarded-Port": true, "X-Real-Ip": true, "Via": true, "Accept-Encoding": true,
@@ -57,7 +51,6 @@ type compiledHeader struct {
 	tpl  *Template
 }
 
-// CompiledTransform is the executable form of Transform.
 type CompiledTransform struct {
 	spec     Transform
 	path     *Template
@@ -67,7 +60,6 @@ type CompiledTransform struct {
 	bodyTpl  *JSONTemplate
 }
 
-// ValidHeaderName reports whether name is a valid HTTP field name (RFC 9110 token).
 func ValidHeaderName(name string) bool {
 	if name == "" || len(name) > 256 {
 		return false
@@ -81,7 +73,6 @@ func ValidHeaderName(name string) bool {
 	return true
 }
 
-// ValidHeaderValue reports whether v can be sent as a header value.
 func ValidHeaderValue(v string) bool {
 	if len(v) > 8192 {
 		return false
@@ -94,7 +85,6 @@ func ValidHeaderValue(v string) bool {
 	return true
 }
 
-// CompileTransform validates and compiles a transform.
 func CompileTransform(t Transform) (*CompiledTransform, error) {
 	c := &CompiledTransform{spec: t, remove: map[string]bool{}}
 	switch t.Method {
@@ -152,10 +142,8 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 	return c, nil
 }
 
-// MaxTransformedBody bounds the size of a generated body.
 const MaxTransformedBody = 8 << 20
 
-// Apply builds the outbound request for an event and a destination URL.
 func (c *CompiledTransform) Apply(ctx context.Context, in *Input, destURL string) (*OutRequest, error) {
 	out := &OutRequest{Method: in.Method, Body: in.Body}
 	if c.spec.Method != "" {
@@ -199,7 +187,6 @@ func (c *CompiledTransform) Apply(ctx context.Context, in *Input, destURL string
 	}
 	out.URL = u.String()
 
-	// Body.
 	switch {
 	case c.bodyExpr != nil:
 		v, err := c.bodyExpr.Eval(ctx, lazyVars())
@@ -221,7 +208,6 @@ func (c *CompiledTransform) Apply(ctx context.Context, in *Input, destURL string
 		out.BodyModified = true
 	}
 
-	// Headers: original headers minus hop-by-hop and proxy headers, then removals, then sets.
 	set := map[string]string{}
 	for _, h := range c.headers {
 		v, err := h.tpl.Render(ctx, lazyVars())
@@ -254,7 +240,7 @@ func (c *CompiledTransform) Apply(ctx context.Context, in *Input, destURL string
 			out.Headers = append(out.Headers, [2]string{"Content-Type", "application/json"})
 		}
 	}
-	for _, h := range c.headers { // preserve the order of the configuration
+	for _, h := range c.headers {
 		name := http.CanonicalHeaderKey(h.name)
 		if v, ok := set[name]; ok {
 			out.Headers = append(out.Headers, [2]string{name, v})

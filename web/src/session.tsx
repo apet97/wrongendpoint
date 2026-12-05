@@ -21,7 +21,6 @@ export function useSession(): SessionValue {
   return v;
 }
 
-/** Workspace of the signed-in user. Only use below the authenticated shell. */
 export function useWorkspace(): Workspace {
   const { workspace } = useSession();
   if (!workspace) throw new Error('no workspace');
@@ -48,7 +47,6 @@ export function SessionProvider({ children, fallback }: { children: ReactNode; f
     const list = me.data?.workspaces ?? [];
     return list.find((w) => w.id === (api.workspaceId ?? rememberedWorkspace())) ?? list[0];
   }, [me.data]);
-  // Keep the SDK's workspace header in sync before any child query runs.
   if (workspace && api.workspaceId !== workspace.id) selectWorkspace(workspace.id);
   useEffect(() => {
     if (me.data === null) selectWorkspace(undefined);

@@ -2,8 +2,6 @@ import { AlertCircle, Check, CheckCircle2, Copy, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { errorMessage } from '../api';
 
-// ---------------------------------------------------------------- toasts
-
 interface Toast {
   id: number;
   kind: 'ok' | 'error';
@@ -34,9 +32,6 @@ export function Toasts() {
     },
     () => toasts,
   );
-  // Two live regions: confirmations are polite, errors are assertive. The regions stay
-  // mounted, so that screen readers notice the text that is added to them. (An empty
-  // role="alert" would do the same, but it would also count as an alert on every page.)
   const render = (t: Toast) => (
     <div key={t.id} className={`toast ${t.kind}`}>
       {t.kind === 'error' ? <AlertCircle /> : <CheckCircle2 />}
@@ -57,8 +52,6 @@ export function Toasts() {
     </div>
   );
 }
-
-// ---------------------------------------------------------------- basics
 
 export function Spinner({ label = 'Loading' }: { label?: string }) {
   return <span className="spinner" role="status" aria-label={label} />;
@@ -185,14 +178,8 @@ export function Tabs<T extends string>({ value, onChange, tabs, label }: { value
   );
 }
 
-// ---------------------------------------------------------------- dialog
-
-export function Dialog({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+export function useModalDialog(onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  // showModal() traps focus inside the dialog. When the dialog closes, focus goes back to
-  // the control that opened it. The browser does this only when close() runs while the
-  // dialog is still in the document, and React removes it on unmount; so do it here.
   useLayoutEffect(() => {
     const d = ref.current;
     const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
@@ -202,19 +189,23 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: stri
       if (opener?.isConnected) opener.focus();
     };
   }, []);
+  return {
+    ref,
+    onCancel: (e: { preventDefault: () => void }) => {
+      e.preventDefault();
+      onClose();
+    },
+    onMouseDown: (e: { target: EventTarget }) => {
+      if (e.target === ref.current) onClose();
+    },
+  };
+}
+
+export function Dialog({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const modal = useModalDialog(onClose);
+  const titleId = useId();
   return (
-    <dialog
-      ref={ref}
-      className={`dialog ${wide ? 'wide' : ''}`}
-      aria-labelledby={titleId}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onMouseDown={(e) => {
-        if (e.target === ref.current) onClose();
-      }}
-    >
+    <dialog {...modal} className={`dialog ${wide ? 'wide' : ''}`} aria-labelledby={titleId}>
       <div className="dialog-head">
         <h2 id={titleId} className="grow">
           {title}
@@ -286,13 +277,6 @@ export function ConfirmDialog({
   );
 }
 
-// ---------------------------------------------------------------- menu
-
-/**
- * A menu button (WAI-ARIA menu pattern). Opening moves focus to the first item. Arrow keys,
- * Home and End move between items. Escape, Tab and choosing an item close the menu; Escape
- * and choosing an item return focus to the trigger.
- */
 export function Menu({ trigger, children, align = 'right' }: { trigger: (props: { onClick: () => void; 'aria-expanded': boolean; 'aria-haspopup': 'menu' }) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right' }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -353,8 +337,6 @@ export function Menu({ trigger, children, align = 'right' }: { trigger: (props: 
   );
 }
 
-// ---------------------------------------------------------------- domain badges
-
 export function Method({ method }: { method: string }) {
   const cls = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? method : 'OTHER';
   return <span className={`method ${cls}`}>{method}</span>;
@@ -391,8 +373,6 @@ export function HealthBadge({ state }: { state: string }) {
   );
 }
 
-// ---------------------------------------------------------------- imperative confirmation
-
 interface ConfirmRequest {
   title: string;
   body: ReactNode;
@@ -404,7 +384,6 @@ interface ConfirmRequest {
 let confirmRequest: ConfirmRequest | null = null;
 const confirmListeners = new Set<() => void>();
 
-/** Asks the user to confirm an action. Resolves to true when confirmed. */
 export function confirm(options: Omit<ConfirmRequest, 'resolve'>): Promise<boolean> {
   return new Promise((resolve) => {
     confirmRequest = { ...options, resolve };

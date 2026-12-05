@@ -15,7 +15,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Headers that identify a delivery to the destination.
 const (
 	HeaderEventID    = "X-Wrongendpoint-Event-Id"
 	HeaderDeliveryID = "X-Wrongendpoint-Delivery-Id"
@@ -23,11 +22,8 @@ const (
 	HeaderHops       = "X-Wrongendpoint-Hops"
 )
 
-// MaxHops bounds forwarding chains between WrongEndpoint endpoints so that a route that
-// (directly or indirectly) targets its own endpoint cannot loop forever.
 const MaxHops = 5
 
-// Hops returns the forwarding depth recorded on an inbound request.
 func Hops(header func(string) string) int {
 	n, err := strconv.Atoi(header(HeaderHops))
 	if err != nil || n < 0 {
@@ -36,8 +32,6 @@ func Hops(header func(string) string) int {
 	return n
 }
 
-// ApplyOverride returns the rule input for an event with the explicit edits of a replay
-// applied. The stored event is not modified.
 func ApplyOverride(ev *store.EventRow, ov *store.RequestOverride, bodyOverride []byte) *rules.Input {
 	in := ev.Input()
 	if ov == nil {
@@ -77,9 +71,6 @@ func ApplyOverride(ev *store.EventRow, ov *store.RequestOverride, bodyOverride [
 	return in
 }
 
-// BuildRequest renders the outbound request of a delivery: event (with replay edits)
-// transformed by the route transform snapshot, addressed to the destination URL.
-// It is deterministic, so every retry of a delivery sends the same request.
 func BuildRequest(ctx context.Context, ev *store.EventRow, transform *rules.Transform, ov *store.RequestOverride, bodyOverride []byte, destURL string) (*rules.OutRequest, error) {
 	in := ApplyOverride(ev, ov, bodyOverride)
 	var t rules.Transform
@@ -100,7 +91,6 @@ func BuildRequest(ctx context.Context, ev *store.EventRow, transform *rules.Tran
 	return out, nil
 }
 
-// DeliveryIdentity is added to every outbound delivery request.
 type DeliveryIdentity struct {
 	EventID    string
 	DeliveryID string
@@ -119,8 +109,6 @@ func setHeader(headers [][2]string, name, value string) [][2]string {
 	return append(out, [2]string{canon, value})
 }
 
-// Finalize adds identity headers and destination authentication to a rendered request.
-// It returns the headers to send and a masked copy that is safe to store and display.
 func Finalize(req *rules.OutRequest, id DeliveryIdentity, auth *api.DestinationAuth, now time.Time) (send [][2]string, display []api.Header, err error) {
 	h := req.Headers
 	if id.DeliveryID != "" {
@@ -178,7 +166,6 @@ var sensitiveHeaders = map[string]bool{
 	"X-Auth-Token": true, "X-Amz-Security-Token": true, "X-Csrf-Token": true, "Api-Key": true, "X-Access-Token": true,
 }
 
-// IsSensitiveHeader reports whether a header normally carries credentials.
 func IsSensitiveHeader(name string) bool {
 	c := http.CanonicalHeaderKey(name)
 	if sensitiveHeaders[c] {

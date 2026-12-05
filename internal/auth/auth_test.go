@@ -19,7 +19,6 @@ func TestPassword(t *testing.T) {
 	if h == h2 {
 		t.Fatal("salts must differ")
 	}
-	// Unknown accounts and malformed hashes never verify.
 	for _, bad := range []string{"", "plain", "$argon2id$v=19$m=99999999,t=2,p=1$AAAA$AAAA", "$argon2i$v=19$m=1,t=1,p=1$AAAA$AAAA"} {
 		if VerifyPassword(bad, "anything") {
 			t.Errorf("%q verified", bad)

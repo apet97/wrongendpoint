@@ -1,11 +1,3 @@
-// Package outbound is the single place where WrongEndpoint opens outbound HTTP connections.
-//
-// Every forwarding path (deliveries, replays, destination verification, server-side tests)
-// uses a Client from this package. The address policy is enforced in the socket Control
-// hook, after DNS resolution and immediately before connect(2). The check therefore applies
-// to the address that is actually dialed, which defeats DNS rebinding and covers every
-// address family and Happy Eyeballs attempt. Redirects are never followed and proxies from
-// the environment are ignored.
 package outbound
 
 import (
@@ -25,37 +17,22 @@ import (
 	"time"
 )
 
-// Policy is the operator-configured outbound network policy.
 type Policy struct {
-	// Mode "strict" denies loopback, private, link-local and other special-purpose
-	// addresses. Mode "trusted" permits private and loopback addresses, for self-hosted
-	// installations that forward to internal services.
-	Mode string
-	// AllowCIDRs are permitted even when a built-in rule would deny them.
-	AllowCIDRs []netip.Prefix
-	// DenyCIDRs are always denied. They take precedence over everything else.
-	DenyCIDRs []netip.Prefix
-	// AllowPorts restricts destination ports. Empty means 80 and 443 in strict mode and
-	// any port in trusted mode.
-	AllowPorts []int
-	// RequireHTTPS rejects plain http URLs.
-	RequireHTTPS bool
-	// AllowHosts, when non-empty, is an exhaustive list of permitted hostnames.
-	AllowHosts []string
-	// AllowURLPrefixes, when non-empty, is an exhaustive list of permitted destinations:
-	// a URL must have the scheme and host:port of a prefix and a path below its path.
-	// Demo installations use it to restrict forwarding to the built-in sink.
+	Mode             string
+	AllowCIDRs       []netip.Prefix
+	DenyCIDRs        []netip.Prefix
+	AllowPorts       []int
+	RequireHTTPS     bool
+	AllowHosts       []string
 	AllowURLPrefixes []string
 }
 
-// BlockedError reports a request that the policy refused.
 type BlockedError struct {
 	Reason string
 }
 
 func (e *BlockedError) Error() string { return "blocked by outbound policy: " + e.Reason }
 
-// IsBlocked reports whether err was caused by the outbound policy.
 func IsBlocked(err error) bool {
 	var b *BlockedError
 	return errors.As(err, &b)
@@ -69,60 +46,55 @@ func mustPrefixes(list ...string) []netip.Prefix {
 	return out
 }
 
-// metadataPrefixes are cloud metadata and platform service addresses. They are denied in
-// every mode unless the operator allow-lists them explicitly.
 var metadataPrefixes = mustPrefixes(
-	"169.254.169.254/32", // AWS, GCP, Azure, DigitalOcean, OpenStack IMDS
-	"169.254.170.2/32",   // AWS ECS task metadata
-	"169.254.169.123/32", // AWS time sync
-	"100.100.100.200/32", // Alibaba Cloud metadata
-	"168.63.129.16/32",   // Azure platform services (WireServer)
-	"192.0.0.192/32",     // Oracle Cloud metadata
-	"fd00:ec2::/32",      // AWS IMDS and related services over IPv6
-	"fd20:ce::254/128",   // GCP metadata over IPv6
+	"169.254.169.254/32",
+	"169.254.170.2/32",
+	"169.254.169.123/32",
+	"100.100.100.200/32",
+	"168.63.129.16/32",
+	"192.0.0.192/32",
+	"fd00:ec2::/32",
+	"fd20:ce::254/128",
 )
 
-// specialPrefixes are non-global ranges (IANA special-purpose registries) denied in strict mode.
 var specialPrefixes = mustPrefixes(
-	"0.0.0.0/8",       // "this network"
-	"10.0.0.0/8",      // private
-	"100.64.0.0/10",   // carrier-grade NAT
-	"127.0.0.0/8",     // loopback
-	"169.254.0.0/16",  // link-local
-	"172.16.0.0/12",   // private
-	"192.0.0.0/24",    // IETF protocol assignments
-	"192.0.2.0/24",    // documentation
-	"192.88.99.0/24",  // 6to4 relay anycast (deprecated)
-	"192.168.0.0/16",  // private
-	"198.18.0.0/15",   // benchmarking
-	"198.51.100.0/24", // documentation
-	"203.0.113.0/24",  // documentation
-	"224.0.0.0/4",     // multicast
-	"240.0.0.0/4",     // reserved, includes broadcast
-	"::/128",          // unspecified
-	"::1/128",         // loopback
-	"64:ff9b:1::/48",  // local-use NAT64
-	"100::/64",        // discard-only
-	"2001::/23",       // IETF protocol assignments, includes Teredo
-	"2001:db8::/32",   // documentation
-	"3fff::/20",       // documentation
-	"5f00::/16",       // segment routing
-	"fc00::/7",        // unique local
-	"fe80::/10",       // link-local
-	"fec0::/10",       // site-local (deprecated)
-	"ff00::/8",        // multicast
+	"0.0.0.0/8",
+	"10.0.0.0/8",
+	"100.64.0.0/10",
+	"127.0.0.0/8",
+	"169.254.0.0/16",
+	"172.16.0.0/12",
+	"192.0.0.0/24",
+	"192.0.2.0/24",
+	"192.88.99.0/24",
+	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"198.51.100.0/24",
+	"203.0.113.0/24",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"::/128",
+	"::1/128",
+	"64:ff9b:1::/48",
+	"100::/64",
+	"2001::/23",
+	"2001:db8::/32",
+	"3fff::/20",
+	"5f00::/16",
+	"fc00::/7",
+	"fe80::/10",
+	"fec0::/10",
+	"ff00::/8",
 )
 
 var (
 	nat64Prefix    = netip.MustParsePrefix("64:ff9b::/96")
 	sixToFour      = netip.MustParsePrefix("2002::/16")
 	v4Compatible   = netip.MustParsePrefix("::/96")
-	v4Translated   = netip.MustParsePrefix("::ffff:0:0:0/96") // SIIT (RFC 6145)
+	v4Translated   = netip.MustParsePrefix("::ffff:0:0:0/96")
 	globalUnicast6 = netip.MustParsePrefix("2000::/3")
 )
 
-// embeddedIPv4 returns the IPv4 address carried inside transition-mechanism IPv6 addresses.
-// A packet to such an address can reach the embedded IPv4 host, so the IPv4 rules must apply.
 func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 	if !a.Is6() {
 		return netip.Addr{}, false
@@ -146,7 +118,6 @@ func contains(prefixes []netip.Prefix, a netip.Addr) bool {
 	return false
 }
 
-// CheckAddr decides whether a connection to addr is permitted.
 func (p *Policy) CheckAddr(addr netip.Addr) error {
 	addr = addr.Unmap().WithZone("")
 	if !addr.IsValid() {
@@ -178,9 +149,6 @@ func (p *Policy) CheckAddr(addr netip.Addr) error {
 			a.IsMulticast() || a.IsUnspecified() || a.IsInterfaceLocalMulticast() || a.IsLinkLocalMulticast() {
 			return &BlockedError{Reason: fmt.Sprintf("address %s is not a public internet address", a)}
 		}
-		// IANA assigns global unicast IPv6 only from 2000::/3. Everything else is reserved
-		// or special-purpose; a translator can route some of it to IPv4 hosts. The NAT64
-		// prefix is the exception: its embedded IPv4 address was checked above.
 		if a.Is6() && !globalUnicast6.Contains(a) && !nat64Prefix.Contains(a) {
 			return &BlockedError{Reason: fmt.Sprintf("address %s is not a global unicast address", a)}
 		}
@@ -202,8 +170,6 @@ func (p *Policy) checkPort(port int) error {
 	return nil
 }
 
-// CheckURL validates the static parts of a destination URL: scheme, host, port and
-// credentials. It does not resolve DNS; connection-time checks remain authoritative.
 func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -244,7 +210,6 @@ func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 	if len(p.AllowHosts) > 0 && !slices.Contains(p.AllowHosts, strings.ToLower(strings.TrimSuffix(host, "."))) {
 		return nil, &BlockedError{Reason: fmt.Sprintf("host %q is not on the list of permitted hosts", host)}
 	}
-	// Reject obviously forbidden IP literals early for fast feedback.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if err := p.CheckAddr(addr); err != nil {
 			return nil, err
@@ -256,7 +221,6 @@ func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 }
 
 func (p *Policy) underAllowedPrefix(u *url.URL) bool {
-	// Dot segments and encoded separators could step outside the permitted path.
 	raw := strings.ToLower(u.EscapedPath())
 	if strings.Contains(raw, "..") || strings.Contains(raw, "%2e") || strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(raw, "\\") || strings.Contains(raw, "//") {
 		return false
@@ -273,7 +237,6 @@ func (p *Policy) underAllowedPrefix(u *url.URL) bool {
 	return false
 }
 
-// control runs for every socket immediately before connect, with the resolved address.
 func (p *Policy) control(network, address string, _ syscall.RawConn) error {
 	if !strings.HasPrefix(network, "tcp") {
 		return &BlockedError{Reason: "only TCP connections are permitted"}
@@ -288,14 +251,12 @@ func (p *Policy) control(network, address string, _ syscall.RawConn) error {
 	return p.checkPort(int(ap.Port()))
 }
 
-// Client performs policy-checked outbound requests.
 type Client struct {
 	policy    *Policy
 	transport *http.Transport
 	userAgent string
 }
 
-// NewClient builds a client that enforces policy on every connection.
 func NewClient(policy Policy, userAgent string) *Client {
 	p := &policy
 	dialer := &net.Dialer{
@@ -304,41 +265,36 @@ func NewClient(policy Policy, userAgent string) *Client {
 		Control:   p.control,
 	}
 	tr := &http.Transport{
-		Proxy:                  nil, // never use environment proxies: they would bypass the address checks
+		Proxy:                  nil,
 		DialContext:            dialer.DialContext,
 		ForceAttemptHTTP2:      true,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:    10 * time.Second,
-		ResponseHeaderTimeout:  0, // bounded by the per-request context
+		ResponseHeaderTimeout:  0,
 		ExpectContinueTimeout:  time.Second,
 		MaxIdleConns:           256,
 		MaxIdleConnsPerHost:    8,
 		MaxConnsPerHost:        0,
 		IdleConnTimeout:        60 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10,
-		DisableCompression:     true, // capture responses as sent; avoids decompression bombs
+		DisableCompression:     true,
 	}
 	return &Client{policy: p, transport: tr, userAgent: userAgent}
 }
 
-// Policy returns the enforced policy.
 func (c *Client) Policy() *Policy { return c.policy }
 
-// Close releases idle connections.
 func (c *Client) Close() { c.transport.CloseIdleConnections() }
 
-// Request describes one outbound HTTP request.
 type Request struct {
-	Method  string
-	URL     string
-	Headers [][2]string
-	Body    []byte
-	Timeout time.Duration
-	// MaxResponseBytes bounds how much of the response body is kept.
+	Method           string
+	URL              string
+	Headers          [][2]string
+	Body             []byte
+	Timeout          time.Duration
 	MaxResponseBytes int
 }
 
-// Response is the bounded result of an outbound request.
 type Response struct {
 	Status     int
 	Headers    [][2]string
@@ -348,7 +304,6 @@ type Response struct {
 	Duration   time.Duration
 }
 
-// Error kinds classify failures for retry decisions and diagnostics.
 const (
 	KindBlocked    = "blocked"
 	KindDNS        = "dns"
@@ -360,7 +315,6 @@ const (
 	KindInvalidURL = "invalid_url"
 )
 
-// Error is a classified transport failure.
 type Error struct {
 	Kind string
 	Err  error
@@ -400,7 +354,6 @@ func classify(ctx context.Context, err error) *Error {
 	return &Error{Kind: KindProtocol, Err: errors.New(trimURLError(err))}
 }
 
-// trimURLError removes the "Post \"url\": " prefix so stored messages do not repeat the URL.
 func trimURLError(err error) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
@@ -409,17 +362,14 @@ func trimURLError(err error) string {
 	return err.Error()
 }
 
-// hopHeaders are connection-specific and must not be forwarded.
 var hopHeaders = map[string]bool{
 	"Connection": true, "Proxy-Connection": true, "Keep-Alive": true, "Proxy-Authenticate": true,
 	"Proxy-Authorization": true, "Te": true, "Trailer": true, "Transfer-Encoding": true, "Upgrade": true,
 	"Host": true, "Content-Length": true, "Expect": true,
 }
 
-// IsHopHeader reports whether a header is connection-specific and is never forwarded.
 func IsHopHeader(name string) bool { return hopHeaders[http.CanonicalHeaderKey(name)] }
 
-// Do sends req. A non-2xx response is not an error; the caller inspects Response.Status.
 func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	u, err := c.policy.CheckURL(req.URL)
 	if err != nil {
@@ -451,12 +401,11 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	if hreq.Header.Get("User-Agent") == "" {
 		hreq.Header.Set("User-Agent", c.userAgent)
 	}
-	// Do not let net/http add Accept-Encoding: responses are captured as sent.
 	hreq.Header.Set("Accept-Encoding", "identity")
 
 	start := time.Now()
 	hreq = hreq.WithContext(withConnTrace(ctx, &remote))
-	resp, err := c.transport.RoundTrip(hreq) // RoundTrip never follows redirects
+	resp, err := c.transport.RoundTrip(hreq)
 	if err != nil {
 		return nil, classify(ctx, err)
 	}
@@ -496,9 +445,6 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	return out, nil
 }
 
-// Resolve performs an advisory DNS resolution and reports the first policy violation.
-// It gives users early feedback when they save a destination; the dial-time check is
-// what provides the guarantee.
 func (c *Client) Resolve(ctx context.Context, rawURL string) error {
 	u, err := c.policy.CheckURL(rawURL)
 	if err != nil {

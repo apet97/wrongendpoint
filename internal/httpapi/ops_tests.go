@@ -25,7 +25,7 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-var testRunLimiter = netutil.NewKeyedLimiter(5, 100, 100_000) // per workspace
+var testRunLimiter = netutil.NewKeyedLimiter(5, 100, 100_000)
 
 func (s *Server) validateTestCase(ctx context.Context, ws string, t *api.TestCase) error {
 	if strings.TrimSpace(t.Name) == "" {
@@ -104,7 +104,6 @@ func headerList(m map[string]string) []api.Header {
 	return out
 }
 
-// runTestCase executes a test case on the server and records the run.
 func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret string) (*api.TestRun, error) {
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
@@ -199,7 +198,6 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			fail(err.Error())
 			break
 		}
-		// The same policy-enforcing client as deliveries: tests cannot reach forbidden networks.
 		resp, err := s.outbound.Do(ctx, outbound.Request{Method: outReq.Method, URL: outReq.URL, Headers: sendHeaders, Body: outReq.Body,
 			Timeout: time.Duration(d.TimeoutMs) * time.Millisecond, MaxResponseBytes: s.cfg.ResponseCaptureSize})
 		if err != nil {
@@ -232,9 +230,6 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		}
 		view := displayBody(body, false)
 		view.Size, view.Truncated = len(obs.Body), len(obs.Body) > len(body)
-		// The run is stored and every viewer can read it. Assertions above saw the real
-		// headers; the stored copy masks credentials (a destination's Set-Cookie), as in
-		// delivery attempts.
 		run.Response = &api.TestResponse{Status: obs.Status, Headers: maskHeaders(obs.Headers, api.Redaction{}), Body: view, DurationMs: obs.DurationMs, EventID: eventID}
 	}
 	run.DurationMs = int(time.Since(start).Milliseconds())
@@ -308,8 +303,6 @@ func (s *Server) registerTests() {
 			}
 			return out(api.SchemaValidateResult{Valid: len(violations) == 0, Errors: violations}), nil
 		}, maxBody(4<<20), describe("Draft 2020-12 by default. Schemas must be self-contained: references to files or URLs are refused."))
-
-	// ---- test cases
 
 	type listIn struct {
 		PageIn
@@ -458,8 +451,6 @@ func (s *Server) registerTests() {
 			if ev.EndpointID != nil {
 				endpoint, _ = s.store.GetEndpoint(ctx, ws, *ev.EndpointID)
 			}
-			// Signatures are bound to the original body and time. They are dropped and
-			// regenerated at run time so that the test stays valid.
 			drop := map[string]bool{}
 			for k := range signatureHeaders {
 				drop[k] = true
@@ -471,9 +462,6 @@ func (s *Server) registerTests() {
 					drop[http.CanonicalHeaderKey(th)] = true
 				}
 			}
-			// Without include_sensitive_headers the test case gets what the event detail
-			// shows: credential-like query parameters masked, credential headers and the
-			// headers that the endpoint redacts left out. Viewers can read test cases.
 			query := ev.Query
 			redacted := map[string]bool{}
 			if !in.Body.IncludeSensitiveHeaders {
@@ -526,8 +514,6 @@ func (s *Server) registerTests() {
 			return out(*created), nil
 		}, status(http.StatusCreated), describe("Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set."))
 
-	// ---- runs
-
 	type runIn struct {
 		IDIn
 		Body struct {
@@ -575,7 +561,6 @@ func (s *Server) registerTests() {
 					return nil, s.mapStoreErr(err, "test cases")
 				}
 				cases = pg.Items
-				// Oldest first: a stable, creation-ordered suite.
 				for i, j := 0, len(cases)-1; i < j; i, j = i+1, j-1 {
 					cases[i], cases[j] = cases[j], cases[i]
 				}
@@ -585,7 +570,7 @@ func (s *Server) registerTests() {
 			for i := range cases {
 				if cases[i].Target.Type == "url" {
 					res.Total--
-					continue // local targets are run by the CLI
+					continue
 				}
 				if !testRunLimiter.Allow(p.WorkspaceID) {
 					return nil, newError(http.StatusTooManyRequests, "", "Too many test runs. Wait a moment.")

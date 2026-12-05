@@ -10,8 +10,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/auth"
 )
 
-// The committed OpenAPI document is generated from the server code. This test fails when
-// the two diverge; regenerate with `make openapi`.
 func TestOpenAPIDocumentIsCurrent(t *testing.T) {
 	want, err := Spec(false)
 	if err != nil {
@@ -86,8 +84,6 @@ func TestOpenAPIDocumentShape(t *testing.T) {
 	}
 }
 
-// Every operation declares who may call it, and write operations never accept viewers
-// unless they are self-service account or token operations.
 func TestEveryOperationDeclaresPermission(t *testing.T) {
 	s := SpecServer()
 	selfService := map[string]bool{"create-token": true, "revoke-token": true, "rotate-token": true, "remove-member": true}

@@ -1,4 +1,3 @@
-// Package testutil starts real application instances against PostgreSQL for tests.
 package testutil
 
 import (
@@ -28,7 +27,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
-// AdminURL returns the PostgreSQL URL used to create test databases.
 func AdminURL() string {
 	if v := os.Getenv("WE_TEST_DATABASE_URL"); v != "" {
 		return v
@@ -36,9 +34,6 @@ func AdminURL() string {
 	return "postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable"
 }
 
-// NewDatabase creates an empty database and returns its URL. The database is dropped when
-// the test ends. Tests are skipped when PostgreSQL is not reachable and
-// WE_TEST_DATABASE_URL is not set.
 func NewDatabase(t testing.TB) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -70,7 +65,6 @@ func NewDatabase(t testing.TB) string {
 	return u.String()
 }
 
-// Env is a running application instance.
 type Env struct {
 	T       testing.TB
 	App     *app.App
@@ -81,7 +75,6 @@ type Env struct {
 	done    chan struct{}
 }
 
-// Options customize Start.
 type Options struct {
 	DBURL  string
 	Config func(*config.Config)
@@ -89,7 +82,6 @@ type Options struct {
 	Quiet  bool
 }
 
-// BaseConfig returns a configuration suited to tests.
 func BaseConfig(dbURL string) *config.Config {
 	base, _ := url.Parse("http://127.0.0.1:0")
 	return &config.Config{
@@ -103,7 +95,6 @@ func BaseConfig(dbURL string) *config.Config {
 	}
 }
 
-// Start launches an application instance on a random loopback port.
 func Start(t testing.TB, o Options) *Env {
 	t.Helper()
 	if o.DBURL == "" {
@@ -170,7 +161,6 @@ func Start(t testing.TB, o Options) *Env {
 	return env
 }
 
-// Stop shuts the instance down gracefully and waits for it.
 func (e *Env) Stop() {
 	if e.stop == nil {
 		return
@@ -185,8 +175,6 @@ func (e *Env) Stop() {
 	e.App.Close()
 }
 
-// ---------------------------------------------------------------- API client
-
 var (
 	contractOnce sync.Once
 	contractDoc  map[string]any
@@ -194,8 +182,7 @@ var (
 	contractErr  error
 	contractMu   sync.Mutex
 	contractSch  = map[string]*jsonschema.Schema{}
-	// Covered records which operations were exercised with which statuses ("op status").
-	Covered sync.Map
+	Covered      sync.Map
 )
 
 const specURL = "urn:wrongendpoint:openapi"
@@ -221,7 +208,6 @@ func escapePointer(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "~", "~0"), "/", "~1")
 }
 
-// matchOperation finds the OpenAPI path template for a request path (below /api/v1).
 func matchOperation(method, path string) (template string, op map[string]any) {
 	paths, _ := contractDoc["paths"].(map[string]any)
 	reqParts := strings.Split(strings.Trim(path, "/"), "/")
@@ -252,8 +238,6 @@ func matchOperation(method, path string) (template string, op map[string]any) {
 	return best, op
 }
 
-// validateContract checks a response against the OpenAPI document: the status must be
-// documented for the operation and a JSON body must satisfy the documented schema.
 func validateContract(t testing.TB, method, path string, status int, contentType string, body []byte) {
 	contractOnce.Do(loadContract)
 	if contractErr != nil {
@@ -308,7 +292,6 @@ func validateContract(t testing.TB, method, path string, status int, contentType
 	}
 }
 
-// Client is an API client that validates every response against the OpenAPI contract.
 type Client struct {
 	T         testing.TB
 	Base      string
@@ -318,19 +301,16 @@ type Client struct {
 	Headers   map[string]string
 }
 
-// NewClient returns an unauthenticated client with its own cookie jar.
 func (e *Env) NewClient() *Client {
 	jar, _ := cookiejar.New(nil)
 	return &Client{T: e.T, Base: e.BaseURL, HTTP: &http.Client{Jar: jar, Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-// WithToken returns a client that authenticates with an API token.
 func (c *Client) WithToken(token string) *Client {
 	return &Client{T: c.T, Base: c.Base, HTTP: &http.Client{Timeout: 30 * time.Second}, Token: token}
 }
 
-// Resp is an API response.
 type Resp struct {
 	T      testing.TB
 	Status int
@@ -339,7 +319,6 @@ type Resp struct {
 	what   string
 }
 
-// Do performs an API request below /api/v1 and validates the response contract.
 func (c *Client) Do(method, path string, body any) *Resp {
 	c.T.Helper()
 	var rdr io.Reader
@@ -392,7 +371,6 @@ func (c *Client) Post(path string, body any) *Resp  { c.T.Helper(); return c.Do(
 func (c *Client) Patch(path string, body any) *Resp { c.T.Helper(); return c.Do("PATCH", path, body) }
 func (c *Client) Delete(path string) *Resp          { c.T.Helper(); return c.Do("DELETE", path, nil) }
 
-// Want fails the test unless the status matches.
 func (r *Resp) Want(status int) *Resp {
 	r.T.Helper()
 	if r.Status != status {
@@ -401,7 +379,6 @@ func (r *Resp) Want(status int) *Resp {
 	return r
 }
 
-// JSON decodes the body into v.
 func (r *Resp) JSON(v any) *Resp {
 	r.T.Helper()
 	if err := json.Unmarshal(r.Raw, v); err != nil {
@@ -410,7 +387,6 @@ func (r *Resp) JSON(v any) *Resp {
 	return r
 }
 
-// Map decodes the body as a JSON object.
 func (r *Resp) Map() map[string]any {
 	r.T.Helper()
 	var m map[string]any
@@ -418,14 +394,12 @@ func (r *Resp) Map() map[string]any {
 	return m
 }
 
-// Str returns a top-level string field.
 func (r *Resp) Str(key string) string {
 	r.T.Helper()
 	v, _ := r.Map()[key].(string)
 	return v
 }
 
-// Items returns the items of a page.
 func (r *Resp) Items() []map[string]any {
 	r.T.Helper()
 	var p struct {
@@ -435,7 +409,6 @@ func (r *Resp) Items() []map[string]any {
 	return p.Items
 }
 
-// List decodes a JSON array of objects.
 func (r *Resp) List() []map[string]any {
 	r.T.Helper()
 	var l []map[string]any
@@ -443,10 +416,8 @@ func (r *Resp) List() []map[string]any {
 	return l
 }
 
-// Code returns the error code of a problem response.
 func (r *Resp) Code() string { return r.Str("code") }
 
-// Setup creates the first account and returns a signed-in client bound to its workspace.
 func (e *Env) Setup() *Client {
 	e.T.Helper()
 	c := e.NewClient()
@@ -456,7 +427,6 @@ func (e *Env) Setup() *Client {
 	return c
 }
 
-// Eventually polls fn until it returns true or the timeout elapses.
 func Eventually(t testing.TB, timeout time.Duration, what string, fn func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

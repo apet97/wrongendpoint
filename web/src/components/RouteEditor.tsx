@@ -49,7 +49,6 @@ function clean<T extends object>(o: T): T {
   return out as T;
 }
 
-/** Create or edit a route: destinations, filter, transformation, and a dry run against a captured event. */
 export function RouteEditor({ endpointId, route, onClose }: { endpointId: string; route?: Route; onClose: () => void }) {
   const destinations = useGet('/destinations', { query: { limit: 200 } });
   const events = useGet('/events', { query: { endpoint_id: endpointId, limit: 20 } });

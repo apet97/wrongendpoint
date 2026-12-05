@@ -62,16 +62,13 @@ func TestBody(t *testing.T) {
 	if len(fields) < 5 {
 		t.Errorf("fields: %v", fields)
 	}
-	// No configuration: bytes are returned untouched.
 	if out, _, changed := Body(doc, api.Redaction{}); changed || &out[0] != &doc[0] {
 		t.Error("unconfigured redaction must be the identity")
 	}
-	// Non-JSON text uses the detectors.
 	out, _, changed = Body([]byte("contact: carol@example.com"), api.Redaction{Patterns: []string{"email"}})
 	if !changed || strings.Contains(string(out), "carol") {
 		t.Errorf("text redaction: %s", out)
 	}
-	// A number that fails the Luhn check is not a card number.
 	out, _, changed = Body([]byte("order 1234 5678 9012 3456"), api.Redaction{Patterns: []string{"credit_card"}})
 	if changed {
 		t.Errorf("non-Luhn digits were redacted: %s", out)
@@ -95,14 +92,37 @@ func TestSearchText(t *testing.T) {
 	if got != strings.ToLower(got) {
 		t.Error("search text is not lower case")
 	}
-	// Binary bodies contribute nothing; the rest stays valid.
 	bin := SearchText("/b", "", nil, []byte{0xff, 0x00, 0x01})
 	if strings.ContainsRune(bin, 0) || strings.TrimSpace(bin) != "/b" {
 		t.Errorf("binary body leaked into the search text: %q", bin)
 	}
-	// A long body is cut on a character boundary.
 	long := SearchText("/l", "", nil, []byte(strings.Repeat("é", 40<<10)))
 	if !strings.HasSuffix(long, "é") || len(long) > 70<<10 {
 		t.Errorf("long body was not cut cleanly: %d bytes", len(long))
+	}
+}
+
+func TestPostgresTextRejectsNULAndInvalidUTF8(t *testing.T) {
+	if got := postgresText("a\x00b"); got != "ab" {
+		t.Fatalf("NUL kept: %q", got)
+	}
+	if got := postgresText("a\xffb"); got != "ab" {
+		t.Fatalf("invalid UTF-8 kept: %q", got)
+	}
+	if got := postgresText("plain"); got != "plain" {
+		t.Fatalf("valid text changed: %q", got)
+	}
+}
+
+func TestTruncateToValidUTF8(t *testing.T) {
+	s := []byte("aé")
+	if got := truncateToValidUTF8(s, 2); string(got) != "a" {
+		t.Fatalf("split rune kept: %q", got)
+	}
+	if got := truncateToValidUTF8(s, 3); string(got) != "aé" {
+		t.Fatalf("whole value changed: %q", got)
+	}
+	if got := truncateToValidUTF8([]byte("abc"), 10); string(got) != "abc" {
+		t.Fatalf("short value changed: %q", got)
 	}
 }

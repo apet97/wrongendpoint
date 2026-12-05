@@ -1,6 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type AnchorHTMLAttributes, type ReactNode } from 'react';
 
-/** Minimal history-API router: enough for a single-page application with ~20 routes. */
 export interface Location {
   path: string;
   query: URLSearchParams;
@@ -31,7 +30,6 @@ export function RouterProvider({ children }: { children: ReactNode }) {
 
 export const useLocation = () => useContext(LocationContext);
 
-/** Matches `/app/inbox/:endpoint?/:event?` style patterns. Returns null when the path does not match. */
 export function matchPath(pattern: string, path: string): Record<string, string> | null {
   const want = pattern.split('/').filter(Boolean);
   const have = path.split('/').filter(Boolean);

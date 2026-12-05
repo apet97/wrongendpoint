@@ -15,34 +15,14 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Delivery semantics
-//
-// A delivery is one event addressed to one destination. Its states are:
-//
-//	pending   -> running                (claim: lease + attempt_count++ in one transaction)
-//	running   -> succeeded              (2xx response)
-//	running   -> pending                (retryable failure, attempts and time remain)
-//	running   -> dead                   (permanent failure, or retry budget exhausted)
-//	running   -> pending | dead         (lease expired: the worker vanished; attempt marked "lost")
-//	pending | running -> cancelled      (user action)
-//	dead | cancelled  -> pending        (manual retry: same delivery, fresh budget)
-//
-// Guarantee: at-least-once. A delivery whose event was acknowledged is attempted until it
-// succeeds, exhausts its retry budget, or is cancelled. A destination can receive the same
-// delivery more than once: when the destination processes a request but the worker stops
-// before the outcome is committed, the lease expires and the delivery is attempted again.
-// Destinations de-duplicate with the stable X-WrongEndpoint-Delivery-Id header.
-// Exactly-once delivery to an arbitrary HTTP endpoint is not possible and is not claimed.
-
-// Config configures an Engine.
 type Config struct {
 	WorkerID        string
-	Concurrency     int           // maximum attempts in flight in this process
-	PollInterval    time.Duration // fallback polling period; Wake() triggers immediate polls
+	Concurrency     int
+	PollInterval    time.Duration
 	ReapInterval    time.Duration
-	LeaseMargin     time.Duration // lease = destination timeout + margin
-	ShutdownGrace   time.Duration // how long in-flight attempts may finish after shutdown starts
-	ResponseCapture int           // bytes of response body to keep
+	LeaseMargin     time.Duration
+	ShutdownGrace   time.Duration
+	ResponseCapture int
 }
 
 func (c *Config) defaults() {
@@ -66,7 +46,6 @@ func (c *Config) defaults() {
 	}
 }
 
-// Engine claims due deliveries and executes them.
 type Engine struct {
 	cfg    Config
 	store  *store.Store
@@ -77,21 +56,15 @@ type Engine struct {
 	inFlight atomic.Int64
 	wg       sync.WaitGroup
 
-	// OnAttempt, when set, is called after every recorded attempt (tests and live updates).
-	OnAttempt func(workspaceID, deliveryID, status string)
-	// CrashBeforeRecord is a fault-injection hook for tests: when it returns true the
-	// attempt result is discarded, which simulates a worker that dies after the destination
-	// responded but before the outcome was committed.
+	OnAttempt         func(workspaceID, deliveryID, status string)
 	CrashBeforeRecord func(*store.ClaimedDelivery) bool
 }
 
-// NewEngine builds an engine.
 func NewEngine(cfg Config, st *store.Store, client *outbound.Client, log *slog.Logger) *Engine {
 	cfg.defaults()
 	return &Engine{cfg: cfg, store: st, client: client, log: log.With("component", "delivery", "worker_id", cfg.WorkerID), wake: make(chan struct{}, 1)}
 }
 
-// Wake requests an immediate poll. It never blocks.
 func (e *Engine) Wake() {
 	select {
 	case e.wake <- struct{}{}:
@@ -99,14 +72,9 @@ func (e *Engine) Wake() {
 	}
 }
 
-// InFlight returns the number of attempts currently executing.
 func (e *Engine) InFlight() int { return int(e.inFlight.Load()) }
 
-// Run executes deliveries until ctx is cancelled, then shuts down gracefully: it stops
-// claiming, lets in-flight attempts finish for up to ShutdownGrace, and then cancels the
-// remaining requests. Attempts that cannot record an outcome are recovered by lease expiry.
 func (e *Engine) Run(ctx context.Context) error {
-	// Attempts run on a context that outlives ctx by the grace period.
 	attemptCtx, cancelAttempts := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelAttempts()
 
@@ -178,7 +146,6 @@ func (e *Engine) reap(ctx context.Context) {
 	}
 }
 
-// poll claims as many due deliveries as there are free slots.
 func (e *Engine) poll(ctx, attemptCtx context.Context) {
 	free := e.cfg.Concurrency - e.InFlight()
 	if free <= 0 || ctx.Err() != nil {
@@ -191,9 +158,7 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 		}
 		return
 	}
-	// Random order gives every destination a fair share of the worker pool.
 	rand.Shuffle(len(dests), func(i, j int) { dests[i], dests[j] = dests[j], dests[i] })
-	// Spread slots so one busy destination cannot take the whole pool in a round.
 	perDest := free
 	if len(dests) > 1 {
 		perDest = max(1, free/min(len(dests), free))
@@ -222,32 +187,23 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 					e.inFlight.Add(-1)
 					metrics.DeliveryInFlight.Dec()
 					e.wg.Done()
-					e.Wake() // a slot and possibly destination capacity became free
+					e.Wake()
 				}()
 				e.execute(attemptCtx, c)
 			}()
 		}
 	}
 	if claimedAny && free > 0 {
-		e.Wake() // more work may be due; poll again without waiting for the ticker
+		e.Wake()
 	}
 }
 
-// Decision is the outcome of evaluating the retry policy after an attempt.
 type Decision struct {
-	NextStatus string // succeeded | pending | dead
+	NextStatus string
 	NextAt     time.Time
 	Reason     string
 }
 
-// Decide applies the retry policy. It is a pure function of its inputs.
-//
-//   - 2xx                                  -> succeeded
-//   - retryable failure, budget remaining  -> pending at now + backoff (or Retry-After when longer)
-//   - anything else                        -> dead
-//
-// "Budget remaining" means attempt < maxAttempts and the next attempt time is not after
-// the deadline (delivery creation + max_age).
 func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time, status int, errKind string, retryAfter time.Duration, rnd float64) Decision {
 	if errKind == "" && status >= 200 && status < 300 {
 		return Decision{NextStatus: "succeeded"}
@@ -255,14 +211,13 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 	retryable := false
 	switch errKind {
 	case "":
-		// 508 Loop Detected is deterministic by definition; retrying would only extend the loop.
 		retryable = status != 508 && StatusMatches(p.RetryOnStatus, status)
 	case outbound.KindDNS, outbound.KindConnect, outbound.KindTLS, outbound.KindTimeout, outbound.KindProtocol:
 		retryable = p.RetryOnNetwork
 	case outbound.KindCanceled:
-		retryable = true // interrupted by shutdown, not by the destination
+		retryable = true
 	default:
-		retryable = false // blocked by policy, invalid URL, transformation error
+		retryable = false
 	}
 	if !retryable {
 		return Decision{NextStatus: "dead", Reason: "the failure is not retryable under the retry policy"}
@@ -301,7 +256,6 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	case errors.Is(err, store.ErrNotFound):
 		fail("internal", "the event no longer exists")
 	case err != nil:
-		// Database trouble: leave the lease to expire so the attempt is retried.
 		log.Error("load event for delivery", "error", err)
 		return
 	default:
@@ -352,7 +306,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	o.Duration = time.Since(start)
 
 	if e.CrashBeforeRecord != nil && e.CrashBeforeRecord(c) {
-		return // simulated crash: nothing is recorded; the lease will expire
+		return
 	}
 
 	kind := o.ErrorKind
@@ -368,9 +322,6 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 		o.ErrorMessage += " (" + d.Reason + ")"
 	}
 
-	// The outcome write must not be tied to the request context: after a shutdown cancel
-	// we still want to record what happened. Retry briefly on database errors; if the
-	// write cannot be made, lease expiry recovers the delivery.
 	var applied bool
 	for i := 0; ; i++ {
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

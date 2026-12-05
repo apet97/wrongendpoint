@@ -81,10 +81,6 @@ const Line = memo(function Line({ line, needle, selected, onToggle, onSelect }: 
   );
 });
 
-/**
- * Interactive JSON tree: collapsible nodes, in-document search, a JSON path for the
- * selected node, and path navigation. Values are rendered as text nodes, never as markup.
- */
 export function JsonView({ value, search = true }: { value: unknown; search?: boolean }) {
   const [collapsed, setCollapsed] = useState(() => initialCollapsed(value));
   const [needle, setNeedle] = useState('');
@@ -99,7 +95,6 @@ export function JsonView({ value, search = true }: { value: unknown; search?: bo
     setNeedle('');
   }, [value]);
 
-  // While searching, everything is expanded so that matches are visible.
   const lines = useMemo(() => flatten(value, needle ? new Set() : collapsed), [value, collapsed, needle]);
   const matches = useMemo(() => (needle ? lines.reduce((n, l) => n + (lineText(l).toLowerCase().includes(needle.toLowerCase()) ? 1 : 0), 0) : 0), [lines, needle]);
 

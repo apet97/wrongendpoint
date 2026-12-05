@@ -12,7 +12,6 @@ import (
 
 const userCols = `id, email, name, is_instance_admin, is_demo, created_at`
 
-// UserAuth is a user row with its credential hash.
 type UserAuth struct {
 	api.User
 	PasswordHash string
@@ -42,9 +41,6 @@ func (s *Store) UpdateUser(ctx context.Context, id string, name *string, passwor
 	return affected(s.Pool.Exec(ctx, `UPDATE users SET name = coalesce($2, name), password_hash = coalesce($3, password_hash) WHERE id = $1`, id, name, passwordHash))
 }
 
-// ---- sessions
-
-// SessionUser is an authenticated browser session.
 type SessionUser struct {
 	SessionID  string
 	UserID     string
@@ -65,8 +61,6 @@ func (s *Store) CreateSession(ctx context.Context, db DBTX, userID string, token
 	return id, err
 }
 
-// SessionByHash returns the live session for a token hash. last_seen_at is refreshed at
-// most once a minute to keep the row cold.
 func (s *Store) SessionByHash(ctx context.Context, tokenHash []byte) (*SessionUser, error) {
 	su, err := queryOne[SessionUser](ctx, s.Pool, `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, s.expires_at, s.last_seen_at
 		FROM sessions s JOIN users u ON u.id = s.user_id
@@ -89,18 +83,14 @@ func (s *Store) DeleteSession(ctx context.Context, userID, sessionID string) err
 	return affected(s.Pool.Exec(ctx, `DELETE FROM sessions WHERE id = $1 AND user_id = $2`, sessionID, userID))
 }
 
-// DeleteOtherSessions signs a user out everywhere except the given session.
 func (s *Store) DeleteOtherSessions(ctx context.Context, userID, keepSessionID string) error {
 	_, err := s.Pool.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND id <> $2`, userID, keepSessionID)
 	return err
 }
 
-// ---- workspaces
-
 const workspaceCols = `w.id, w.name, w.retention_days, w.max_events, w.max_storage_bytes, w.max_body_bytes, w.max_endpoints,
 	w.max_destinations, w.max_mocks, w.ingest_rate_per_sec, w.is_demo, w.expires_at, w.created_at, w.updated_at`
 
-// WorkspaceDefaults are instance-level defaults applied to new workspaces.
 type WorkspaceDefaults struct {
 	RetentionDays    int
 	MaxEvents        int64
@@ -131,8 +121,6 @@ func (s *Store) WorkspacesForUser(ctx context.Context, userID string) ([]api.Wor
 		JOIN memberships m ON m.workspace_id = w.id WHERE m.user_id = $1 ORDER BY w.created_at, w.id`, userID)
 }
 
-// WorkspaceForUser returns the workspace with the user's role, or ErrNotFound when the
-// user is not a member. This is the membership check behind every session request.
 func (s *Store) WorkspaceForUser(ctx context.Context, workspaceID, userID string) (*api.Workspace, error) {
 	return queryOne[api.Workspace](ctx, s.Pool, `SELECT `+workspaceCols+`, m.role FROM workspaces w
 		JOIN memberships m ON m.workspace_id = w.id WHERE w.id = $1 AND m.user_id = $2`, workspaceID, userID)
@@ -158,8 +146,6 @@ func (s *Store) WorkspaceUsage(ctx context.Context, ws string) (*api.WorkspaceUs
 		FROM workspaces w JOIN workspace_usage u ON u.workspace_id = w.id WHERE w.id = $1`, ws)
 }
 
-// ---- members
-
 func (s *Store) ListMembers(ctx context.Context, ws string) ([]api.Member, error) {
 	return queryAll[api.Member](ctx, s.Pool, `SELECT m.user_id, u.email, u.name, m.role, m.created_at FROM memberships m
 		JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 ORDER BY m.created_at, m.user_id`, ws)
@@ -184,7 +170,6 @@ func (s *Store) SetMemberRole(ctx context.Context, db DBTX, ws, userID, role str
 	return affected(db.Exec(ctx, `UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2`, ws, userID, role))
 }
 
-// RemoveMember deletes the membership and every API token the user created in the workspace.
 func (s *Store) RemoveMember(ctx context.Context, db DBTX, ws, userID string) error {
 	if err := affected(db.Exec(ctx, `DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2`, ws, userID)); err != nil {
 		return err
@@ -198,8 +183,6 @@ func (s *Store) AddMember(ctx context.Context, db DBTX, ws, userID, role string)
 		ON CONFLICT (workspace_id, user_id) DO NOTHING`, ws, userID, role)
 	return err
 }
-
-// ---- invitations
 
 const invitationCols = `id, email, role, created_at, expires_at, accepted_at`
 
@@ -217,7 +200,6 @@ func (s *Store) RevokeInvitation(ctx context.Context, ws, id string) error {
 	return affected(s.Pool.Exec(ctx, `UPDATE invitations SET revoked_at = now() WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL AND accepted_at IS NULL`, ws, id))
 }
 
-// PendingInvitation is an invitation that can still be accepted.
 type PendingInvitation struct {
 	ID            string
 	WorkspaceID   string
@@ -241,8 +223,6 @@ func (s *Store) MarkInvitationAccepted(ctx context.Context, db DBTX, id string) 
 	return affected(db.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL`, id))
 }
 
-// ---- API tokens
-
 const tokenCols = `id, name, prefix, scopes, user_id, created_at, expires_at, revoked_at, last_used_at`
 
 func (s *Store) CreateToken(ctx context.Context, ws, userID, name, secret string, scopes []string, expiresAt *time.Time) (*api.APIToken, error) {
@@ -262,26 +242,22 @@ func (s *Store) RevokeToken(ctx context.Context, ws, id string) error {
 	return affected(s.Pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = now() WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL`, ws, id))
 }
 
-// RotateToken replaces the secret of a token. The old secret stops working immediately.
 func (s *Store) RotateToken(ctx context.Context, ws, id, newSecret string) (*api.APIToken, error) {
 	return queryOne[api.APIToken](ctx, s.Pool, `UPDATE api_tokens SET token_hash = $3, prefix = $4, last_used_at = NULL
 		WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING `+tokenCols, ws, id, ids.Hash(newSecret), ids.Prefix(newSecret))
 }
 
-// TokenPrincipal is the identity behind a valid API token.
 type TokenPrincipal struct {
 	TokenID     string
 	WorkspaceID string
 	UserID      string
 	Name        string
 	Scopes      []string
-	Role        string // current role of the owning user in the workspace
+	Role        string
 	IsDemo      bool
 	LastUsedAt  *time.Time
 }
 
-// TokenByHash resolves a token. The join on memberships means a token dies with its
-// owner's membership, and its role tracks the owner's current role.
 func (s *Store) TokenByHash(ctx context.Context, hash []byte) (*TokenPrincipal, error) {
 	tp, err := queryOne[TokenPrincipal](ctx, s.Pool, `SELECT t.id AS token_id, t.workspace_id, t.user_id, t.name, t.scopes, m.role, w.is_demo, t.last_used_at
 		FROM api_tokens t
@@ -298,9 +274,6 @@ func (s *Store) TokenByHash(ctx context.Context, hash []byte) (*TokenPrincipal, 
 	return tp, nil
 }
 
-// ---- audit
-
-// AuditRecord is one entry to append to the audit log.
 type AuditRecord struct {
 	WorkspaceID string
 	ActorType   string
@@ -335,8 +308,6 @@ func (s *Store) ListAudit(ctx context.Context, ws string, action string, p PageP
 	return page(rows, limit, func(e api.AuditEntry) string { return e.ID }), nil
 }
 
-// ---- projects
-
 func (s *Store) ListProjects(ctx context.Context, ws string) ([]api.Project, error) {
 	return queryAll[api.Project](ctx, s.Pool, `SELECT id, name, description, created_at FROM projects WHERE workspace_id = $1 ORDER BY name LIMIT 500`, ws)
 }
@@ -355,8 +326,6 @@ func (s *Store) DeleteProject(ctx context.Context, ws, id string) error {
 	return affected(s.Pool.Exec(ctx, `DELETE FROM projects WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
-// ProjectExists verifies that a project belongs to the workspace. It guards every write
-// that stores a project reference.
 func (s *Store) ProjectExists(ctx context.Context, ws, id string) (bool, error) {
 	var ok bool
 	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE workspace_id = $1 AND id = $2)`, ws, id).Scan(&ok)

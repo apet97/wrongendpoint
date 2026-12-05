@@ -6,17 +6,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// IdempotentRequest is a stored idempotency record.
 type IdempotentRequest struct {
 	RequestHash []byte
 	Status      *int
 	Response    []byte
 }
 
-// BeginIdempotent claims a key. It returns nil when the key was free and is now claimed
-// by the caller, or the existing record when the key is known.
 func (s *Store) BeginIdempotent(ctx context.Context, ws, key string, hash []byte) (*IdempotentRequest, error) {
-	// An unfinished record older than a minute belongs to a request that died; take it over.
 	tag, err := s.Pool.Exec(ctx, `INSERT INTO idempotency_keys AS k (workspace_id, key, request_hash) VALUES ($1, $2, $3)
 		ON CONFLICT (workspace_id, key) DO UPDATE SET request_hash = EXCLUDED.request_hash, created_at = now()
 		WHERE k.status IS NULL AND k.created_at < now() - interval '60 seconds'`, ws, key, hash)
@@ -30,7 +26,6 @@ func (s *Store) BeginIdempotent(ctx context.Context, ws, key string, hash []byte
 	err = s.Pool.QueryRow(ctx, `SELECT request_hash, status, response FROM idempotency_keys WHERE workspace_id = $1 AND key = $2`, ws, key).
 		Scan(&rec.RequestHash, &rec.Status, &rec.Response)
 	if err == pgx.ErrNoRows {
-		// Deleted between the two statements (expired); treat as claimed by someone else.
 		return &IdempotentRequest{RequestHash: hash}, nil
 	}
 	return &rec, err

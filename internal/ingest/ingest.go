@@ -1,8 +1,3 @@
-// Package ingest receives webhook requests, stores them durably and schedules deliveries.
-//
-// Durability contract: a request is acknowledged with the endpoint's configured response
-// only after the event row and all of its delivery rows have been committed by PostgreSQL
-// in a single transaction. If the commit fails, the sender receives 503 and should retry.
 package ingest
 
 import (
@@ -31,7 +26,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Service is the ingest pipeline.
 type Service struct {
 	cfg      *config.Config
 	store    *store.Store
@@ -44,7 +38,6 @@ type Service struct {
 	misses  map[string]time.Time
 }
 
-// New builds the ingest service.
 func New(cfg *config.Config, st *store.Store, notifier *live.Notifier, log *slog.Logger) *Service {
 	return &Service{cfg: cfg, store: st, notifier: notifier, log: log.With("component", "ingest"),
 		Usage: NewUsageTracker(st, log), byToken: map[string]*endpointConfig{}, misses: map[string]time.Time{}}
@@ -55,7 +48,6 @@ type compiledRoute struct {
 	filter *rules.CompiledFilter
 }
 
-// endpointConfig is the cached, precompiled configuration of one endpoint.
 type endpointConfig struct {
 	store.IngestEndpoint
 	secrets   []signature.Secret
@@ -73,7 +65,6 @@ const (
 	maxMissKeys = 50_000
 )
 
-// Invalidate drops cached configuration. key is "endpoint:<id>", "workspace:<id>" or "*".
 func (s *Service) Invalidate(key string) {
 	kind, id, _ := strings.Cut(key, ":")
 	s.mu.Lock()
@@ -115,7 +106,6 @@ func (s *Service) config(ctx context.Context, token string) (*endpointConfig, er
 	if err != nil {
 		return nil, err
 	}
-	// Keep the limiter of the previous configuration so reloads do not reset the bucket.
 	if old := s.byToken[token]; old != nil && old.limiter.Limit() == c.limiter.Limit() {
 		c.limiter = old.limiter
 	}
@@ -141,7 +131,6 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 	for _, r := range routes {
 		f, err := rules.CompileFilter(r.Filter)
 		if err != nil {
-			// Saved routes are validated on write; a route that no longer compiles is skipped.
 			s.log.Warn("route filter does not compile; route skipped", "route_id", r.ID, "error", err)
 			continue
 		}
@@ -164,10 +153,9 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 	return c, nil
 }
 
-// Request is an inbound request in transport-independent form.
 type Request struct {
 	Method     string
-	Path       string // path below the endpoint URL, escaped as received
+	Path       string
 	RawQuery   string
 	Headers    []api.Header
 	Body       []byte
@@ -175,11 +163,10 @@ type Request struct {
 	Host       string
 	Proto      string
 	TLS        bool
-	Origin     string // ingest | api | test | demo
+	Origin     string
 	RequestID  string
 }
 
-// HeaderValue returns the first value of a request header (case-insensitive).
 func (r *Request) HeaderValue(name string) string { return r.header(name) }
 
 func (r *Request) header(name string) string {
@@ -191,7 +178,6 @@ func (r *Request) header(name string) string {
 	return ""
 }
 
-// Result is what the sender receives.
 type Result struct {
 	EventID      string
 	Status       int
@@ -202,9 +188,8 @@ type Result struct {
 	SchemaStatus string
 	Accepted     bool
 	RouteCount   int
-	// ErrorCode is set when the request was refused by WrongEndpoint itself.
-	ErrorCode  string
-	RetryAfter int
+	ErrorCode    string
+	RetryAfter   int
 }
 
 func refuse(status int, code, message string) Result {
@@ -212,7 +197,6 @@ func refuse(status int, code, message string) Result {
 		Headers: map[string]string{"Content-Type": "application/json"}}
 }
 
-// Lookup resolves an endpoint token and returns the body size limit for it, or a refusal.
 func (s *Service) Lookup(ctx context.Context, token string) (maxBody int, refusal *Result) {
 	c, err := s.config(ctx, token)
 	if errors.Is(err, errUnknownEndpoint) {
@@ -228,7 +212,6 @@ func (s *Service) Lookup(ctx context.Context, token string) (maxBody int, refusa
 	return c.maxBody, nil
 }
 
-// sanitize makes a string storable as PostgreSQL text: valid UTF-8 without NUL.
 func sanitize(s string) string {
 	if strings.IndexByte(s, 0) >= 0 {
 		s = strings.ReplaceAll(s, "\x00", "\uFFFD")
@@ -236,8 +219,6 @@ func sanitize(s string) string {
 	return strings.ToValidUTF8(s, "\uFFFD")
 }
 
-// Capture runs the pipeline for one request: limits, verification, validation, routing,
-// durable storage. It never returns an error; refusals are expressed in the Result.
 func (s *Service) Capture(ctx context.Context, token string, req *Request) Result {
 	start := time.Now()
 	res := s.capture(ctx, token, req, start)
@@ -316,7 +297,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 
 	res := Result{EventID: ev.ID, Status: c.ResponseStatus, Headers: c.ResponseHeaders, Body: c.ResponseBody, DelayMs: c.ResponseDelayMs, Accepted: true}
 
-	// 1. Signature verification on the original bytes.
 	ev.VerificationStatus = signature.StatusNone
 	if c.Verification.Provider != "" && c.Verification.Provider != signature.None {
 		out := signature.Verify(c.Verification, c.secrets, signature.Request{Header: req.header, Body: req.Body}, now)
@@ -329,7 +309,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		}
 	}
 
-	// 2. Schema validation of JSON bodies.
 	ev.SchemaStatus = "none"
 	switch {
 	case c.schemaErr != "":
@@ -345,8 +324,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		}
 	}
 
-	// 3. Routing. Loop protection: a request that already travelled through too many
-	// WrongEndpoint hops is recorded but not forwarded again.
 	var deliveries []store.NewDelivery
 	if hops := delivery.Hops(req.header); hops >= delivery.MaxHops {
 		res.Accepted = false
@@ -385,7 +362,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	ev.RouteCount = len(deliveries)
 	res.Verification, res.SchemaStatus, res.RouteCount = ev.VerificationStatus, ev.SchemaStatus, len(deliveries)
 
-	// 4. Durable commit: event and deliveries in one transaction.
 	ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 	if err := s.store.InsertEventWithDeliveries(ctx, ev, deliveries); err != nil {
 		s.log.Error("store event", "error", err, "endpoint_id", c.ID, "workspace_id", c.WorkspaceID)
@@ -394,7 +370,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return r
 	}
 
-	// 5. Post-commit, best-effort notifications.
 	s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))
 	s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
 	if len(deliveries) > 0 {
@@ -403,8 +378,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	return res
 }
 
-// blockedResponseHeaders can never be set by endpoint or mock configuration because they
-// would affect the browser security state of the origin that serves them.
 var blockedResponseHeaders = map[string]bool{
 	"Set-Cookie": true, "Set-Cookie2": true, "Content-Security-Policy": true, "Content-Security-Policy-Report-Only": true,
 	"Strict-Transport-Security": true, "Clear-Site-Data": true, "Service-Worker-Allowed": true, "X-Frame-Options": true,
@@ -413,13 +386,10 @@ var blockedResponseHeaders = map[string]bool{
 	"Cross-Origin-Opener-Policy": true, "Cross-Origin-Embedder-Policy": true, "Permissions-Policy": true, "Date": true,
 }
 
-// ResponseHeaderAllowed reports whether a user-configured response header may be served.
 func ResponseHeaderAllowed(name string) bool {
 	return rules.ValidHeaderName(name) && !blockedResponseHeaders[http.CanonicalHeaderKey(name)]
 }
 
-// WriteUntrusted writes a user-configured response with the headers that isolate it from
-// the application origin: it can never run script with access to the UI's cookies.
 func WriteUntrusted(w http.ResponseWriter, status int, headers map[string]string, body []byte, extra map[string]string) {
 	h := w.Header()
 	for name, value := range headers {

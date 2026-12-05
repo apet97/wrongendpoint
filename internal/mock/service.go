@@ -27,7 +27,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-// Service serves mock endpoints.
 type Service struct {
 	cfg      *config.Config
 	store    *store.Store
@@ -47,7 +46,6 @@ type mockConfig struct {
 	loadedAt time.Time
 }
 
-// New builds the mock service.
 func New(cfg *config.Config, st *store.Store, notifier *live.Notifier, usage *ingest.UsageTracker, log *slog.Logger) *Service {
 	return &Service{cfg: cfg, store: st, notifier: notifier, usage: usage, log: log.With("component", "mock"),
 		byToken: map[string]*mockConfig{}, misses: map[string]time.Time{}}
@@ -55,7 +53,6 @@ func New(cfg *config.Config, st *store.Store, notifier *live.Notifier, usage *in
 
 const configTTL = 30 * time.Second
 
-// Invalidate drops cached configuration. key is "mock:<id>", "workspace:<id>" or "*".
 func (s *Service) Invalidate(key string) {
 	kind, id, _ := strings.Cut(key, ":")
 	s.mu.Lock()
@@ -114,7 +111,6 @@ func (s *Service) config(ctx context.Context, token string) (*mockConfig, error)
 	return c, nil
 }
 
-// Response is a rendered mock response.
 type Response struct {
 	Status  int
 	Headers map[string]string
@@ -131,7 +127,6 @@ func jsonError(status int, code, message string) *Response {
 	return &Response{Status: status, Headers: map[string]string{"Content-Type": "application/json"}, Body: body}
 }
 
-// MaxBody returns the request body limit of a mock, or a refusal.
 func (s *Service) MaxBody(ctx context.Context, token string) (int, *Response) {
 	c, err := s.config(ctx, token)
 	if errors.Is(err, errUnknownMock) {
@@ -144,7 +139,6 @@ func (s *Service) MaxBody(ctx context.Context, token string) (int, *Response) {
 	return min(c.WsMaxBodyBytes, s.cfg.MaxBodyBytes), nil
 }
 
-// Serve resolves the rule for a request, renders its response and records the request.
 func (s *Service) Serve(ctx context.Context, token string, req *ingest.Request) *Response {
 	resp := s.serve(ctx, token, req)
 	result := "matched"
@@ -213,7 +207,6 @@ func (s *Service) serve(ctx context.Context, token string, req *ingest.Request) 
 		resp.Matched, resp.RuleID = true, rule.ID
 		ev.MockRuleID = &rule.ID
 	case req.Method == http.MethodOptions && req.HeaderValue("Access-Control-Request-Method") != "":
-		// Automatic CORS preflight so browser applications can call mocks during development.
 		resp = &Response{Status: http.StatusNoContent, Headers: map[string]string{
 			"Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
 			"Access-Control-Allow-Headers": orDefault(req.HeaderValue("Access-Control-Request-Headers"), "*"),
@@ -232,7 +225,6 @@ func (s *Service) serve(ctx context.Context, token string, req *ingest.Request) 
 	if c.RecordRequests && s.usage.Allow(ctx, c.WorkspaceID, c.WsMaxEvents, c.WsMaxStorage, len(req.Body)) {
 		ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 		if err := s.store.InsertEventWithDeliveries(ctx, ev, nil); err != nil {
-			// A mock keeps answering even when history cannot be written.
 			s.log.Error("record mock request", "error", err, "mock_id", c.ID)
 			resp.EventID = ""
 		} else {
@@ -341,10 +333,8 @@ func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule,
 	return resp
 }
 
-// MaxFaultHold bounds how long a "timeout" fault keeps a connection open.
 const MaxFaultHold = 30 * time.Second
 
-// Handler serves ANY /mock/{token}/...
 func (s *Service) Handler() http.Handler {
 	scanLimiter := netutil.NewKeyedLimiter(2, 20, 100_000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -397,7 +387,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		switch resp.Fault {
 		case "close_connection":
-			panic(http.ErrAbortHandler) // net/http closes the connection without a response
+			panic(http.ErrAbortHandler)
 		case "timeout":
 			select {
 			case <-time.After(MaxFaultHold):
@@ -409,7 +399,6 @@ func (s *Service) Handler() http.Handler {
 	})
 }
 
-// VerifyRequests counts recorded requests that satisfy the criteria (request verification).
 func (s *Service) VerifyRequests(ctx context.Context, ws, mockID string, in api.MockVerifyInput) (*api.MockVerifyResult, error) {
 	const examineLimit = 5000
 	var pattern *Pattern

@@ -39,7 +39,6 @@ func TestEvaluate(t *testing.T) {
 	if Passed(Evaluate(fail, obs)) || !Passed(Evaluate(pass, obs)) {
 		t.Fatal("Passed aggregates incorrectly")
 	}
-	// Event-only assertions need an endpoint target.
 	noEvent := Evaluate([]api.Assertion{{Type: "verification"}, {Type: "deliveries"}}, Observation{Status: 200})
 	if noEvent[0].Passed || noEvent[1].Passed {
 		t.Fatal("event assertions must fail without an event")

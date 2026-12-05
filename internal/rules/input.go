@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-// Input is the request data that rules can read. It is built from an immutable event.
 type Input struct {
 	Method       string
 	Path         string
@@ -22,7 +21,7 @@ type Input struct {
 	EndpointID   string
 	ReceivedAt   time.Time
 	Verification string
-	Params       map[string]string // mock path parameters
+	Params       map[string]string
 
 	parsed   bool
 	jsonBody any
@@ -31,7 +30,6 @@ type Input struct {
 	query    map[string]string
 }
 
-// Header returns the first value of a header, compared case-insensitively.
 func (in *Input) Header(name string) (string, bool) {
 	v, ok := in.headerMap()[strings.ToLower(name)]
 	return v, ok
@@ -64,11 +62,8 @@ func (in *Input) queryMap() map[string]string {
 	return in.query
 }
 
-// maxJSONDepth bounds nesting so that hostile payloads cannot exhaust the stack.
 const maxJSONDepth = 128
 
-// DecodeJSON decodes a document with integers preserved as int64 where they fit and
-// with a nesting-depth bound. It returns false when the input is not a single valid document.
 func DecodeJSON(data []byte) (any, bool) {
 	if len(bytes.TrimSpace(data)) == 0 || !depthOK(data) {
 		return nil, false
@@ -137,8 +132,6 @@ func normalizeNumbers(v any) any {
 	return v
 }
 
-// JSON returns the decoded body. JSON bodies decode to their document; URL-encoded forms
-// decode to an object of first values. Other bodies return false.
 func (in *Input) JSON() (any, bool) {
 	if in.parsed {
 		return in.jsonBody, in.jsonOK
@@ -161,7 +154,6 @@ func (in *Input) JSON() (any, bool) {
 	return in.jsonBody, in.jsonOK
 }
 
-// Vars returns the variables visible to CEL expressions.
 func (in *Input) Vars() map[string]any {
 	body, _ := in.JSON()
 	raw := ""

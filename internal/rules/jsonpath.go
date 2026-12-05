@@ -1,9 +1,3 @@
-// Package rules implements the bounded, declarative matching and transformation
-// language used by routes and mock endpoints.
-//
-// Rules are data, not code: structured conditions, regular expressions (RE2, linear
-// time) and CEL expressions. CEL is not Turing complete, has no I/O, and every
-// evaluation runs under a cost limit and a deadline.
 package rules
 
 import (
@@ -13,16 +7,12 @@ import (
 	"strings"
 )
 
-// PathSegment is one step of a JSON path: an object key or an array index.
 type PathSegment struct {
 	Key     string
 	Index   int
 	IsIndex bool
 }
 
-// ParsePath parses a JSON path subset: "$.a.b[0]['key']" or the equivalent "a.b[0].key".
-// It covers the normalized paths of RFC 9535 plus dot notation; filters and wildcards
-// are intentionally not supported.
 func ParsePath(path string) ([]PathSegment, error) {
 	p := strings.TrimSpace(path)
 	p = strings.TrimPrefix(p, "$")
@@ -98,7 +88,6 @@ func ParsePath(path string) ([]PathSegment, error) {
 	return segs, nil
 }
 
-// Lookup returns the value at path inside a decoded JSON document.
 func Lookup(root any, segs []PathSegment) (any, bool) {
 	cur := root
 	for _, s := range segs {

@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import path from 'node:path';
 
 const AUTH = path.join(import.meta.dirname, '..', '.auth', 'owner.json');
-const SHOTS = process.env.WE_SCREENSHOTS; // directory for README screenshots (optional)
+const SHOTS = process.env.WE_SCREENSHOTS;
 const state = { endpointUrl: '', endpointId: '', mockUrl: '', firstEvent: '' };
 
 async function shot(page: Page, name: string) {
@@ -12,14 +12,12 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }
 
-/** Fails on serious or critical accessibility violations (WCAG 2.1 A and AA rules). */
 async function expectAccessible(page: Page, label: string) {
   const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   const blocking = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
   expect(blocking.map((v) => `${v.id}: ${v.help} (${v.nodes.length} node(s), e.g. ${v.nodes[0]?.target.join(' ')})`), `accessibility violations on ${label}`).toEqual([]);
 }
 
-/** Rows of the event list (inbox and mock request history). */
 const events = (page: Page) => page.getByRole('list', { name: 'Events' }).getByRole('listitem');
 
 test.describe.configure({ mode: 'serial' });
@@ -30,7 +28,6 @@ test.describe('first run', () => {
     await expect(page.getByRole('heading', { level: 1 })).toContainText('See every webhook');
     const preview = page.getByLabel('Interactive preview with synthetic data');
     await expect(preview).toContainText('synthetic preview, not real traffic');
-    // The preview is interactive: selecting an event and a tab changes the detail.
     await preview.getByRole('option').nth(2).click();
     await preview.getByRole('tab', { name: 'Verification' }).click();
     await expect(preview).toContainText(/signature|verification policy/i);
@@ -89,7 +86,6 @@ test.describe('signed in', () => {
     await expectAccessible(page, 'onboarding');
     await shot(page, 'onboarding');
 
-    // An unsigned request from outside arrives without a page reload.
     const res = await request.post(`${state.endpointUrl}/hooks/push?source=e2e&token=supersecret`, {
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer inbound-credential', 'X-GitHub-Event': 'push' },
       data: { ref: 'refs/heads/main', repository: { full_name: 'acme/checkout' }, commits: [{ id: 'abc123', message: 'Fix tax rounding' }], pusher: { email: 'dev@example.com' } },
@@ -101,7 +97,6 @@ test.describe('signed in', () => {
     await row.getByRole('button').click();
     state.firstEvent = page.url().split('/').pop()!;
 
-    // Payload: formatted JSON, search and JSON path navigation.
     const inspector = page.getByLabel('Request inspector');
     await expect(inspector.getByText('"acme/checkout"')).toBeVisible();
     await inspector.getByLabel('Search in payload').fill('tax');
@@ -114,14 +109,12 @@ test.describe('signed in', () => {
     await inspector.getByRole('button', { name: 'Raw' }).click();
     await expect(inspector.locator('pre.code')).toContainText('"ref":"refs/heads/main"');
 
-    // Headers: credentials are masked in the display representation.
     await inspector.getByRole('tab', { name: /Headers/ }).click();
     await expect(inspector.getByText('[REDACTED]').first()).toBeVisible();
     await expect(inspector.getByText('inbound-credential')).toHaveCount(0);
     await inspector.getByRole('tab', { name: /Query/ }).click();
     await expect(inspector.getByText('supersecret')).toHaveCount(0);
 
-    // Verification explains the outcome.
     await inspector.getByRole('tab', { name: /Verification/ }).click();
     await expect(inspector.getByText('Signature missing').first()).toBeVisible();
     await expect(inspector).toContainText('X-Hub-Signature-256 header is absent');
@@ -146,7 +139,6 @@ test.describe('signed in', () => {
     await expect(inspector).toContainText('hmac-sha256');
     await shot(page, 'inspector-verification');
 
-    // The first event has a masked Authorization header; reveal shows the original and says it is audited.
     await page.goto(`/app/events/${state.firstEvent}`);
     await page.getByRole('tab', { name: /Headers/ }).click();
     await page.getByRole('button', { name: 'More actions' }).click();
@@ -214,7 +206,6 @@ test.describe('signed in', () => {
     await expect(page.getByLabel('Destination detail').getByText('200').first()).toBeVisible();
     await createDestination('Broken service', `${state.mockUrl}/broken`);
 
-    // Route with a filter and a body transformation, checked with a dry run before saving.
     await page.goto(`/app/inbox/${state.endpointId}/settings?tab=routes`);
     await page.getByRole('button', { name: 'New route' }).click();
     const dialog = page.getByRole('dialog');
@@ -234,7 +225,6 @@ test.describe('signed in', () => {
     await expect(page.getByRole('row').filter({ hasText: 'Pushes to services' })).toBeVisible();
     await expectAccessible(page, 'endpoint routes');
 
-    // A matching event is delivered to one destination and dead-letters at the other.
     await request.post(state.endpointUrl, { headers: { 'X-GitHub-Event': 'push' }, data: { ref: 'refs/heads/release', repository: { full_name: 'acme/checkout' } } });
     await page.goto('/app/deliveries');
     await expect(page.getByRole('row').filter({ hasText: 'Order service' }).getByText('Delivered')).toBeVisible();
@@ -247,7 +237,6 @@ test.describe('signed in', () => {
     await expectAccessible(page, 'deliveries');
     await shot(page, 'delivery-dead-letter');
 
-    // The mock recorded the transformed body.
     await page.getByRole('row').filter({ hasText: 'Order service' }).click();
     await detail.getByRole('button', { name: 'Request' }).first().click();
     await expect(detail.getByText('X-Wrongendpoint-Delivery-Id')).toBeVisible();
@@ -262,7 +251,6 @@ test.describe('signed in', () => {
     await page.goto('/app/deliveries');
     await expect(page.getByRole('row').filter({ hasText: 'Broken service' }).filter({ hasText: '4/4' })).toBeVisible({ timeout: 20_000 });
 
-    // Replay from the inspector: preview first, then confirm.
     await page.goto(`/app/inbox/${state.endpointId}`);
     await events(page).filter({ hasText: '→ 2' }).first().getByRole('button').click();
     await page.getByRole('button', { name: 'Replay' }).click();
@@ -382,7 +370,6 @@ test.describe('signed in', () => {
   });
 
   test('keyboard and screen readers: menus, focus return from dialogs, announcements', async ({ page, request }) => {
-    // Menu button: focus moves into the menu, arrow keys move, Escape returns to the trigger.
     await page.goto(`/app/events/${state.firstEvent}`);
     const more = page.getByRole('button', { name: 'More actions' });
     await more.focus();
@@ -399,9 +386,7 @@ test.describe('signed in', () => {
     await expect(page.getByRole('menu')).toHaveCount(0);
     await expect(more).toBeFocused();
 
-    // A dialog returns focus to the control that opened it.
     await page.goto('/app/settings/tokens');
-    // Each row's buttons name their token, so a screen reader can tell them apart.
     await expect(page.getByRole('button', { name: 'Revoke ci' })).toHaveCount(1);
     const revoke = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('button', { name: /^Revoke/ });
     await revoke.focus();
@@ -410,14 +395,12 @@ test.describe('signed in', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(revoke).toBeFocused();
-    // The same for the command palette.
     await revoke.focus();
     await page.keyboard.press('ControlOrMeta+k');
     await expect(page.getByRole('dialog', { name: 'Search and commands' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(revoke).toBeFocused();
 
-    // Errors are announced in an assertive live region, confirmations in a polite one.
     await page.route('**/api/v1/tokens/*', (route) =>
       route.request().method() === 'DELETE' ? route.fulfill({ status: 503, contentType: 'application/problem+json', body: JSON.stringify({ status: 503, detail: 'The service is temporarily unavailable.' }) }) : route.fallback(),
     );
@@ -427,7 +410,6 @@ test.describe('signed in', () => {
     await expect(page.getByTestId('toasts-errors')).toContainText('temporarily unavailable');
     await page.unroute('**/api/v1/tokens/*');
 
-    // A live event is announced in a polite live region.
     await page.goto(`/app/inbox/${state.endpointId}`);
     await expect(page.getByRole('status').filter({ hasText: 'Live' })).toBeVisible();
     const res = await request.post(`${state.endpointUrl}/announced`, { data: { hello: 'screen reader' } });
@@ -449,7 +431,6 @@ test.describe('signed in', () => {
     await expect(page.getByRole('heading', { name: 'No deliveries' })).toBeVisible();
     await page.goto('/nope');
     await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
-    // A failing API produces an error state with a retry, not a blank page.
     await page.route('**/api/v1/destinations?*', (route) => route.fulfill({ status: 503, contentType: 'application/problem+json', body: JSON.stringify({ status: 503, code: 'unavailable', detail: 'The service is temporarily unavailable.' }) }));
     await page.goto('/app/destinations');
     await expect(page.getByRole('alert')).toContainText('temporarily unavailable', { timeout: 20_000 });
@@ -474,7 +455,6 @@ test.describe('signed in', () => {
     await expectAccessible(page, 'mobile dark operations');
     await context.close();
 
-    // The same inbox on a desktop viewport in the dark theme.
     const wide = await browser.newContext({ storageState: AUTH, viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
     const desktop = await wide.newPage();
     await desktop.goto('/app/inbox');

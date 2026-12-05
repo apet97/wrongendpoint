@@ -1,4 +1,3 @@
-// Package config loads and validates process configuration from environment variables.
 package config
 
 import (
@@ -13,27 +12,25 @@ import (
 	"time"
 )
 
-// Version is set at build time with -ldflags.
 var Version = "dev"
 
-// Config is the complete runtime configuration. See docs/configuration.md.
 type Config struct {
 	DatabaseURL   string
 	ListenAddr    string
-	BaseURL       *url.URL // public URL of the UI and API
-	IngestBaseURL *url.URL // public URL of ingest and mock endpoints; defaults to BaseURL
-	SecretKey     []byte   // 32 bytes; encrypts stored secrets
-	Role          string   // all | api | worker
+	BaseURL       *url.URL
+	IngestBaseURL *url.URL
+	SecretKey     []byte
+	Role          string
 
 	SingleUser   bool
-	Registration string // closed | invite | open
+	Registration string
 	SetupToken   string
 	Demo         bool
 	DemoTTL      time.Duration
 
 	Outbound OutboundConfig
 
-	DestinationVerification string // off | required
+	DestinationVerification string
 
 	MaxBodyBytes        int
 	DefaultRetention    int
@@ -50,20 +47,18 @@ type Config struct {
 	CookieSecure        bool
 	ResponseCaptureSize int
 	JanitorInterval     time.Duration
-	LeaseMargin         time.Duration // added to the destination timeout to form the delivery lease
+	LeaseMargin         time.Duration
 	WorkerPollInterval  time.Duration
-	APIRatePerSec       int // API requests per second per client address (burst is four times this)
+	APIRatePerSec       int
 }
 
-// OutboundConfig is the operator-defined network policy for every outbound request.
 type OutboundConfig struct {
-	Mode         string // strict | trusted
-	AllowCIDRs   []netip.Prefix
-	DenyCIDRs    []netip.Prefix
-	AllowPorts   []int // empty = any port (trusted) or 80/443 (strict)
-	RequireHTTPS bool
-	AllowHosts   []string // when set, only these hostnames are permitted
-	// AllowURLPrefixes, when set, is the exhaustive list of permitted destination URL prefixes (demo mode).
+	Mode             string
+	AllowCIDRs       []netip.Prefix
+	DenyCIDRs        []netip.Prefix
+	AllowPorts       []int
+	RequireHTTPS     bool
+	AllowHosts       []string
 	AllowURLPrefixes []string
 }
 
@@ -118,7 +113,6 @@ func envPrefixes(key string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// Load reads configuration from the environment and validates it.
 func Load() (*Config, error) {
 	var errs []error
 	fail := func(err error) {
@@ -224,7 +218,6 @@ func Load() (*Config, error) {
 	}
 
 	if c.DestinationVerification == "" {
-		// Ownership verification matters when untrusted tenants share an instance.
 		if c.Registration == "open" || c.Demo {
 			c.DestinationVerification = "required"
 		} else {
@@ -298,16 +291,13 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-// ApplyDemoPolicy restricts forwarding to the built-in sink of this installation. The demo
-// never forwards to arbitrary hosts, ports or paths.
 func (c *Config) ApplyDemoPolicy() {
 	c.Outbound.AllowURLPrefixes = []string{c.IngestBaseURL.String() + "/demo/sink/"}
 	c.Outbound.AllowHosts = nil
-	c.Outbound.Mode = "trusted" // the sink is this server itself, often on a private address
+	c.Outbound.Mode = "trusted"
 	c.DestinationVerification = "off"
 }
 
-// SeparateIngestOrigin reports whether ingest and mock traffic uses its own origin.
 func (c *Config) SeparateIngestOrigin() bool {
 	return c.IngestBaseURL.Scheme != c.BaseURL.Scheme || c.IngestBaseURL.Host != c.BaseURL.Host
 }

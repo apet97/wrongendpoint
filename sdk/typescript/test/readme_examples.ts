@@ -1,4 +1,3 @@
-// Type-checks the examples of README.md. This file is not executed.
 import { WrongEndpoint, WrongEndpointError } from '../src/index.js';
 
 export async function examples(eventId: string, id: string): Promise<void> {

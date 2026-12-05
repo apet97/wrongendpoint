@@ -16,9 +16,8 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-var exportLimiter = netutil.NewKeyedLimiter(0.1, 3, 100_000) // per workspace
+var exportLimiter = netutil.NewKeyedLimiter(0.1, 3, 100_000)
 
-// exportEvent is one line of an events export.
 type exportEvent struct {
 	api.Event
 	Headers      []api.Header       `json:"headers"`
@@ -90,8 +89,6 @@ func (s *Server) registerObservability() {
 					_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
 					return enc.Encode(v) == nil && c.Err() == nil
 				}
-				// Every loop pages by identifier inside the caller's workspace, so memory use
-				// is bounded by one page regardless of the amount of data.
 				switch in.Type {
 				case "events":
 					f := store.EventFilter{EndpointID: in.EndpointID}
@@ -101,7 +98,6 @@ func (s *Server) registerObservability() {
 					if !in.Until.IsZero() {
 						f.Until = &in.Until
 					}
-					// Oldest first, paging forward by identifier.
 					f.After = "00000000-0000-7000-8000-000000000000"
 					for {
 						pg, err := s.store.ListEvents(c, ws, f, store.PageParams{Limit: 100})
@@ -169,13 +165,8 @@ func (s *Server) registerObservability() {
 		}, describe("Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The export is written to the audit log."))
 }
 
-// exportConfiguration writes the workspace configuration. Secrets and credentials are not
-// part of any API type, so they cannot leak here. Every list is read page by page: the
-// export contains every resource, not the first page.
 func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(any) bool) {
 	line := func(kind string, v any) bool { return emit(map[string]any{"kind": kind, "data": v}) }
-	// each calls list for every page and fn for every item. It stops when fn returns false
-	// or a list fails. A failed list ends the export early; the client sees a short file.
 	each := func(list func(p store.PageParams) (next string, more bool, err error)) {
 		cursor := ""
 		for {
@@ -239,7 +230,6 @@ func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(a
 	})
 }
 
-// registerAll registers every API operation.
 func (s *Server) registerAll() {
 	s.registerIdentity()
 	s.registerEndpoints()

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Starts a WrongEndpoint server with an empty database for the end-to-end tests.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ADMIN_URL="${WE_TEST_DATABASE_URL:-postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable}"

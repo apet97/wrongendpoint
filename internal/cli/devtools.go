@@ -31,7 +31,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
-// readData resolves --data: literal text, @file, or - for standard input.
 func (a *app) readData(v string) (string, error) {
 	switch {
 	case v == "-":
@@ -240,11 +239,6 @@ func (a *app) templatesCmd() *cobra.Command {
 	return cmd
 }
 
-// ---------------------------------------------------------------- listen and local forwarding
-
-// forwardTarget validates the --forward-to URL. The forwarder only ever sends to this one
-// URL, and only when it points at this machine (or, with explicit opt-in, at a private
-// network address). It can therefore not be used as a general network tunnel.
 func forwardTarget(raw string, allowPrivate bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -283,7 +277,6 @@ type forwarder struct {
 
 func newForwarder(target *url.URL, forwardPath, allowPrivate bool, timeout time.Duration) *forwarder {
 	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		// Checked again at connect time, on the address that is really dialed.
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil || !localAddr(ap.Addr(), allowPrivate) {
 			return fmt.Errorf("refusing to connect to %s: not a local address", address)
@@ -530,8 +523,6 @@ headers such as Authorization (without it those headers are omitted).`,
 	return cmd
 }
 
-// ---------------------------------------------------------------- tests
-
 type junitSuites struct {
 	XMLName  xml.Name `xml:"testsuites"`
 	Tests    int      `xml:"tests,attr"`
@@ -571,7 +562,6 @@ func failureText(run api.TestRun) string {
 	return sb.String()
 }
 
-// runLocal executes a test case against a URL from this machine.
 func runLocal(ctx context.Context, c *client.Client, tc api.TestCase, target, secret string) api.TestRunReport {
 	rep := api.TestRunReport{TestCaseID: tc.ID, TargetLabel: target, Results: []api.AssertionResult{}}
 	fail := func(msg string) api.TestRunReport { rep.Status, rep.Error = "error", msg; return rep }
@@ -731,7 +721,7 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 				}); err != nil {
 					return err
 				}
-				for i, j := 0, len(cases)-1; i < j; i, j = i+1, j-1 { // oldest first
+				for i, j := 0, len(cases)-1; i < j; i, j = i+1, j-1 {
 					cases[i], cases[j] = cases[j], cases[i]
 				}
 			} else {

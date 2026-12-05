@@ -19,7 +19,6 @@ const deliveryCols = `dl.id, dl.event_id, dl.destination_id, ds.name AS destinat
 
 const deliveryFrom = ` FROM deliveries dl JOIN destinations ds ON ds.id = dl.destination_id `
 
-// DeliveryFilter narrows delivery listings.
 type DeliveryFilter struct {
 	Status        string
 	DestinationID string
@@ -52,7 +51,6 @@ func (s *Store) GetDelivery(ctx context.Context, ws, id string) (*api.Delivery, 
 	return queryOne[api.Delivery](ctx, s.Pool, `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
 }
 
-// AttemptRow is an attempt with its captured response bytes.
 type AttemptRow struct {
 	api.Attempt
 	ResponseBodyRaw []byte `db:"response_body"`
@@ -66,7 +64,6 @@ func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]Atte
 		FROM delivery_attempts WHERE workspace_id = $1 AND delivery_id = $2 ORDER BY attempt`, ws, deliveryID)
 }
 
-// DeliverySnapshot is the stored request definition of a delivery (for replays and previews).
 type DeliverySnapshot struct {
 	ID            string
 	EventID       string
@@ -83,7 +80,6 @@ func (s *Store) DeliverySnapshots(ctx context.Context, ws string, deliveryIDs []
 		FROM deliveries WHERE workspace_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`, ws, deliveryIDs)
 }
 
-// InsertDeliveries stores replay records and deliveries in one transaction.
 func (s *Store) InsertDeliveries(ctx context.Context, tx pgx.Tx, ws string, deliveries []NewDelivery) error {
 	b := &pgx.Batch{}
 	for _, d := range deliveries {
@@ -95,14 +91,6 @@ func (s *Store) InsertDeliveries(ctx context.Context, tx pgx.Tx, ws string, deli
 	return mapErr(tx.SendBatch(ctx, b).Close())
 }
 
-// RetryDelivery re-queues a dead or cancelled delivery with a fresh retry budget. This is
-// a retry of the same delivery (same identifier), not a replay.
-//
-// The event row is locked FOR KEY SHARE first, as the foreign key check of a new delivery
-// does. Retention and event deletion lock the event FOR UPDATE before they check for open
-// deliveries (see deleteEventsWithoutOpenDeliveries), so a retry and a deletion of the same
-// event are serialized: either the retry sees no event (not found), or the deletion sees
-// the re-opened delivery and keeps the event.
 func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
 		var one int
@@ -123,16 +111,10 @@ func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
 	})
 }
 
-// supersedeAttempts closes attempt rows that are still 'running' although their delivery
-// has left the running state. Callers append a condition that selects the deliveries.
-// The reaper never sees such rows, because it looks only at running deliveries. If the
-// worker of the attempt is still alive, its completion overwrites the row afterwards.
 const supersedeAttempts = `UPDATE delivery_attempts a SET status = 'lost', finished_at = now(), error_kind = 'lost', will_retry = false,
 	error_message = 'the delivery finished before this attempt reported an outcome; the destination may have received this request'
 	WHERE a.status = 'running'`
 
-// CancelDelivery stops a pending or running delivery. A request that is already in
-// flight cannot be recalled; its outcome is still recorded on the attempt.
 func (s *Store) CancelDelivery(ctx context.Context, ws, id string) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
 		if err := affected(tx.Exec(ctx, `UPDATE deliveries SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL,
@@ -145,7 +127,6 @@ func (s *Store) CancelDelivery(ctx context.Context, ws, id string) error {
 	})
 }
 
-// CancelPendingForDestination cancels every queued delivery of a destination.
 func (s *Store) CancelPendingForDestination(ctx context.Context, ws, destinationID, reason string) (cancelled int64, err error) {
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `UPDATE deliveries SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL,
@@ -168,17 +149,8 @@ func (s *Store) CancelPendingForDestination(ctx context.Context, ws, destination
 	return cancelled, err
 }
 
-// ---------------------------------------------------------------- queue operations
-//
-// These methods are used only by the delivery engine. They are not workspace-scoped
-// because the engine serves every workspace; each row carries its workspace_id and the
-// engine never mixes data between deliveries.
+const claimLockClass = 0x5745
 
-// claimLockClass namespaces the advisory locks that serialize claims per destination.
-const claimLockClass = 0x5745 // "WE"
-
-// ClaimedDelivery is a delivery leased to a worker, with the destination settings read
-// under the same lock.
 type ClaimedDelivery struct {
 	ID           string
 	WorkspaceID  string
@@ -195,7 +167,6 @@ type ClaimedDelivery struct {
 	Auth         *api.DestinationAuth `db:"-"`
 }
 
-// ClaimDestination is the destination configuration at claim time.
 type ClaimDestination struct {
 	ID              string
 	WorkspaceID     string
@@ -212,7 +183,6 @@ type ClaimDestination struct {
 	Now             time.Time
 }
 
-// DueDestinations lists destinations that have at least one delivery ready to send.
 func (s *Store) DueDestinations(ctx context.Context, limit int) ([]string, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT d.id::text FROM destinations d
 		WHERE NOT d.paused AND d.archived_at IS NULL AND EXISTS (
@@ -224,11 +194,9 @@ func (s *Store) DueDestinations(ctx context.Context, limit int) ([]string, error
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// rateAllowance implements GCRA. It returns how many sends are allowed now and the
-// normalized theoretical arrival time to advance from.
 func rateAllowance(rate float64, tat, now time.Time) (allowed int, base time.Time, interval time.Duration) {
 	interval = time.Duration(float64(time.Second) / rate)
-	burst := math.Max(1, math.Ceil(rate)) // up to one second of sends may go out together
+	burst := math.Max(1, math.Ceil(rate))
 	earliest := now.Add(-time.Duration(burst * float64(interval)))
 	base = tat
 	if base.Before(earliest) {
@@ -240,15 +208,6 @@ func rateAllowance(rate float64, tat, now time.Time) (allowed int, base time.Tim
 	return allowed, base, interval
 }
 
-// ClaimForDestination leases up to max due deliveries of one destination to workerID.
-//
-// The whole claim runs in one short transaction under a per-destination advisory lock.
-// Every transition into 'running' for the destination happens under that lock, so the
-// running count read here cannot be exceeded by a concurrent claim: the per-destination
-// concurrency limit holds across any number of worker processes.
-//
-// attempt_count is incremented at claim time, not at completion. A delivery that crashes
-// its worker therefore still consumes an attempt and cannot loop forever.
 func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID string, max int, leaseMargin time.Duration) ([]ClaimedDelivery, error) {
 	if max <= 0 {
 		return nil, nil
@@ -260,7 +219,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			return err
 		}
 		if !locked {
-			return nil // another worker is claiming for this destination right now
+			return nil
 		}
 		dest, err := queryOne[ClaimDestination](ctx, tx, `SELECT d.id, d.workspace_id, d.url, d.auth_type, d.auth_ciphertext, d.timeout_ms,
 			d.max_concurrency, d.rate_limit_per_sec, d.retry_policy, d.paused, (d.archived_at IS NOT NULL) AS archived, st.rate_tat, now() AS now
@@ -302,7 +261,6 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 		}
 		auth, err := s.openAuth(dest.WorkspaceID, dest.ID, dest.AuthType, dest.AuthCiphertext)
 		if err != nil {
-			// Undecryptable credentials are a configuration fault; deliver without auth is not an option.
 			return err
 		}
 		b := &pgx.Batch{}
@@ -324,10 +282,9 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 	return claimed, nil
 }
 
-// AttemptOutcome is the recorded result of one delivery attempt.
 type AttemptOutcome struct {
-	Status          string // succeeded | failed
-	NextStatus      string // succeeded | pending | dead: the delivery state after this attempt
+	Status          string
+	NextStatus      string
 	NextAttemptAt   time.Time
 	Duration        time.Duration
 	RequestMethod   string
@@ -343,16 +300,6 @@ type AttemptOutcome struct {
 	ErrorMessage    string
 }
 
-// CompleteAttempt records an attempt and advances the delivery.
-//
-// The delivery update is fenced on (status = running, lease_owner, attempt_count). When
-// the fence does not match, the lease was lost: the delivery was reaped or cancelled in
-// the meantime, and only the attempt row is updated. One exception: a late success is
-// honored while the delivery is still pending or running, because a 2xx answer from the
-// destination is a fact that no later attempt can change. This avoids needless duplicates
-// and prevents a delivery from ending dead although the destination accepted it.
-//
-// It returns applied = false when the fence did not match.
 func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerID string, o AttemptOutcome) (applied bool, err error) {
 	if o.RequestHeaders == nil {
 		o.RequestHeaders = []api.Header{}
@@ -361,8 +308,6 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		o.ResponseHeaders = []api.Header{}
 	}
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
-		// Lock the delivery row before the attempt row. CancelDelivery, the reaper and the
-		// late-success path lock in this order too; the opposite order can deadlock.
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM deliveries WHERE id = $1 FOR NO KEY UPDATE`, c.ID); err != nil {
 			return err
 		}
@@ -389,20 +334,11 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		}
 		applied = tag.RowsAffected() == 1
 		if !applied && o.Status == "succeeded" {
-			// Late success. The lease was lost, but the destination accepted this delivery.
-			// That fact is final, whatever happened since: the delivery may wait for a retry
-			// or a newer attempt may be in flight. Mark it succeeded and drop the lease. A
-			// newer attempt then fails its own fence and records only its attempt row.
-			// Dead and cancelled deliveries are left as they are; the attempt row still shows
-			// the success.
 			if _, err := tx.Exec(ctx, `UPDATE deliveries SET status = 'succeeded', lease_owner = NULL, lease_expires_at = NULL,
 				last_status_code = $2, last_error = '', last_error_kind = '', completed_at = now(), updated_at = now()
 				WHERE id = $1 AND status IN ('pending', 'running')`, c.ID, o.ResponseStatus); err != nil {
 				return err
 			}
-			// A newer attempt may never report (its worker can be gone), and the reaper only
-			// looks at running deliveries. Close its row now. If that worker is alive, its own
-			// completion overwrites the row with the real outcome.
 			if _, err := tx.Exec(ctx, supersedeAttempts+` AND a.delivery_id = $1 AND a.id <> $2`, c.ID, c.AttemptID); err != nil {
 				return err
 			}
@@ -421,17 +357,12 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 	return applied, err
 }
 
-// ReapedDelivery identifies a delivery whose lease expired.
 type ReapedDelivery struct {
 	ID          string
 	WorkspaceID string
 	Status      string
 }
 
-// ReapExpiredLeases recovers deliveries whose worker stopped without recording an
-// outcome. The attempt is marked 'lost' (the destination may or may not have received the
-// request) and the delivery is re-queued with backoff, or dead-lettered when no attempts
-// remain. This is the step that makes delivery at-least-once across worker crashes.
 func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDelivery, error) {
 	return queryAll[ReapedDelivery](ctx, s.Pool, `WITH expired AS (
 			SELECT dl.id FROM deliveries dl WHERE dl.status = 'running' AND dl.lease_expires_at < now()
@@ -456,7 +387,6 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 		SELECT id, workspace_id, status FROM upd`, limit)
 }
 
-// QueueDepth is the instance-wide queue state for metrics.
 type QueueDepth struct {
 	Pending          int64
 	Due              int64

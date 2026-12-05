@@ -1,7 +1,8 @@
 import { Activity, BookOpen, Boxes, FlaskConical, History, Inbox, Route as RouteIcon, Send, Settings, Target, Webhook } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { useGet } from '../api';
 import { navigate } from '../router';
+import { useModalDialog } from './ui';
 
 interface Command {
   label: string;
@@ -17,24 +18,12 @@ const PAGES: Array<[string, string, ComponentType]> = [
   ['Members', '/app/settings/members', Settings], ['API tokens', '/app/settings/tokens', Settings], ['Audit log', '/app/settings/audit', Settings], ['Account', '/app/settings/account', Settings],
 ];
 
-/** Keyboard-driven navigation: pages, endpoints, mocks, and event lookup by identifier. */
 export function CommandPalette({ onClose }: { onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const modal = useModalDialog(onClose);
   const [q, setQ] = useState('');
   const [index, setIndex] = useState(0);
   const endpoints = useGet('/endpoints', { query: { limit: 100 } });
   const mocks = useGet('/mocks', { query: { limit: 100 } });
-
-  // Return focus to the control that was focused before the palette opened (see Dialog).
-  useLayoutEffect(() => {
-    const d = ref.current;
-    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-    d?.showModal();
-    return () => {
-      d?.close();
-      if (opener?.isConnected) opener.focus();
-    };
-  }, []);
 
   const commands = useMemo(() => {
     const go = (to: string) => () => {
@@ -59,16 +48,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   useEffect(() => setIndex(0), [q]);
 
   return (
-    <dialog
-      ref={ref}
-      className="palette"
-      aria-label="Search and commands"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onMouseDown={(e) => e.target === ref.current && onClose()}
-    >
+    <dialog {...modal} className="palette" aria-label="Search and commands">
       <input
         autoFocus
         role="combobox"

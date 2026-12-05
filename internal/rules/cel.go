@@ -21,7 +21,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// Limits for expression evaluation. They bound CPU regardless of the input document.
 const (
 	MaxExpressionLength = 4096
 	evalCostLimit       = 2_000_000
@@ -57,7 +56,6 @@ func environment() (*cel.Env, error) {
 			ext.Lists(),
 			cel.ParserExpressionSizeLimit(MaxExpressionLength),
 			cel.ParserRecursionLimit(64),
-			// Helper functions. They have no side effects and no access to the host.
 			cel.Function("uuid", cel.Overload("uuid", nil, cel.StringType,
 				cel.FunctionBinding(func(...ref.Val) ref.Val { return types.String(uuid.NewString()) }))),
 			cel.Function("now", cel.Overload("now", nil, cel.TimestampType,
@@ -82,16 +80,13 @@ func environment() (*cel.Env, error) {
 	return celEnv, envErr
 }
 
-// Expression is a compiled CEL expression.
 type Expression struct {
 	src string
 	prg cel.Program
 }
 
-var exprCache sync.Map // "bool|src" or "any|src" -> *Expression or error
+var exprCache sync.Map
 
-// CompileExpression compiles src. When wantBool is set, the expression must be boolean.
-// Compiled programs are immutable and cached.
 func CompileExpression(src string, wantBool bool) (*Expression, error) {
 	src = strings.TrimSpace(src)
 	if src == "" {
@@ -152,7 +147,6 @@ func cleanIssue(msg string) string {
 	return strings.TrimSpace(msg)
 }
 
-// Eval runs the expression and returns a JSON-compatible Go value.
 func (e *Expression) Eval(ctx context.Context, vars map[string]any) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, evalTimeout)
 	defer cancel()
@@ -171,8 +165,6 @@ func (e *Expression) Eval(ctx context.Context, vars map[string]any) (any, error)
 	return toNative(out, &budget)
 }
 
-// EvalBool runs a boolean expression. Evaluation errors (for example a missing field)
-// are returned so that callers can show them; routing treats them as "no match".
 func (e *Expression) EvalBool(ctx context.Context, vars map[string]any) (bool, error) {
 	v, err := e.Eval(ctx, vars)
 	if err != nil {
@@ -185,7 +177,6 @@ func (e *Expression) EvalBool(ctx context.Context, vars map[string]any) (bool, e
 	return b, nil
 }
 
-// toNative converts a CEL value to plain Go data that encoding/json can serialize.
 func toNative(v ref.Val, budget *int) (any, error) {
 	*budget--
 	if *budget < 0 {
@@ -257,7 +248,6 @@ func toNative(v ref.Val, budget *int) (any, error) {
 	return nil, fmt.Errorf("expression returned unsupported type %s", v.Type().TypeName())
 }
 
-// Stringify renders a value for interpolation into text.
 func Stringify(v any) string {
 	switch t := v.(type) {
 	case nil:

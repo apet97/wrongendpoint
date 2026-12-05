@@ -60,7 +60,6 @@ func validateEndpoint(e *api.Endpoint) error {
 	return nil
 }
 
-// decodeBody decodes the body of an API input ("utf8" text or base64).
 func decodeBody(body, encoding string) ([]byte, error) {
 	if encoding == "base64" {
 		b, err := base64.StdEncoding.DecodeString(body)
@@ -74,8 +73,6 @@ func decodeBody(body, encoding string) ([]byte, error) {
 
 const displayLimit = 1 << 20
 
-// displayBody converts bytes to the API representation: UTF-8 text when possible,
-// base64 otherwise, cut at displayLimit.
 func displayBody(body []byte, redacted bool) api.EventBody {
 	out := api.EventBody{Size: len(body), Redacted: redacted}
 	b := body
@@ -83,7 +80,7 @@ func displayBody(body []byte, redacted bool) api.EventBody {
 		b = b[:displayLimit]
 		out.Truncated = true
 		for i := 0; i < 3 && len(b) > 0 && !utf8.Valid(b); i++ {
-			b = b[:len(b)-1] // do not end in the middle of a multi-byte character
+			b = b[:len(b)-1]
 		}
 	}
 	if utf8.Valid(b) && !strings.ContainsRune(string(b), 0) {
@@ -319,8 +316,6 @@ func (s *Server) registerEndpoints() {
 			return out(*s.finishEndpoint(e)), nil
 		}, describe("The previous URL stops accepting requests immediately."))
 
-	// ---- signing secrets
-
 	reg(s, http.MethodGet, "/endpoints/{id}/secrets", "list-endpoint-secrets", tag, "List signing secrets (metadata only)", read,
 		func(ctx context.Context, in *IDIn) (*Out[[]api.EndpointSecret], error) {
 			p := mustPrincipal(ctx)
@@ -388,8 +383,6 @@ func (s *Server) registerEndpoints() {
 			s.audit(ctx, "endpoint.secret.remove", "endpoint", in.ID, map[string]any{"secret_id": in.SecretID})
 			return nil, nil
 		}, status(http.StatusNoContent))
-
-	// ---- payload submission
 
 	type sendIn struct {
 		IDIn

@@ -4,7 +4,6 @@ import { Inspector } from '../components/Inspector';
 import { ErrorState, Loading } from '../components/ui';
 import { Link, navigate, useParams } from '../router';
 
-/** /app/events/:id — a stable link to one event, wherever it was captured. */
 export default function EventPermalink() {
   const { event = '' } = useParams('/app/events/:event');
   const q = useGet('/events/{id}', { path: { id: event } });
