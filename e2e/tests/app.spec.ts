@@ -269,6 +269,34 @@ test.describe('signed in', () => {
     await expect(page.getByLabel('Destination detail')).toContainText('Bearer');
   });
 
+  test('two editors cannot overwrite a destination changed after the form opened', async ({ page }) => {
+    await page.goto('/app/destinations');
+    const headers = { 'X-WrongEndpoint-Workspace': await page.evaluate(() => localStorage.getItem('we.workspace')!) };
+    const create = await page.request.post('/api/v1/destinations', { headers, data: { name: 'Concurrent edit', url: 'http://localhost:8480/hooks' } });
+    expect(create.status()).toBe(201);
+    const { id } = await create.json();
+    await page.goto(`/app/destinations/${id}`);
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const form = page.getByRole('dialog');
+    await form.getByLabel('Name', { exact: true }).fill('First save');
+    const sent = page.waitForRequest(r => r.method() === 'PATCH' && r.url().endsWith(`/destinations/${id}`));
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    expect((await sent).headers()['if-match']).toMatch(/^".+"$/);
+    await expect(form).toBeHidden();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await form.getByLabel('Name', { exact: true }).fill('Unsent draft');
+    const concurrent = await page.request.patch(`/api/v1/destinations/${id}`, { headers, data: { name: 'Other editor' } });
+    expect(concurrent.status()).toBe(200);
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    const conflict = page.getByRole('dialog', { name: 'Changed by someone else' });
+    await expect(conflict).toBeVisible();
+    await conflict.getByRole('button', { name: 'Keep draft' }).click();
+    await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Unsent draft');
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await conflict.getByRole('button', { name: 'Reload' }).click();
+    await expect(page.getByRole('heading', { name: 'Other editor' })).toBeVisible();
+  });
+
   test('retry a dead letter, replay an event with a preview, see provenance', async ({ page }) => {
     await page.goto('/app/deliveries?status=dead');
     await page.getByRole('row').filter({ hasText: 'Broken service' }).click();

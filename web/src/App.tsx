@@ -1,6 +1,6 @@
-import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Shell } from './components/Shell';
-import { ErrorState, Loading } from './components/ui';
+import { Dialog, ErrorState, Loading } from './components/ui';
 import { Login, Register, Setup } from './pages/Auth';
 import { Landing } from './pages/Landing';
 import { matchPath, navigate, useLocation } from './router';
@@ -101,10 +101,21 @@ function Routes() {
   );
 }
 
+function EditConflict() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener('we:stale-edit', show);
+    return () => window.removeEventListener('we:stale-edit', show);
+  }, []);
+  return open ? <Dialog title="Changed by someone else" onClose={() => setOpen(false)} footer={<><button className="btn" onClick={() => setOpen(false)}>Keep draft</button><button className="btn primary" onClick={() => window.location.reload()}>Reload</button></>}><p>Your changes were not saved. Reload to discard your draft and see the current version.</p></Dialog> : null;
+}
+
 export function App() {
   return (
     <SessionProvider fallback={<Loading />}>
       <Routes />
+      <EditConflict />
     </SessionProvider>
   );
 }

@@ -1,4 +1,4 @@
-import { QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import { WrongEndpoint, WrongEndpointError, type CallInit, type HttpMethod, type PathsWith, type Workspace } from '@wrongendpoint/sdk';
 
 export * from '@wrongendpoint/sdk';
@@ -49,8 +49,31 @@ export function useInvalidate() {
   };
 }
 
-export function call<M extends HttpMethod, P extends PathsWith<M>>(method: M, path: P, init?: CallInit<P, M>) {
-  return api.call(method, path, init);
+const editable = new Set<string>(['/workspace', '/projects/{id}', '/endpoints/{id}', '/destinations/{id}', '/routes/{id}', '/mocks/{id}', '/mocks/{id}/rules/{rule_id}', '/test-cases/{id}']);
+
+export async function call<M extends HttpMethod, P extends PathsWith<M>>(method: M, path: P, init?: CallInit<P, M> & { baseline?: object }) {
+  if ((method !== 'patch' && method !== 'delete') || !editable.has(path)) return api.call(method, path, init);
+  const baseline = init?.baseline;
+  if (!baseline) throw new Error('Cannot save without the version that was opened. Reload the page.');
+  const workspace = api.workspaceId;
+  const stale = () => window.dispatchEvent(new Event('we:stale-edit'));
+  let ifMatch = api.etag(baseline);
+  if (!ifMatch) {
+    const response = await api.send('get', api.url(path, init.path as Record<string, unknown>), undefined);
+    const latest: unknown = await response.json();
+    if (replaceEqualDeep(baseline, latest) !== baseline) {
+      stale();
+      throw new Error('Changed by someone else. Reload before saving.');
+    }
+    ifMatch = response.headers.get('ETag') ?? undefined;
+  }
+  if (!ifMatch || workspace !== api.workspaceId) throw new Error('Cannot confirm the resource version. Reload the page.');
+  try {
+    return await api.call(method, path, { ...init, ifMatch });
+  } catch (err) {
+    if (err instanceof WrongEndpointError && err.status === 412) stale();
+    throw err;
+  }
 }
 
 export function errorMessage(err: unknown): string {

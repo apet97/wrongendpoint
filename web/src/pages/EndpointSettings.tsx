@@ -1,5 +1,5 @@
 import { ArrowLeft, KeyRound, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { atLeast, call, errorMessage, useGet, useInvalidate, type Endpoint, type EndpointPatch } from '../api';
 import { RouteList } from '../components/RouteEditor';
 import { CodeBlock, CopyButton, Field, Spinner, Tabs, confirm, toast, toastError } from '../components/ui';
@@ -9,13 +9,16 @@ import { useSession, useWorkspace } from '../session';
 
 type Tab = 'general' | 'routes' | 'verification' | 'response' | 'validation' | 'limits';
 
+const SavedEndpoint = createContext<(e: Endpoint) => void>(() => {});
+
 function useSave(endpoint: Endpoint) {
+  const saved = useContext(SavedEndpoint);
   const invalidate = useInvalidate();
   const [busy, setBusy] = useState(false);
   const save = async (patch: EndpointPatch, message = 'Saved.') => {
     setBusy(true);
     try {
-      await call('patch', '/endpoints/{id}', { path: { id: endpoint.id }, body: patch });
+      saved(await call('patch', '/endpoints/{id}', { baseline: endpoint, path: { id: endpoint.id }, body: patch }));
       invalidate('/endpoints');
       toast(message);
       return true;
@@ -26,7 +29,7 @@ function useSave(endpoint: Endpoint) {
       setBusy(false);
     }
   };
-  return { busy, save };
+  return { busy, save, saved };
 }
 
 function SaveBar({ busy, dirty, onSave }: { busy: boolean; dirty: boolean; onSave: () => void }) {
@@ -41,7 +44,7 @@ function SaveBar({ busy, dirty, onSave }: { busy: boolean; dirty: boolean; onSav
 }
 
 function General({ endpoint, canWrite, canAdmin }: { endpoint: Endpoint; canWrite: boolean; canAdmin: boolean }) {
-  const { busy, save } = useSave(endpoint);
+  const { busy, save, saved } = useSave(endpoint);
   const invalidate = useInvalidate();
   const [name, setName] = useState(endpoint.name);
   const [description, setDescription] = useState(endpoint.description);
@@ -52,7 +55,7 @@ function General({ endpoint, canWrite, canAdmin }: { endpoint: Endpoint; canWrit
   const rotate = async () => {
     if (!(await confirm({ title: 'Replace the ingest URL?', body: 'The current URL stops accepting requests immediately. You must update the URL at every sender.', label: 'Replace URL', danger: true }))) return;
     try {
-      await call('post', '/endpoints/{id}/rotate-url', { path: { id: endpoint.id } });
+      saved(await call('post', '/endpoints/{id}/rotate-url', { path: { id: endpoint.id } }));
       invalidate('/endpoints');
       toast('The endpoint has a new URL.');
     } catch (err) {
@@ -62,7 +65,7 @@ function General({ endpoint, canWrite, canAdmin }: { endpoint: Endpoint; canWrit
   const remove = async () => {
     if (!(await confirm({ title: `Delete "${endpoint.name}"?`, body: 'This permanently removes the endpoint with all of its events, routes and deliveries, including deliveries that are still pending. To keep the history, archive the endpoint instead.', label: 'Delete endpoint', danger: true, requireText: endpoint.name }))) return;
     try {
-      await call('delete', '/endpoints/{id}', { path: { id: endpoint.id } });
+      await call('delete', '/endpoints/{id}', { baseline: endpoint, path: { id: endpoint.id } });
       invalidate('/endpoints', '/events', '/workspace');
       toast('The endpoint was deleted.');
       navigate('/app/inbox');
@@ -400,12 +403,13 @@ function Limits({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: boolean 
   );
 }
 
-export default function EndpointSettings({ endpoint, initialTab }: { endpoint: Endpoint; initialTab?: string }) {
+export default function EndpointSettings({ endpoint: initial, initialTab }: { endpoint: Endpoint; initialTab?: string }) {
   const ws = useWorkspace();
+  const [endpoint, saved] = useState(initial);
   const canWrite = atLeast(ws, 'member') && !endpoint.archived_at;
   const [tab, setTab] = useState<Tab>((initialTab as Tab) || 'general');
   return (
-    <>
+    <SavedEndpoint.Provider value={saved}>
       <div className="pane-head">
         <Link to={`/app/inbox/${endpoint.id}`} className="btn ghost sm">
           <ArrowLeft /> Events
@@ -435,6 +439,6 @@ export default function EndpointSettings({ endpoint, initialTab }: { endpoint: E
           {tab === 'limits' && <Limits endpoint={endpoint} canWrite={canWrite} />}
         </div>
       </div>
-    </>
+    </SavedEndpoint.Provider>
   );
 }

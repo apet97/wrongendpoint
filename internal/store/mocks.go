@@ -24,7 +24,7 @@ func (s *Store) ListMocks(ctx context.Context, ws, projectID string, p PageParam
 }
 
 func (s *Store) GetMock(ctx context.Context, ws, id string) (*api.Mock, error) {
-	return queryOne[api.Mock](ctx, s.Pool, `SELECT `+mockCols+` FROM mocks m WHERE m.workspace_id = $1 AND m.id = $2`, ws, id)
+	return queryOne[api.Mock](ctx, s.DB(ctx), `SELECT `+mockCols+` FROM mocks m WHERE m.workspace_id = $1 AND m.id = $2`, ws, id)
 }
 
 func (s *Store) CountMocks(ctx context.Context, ws string) (int, error) {
@@ -38,14 +38,21 @@ func (s *Store) CreateMock(ctx context.Context, ws string, m *api.Mock) (*api.Mo
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+mockCols, ids.New(), ws, m.ProjectID, m.Name, m.Description, m.Token, m.RecordRequests)
 }
 
-func (s *Store) UpdateMock(ctx context.Context, ws string, m *api.Mock) (*api.Mock, error) {
-	return queryOne[api.Mock](ctx, s.Pool, `UPDATE mocks AS m SET project_id = $3, name = $4, description = $5, enabled = $6,
-		record_requests = $7, updated_at = now() WHERE m.workspace_id = $1 AND m.id = $2 RETURNING `+mockCols,
-		ws, m.ID, m.ProjectID, m.Name, m.Description, m.Enabled, m.RecordRequests)
+func (s *Store) UpdateMock(ctx context.Context, ws string, m *api.Mock, b api.MockPatch) (*api.Mock, error) {
+	var c changes
+	c.set(b.ProjectID != nil, "project_id", m.ProjectID)
+	c.set(b.Name != nil, "name", m.Name)
+	c.set(b.Description != nil, "description", m.Description)
+	c.set(b.Enabled != nil, "enabled", m.Enabled)
+	c.set(b.RecordRequests != nil, "record_requests", m.RecordRequests)
+	if err := c.update(ctx, s.DB(ctx), "mocks", ws, m.ID); err != nil {
+		return nil, err
+	}
+	return s.GetMock(ctx, ws, m.ID)
 }
 
 func (s *Store) DeleteMock(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM mocks WHERE workspace_id = $1 AND id = $2`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM mocks WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
 const mockRuleCols = `id, mock_id, name, enabled, priority, method, path, conditions, responses, sequence_mode, hit_count, created_at, updated_at`
@@ -55,7 +62,7 @@ func (s *Store) ListMockRules(ctx context.Context, ws, mockID string) ([]api.Moc
 }
 
 func (s *Store) GetMockRule(ctx context.Context, ws, mockID, id string) (*api.MockRule, error) {
-	return queryOne[api.MockRule](ctx, s.Pool, `SELECT `+mockRuleCols+` FROM mock_rules WHERE workspace_id = $1 AND mock_id = $2 AND id = $3`, ws, mockID, id)
+	return queryOne[api.MockRule](ctx, s.DB(ctx), `SELECT `+mockRuleCols+` FROM mock_rules WHERE workspace_id = $1 AND mock_id = $2 AND id = $3`, ws, mockID, id)
 }
 
 func (s *Store) CountMockRules(ctx context.Context, ws, mockID string) (int, error) {
@@ -70,15 +77,24 @@ func (s *Store) CreateMockRule(ctx context.Context, db DBTX, ws string, r *api.M
 		ids.New(), ws, r.MockID, r.Name, r.Enabled, r.Priority, r.Method, r.Path, r.Conditions, r.Responses, r.SequenceMode)
 }
 
-func (s *Store) UpdateMockRule(ctx context.Context, ws string, r *api.MockRule) (*api.MockRule, error) {
-	return queryOne[api.MockRule](ctx, s.Pool, `UPDATE mock_rules SET name = $4, enabled = $5, priority = $6, method = $7, path = $8,
-		conditions = $9, responses = $10, sequence_mode = $11, updated_at = now()
-		WHERE workspace_id = $1 AND mock_id = $2 AND id = $3 RETURNING `+mockRuleCols,
-		ws, r.MockID, r.ID, r.Name, r.Enabled, r.Priority, r.Method, r.Path, r.Conditions, r.Responses, r.SequenceMode)
+func (s *Store) UpdateMockRule(ctx context.Context, ws string, r *api.MockRule, b api.MockRulePatch) (*api.MockRule, error) {
+	var c changes
+	c.set(b.Name != nil, "name", r.Name)
+	c.set(b.Enabled != nil, "enabled", r.Enabled)
+	c.set(b.Priority != nil, "priority", r.Priority)
+	c.set(b.Method != nil, "method", r.Method)
+	c.set(b.Path != nil, "path", r.Path)
+	c.set(b.Conditions != nil, "conditions", r.Conditions)
+	c.set(b.Responses != nil, "responses", r.Responses)
+	c.set(b.SequenceMode != nil, "sequence_mode", r.SequenceMode)
+	if err := c.update(ctx, s.DB(ctx), "mock_rules", ws, r.ID); err != nil {
+		return nil, err
+	}
+	return s.GetMockRule(ctx, ws, r.MockID, r.ID)
 }
 
 func (s *Store) DeleteMockRule(ctx context.Context, ws, mockID, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM mock_rules WHERE workspace_id = $1 AND mock_id = $2 AND id = $3`, ws, mockID, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM mock_rules WHERE workspace_id = $1 AND mock_id = $2 AND id = $3`, ws, mockID, id))
 }
 
 func (s *Store) DeleteMockRules(ctx context.Context, db DBTX, ws, mockID string) error {

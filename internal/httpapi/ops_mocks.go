@@ -98,7 +98,7 @@ func (s *Server) registerMocks() {
 			return out(*s.finishMock(created)), nil
 		}, status(http.StatusCreated), idempotent())
 
-	reg(s, http.MethodGet, "/mocks/{id}", "get-mock", tag, "Get a mock endpoint", read,
+	regRead(s, http.MethodGet, "/mocks/{id}", "get-mock", tag, "Get a mock endpoint", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.Mock], error) {
 			m, err := s.store.GetMock(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
 			if err != nil {
@@ -108,10 +108,10 @@ func (s *Server) registerMocks() {
 		})
 
 	type patchIn struct {
-		IDIn
+		EditID
 		Body api.MockPatch
 	}
-	reg(s, http.MethodPatch, "/mocks/{id}", "update-mock", tag, "Update a mock endpoint", write,
+	regPatch(s, http.MethodPatch, "/mocks/{id}", "update-mock", tag, "Update a mock endpoint", write,
 		func(ctx context.Context, in *patchIn) (*Out[api.Mock], error) {
 			p := mustPrincipal(ctx)
 			m, err := s.store.GetMock(ctx, p.WorkspaceID, in.ID)
@@ -141,23 +141,23 @@ func (s *Server) registerMocks() {
 			if b.RecordRequests != nil {
 				m.RecordRequests = *b.RecordRequests
 			}
-			updated, err := s.store.UpdateMock(ctx, p.WorkspaceID, m)
+			updated, err := s.store.UpdateMock(ctx, p.WorkspaceID, m, b)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
-			s.configChanged("mock:" + m.ID)
+			s.editedConfig(ctx, "mock:"+m.ID)
 			s.audit(ctx, "mock.update", "mock", m.ID, nil)
 			return out(*s.finishMock(updated)), nil
 		})
 
-	reg(s, http.MethodDelete, "/mocks/{id}", "delete-mock", tag, "Delete a mock endpoint and its request history", write,
-		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+	regDelete(s, http.MethodDelete, "/mocks/{id}", "delete-mock", tag, "Delete a mock endpoint and its request history", write,
+		func(ctx context.Context, in *EditID) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			if err := s.store.DeleteMock(ctx, p.WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
-			s.configChanged("mock:" + in.ID)
-			s.ingest.Usage.Resync(ctx, p.WorkspaceID)
+			s.editedConfig(ctx, "mock:"+in.ID)
+			afterEdit(ctx, func(ctx context.Context) { s.ingest.Usage.Resync(ctx, p.WorkspaceID) })
 			s.audit(ctx, "mock.delete", "mock", in.ID, nil)
 			return nil, nil
 		}, status(http.StatusNoContent))
@@ -212,16 +212,23 @@ func (s *Server) registerMocks() {
 			return out(*created), nil
 		}, status(http.StatusCreated), describe("Paths support literal segments, `{param}` segments and a trailing `/*`. Responses form a sequence: `cycle` repeats it, `hold_last` stays on the final response, `random` picks one. With `template: true`, `{{ expression }}` placeholders in the body, JSON values and header values are CEL expressions over method, path, params, query, headers and body, plus uuid(), now() and randomInt(a, b)."))
 
+	regRead(s, http.MethodGet, "/mocks/{id}/rules/{rule_id}", "get-mock-rule", tag, "Get a mock rule", read, func(ctx context.Context, in *RulePath) (*Out[api.MockRule], error) {
+		r, err := s.store.GetMockRule(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.RuleID)
+		if err != nil {
+			return nil, s.mapStoreErr(err, "The rule")
+		}
+		return out(*r), nil
+	})
 	type ruleIn struct {
-		IDIn
-		RuleID string `path:"rule_id" format:"uuid"`
+		RulePath
+		Match
 	}
 	type patchRuleIn struct {
-		IDIn
-		RuleID string `path:"rule_id" format:"uuid"`
-		Body   api.MockRulePatch
+		RulePath
+		Match
+		Body api.MockRulePatch
 	}
-	reg(s, http.MethodPatch, "/mocks/{id}/rules/{rule_id}", "update-mock-rule", tag, "Update a mock rule", write,
+	regPatch(s, http.MethodPatch, "/mocks/{id}/rules/{rule_id}", "update-mock-rule", tag, "Update a mock rule", write,
 		func(ctx context.Context, in *patchRuleIn) (*Out[api.MockRule], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			r, err := s.store.GetMockRule(ctx, ws, in.ID, in.RuleID)
@@ -256,20 +263,20 @@ func (s *Server) registerMocks() {
 			if err := validateMockRule(r); err != nil {
 				return nil, err
 			}
-			updated, err := s.store.UpdateMockRule(ctx, ws, r)
+			updated, err := s.store.UpdateMockRule(ctx, ws, r, b)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The rule")
 			}
-			s.configChanged("mock:" + in.ID)
+			s.editedConfig(ctx, "mock:"+in.ID)
 			return out(*updated), nil
 		})
 
-	reg(s, http.MethodDelete, "/mocks/{id}/rules/{rule_id}", "delete-mock-rule", tag, "Delete a mock rule", write,
+	regDelete(s, http.MethodDelete, "/mocks/{id}/rules/{rule_id}", "delete-mock-rule", tag, "Delete a mock rule", write,
 		func(ctx context.Context, in *ruleIn) (*struct{}, error) {
 			if err := s.store.DeleteMockRule(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.RuleID); err != nil {
 				return nil, s.mapStoreErr(err, "The rule")
 			}
-			s.configChanged("mock:" + in.ID)
+			s.editedConfig(ctx, "mock:"+in.ID)
 			return nil, nil
 		}, status(http.StatusNoContent))
 

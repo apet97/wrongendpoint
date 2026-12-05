@@ -75,7 +75,7 @@ func (s *Store) ListDestinations(ctx context.Context, ws string, f DestinationFi
 }
 
 func (s *Store) GetDestination(ctx context.Context, ws, id string, requireVerified bool) (*api.Destination, error) {
-	row, err := queryOne[DestinationRow](ctx, s.Pool, `SELECT `+destinationCols+destinationFrom+` WHERE d.workspace_id = $1 AND d.id = $2`, ws, id)
+	row, err := queryOne[DestinationRow](ctx, s.DB(ctx), `SELECT `+destinationCols+destinationFrom+` WHERE d.workspace_id = $1 AND d.id = $2`, ws, id)
 	if err != nil {
 		return nil, err
 	}
@@ -126,22 +126,30 @@ func (s *Store) CreateDestination(ctx context.Context, ws string, d *api.Destina
 	return id, err
 }
 
-func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destination, auth *api.DestinationAuth) error {
-	if auth != nil {
+func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destination, b api.DestinationPatch, resetVerification bool) error {
+	var c changes
+	if auth := b.Auth; auth != nil {
 		ct, err := s.sealAuth(ws, d.ID, auth)
 		if err != nil {
 			return err
 		}
-		if err := affected(s.Pool.Exec(ctx, `UPDATE destinations SET auth_type = $3, auth_ciphertext = $4, auth_hint = $5 WHERE workspace_id = $1 AND id = $2`,
-			ws, d.ID, d.AuthType, ct, d.AuthHint)); err != nil {
-			return err
-		}
+		c.set(true, "auth_type", d.AuthType)
+		c.set(true, "auth_ciphertext", ct)
+		c.set(true, "auth_hint", d.AuthHint)
 	}
-	return affected(s.Pool.Exec(ctx, `UPDATE destinations SET project_id = $3, name = $4, description = $5, url = $6, timeout_ms = $7,
-		max_concurrency = $8, rate_limit_per_sec = $9, retry_policy = $10, paused = $11, verified_at = $12, verification_method = $13,
-		archived_at = $14, updated_at = now() WHERE workspace_id = $1 AND id = $2`,
-		ws, d.ID, d.ProjectID, d.Name, d.Description, d.URL, d.TimeoutMs, d.MaxConcurrency, d.RateLimitPerSec, d.RetryPolicy, d.Paused,
-		d.VerifiedAt, d.VerificationMethod, d.ArchivedAt))
+	c.set(b.ProjectID != nil, "project_id", d.ProjectID)
+	c.set(b.Name != nil, "name", d.Name)
+	c.set(b.Description != nil, "description", d.Description)
+	c.set(b.URL != nil, "url", d.URL)
+	c.set(b.TimeoutMs != nil, "timeout_ms", d.TimeoutMs)
+	c.set(b.MaxConcurrency != nil, "max_concurrency", d.MaxConcurrency)
+	c.set(b.RateLimitPerSec != nil, "rate_limit_per_sec", d.RateLimitPerSec)
+	c.set(b.RetryPolicy != nil, "retry_policy", d.RetryPolicy)
+	c.set(b.Paused != nil, "paused", d.Paused)
+	c.set(b.Archived != nil, "archived_at", d.ArchivedAt)
+	c.set(resetVerification, "verified_at", d.VerifiedAt)
+	c.set(resetVerification, "verification_method", d.VerificationMethod)
+	return c.update(ctx, s.DB(ctx), "destinations", ws, d.ID)
 }
 
 func (s *Store) MarkDestinationVerified(ctx context.Context, ws, id, url, method string) (bool, error) {
@@ -154,7 +162,7 @@ func (s *Store) MarkDestinationVerified(ctx context.Context, ws, id, url, method
 }
 
 func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
 func (s *Store) DestinationAuth(ctx context.Context, ws, id string) (*api.DestinationAuth, error) {
@@ -200,44 +208,55 @@ func (s *Store) ListRoutes(ctx context.Context, ws, endpointID string, p PagePar
 }
 
 func (s *Store) GetRoute(ctx context.Context, ws, id string) (*api.Route, error) {
-	return queryOne[api.Route](ctx, s.Pool, `SELECT `+routeCols+` FROM routes r WHERE r.workspace_id = $1 AND r.id = $2`, ws, id)
+	return queryOne[api.Route](ctx, s.DB(ctx), `SELECT `+routeCols+` FROM routes r WHERE r.workspace_id = $1 AND r.id = $2`, ws, id)
 }
 
-func (s *Store) SaveRoute(ctx context.Context, ws string, r *api.Route) (string, error) {
-	id := r.ID
+func (s *Store) CreateRoute(ctx context.Context, ws string, r *api.Route) (string, error) {
+	id := ids.New()
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
-		if id == "" {
-			id = ids.New()
-			if _, err := tx.Exec(ctx, `INSERT INTO routes (id, workspace_id, endpoint_id, name, enabled, position, filter, transform)
+		if _, err := tx.Exec(ctx, `INSERT INTO routes (id, workspace_id, endpoint_id, name, enabled, position, filter, transform)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, id, ws, r.EndpointID, r.Name, r.Enabled, r.Position, r.Filter, r.Transform); err != nil {
-				return mapErr(err)
-			}
-		} else {
-			if err := affected(tx.Exec(ctx, `UPDATE routes SET name = $3, enabled = $4, position = $5, filter = $6, transform = $7, updated_at = now()
-				WHERE workspace_id = $1 AND id = $2`, ws, id, r.Name, r.Enabled, r.Position, r.Filter, r.Transform)); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM route_destinations WHERE workspace_id = $1 AND route_id = $2`, ws, id); err != nil {
-				return err
-			}
+			return mapErr(err)
 		}
-		for _, destID := range r.DestinationIDs {
-			if _, err := tx.Exec(ctx, `INSERT INTO route_destinations (route_id, destination_id, workspace_id) VALUES ($1, $2, $3)
-				ON CONFLICT DO NOTHING`, id, destID, ws); err != nil {
-				return mapErr(err)
-			}
-		}
-		return nil
+		return setRouteDestinations(ctx, tx, ws, id, r.DestinationIDs)
 	})
 	return id, err
 }
+func (s *Store) PatchRoute(ctx context.Context, ws string, r *api.Route, b api.RoutePatch) error {
+	var c changes
+	c.set(b.Name != nil, "name", r.Name)
+	c.set(b.Enabled != nil, "enabled", r.Enabled)
+	c.set(b.Position != nil, "position", r.Position)
+	c.set(b.Filter != nil, "filter", r.Filter)
+	c.set(b.Transform != nil, "transform", r.Transform)
+	db := s.DB(ctx)
+	if err := c.update(ctx, db, "routes", ws, r.ID); err != nil {
+		return err
+	}
+	if b.DestinationIDs == nil {
+		return nil
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM route_destinations WHERE workspace_id=$1 AND route_id=$2`, ws, r.ID); err != nil {
+		return err
+	}
+	return setRouteDestinations(ctx, db, ws, r.ID, r.DestinationIDs)
+}
+func setRouteDestinations(ctx context.Context, tx DBTX, ws, id string, dests []string) error {
+	for _, destID := range dests {
+		if _, err := tx.Exec(ctx, `INSERT INTO route_destinations (route_id, destination_id, workspace_id) VALUES ($1, $2, $3)
+				ON CONFLICT DO NOTHING`, id, destID, ws); err != nil {
+			return mapErr(err)
+		}
+	}
+	return nil
+}
 
 func (s *Store) DeleteRoute(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM routes WHERE workspace_id = $1 AND id = $2`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM routes WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
 func (s *Store) RouteEndpointIDs(ctx context.Context, ws, destinationID string) ([]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT r.endpoint_id::text FROM routes r JOIN route_destinations rd ON rd.route_id = r.id
+	rows, err := s.DB(ctx).Query(ctx, `SELECT DISTINCT r.endpoint_id::text FROM routes r JOIN route_destinations rd ON rd.route_id = r.id
 		WHERE r.workspace_id = $1 AND rd.destination_id = $2`, ws, destinationID)
 	if err != nil {
 		return nil, err

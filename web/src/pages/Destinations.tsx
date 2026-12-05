@@ -9,7 +9,8 @@ import { useSession, useWorkspace } from '../session';
 
 type AuthType = 'none' | 'bearer' | 'basic' | 'header' | 'hmac';
 
-function DestinationForm({ destination, onClose }: { destination?: Destination; onClose: () => void }) {
+function DestinationForm({ destination: opened, onClose }: { destination?: Destination; onClose: () => void }) {
+  const [destination] = useState(opened);
   const { instance } = useSession();
   const invalidate = useInvalidate();
   const p = destination?.retry_policy;
@@ -63,7 +64,7 @@ function DestinationForm({ destination, onClose }: { destination?: Destination; 
     const authBody = changeAuth ? { type: authType, ...(authType === 'bearer' ? { token: auth.token } : authType === 'basic' ? { username: auth.username, password: auth.password } : authType === 'header' ? { header: auth.header, value: auth.value } : authType === 'hmac' ? { secret: auth.secret } : {}) } : undefined;
     try {
       if (destination) {
-        await call('patch', '/destinations/{id}', { path: { id: destination.id }, body: { name, url, timeout_ms: timeout, max_concurrency: concurrency, rate_limit_per_sec: rate, retry_policy, auth: authBody } });
+        await call('patch', '/destinations/{id}', { baseline: destination, path: { id: destination.id }, body: { name, url, timeout_ms: timeout, max_concurrency: concurrency, rate_limit_per_sec: rate, retry_policy, auth: authBody } });
         toast('Destination saved.');
       } else {
         const d = await call('post', '/destinations', { body: { name, url, timeout_ms: timeout, max_concurrency: concurrency, rate_limit_per_sec: rate, retry_policy, auth: authBody } });
@@ -214,11 +215,11 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
   };
   const archive = async () => {
     if (!d.archived_at && !(await confirm({ title: `Archive ${d.name}?`, body: `Routes stop forwarding to it and its ${d.health.pending} queued deliveries are cancelled. The delivery history is kept.`, label: 'Archive destination', danger: true }))) return;
-    await act('archive', () => call('patch', '/destinations/{id}', { path: { id }, body: { archived: !d.archived_at } }), d.archived_at ? 'Destination restored.' : 'Destination archived.');
+    await act('archive', () => call('patch', '/destinations/{id}', { baseline: d, path: { id }, body: { archived: !d.archived_at } }), d.archived_at ? 'Destination restored.' : 'Destination archived.');
   };
   const remove = async () => {
     if (!(await confirm({ title: `Delete ${d.name}?`, body: 'The destination and its entire delivery history are removed permanently.', label: 'Delete destination', danger: true, requireText: d.name }))) return;
-    await act('delete', () => call('delete', '/destinations/{id}', { path: { id } }), 'Destination deleted.');
+    await act('delete', () => call('delete', '/destinations/{id}', { baseline: d, path: { id } }), 'Destination deleted.');
     navigate('/app/destinations');
   };
   return (
@@ -237,7 +238,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
             <span className="grow" />
             {canWrite && !d.archived_at && (
               <>
-                <button className="btn sm" disabled={busy !== ''} onClick={() => void act('pause', () => call('patch', '/destinations/{id}', { path: { id }, body: { paused: !d.paused } }), d.paused ? 'Deliveries resumed.' : 'Deliveries paused; they stay queued.')}>
+                <button className="btn sm" disabled={busy !== ''} onClick={() => void act('pause', () => call('patch', '/destinations/{id}', { baseline: d, path: { id }, body: { paused: !d.paused } }), d.paused ? 'Deliveries resumed.' : 'Deliveries paused; they stay queued.')}>
                   {d.paused ? <Play /> : <Pause />} {d.paused ? 'Resume' : 'Pause'}
                 </button>
                 <button

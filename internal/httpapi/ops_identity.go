@@ -432,7 +432,7 @@ func (s *Server) registerIdentity() {
 			return out(*ws), nil
 		}, status(http.StatusCreated))
 
-	reg(s, http.MethodGet, "/workspace", "get-workspace", tagWs, "Get the current workspace", perm(api.RoleViewer, ""),
+	regRead(s, http.MethodGet, "/workspace", "get-workspace", tagWs, "Get the current workspace", perm(api.RoleViewer, ""),
 		func(ctx context.Context, _ *struct{}) (*Out[api.Workspace], error) {
 			p := mustPrincipal(ctx)
 			ws, err := s.store.WorkspaceForUser(ctx, p.WorkspaceID, p.UserID)
@@ -443,6 +443,7 @@ func (s *Server) registerIdentity() {
 		})
 
 	type patchWsIn struct {
+		Match
 		Body struct {
 			Name             *string `json:"name,omitempty" minLength:"1" maxLength:"100"`
 			RetentionDays    *int    `json:"retention_days,omitempty" minimum:"1" maximum:"3650" doc:"Events older than this are deleted."`
@@ -455,7 +456,7 @@ func (s *Server) registerIdentity() {
 			MaxMocks         *int    `json:"max_mocks,omitempty" minimum:"0" maximum:"100000" doc:"Instance administrators only."`
 		}
 	}
-	reg(s, http.MethodPatch, "/workspace", "update-workspace", tagWs, "Update workspace settings", perm(api.RoleAdmin, "workspace:admin"),
+	regPatch(s, http.MethodPatch, "/workspace", "update-workspace", tagWs, "Update workspace settings", perm(api.RoleAdmin, "workspace:admin"),
 		func(ctx context.Context, in *patchWsIn) (*Out[api.Workspace], error) {
 			p := mustPrincipal(ctx)
 			if p.IsDemo {
@@ -506,18 +507,23 @@ func (s *Server) registerIdentity() {
 			if b.MaxMocks != nil {
 				set("max_mocks", func() { ws.MaxMocks = *b.MaxMocks })
 			}
-			if err := s.store.UpdateWorkspace(ctx, ws); err != nil {
+			if err := s.store.PatchWorkspace(ctx, ws, detail); err != nil {
 				return nil, s.mapStoreErr(err, "The workspace")
 			}
-			s.configChanged("workspace:" + ws.ID)
+			s.editedConfig(ctx, "workspace:"+ws.ID)
 			s.audit(ctx, "workspace.update", "workspace", ws.ID, detail)
+			ws, err = s.store.WorkspaceForUser(ctx, p.WorkspaceID, p.UserID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The workspace")
+			}
 			return out(*ws), nil
 		})
 
 	type deleteWsIn struct {
+		Match
 		Confirm string `query:"confirm" doc:"Must equal the workspace name."`
 	}
-	reg(s, http.MethodDelete, "/workspace", "delete-workspace", tagWs, "Delete the workspace and all of its data", perm(api.RoleOwner, "workspace:admin"),
+	regDelete(s, http.MethodDelete, "/workspace", "delete-workspace", tagWs, "Delete the workspace and all of its data", perm(api.RoleOwner, "workspace:admin"),
 		func(ctx context.Context, in *deleteWsIn) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			if p.Kind != "user" {
@@ -533,7 +539,7 @@ func (s *Server) registerIdentity() {
 			if err := s.store.DeleteWorkspace(ctx, ws.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The workspace")
 			}
-			s.configChanged("workspace:" + ws.ID)
+			s.editedConfig(ctx, "workspace:"+ws.ID)
 			s.log.Info("workspace deleted", "workspace_id", ws.ID, "user_id", p.UserID)
 			return nil, nil
 		}, status(http.StatusNoContent), describe("This operation is irreversible. It removes endpoints, events, deliveries, mocks and tests."))
@@ -840,14 +846,21 @@ func (s *Server) registerIdentity() {
 			return out(*pr), nil
 		}, status(http.StatusCreated))
 
+	regRead(s, http.MethodGet, "/projects/{id}", "get-project", tagProjects, "Get a project", perm(api.RoleViewer, "workspace:read"), func(ctx context.Context, in *IDIn) (*Out[api.Project], error) {
+		v, err := s.store.GetProject(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+		if err != nil {
+			return nil, s.mapStoreErr(err, "The project")
+		}
+		return out(*v), nil
+	})
 	type patchProjectIn struct {
-		IDIn
+		EditID
 		Body struct {
 			Name        *string `json:"name,omitempty" minLength:"1" maxLength:"100"`
 			Description *string `json:"description,omitempty" maxLength:"1000"`
 		}
 	}
-	reg(s, http.MethodPatch, "/projects/{id}", "update-project", tagProjects, "Update a project", perm(api.RoleMember, "workspace:admin"),
+	regPatch(s, http.MethodPatch, "/projects/{id}", "update-project", tagProjects, "Update a project", perm(api.RoleMember, "workspace:admin"),
 		func(ctx context.Context, in *patchProjectIn) (*Out[api.Project], error) {
 			pr, err := s.store.UpdateProject(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.Body.Name, in.Body.Description)
 			if err != nil {
@@ -856,8 +869,8 @@ func (s *Server) registerIdentity() {
 			return out(*pr), nil
 		})
 
-	reg(s, http.MethodDelete, "/projects/{id}", "delete-project", tagProjects, "Delete a project", perm(api.RoleMember, "workspace:admin"),
-		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+	regDelete(s, http.MethodDelete, "/projects/{id}", "delete-project", tagProjects, "Delete a project", perm(api.RoleMember, "workspace:admin"),
+		func(ctx context.Context, in *EditID) (*struct{}, error) {
 			if err := s.store.DeleteProject(ctx, mustPrincipal(ctx).WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The project")
 			}
@@ -888,6 +901,10 @@ func (s *Server) checkProject(ctx context.Context, ws string, projectID *string)
 		return errInvalid("project_id", "The project does not exist in this workspace.")
 	}
 	return nil
+}
+
+func (s *Server) editedConfig(ctx context.Context, key string) {
+	afterEdit(ctx, func(context.Context) { s.configChanged(key) })
 }
 
 func (s *Server) configChanged(key string) {

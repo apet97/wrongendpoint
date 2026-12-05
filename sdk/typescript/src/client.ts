@@ -23,6 +23,7 @@ export type ResultOf<O> = O extends { responses: infer R }
 export interface RequestOptions {
   signal?: AbortSignal;
   idempotencyKey?: string;
+  ifMatch?: string;
   timeoutMs?: number;
 }
 
@@ -61,6 +62,10 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export class HttpClient {
   readonly baseUrl: string;
+  private readonly tags = new WeakMap<object, string>();
+
+  etag(resource: object): string | undefined { return this.tags.get(resource); }
+
   workspaceId: string | undefined;
   private readonly token: string | undefined;
   private readonly maxRetries: number;
@@ -107,7 +112,10 @@ export class HttpClient {
     if (response.status === 204 || response.headers.get('content-length') === '0') return undefined as ResultOf<Operation<P, M>>;
     const type = response.headers.get('content-type') ?? '';
     if (!type.includes('json')) return undefined as ResultOf<Operation<P, M>>;
-    return (await response.json()) as ResultOf<Operation<P, M>>;
+    const data = await response.json();
+    const tag = response.headers.get('ETag');
+    if (tag && data !== null && typeof data === 'object') this.tags.set(data, tag);
+    return data as ResultOf<Operation<P, M>>;
   }
 
   async send(method: string, url: string, body: unknown, options: RequestOptions = {}): Promise<Response> {
@@ -118,6 +126,7 @@ export class HttpClient {
       payload = JSON.stringify(body);
       headers.set('Content-Type', 'application/json');
     }
+    if (options.ifMatch !== undefined) headers.set('If-Match', options.ifMatch);
     if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey);
 
     for (let attempt = 0; ; attempt++) {

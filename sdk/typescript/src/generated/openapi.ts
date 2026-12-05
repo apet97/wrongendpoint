@@ -954,7 +954,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get a mock rule
+         * @description Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+         */
+        get: operations["get-mock-rule"];
         put?: never;
         post?: never;
         /**
@@ -1024,7 +1028,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get a project
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+         */
+        get: operations["get-project"];
         put?: never;
         post?: never;
         /**
@@ -4020,6 +4028,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4040,7 +4049,10 @@ export interface operations {
     "delete-destination": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -4052,9 +4064,21 @@ export interface operations {
             /** @description No Content */
             204: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -4070,7 +4094,10 @@ export interface operations {
     "update-destination": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -4086,10 +4113,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Destination"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -4254,6 +4293,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -4274,7 +4314,10 @@ export interface operations {
     "delete-endpoint": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -4286,9 +4329,21 @@ export interface operations {
             /** @description No Content */
             204: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -4304,7 +4359,10 @@ export interface operations {
     "update-endpoint": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -4320,10 +4378,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Endpoint"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -5101,6 +5171,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5121,7 +5192,10 @@ export interface operations {
     "delete-mock": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5133,9 +5207,21 @@ export interface operations {
             /** @description No Content */
             204: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -5151,7 +5237,10 @@ export interface operations {
     "update-mock": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5167,10 +5256,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Mock"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -5322,7 +5423,7 @@ export interface operations {
             };
         };
     };
-    "delete-mock-rule": {
+    "get-mock-rule": {
         parameters: {
             query?: never;
             header?: never;
@@ -5335,12 +5436,61 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description No Content */
-            204: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MockRule"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "delete-mock-rule": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -5356,7 +5506,10 @@ export interface operations {
     "update-mock-rule": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5373,10 +5526,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["MockRule"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -5488,7 +5653,7 @@ export interface operations {
             };
         };
     };
-    "delete-project": {
+    "get-project": {
         parameters: {
             query?: never;
             header?: never;
@@ -5500,12 +5665,60 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description No Content */
-            204: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "delete-project": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -5521,7 +5734,10 @@ export interface operations {
     "update-project": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5537,10 +5753,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -5808,6 +6036,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5828,7 +6057,10 @@ export interface operations {
     "delete-route": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5840,9 +6072,21 @@ export interface operations {
             /** @description No Content */
             204: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -5858,7 +6102,10 @@ export interface operations {
     "update-route": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5874,10 +6121,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Route"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -6075,6 +6334,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6095,7 +6355,10 @@ export interface operations {
     "delete-test-case": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -6107,9 +6370,21 @@ export interface operations {
             /** @description No Content */
             204: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -6125,7 +6400,10 @@ export interface operations {
     "update-test-case": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -6141,10 +6419,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["TestCase"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -6464,6 +6754,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6487,7 +6778,10 @@ export interface operations {
                 /** @description Must equal the workspace name. */
                 confirm?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -6496,9 +6790,21 @@ export interface operations {
             /** @description No Content */
             204: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
             };
             /** @description Error */
             default: {
@@ -6514,7 +6820,10 @@ export interface operations {
     "update-workspace": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -6527,10 +6836,22 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Workspace"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */

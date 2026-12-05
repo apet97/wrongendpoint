@@ -173,7 +173,7 @@ func (s *Server) registerEndpoints() {
 			return out(*s.finishEndpoint(created)), nil
 		}, status(http.StatusCreated), idempotent())
 
-	reg(s, http.MethodGet, "/endpoints/{id}", "get-endpoint", tag, "Get a webhook endpoint", read,
+	regRead(s, http.MethodGet, "/endpoints/{id}", "get-endpoint", tag, "Get a webhook endpoint", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.Endpoint], error) {
 			e, err := s.store.GetEndpoint(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
 			if err != nil {
@@ -183,10 +183,10 @@ func (s *Server) registerEndpoints() {
 		})
 
 	type patchIn struct {
-		IDIn
+		EditID
 		Body api.EndpointPatch
 	}
-	reg(s, http.MethodPatch, "/endpoints/{id}", "update-endpoint", tag, "Update a webhook endpoint", write,
+	regPatch(s, http.MethodPatch, "/endpoints/{id}", "update-endpoint", tag, "Update a webhook endpoint", write,
 		func(ctx context.Context, in *patchIn) (*Out[api.Endpoint], error) {
 			p := mustPrincipal(ctx)
 			e, err := s.store.GetEndpoint(ctx, p.WorkspaceID, in.ID)
@@ -284,23 +284,23 @@ func (s *Server) registerEndpoints() {
 			if err := validateEndpoint(e); err != nil {
 				return nil, err
 			}
-			updated, err := s.store.UpdateEndpoint(ctx, p.WorkspaceID, e)
+			updated, err := s.store.UpdateEndpoint(ctx, p.WorkspaceID, e, b)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The endpoint")
 			}
-			s.configChanged("endpoint:" + e.ID)
+			s.editedConfig(ctx, "endpoint:"+e.ID)
 			s.audit(ctx, "endpoint.update", "endpoint", e.ID, map[string]any{"changed": changed})
 			return out(*s.finishEndpoint(updated)), nil
 		})
 
-	reg(s, http.MethodDelete, "/endpoints/{id}", "delete-endpoint", tag, "Delete a webhook endpoint and its events", perm(api.RoleAdmin, "endpoints:write"),
-		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+	regDelete(s, http.MethodDelete, "/endpoints/{id}", "delete-endpoint", tag, "Delete a webhook endpoint and its events", perm(api.RoleAdmin, "endpoints:write"),
+		func(ctx context.Context, in *EditID) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			if err := s.store.DeleteEndpoint(ctx, p.WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The endpoint")
 			}
-			s.configChanged("endpoint:" + in.ID)
-			s.ingest.Usage.Resync(ctx, p.WorkspaceID)
+			s.editedConfig(ctx, "endpoint:"+in.ID)
+			afterEdit(ctx, func(ctx context.Context) { s.ingest.Usage.Resync(ctx, p.WorkspaceID) })
 			s.audit(ctx, "endpoint.delete", "endpoint", in.ID, nil)
 			return nil, nil
 		}, status(http.StatusNoContent), describe("Irreversible. Events, routes and deliveries of the endpoint are removed, including deliveries that are still pending. Archive the endpoint instead to keep its history."))

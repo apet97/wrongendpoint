@@ -164,3 +164,11 @@ window), so this is safe.
 **Decision.** Sample twice the number of rows needed for a page plus its lookahead, in cursor order and with the same filters. Materialize the matching rows up to the lookahead. Return them only if they fill the page **and** its lookahead; otherwise run the full search. PostgreSQL evaluates the choice once, in the same statement and snapshot. The fallback still plans for the actual pattern.
 
 **Consequence.** A partial probe never decides `has_more` or hides older matches. Common terms can avoid the full search. Rare terms still pay for a small probe, but not another round trip. [Matched measurements and query plans](../bench/results/SEARCH.md) show which branch ran and the limits of the result.
+
+## Phase 2: compare the version under the same lock as the edit
+
+**Context.** On `14bd85a`, two writers waiting on the same endpoint both returned 200 and one erased the other's disjoint change. There was no validator for forms to send.
+
+**Decision.** Lock the workspace-scoped resource row before checking `If-Match`, validating or writing fields. Hash the JSON representation, not just `updated_at`: health, secret counts and recent test runs also appear in representations. Accept unguarded PATCH for compatibility; it merges only submitted fields. Use the masked test-case GET as the edit baseline. Add single-resource reads for projects and mock rules so clients can obtain a validator.
+
+**Consequence.** A stale write returns 412 `precondition_failed` with the current ETag. An accepted DELETE returns the tag it removed. Cache invalidation runs after commit. The web client keeps the form snapshot, sends its tag, and offers to keep the draft or reload on conflict. A list row without a response header requires an extra detail read and equality check; a changed row is not edited.

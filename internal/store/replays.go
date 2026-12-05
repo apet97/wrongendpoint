@@ -60,7 +60,7 @@ func (s *Store) GetReplay(ctx context.Context, ws, id string) (*api.Replay, erro
 }
 
 func (s *Store) DestinationsByID(ctx context.Context, ws string, destIDs []string, requireVerified bool) (map[string]*api.Destination, error) {
-	rows, err := queryAll[DestinationRow](ctx, s.Pool, `SELECT `+destinationCols+destinationFrom+` WHERE d.workspace_id = $1 AND d.id = ANY($2::uuid[])`, ws, destIDs)
+	rows, err := queryAll[DestinationRow](ctx, s.DB(ctx), `SELECT `+destinationCols+destinationFrom+` WHERE d.workspace_id = $1 AND d.id = ANY($2::uuid[])`, ws, destIDs)
 	if err != nil {
 		return nil, err
 	}

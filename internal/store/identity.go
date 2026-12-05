@@ -34,7 +34,7 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (*UserAuth, error
 }
 
 func (s *Store) UserByID(ctx context.Context, id string) (*UserAuth, error) {
-	return queryOne[UserAuth](ctx, s.Pool, `SELECT `+userCols+`, password_hash, disabled_at FROM users WHERE id = $1`, id)
+	return queryOne[UserAuth](ctx, s.DB(ctx), `SELECT `+userCols+`, password_hash, disabled_at FROM users WHERE id = $1`, id)
 }
 
 func (s *Store) UpdateUser(ctx context.Context, id string, name *string, passwordHash *string) error {
@@ -122,18 +122,24 @@ func (s *Store) WorkspacesForUser(ctx context.Context, userID string) ([]api.Wor
 }
 
 func (s *Store) WorkspaceForUser(ctx context.Context, workspaceID, userID string) (*api.Workspace, error) {
-	return queryOne[api.Workspace](ctx, s.Pool, `SELECT `+workspaceCols+`, m.role FROM workspaces w
+	return queryOne[api.Workspace](ctx, s.DB(ctx), `SELECT `+workspaceCols+`, m.role FROM workspaces w
 		JOIN memberships m ON m.workspace_id = w.id WHERE w.id = $1 AND m.user_id = $2`, workspaceID, userID)
 }
 
-func (s *Store) UpdateWorkspace(ctx context.Context, w *api.Workspace) error {
-	return affected(s.Pool.Exec(ctx, `UPDATE workspaces SET name = $2, retention_days = $3, max_events = $4, max_storage_bytes = $5,
-		max_body_bytes = $6, ingest_rate_per_sec = $7, max_endpoints = $8, max_destinations = $9, max_mocks = $10, updated_at = now() WHERE id = $1`,
-		w.ID, w.Name, w.RetentionDays, w.MaxEvents, w.MaxStorageBytes, w.MaxBodyBytes, w.IngestRatePerSec, w.MaxEndpoints, w.MaxDestinations, w.MaxMocks))
+func (s *Store) PatchWorkspace(ctx context.Context, w *api.Workspace, fields map[string]any) error {
+	var c changes
+	for _, field := range []struct {
+		name  string
+		value any
+	}{{"name", w.Name}, {"retention_days", w.RetentionDays}, {"max_events", w.MaxEvents}, {"max_storage_bytes", w.MaxStorageBytes}, {"max_body_bytes", w.MaxBodyBytes}, {"ingest_rate_per_sec", w.IngestRatePerSec}, {"max_endpoints", w.MaxEndpoints}, {"max_destinations", w.MaxDestinations}, {"max_mocks", w.MaxMocks}} {
+		_, ok := fields[field.name]
+		c.set(ok, field.name, field.value)
+	}
+	return c.update(ctx, s.DB(ctx), "workspaces", w.ID, w.ID)
 }
 
 func (s *Store) DeleteWorkspace(ctx context.Context, workspaceID string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, workspaceID))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, workspaceID))
 }
 
 func (s *Store) WorkspaceUsage(ctx context.Context, ws string) (*api.WorkspaceUsage, error) {
@@ -317,17 +323,28 @@ func (s *Store) CreateProject(ctx context.Context, ws, name, description string)
 		RETURNING id, name, description, created_at`, ids.New(), ws, name, description)
 }
 
+func (s *Store) GetProject(ctx context.Context, ws, id string) (*api.Project, error) {
+	return queryOne[api.Project](ctx, s.DB(ctx), `SELECT id,name,description,created_at FROM projects WHERE workspace_id=$1 AND id=$2`, ws, id)
+}
+
 func (s *Store) UpdateProject(ctx context.Context, ws, id string, name, description *string) (*api.Project, error) {
-	return queryOne[api.Project](ctx, s.Pool, `UPDATE projects SET name = coalesce($3, name), description = coalesce($4, description)
-		WHERE workspace_id = $1 AND id = $2 RETURNING id, name, description, created_at`, ws, id, name, description)
+	var c changes
+	c.set(name != nil, "name", name)
+	c.set(description != nil, "description", description)
+	if len(c.fields) > 0 {
+		if err := c.update(ctx, s.DB(ctx), "projects", ws, id); err != nil {
+			return nil, err
+		}
+	}
+	return s.GetProject(ctx, ws, id)
 }
 
 func (s *Store) DeleteProject(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM projects WHERE workspace_id = $1 AND id = $2`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM projects WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
 func (s *Store) ProjectExists(ctx context.Context, ws, id string) (bool, error) {
 	var ok bool
-	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE workspace_id = $1 AND id = $2)`, ws, id).Scan(&ok)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE workspace_id = $1 AND id = $2)`, ws, id).Scan(&ok)
 	return ok, err
 }

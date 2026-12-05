@@ -10,7 +10,8 @@ const SCOPES = ['events:read', 'events:write', 'events:reveal', 'endpoints:read'
 const READ_ONLY = SCOPES.filter((s) => s.endsWith(':read'));
 
 function WorkspaceTab() {
-  const ws = useWorkspace();
+  const initial = useWorkspace();
+  const [ws, saved] = useState(initial);
   const { me, refresh, instance } = useSession();
   const usage = useGet('/workspace/usage');
   const admin = atLeast(ws, 'admin') && !ws.is_demo;
@@ -24,7 +25,7 @@ function WorkspaceTab() {
   const save = async (body: Parameters<typeof call<'patch', '/workspace'>>[2] extends infer I ? (I extends { body?: infer B } ? B : never) : never) => {
     setBusy(true);
     try {
-      await call('patch', '/workspace', { body });
+      saved(await call('patch', '/workspace', { baseline: ws, body }));
       await refresh();
       toast('Saved.');
     } catch (err) {
@@ -36,7 +37,7 @@ function WorkspaceTab() {
   const remove = async () => {
     if (!(await confirm({ title: `Delete workspace ${ws.name}?`, body: 'This permanently deletes every endpoint, event, delivery, destination, mock and test of the workspace. It cannot be undone.', label: 'Delete workspace', danger: true, requireText: ws.name }))) return;
     try {
-      await call('delete', '/workspace', { query: { confirm: ws.name } });
+      await call('delete', '/workspace', { baseline: ws, query: { confirm: ws.name } });
       window.location.assign('/app/inbox');
     } catch (err) {
       toastError(err);
@@ -567,7 +568,7 @@ function ProjectsTab() {
                         onClick={async () => {
                           if (!(await confirm({ title: `Delete project ${p.name}?`, body: 'Its resources are kept and become unassigned.', label: 'Delete project', danger: true }))) return;
                           try {
-                            await call('delete', '/projects/{id}', { path: { id: p.id } });
+                            await call('delete', '/projects/{id}', { baseline: p, path: { id: p.id } });
                             invalidate('/projects');
                           } catch (err) {
                             toastError(err);
@@ -716,7 +717,7 @@ export default function Settings() {
       </header>
       <Tabs label="Settings sections" value={section} onChange={(t) => navigate(`/app/settings/${t}`)} tabs={tabs} />
       <div className="page-body" role="tabpanel">
-        {section === 'workspace' && <WorkspaceTab key={ws.id + ws.updated_at} />}
+        {section === 'workspace' && <WorkspaceTab key={ws.id} />}
         {section === 'members' && <MembersTab />}
         {section === 'tokens' && <TokensTab />}
         {section === 'projects' && <ProjectsTab />}

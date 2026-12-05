@@ -33,6 +33,9 @@ func New(pool *pgxpool.Pool, box *secrets.Box) *Store {
 }
 
 func (s *Store) Tx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	if tx, ok := ctx.Value(editTxKey{}).(pgx.Tx); ok {
+		return pgx.BeginFunc(ctx, tx, fn)
+	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err

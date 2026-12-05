@@ -95,11 +95,11 @@ func originOf(raw string) string {
 func (s *Server) invalidateRoutesOf(ctx context.Context, ws, destinationID string) {
 	endpoints, err := s.store.RouteEndpointIDs(ctx, ws, destinationID)
 	if err != nil {
-		s.configChanged("workspace:" + ws)
+		s.editedConfig(ctx, "workspace:"+ws)
 		return
 	}
 	for _, id := range endpoints {
-		s.configChanged("endpoint:" + id)
+		s.editedConfig(ctx, "endpoint:"+id)
 	}
 }
 
@@ -207,7 +207,7 @@ func (s *Server) registerRouting() {
 			return out(*created), nil
 		}, status(http.StatusCreated), idempotent(), describe("The URL must satisfy the outbound network policy of the installation. Credentials are stored encrypted and are never returned."))
 
-	reg(s, http.MethodGet, "/destinations/{id}", "get-destination", tag, "Get a destination with its health", read,
+	regRead(s, http.MethodGet, "/destinations/{id}", "get-destination", tag, "Get a destination with its health", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.Destination], error) {
 			d, err := s.store.GetDestination(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, s.requireVerified())
 			if err != nil {
@@ -217,10 +217,10 @@ func (s *Server) registerRouting() {
 		})
 
 	type patchIn struct {
-		IDIn
+		EditID
 		Body api.DestinationPatch
 	}
-	reg(s, http.MethodPatch, "/destinations/{id}", "update-destination", tag, "Update, pause, resume or archive a destination", write,
+	regPatch(s, http.MethodPatch, "/destinations/{id}", "update-destination", tag, "Update, pause, resume or archive a destination", write,
 		func(ctx context.Context, in *patchIn) (*Out[api.Destination], error) {
 			p := mustPrincipal(ctx)
 			d, err := s.store.GetDestination(ctx, p.WorkspaceID, in.ID, s.requireVerified())
@@ -308,7 +308,7 @@ func (s *Server) registerRouting() {
 				d.AuthType, d.AuthHint = b.Auth.Type, hint
 				changed = append(changed, "auth")
 			}
-			if err := s.store.UpdateDestination(ctx, p.WorkspaceID, d, b.Auth); err != nil {
+			if err := s.store.UpdateDestination(ctx, p.WorkspaceID, d, b, s.requireVerified() && oldHost != hostOf(d.URL)); err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
 			}
 			if d.ArchivedAt != nil {
@@ -318,7 +318,7 @@ func (s *Server) registerRouting() {
 			}
 			s.invalidateRoutesOf(ctx, p.WorkspaceID, d.ID)
 			if b.Paused != nil && !*b.Paused {
-				s.notifier.JobsQueued()
+				afterEdit(ctx, func(context.Context) { s.notifier.JobsQueued() })
 			}
 			details := map[string]any{"changed": changed, "cancelled_deliveries": cancelled}
 			if keptAuth {
@@ -332,8 +332,8 @@ func (s *Server) registerRouting() {
 			return out(*updated), nil
 		}, describe("Pausing keeps deliveries queued until the destination is resumed. Archiving cancels queued deliveries and removes the destination from routing."))
 
-	reg(s, http.MethodDelete, "/destinations/{id}", "delete-destination", tag, "Delete a destination and its delivery history", perm(api.RoleAdmin, "destinations:write"),
-		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+	regDelete(s, http.MethodDelete, "/destinations/{id}", "delete-destination", tag, "Delete a destination and its delivery history", perm(api.RoleAdmin, "destinations:write"),
+		func(ctx context.Context, in *EditID) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			s.invalidateRoutesOf(ctx, p.WorkspaceID, in.ID)
 			if err := s.store.DeleteDestination(ctx, p.WorkspaceID, in.ID); err != nil {
@@ -491,7 +491,7 @@ func (s *Server) registerRouting() {
 			if err := validateRoute(ctx, p.WorkspaceID, r); err != nil {
 				return nil, err
 			}
-			id, err := s.store.SaveRoute(ctx, p.WorkspaceID, r)
+			id, err := s.store.CreateRoute(ctx, p.WorkspaceID, r)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "route")
 			}
@@ -504,7 +504,7 @@ func (s *Server) registerRouting() {
 			return out(*created), nil
 		}, status(http.StatusCreated), idempotent(), describe("Every enabled route whose filter matches an event creates one delivery per destination. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O."))
 
-	reg(s, http.MethodGet, "/routes/{id}", "get-route", rtag, "Get a route", rread,
+	regRead(s, http.MethodGet, "/routes/{id}", "get-route", rtag, "Get a route", rread,
 		func(ctx context.Context, in *IDIn) (*Out[api.Route], error) {
 			r, err := s.store.GetRoute(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
 			if err != nil {
@@ -514,10 +514,10 @@ func (s *Server) registerRouting() {
 		})
 
 	type patchRouteIn struct {
-		IDIn
+		EditID
 		Body api.RoutePatch
 	}
-	reg(s, http.MethodPatch, "/routes/{id}", "update-route", rtag, "Update, enable or pause a route", rwrite,
+	regPatch(s, http.MethodPatch, "/routes/{id}", "update-route", rtag, "Update, enable or pause a route", rwrite,
 		func(ctx context.Context, in *patchRouteIn) (*Out[api.Route], error) {
 			p := mustPrincipal(ctx)
 			r, err := s.store.GetRoute(ctx, p.WorkspaceID, in.ID)
@@ -546,10 +546,10 @@ func (s *Server) registerRouting() {
 			if err := validateRoute(ctx, p.WorkspaceID, r); err != nil {
 				return nil, err
 			}
-			if _, err := s.store.SaveRoute(ctx, p.WorkspaceID, r); err != nil {
+			if err := s.store.PatchRoute(ctx, p.WorkspaceID, r, b); err != nil {
 				return nil, s.mapStoreErr(err, "The route")
 			}
-			s.configChanged("endpoint:" + r.EndpointID)
+			s.editedConfig(ctx, "endpoint:"+r.EndpointID)
 			s.audit(ctx, "route.update", "route", r.ID, map[string]any{"enabled": r.Enabled})
 			updated, err := s.store.GetRoute(ctx, p.WorkspaceID, r.ID)
 			if err != nil {
@@ -558,8 +558,8 @@ func (s *Server) registerRouting() {
 			return out(*updated), nil
 		}, describe("Deliveries that are already scheduled keep the transformation they were created with."))
 
-	reg(s, http.MethodDelete, "/routes/{id}", "delete-route", rtag, "Delete a route", rwrite,
-		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+	regDelete(s, http.MethodDelete, "/routes/{id}", "delete-route", rtag, "Delete a route", rwrite,
+		func(ctx context.Context, in *EditID) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			r, err := s.store.GetRoute(ctx, p.WorkspaceID, in.ID)
 			if err != nil {
@@ -568,7 +568,7 @@ func (s *Server) registerRouting() {
 			if err := s.store.DeleteRoute(ctx, p.WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The route")
 			}
-			s.configChanged("endpoint:" + r.EndpointID)
+			s.editedConfig(ctx, "endpoint:"+r.EndpointID)
 			s.audit(ctx, "route.delete", "route", in.ID, nil)
 			return nil, nil
 		}, status(http.StatusNoContent))

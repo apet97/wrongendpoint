@@ -49,10 +49,11 @@ function clean<T extends object>(o: T): T {
   return out as T;
 }
 
-export function RouteEditor({ endpointId, route, onClose }: { endpointId: string; route?: Route; onClose: () => void }) {
+export function RouteEditor({ endpointId, route: initial, onClose }: { endpointId: string; route?: Route; onClose: () => void }) {
   const destinations = useGet('/destinations', { query: { limit: 200 } });
   const events = useGet('/events', { query: { endpoint_id: endpointId, limit: 20 } });
   const invalidate = useInvalidate();
+  const [route] = useState(initial);
   const [name, setName] = useState(route?.name ?? '');
   const [enabled, setEnabled] = useState(route?.enabled ?? true);
   const [destIds, setDestIds] = useState<string[]>(route?.destination_ids ?? []);
@@ -125,7 +126,7 @@ export function RouteEditor({ endpointId, route, onClose }: { endpointId: string
     setError('');
     try {
       const { filter, transform } = build();
-      if (route) await call('patch', '/routes/{id}', { path: { id: route.id }, body: { name, enabled, filter, transform, destination_ids: destIds } });
+      if (route) await call('patch', '/routes/{id}', { baseline: route, path: { id: route.id }, body: { name, enabled, filter, transform, destination_ids: destIds } });
       else await call('post', '/routes', { body: { endpoint_id: endpointId, name, enabled, filter, transform, destination_ids: destIds } });
       invalidate('/routes');
       toast(route ? 'Route saved.' : 'Route created.');
@@ -373,7 +374,7 @@ export function RouteList({ endpointId, canWrite }: { endpointId?: string; canWr
   };
   const setEnabled = async (r: Route, enabled: boolean) => {
     try {
-      await call('patch', '/routes/{id}', { path: { id: r.id }, body: { enabled } });
+      await call('patch', '/routes/{id}', { baseline: r, path: { id: r.id }, body: { enabled } });
       invalidate('/routes');
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -382,7 +383,7 @@ export function RouteList({ endpointId, canWrite }: { endpointId?: string; canWr
   const remove = async (r: Route) => {
     if (!(await confirm({ title: `Delete route "${r.name}"?`, body: 'New events are no longer forwarded by this route. Deliveries that are already scheduled are not affected.', label: 'Delete route', danger: true }))) return;
     try {
-      await call('delete', '/routes/{id}', { path: { id: r.id } });
+      await call('delete', '/routes/{id}', { baseline: r, path: { id: r.id } });
       invalidate('/routes');
       toast('Route deleted.');
     } catch (err) {

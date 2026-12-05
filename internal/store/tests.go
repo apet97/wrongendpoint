@@ -23,7 +23,7 @@ func (s *Store) sealTestCaseHeaders(ws, id string, headers []api.Header) ([]byte
 
 func (s *Store) TestCaseSensitiveHeaders(ctx context.Context, ws, id string) ([]api.Header, error) {
 	var ct []byte
-	if err := s.Pool.QueryRow(ctx, `SELECT sensitive_ciphertext FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&ct); err != nil {
+	if err := s.DB(ctx).QueryRow(ctx, `SELECT sensitive_ciphertext FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&ct); err != nil {
 		return nil, err
 	}
 	if len(ct) == 0 {
@@ -106,7 +106,7 @@ func (s *Store) ListTestCases(ctx context.Context, ws, projectID string, p PageP
 }
 
 func (s *Store) GetTestCase(ctx context.Context, ws, id string) (*api.TestCase, error) {
-	return queryOne[api.TestCase](ctx, s.Pool, `SELECT `+testCaseCols+` FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id)
+	return queryOne[api.TestCase](ctx, s.DB(ctx), `SELECT `+testCaseCols+` FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id)
 }
 
 func (s *Store) CountTestCases(ctx context.Context, ws string) (int, error) {
@@ -129,18 +129,29 @@ func (s *Store) CreateTestCase(ctx context.Context, ws string, t *api.TestCase, 
 		id, ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID, ct)
 }
 
-func (s *Store) UpdateTestCase(ctx context.Context, ws string, t *api.TestCase, sensitive []api.Header) (*api.TestCase, error) {
-	ct, err := s.sealTestCaseHeaders(ws, t.ID, sensitive)
-	if err != nil {
+func (s *Store) UpdateTestCase(ctx context.Context, ws string, t *api.TestCase, sensitive []api.Header, b api.TestCasePatch) (*api.TestCase, error) {
+	var c changes
+	c.set(b.Name != nil, "name", t.Name)
+	c.set(b.Description != nil, "description", t.Description)
+	c.set(b.Target != nil, "target", t.Target)
+	c.set(b.Signing != nil, "signing", t.Signing)
+	c.set(b.Assertions != nil, "assertions", t.Assertions)
+	if b.Request != nil || b.Target != nil {
+		ct, err := s.sealTestCaseHeaders(ws, t.ID, sensitive)
+		if err != nil {
+			return nil, err
+		}
+		c.set(true, "sensitive_ciphertext", ct)
+		c.set(true, "request", t.Request)
+	}
+	if err := c.update(ctx, s.DB(ctx), "test_cases", ws, t.ID); err != nil {
 		return nil, err
 	}
-	return queryOne[api.TestCase](ctx, s.Pool, `UPDATE test_cases SET name = $3, description = $4, target = $5, request = $6, signing = $7,
-		assertions = $8, sensitive_ciphertext = $9, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING `+testCaseCols,
-		ws, t.ID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, ct)
+	return s.GetTestCase(ctx, ws, t.ID)
 }
 
 func (s *Store) DeleteTestCase(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
 const testRunCols = `id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label, created_at`
@@ -170,7 +181,7 @@ func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*api.TestRun, er
 }
 
 func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string) (map[string]*api.TestRun, error) {
-	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT DISTINCT ON (test_case_id) `+testRunCols+` FROM test_runs
+	rows, err := queryAll[api.TestRun](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+` FROM test_runs
 		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) ORDER BY test_case_id, id DESC`, ws, testCaseIDs)
 	if err != nil {
 		return nil, err

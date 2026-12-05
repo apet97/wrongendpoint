@@ -179,6 +179,14 @@ func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.Tes
 	return nil
 }
 
+func (s *Server) lastTestRun(ctx context.Context, ws string, t *api.TestCase) error {
+	last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID})
+	if err == nil {
+		t.LastRun = last[t.ID]
+	}
+	return err
+}
+
 func (s *Server) displayTestCase(ctx context.Context, ws string, t *api.TestCase) {
 	red := s.testCaseEndpointRedaction(ctx, ws, t)
 	if len(red.JSONFields) == 0 && len(red.Patterns) == 0 {
@@ -489,7 +497,7 @@ func (s *Server) registerTests() {
 		IDIn
 		Reveal bool `query:"reveal" doc:"Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited."`
 	}
-	reg(s, http.MethodGet, "/test-cases/{id}", "get-test-case", tag, "Get a test case", read,
+	regRead(s, http.MethodGet, "/test-cases/{id}", "get-test-case", tag, "Get a test case", read,
 		func(ctx context.Context, in *getIn) (*Out[api.TestCase], error) {
 			p := mustPrincipal(ctx)
 			ws := p.WorkspaceID
@@ -497,8 +505,8 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			if last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID}); err == nil {
-				t.LastRun = last[t.ID]
+			if err := s.lastTestRun(ctx, ws, t); err != nil {
+				return nil, s.mapStoreErr(err, "The last test run")
 			}
 			if in.Reveal {
 				if !canReveal(p) {
@@ -515,10 +523,10 @@ func (s *Server) registerTests() {
 		})
 
 	type patchIn struct {
-		IDIn
+		EditID
 		Body api.TestCasePatch
 	}
-	reg(s, http.MethodPatch, "/test-cases/{id}", "update-test-case", tag, "Update a test case", write,
+	regPatch(s, http.MethodPatch, "/test-cases/{id}", "update-test-case", tag, "Update a test case", write,
 		func(ctx context.Context, in *patchIn) (*Out[api.TestCase], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			t, err := s.store.GetTestCase(ctx, ws, in.ID)
@@ -558,15 +566,19 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, err
 			}
-			updated, err := s.store.UpdateTestCase(ctx, ws, t, sensitive)
+			updated, err := s.store.UpdateTestCase(ctx, ws, t, sensitive, b)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
+			if err := s.lastTestRun(ctx, ws, updated); err != nil {
+				return nil, s.mapStoreErr(err, "The last test run")
+			}
+			s.displayTestCase(ctx, ws, updated)
 			return out(*updated), nil
 		}, maxBody(8<<20), describe("A masked header value (sensitive true) keeps the stored value. A new value replaces it."))
 
-	reg(s, http.MethodDelete, "/test-cases/{id}", "delete-test-case", tag, "Delete a test case and its run history", write,
-		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+	regDelete(s, http.MethodDelete, "/test-cases/{id}", "delete-test-case", tag, "Delete a test case and its run history", write,
+		func(ctx context.Context, in *EditID) (*struct{}, error) {
 			return nil, s.mapStoreErr(s.store.DeleteTestCase(ctx, mustPrincipal(ctx).WorkspaceID, in.ID), "The test case")
 		}, status(http.StatusNoContent))
 

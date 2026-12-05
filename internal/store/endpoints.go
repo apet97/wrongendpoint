@@ -35,7 +35,7 @@ func (s *Store) ListEndpoints(ctx context.Context, ws string, f EndpointFilter, 
 }
 
 func (s *Store) GetEndpoint(ctx context.Context, ws, id string) (*api.Endpoint, error) {
-	return queryOne[api.Endpoint](ctx, s.Pool, `SELECT `+endpointCols+` FROM endpoints e WHERE e.workspace_id = $1 AND e.id = $2`, ws, id)
+	return queryOne[api.Endpoint](ctx, s.DB(ctx), `SELECT `+endpointCols+` FROM endpoints e WHERE e.workspace_id = $1 AND e.id = $2`, ws, id)
 }
 
 func (s *Store) CountEndpoints(ctx context.Context, ws string) (int, error) {
@@ -56,17 +56,32 @@ func (s *Store) CreateEndpoint(ctx context.Context, db DBTX, ws, createdBy strin
 		e.Verification, e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, nullable(createdBy))
 }
 
-func (s *Store) UpdateEndpoint(ctx context.Context, ws string, e *api.Endpoint) (*api.Endpoint, error) {
-	return queryOne[api.Endpoint](ctx, s.Pool, `UPDATE endpoints AS e SET project_id = $3, name = $4, description = $5, response_status = $6,
-		response_headers = $7, response_body = $8, response_delay_ms = $9, verification = $10, reject_invalid = $11, request_schema = $12,
-		redaction = $13, retention_days = $14, max_body_bytes = $15, rate_limit_per_sec = $16, paused = $17, archived_at = $18, updated_at = now()
-		WHERE e.workspace_id = $1 AND e.id = $2 RETURNING `+endpointCols,
-		ws, e.ID, e.ProjectID, e.Name, e.Description, e.ResponseStatus, e.ResponseHeaders, e.ResponseBody, e.ResponseDelayMs, e.Verification,
-		e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, e.Paused, e.ArchivedAt)
+func (s *Store) UpdateEndpoint(ctx context.Context, ws string, e *api.Endpoint, b api.EndpointPatch) (*api.Endpoint, error) {
+	var c changes
+	c.set(b.ProjectID != nil, "project_id", e.ProjectID)
+	c.set(b.Name != nil, "name", e.Name)
+	c.set(b.Description != nil, "description", e.Description)
+	c.set(b.ResponseStatus != nil, "response_status", e.ResponseStatus)
+	c.set(b.ResponseHeaders != nil, "response_headers", e.ResponseHeaders)
+	c.set(b.ResponseBody != nil, "response_body", e.ResponseBody)
+	c.set(b.ResponseDelayMs != nil, "response_delay_ms", e.ResponseDelayMs)
+	c.set(b.Verification != nil, "verification", e.Verification)
+	c.set(b.RejectInvalid != nil, "reject_invalid", e.RejectInvalid)
+	c.set(b.RequestSchema != nil, "request_schema", e.RequestSchema)
+	c.set(b.Redaction != nil, "redaction", e.Redaction)
+	c.set(b.RetentionDays != nil, "retention_days", e.RetentionDays)
+	c.set(b.MaxBodyBytes != nil, "max_body_bytes", e.MaxBodyBytes)
+	c.set(b.RateLimitPerSec != nil, "rate_limit_per_sec", e.RateLimitPerSec)
+	c.set(b.Paused != nil, "paused", e.Paused)
+	c.set(b.Archived != nil, "archived_at", e.ArchivedAt)
+	if err := c.update(ctx, s.DB(ctx), "endpoints", ws, e.ID); err != nil {
+		return nil, err
+	}
+	return s.GetEndpoint(ctx, ws, e.ID)
 }
 
 func (s *Store) DeleteEndpoint(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM endpoints WHERE workspace_id = $1 AND id = $2`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM endpoints WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
 func (s *Store) RotateEndpointToken(ctx context.Context, ws, id, token string) (*api.Endpoint, error) {

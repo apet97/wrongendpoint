@@ -55,7 +55,7 @@ func (s *Server) auditFor(ctx context.Context, workspaceID string, p *auth.Princ
 	if info := infoFrom(ctx); info != nil {
 		rec.IP, rec.RequestID = info.IP, info.ID
 	}
-	if err := s.store.InsertAudit(context.WithoutCancel(ctx), s.store.Pool, rec); err != nil {
+	if err := s.store.InsertAudit(context.WithoutCancel(ctx), s.store.DB(ctx), rec); err != nil {
 		s.log.Error("write audit entry", "error", err, "action", action)
 	}
 }

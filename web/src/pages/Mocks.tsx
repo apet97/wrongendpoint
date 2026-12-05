@@ -41,8 +41,9 @@ function fromDraft(d: ResponseDraft): MockResponse {
   return out;
 }
 
-function RuleEditor({ mockId, rule, onClose }: { mockId: string; rule?: MockRule; onClose: () => void }) {
+function RuleEditor({ mockId, rule: initial, onClose }: { mockId: string; rule?: MockRule; onClose: () => void }) {
   const invalidate = useInvalidate();
+  const [rule] = useState(initial);
   const [name, setName] = useState(rule?.name ?? '');
   const [method, setMethod] = useState(rule?.method ?? 'GET');
   const [path, setPath] = useState(rule?.path ?? '/');
@@ -63,7 +64,7 @@ function RuleEditor({ mockId, rule, onClose }: { mockId: string; rule?: MockRule
     try {
       const valid = (rows: Cond[]) => rows.filter((r) => r.name.trim());
       const payload = { name, method, path, priority, sequence_mode: mode, conditions: { headers: valid(headers), query: valid(query), body: valid(body), expression: expression.trim() || undefined }, responses: responses.map(fromDraft) };
-      if (rule) await call('patch', '/mocks/{id}/rules/{rule_id}', { path: { id: mockId, rule_id: rule.id }, body: payload });
+      if (rule) await call('patch', '/mocks/{id}/rules/{rule_id}', { baseline: rule, path: { id: mockId, rule_id: rule.id }, body: payload });
       else await call('post', '/mocks/{id}/rules', { path: { id: mockId }, body: payload });
       invalidate('/mocks');
       toast(rule ? 'Rule saved.' : 'Rule added.');
@@ -283,7 +284,7 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
   const list = rules.data ?? [];
   const patch = async (r: MockRule, enabled: boolean) => {
     try {
-      await call('patch', '/mocks/{id}/rules/{rule_id}', { path: { id: mock.id, rule_id: r.id }, body: { enabled } });
+      await call('patch', '/mocks/{id}/rules/{rule_id}', { baseline: r, path: { id: mock.id, rule_id: r.id }, body: { enabled } });
       invalidate('/mocks');
     } catch (err) {
       toastError(err);
@@ -292,7 +293,7 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
   const remove = async (r: MockRule) => {
     if (!(await confirm({ title: 'Delete this rule?', body: `${r.method} ${r.path} will no longer be answered by this rule.`, label: 'Delete rule', danger: true }))) return;
     try {
-      await call('delete', '/mocks/{id}/rules/{rule_id}', { path: { id: mock.id, rule_id: r.id } });
+      await call('delete', '/mocks/{id}/rules/{rule_id}', { baseline: r, path: { id: mock.id, rule_id: r.id } });
       invalidate('/mocks');
     } catch (err) {
       toastError(err);
@@ -465,12 +466,13 @@ function Verify({ mock }: { mock: Mock }) {
   );
 }
 
-function MockSettings({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
+function MockSettings({ mock: initial, canWrite }: { mock: Mock; canWrite: boolean }) {
   const invalidate = useInvalidate();
+  const [mock, saved] = useState(initial);
   const [name, setName] = useState(mock.name);
   const patch = async (body: { name?: string; enabled?: boolean; record_requests?: boolean }, message: string) => {
     try {
-      await call('patch', '/mocks/{id}', { path: { id: mock.id }, body });
+      saved(await call('patch', '/mocks/{id}', { baseline: mock, path: { id: mock.id }, body }));
       invalidate('/mocks');
       toast(message);
     } catch (err) {
@@ -480,7 +482,7 @@ function MockSettings({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
   const remove = async () => {
     if (!(await confirm({ title: `Delete ${mock.name}?`, body: 'The mock, its rules and its recorded requests are removed permanently.', label: 'Delete mock', danger: true, requireText: mock.name }))) return;
     try {
-      await call('delete', '/mocks/{id}', { path: { id: mock.id } });
+      await call('delete', '/mocks/{id}', { baseline: mock, path: { id: mock.id } });
       invalidate('/mocks');
       navigate('/app/mocks');
     } catch (err) {
@@ -588,7 +590,7 @@ function MockDetail({ id, tab, eventId }: { id: string; tab: string; eventId?: s
         <div className="page-body">
           {tab === 'rules' && <Rules mock={mock} canWrite={canWrite} />}
           {tab === 'verify' && <Verify mock={mock} />}
-          {tab === 'settings' && <MockSettings key={mock.updated_at} mock={mock} canWrite={canWrite} />}
+          {tab === 'settings' && <MockSettings key={mock.id} mock={mock} canWrite={canWrite} />}
         </div>
       )}
     </div>

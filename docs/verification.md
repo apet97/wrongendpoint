@@ -41,6 +41,10 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 
 ## Acceptance matrix
 
+### Conditional edits
+
+`TestEditableResources` checks strong GET/PATCH/DELETE ETags, weak and stale tags, 412 with the current tag, and deletion for all eight editable resource paths. `TestConcurrentEditsMergeOrReject` holds the endpoint row lock until two HTTP writers wait on it. Without `If-Match`, both disjoint edits survive. With the same `If-Match`, only one succeeds. Both cases failed on `14bd85a`. The Playwright test “two editors cannot overwrite a destination changed after the form opened” failed on that parent at the missing request header. It checks conflict recovery and draft retention on the fixed UI.
+
 ### Product areas
 
 | # | Requirement | Verified by |

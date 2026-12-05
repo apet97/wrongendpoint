@@ -154,7 +154,7 @@ func (s *Server) SeedSynthetic(ctx context.Context, ws, userID, origin string) e
 			Filter: rules.Filter{Methods: []string{"POST"}}},
 	}
 	for i := range routes {
-		if _, err := s.store.SaveRoute(ctx, ws, &routes[i]); err != nil {
+		if _, err := s.store.CreateRoute(ctx, ws, &routes[i]); err != nil {
 			return err
 		}
 	}

@@ -85,11 +85,12 @@ function RunResult({ run }: { run: TestRun }) {
   );
 }
 
-function CaseEditor({ testCase, onClose }: { testCase?: TestCase; onClose: () => void }) {
+function CaseEditor({ testCase: initial, onClose }: { testCase?: TestCase; onClose: () => void }) {
   const invalidate = useInvalidate();
   const endpoints = useGet('/endpoints', { query: { limit: 200 } });
   const mocks = useGet('/mocks', { query: { limit: 200 } });
   const destinations = useGet('/destinations', { query: { limit: 200 } });
+  const [testCase] = useState(initial);
   const [name, setName] = useState(testCase?.name ?? '');
   const [type, setType] = useState(testCase?.target.type ?? 'endpoint');
   const [targetId, setTargetId] = useState(testCase?.target.id ?? '');
@@ -121,7 +122,7 @@ function CaseEditor({ testCase, onClose }: { testCase?: TestCase; onClose: () =>
       assertions: assertions.map((a) => ({ ...a, name: a.name || undefined, value: a.value || undefined, op: a.op || undefined })),
     };
     try {
-      const saved = testCase ? await call('patch', '/test-cases/{id}', { path: { id: testCase.id }, body: payload }) : await call('post', '/test-cases', { body: payload });
+      const saved = testCase ? await call('patch', '/test-cases/{id}', { baseline: testCase, path: { id: testCase.id }, body: payload }) : await call('post', '/test-cases', { body: payload });
       invalidate('/test-cases');
       toast(testCase ? 'Test case saved.' : 'Test case created.');
       onClose();
@@ -267,7 +268,7 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
   const remove = async () => {
     if (!(await confirm({ title: `Delete "${t.name}"?`, body: 'The test case and its run history are removed.', label: 'Delete test case', danger: true }))) return;
     try {
-      await call('delete', '/test-cases/{id}', { path: { id } });
+      await call('delete', '/test-cases/{id}', { baseline: t, path: { id } });
       invalidate('/test-cases');
       navigate('/app/tests/cases');
     } catch (err) {
