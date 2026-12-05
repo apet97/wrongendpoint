@@ -48,6 +48,22 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  // Screen readers learn about live events through a polite live region. Arrivals are
+  // counted for one second and announced together, so that a burst is one message.
+  const [announcement, setAnnouncement] = useState('');
+  const arrivals = useRef<{ count: number; last: string; timer?: ReturnType<typeof setTimeout> }>({ count: 0, last: '' });
+  const announce = useCallback((ev: Event) => {
+    const a = arrivals.current;
+    a.count++;
+    a.last = `${ev.method} ${ev.path}`;
+    if (a.timer) return;
+    a.timer = setTimeout(() => {
+      setAnnouncement(a.count === 1 ? `New event: ${a.last}` : `${a.count} new events`);
+      a.count = 0;
+      a.timer = undefined;
+    }, 1000);
+  }, []);
+  useEffect(() => () => clearTimeout(arrivals.current.timer), []);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 250);
@@ -82,6 +98,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
           return;
         }
         if (mockId ? ev.mock_id !== mockId : ev.source !== 'endpoint') return;
+        announce(ev);
         qc.setQueryData<InfiniteData<EventsPage>>(queryKey, (data) => {
           if (!data || data.pages[0]?.items?.some((e) => e.id === ev.id)) return data;
           const [first, ...rest] = data.pages;
@@ -95,7 +112,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
         }), 1600);
         void qc.invalidateQueries({ predicate: (q) => q.queryKey[1] === '/endpoints' || q.queryKey[1] === '/workspace/usage' });
       },
-      [qc, queryKey, filtered, mockId],
+      [qc, queryKey, filtered, mockId, announce],
     ),
   });
 
@@ -187,6 +204,9 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
         )}
         <span className="grow" />
         <LiveIndicator state={live} />
+        <span className="sr-only" aria-live="polite" data-testid="event-announcement">
+          {announcement}
+        </span>
       </div>
       {selection.length > 0 && (
         <div className="toolbar" style={{ background: 'var(--bg-subtle)' }}>

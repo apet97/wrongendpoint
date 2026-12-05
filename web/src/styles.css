@@ -272,7 +272,10 @@ dialog.dialog::backdrop { background: rgb(0 0 0 / 35%); }
 .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .menu .menu-label { padding: 4px 8px; font-size: 11px; color: var(--text-3); }
 
-.toasts { position: fixed; z-index: 100; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
+.toasts { position: fixed; z-index: 100; right: 16px; bottom: 16px; display: flex; flex-direction: column; max-width: min(420px, calc(100vw - 32px)); }
+/* Live regions stay rendered (not display: none) so that screen readers announce new text. */
+.toast-region { display: flex; flex-direction: column; gap: 8px; }
+.toast-region:not(:empty) + .toast-region:not(:empty) { margin-top: 8px; }
 .toast { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); box-shadow: var(--shadow); }
 .toast.error { border-color: color-mix(in srgb, var(--red) 50%, var(--border)); }
 .toast svg { width: 15px; height: 15px; margin-top: 1px; flex: none; }

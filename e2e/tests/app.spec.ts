@@ -381,6 +381,61 @@ test.describe('signed in', () => {
     await expect(page).toHaveURL(/\/app\/deliveries\?status=dead/);
   });
 
+  test('keyboard and screen readers: menus, focus return from dialogs, announcements', async ({ page, request }) => {
+    // Menu button: focus moves into the menu, arrow keys move, Escape returns to the trigger.
+    await page.goto(`/app/events/${state.firstEvent}`);
+    const more = page.getByRole('button', { name: 'More actions' });
+    await more.focus();
+    await page.keyboard.press('Enter');
+    const items = page.getByRole('menuitem');
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(items.nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(items.last()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(items.first()).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(more).toBeFocused();
+
+    // A dialog returns focus to the control that opened it.
+    await page.goto('/app/settings/tokens');
+    // Each row's buttons name their token, so a screen reader can tell them apart.
+    await expect(page.getByRole('button', { name: 'Revoke ci' })).toHaveCount(1);
+    const revoke = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('button', { name: /^Revoke/ });
+    await revoke.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Revoke ci?' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(revoke).toBeFocused();
+    // The same for the command palette.
+    await revoke.focus();
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(page.getByRole('dialog', { name: 'Search and commands' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(revoke).toBeFocused();
+
+    // Errors are announced in an assertive live region, confirmations in a polite one.
+    await page.route('**/api/v1/tokens/*', (route) =>
+      route.request().method() === 'DELETE' ? route.fulfill({ status: 503, contentType: 'application/problem+json', body: JSON.stringify({ status: 503, detail: 'The service is temporarily unavailable.' }) }) : route.fallback(),
+    );
+    await revoke.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Revoke token' }).click();
+    await expect(page.getByTestId('toasts-errors')).toHaveAttribute('aria-live', 'assertive');
+    await expect(page.getByTestId('toasts-errors')).toContainText('temporarily unavailable');
+    await page.unroute('**/api/v1/tokens/*');
+
+    // A live event is announced in a polite live region.
+    await page.goto(`/app/inbox/${state.endpointId}`);
+    await expect(page.getByRole('status').filter({ hasText: 'Live' })).toBeVisible();
+    const res = await request.post(`${state.endpointUrl}/announced`, { data: { hello: 'screen reader' } });
+    expect(res.status()).toBe(200);
+    await expect(page.getByTestId('event-announcement')).toHaveText('New event: POST /announced');
+    await expect(page.getByTestId('event-announcement')).toHaveAttribute('aria-live', 'polite');
+  });
+
   test('states: offline banner, not-found, error and empty states', async ({ page, context }) => {
     await page.goto('/app/replays');
     await expect(page.getByRole('heading', { name: 'Replays' })).toBeVisible();

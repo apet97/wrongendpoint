@@ -1,5 +1,5 @@
 import { AlertCircle, Check, CheckCircle2, Copy, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { errorMessage } from '../api';
 
 // ---------------------------------------------------------------- toasts
@@ -34,17 +34,26 @@ export function Toasts() {
     },
     () => toasts,
   );
+  // Two live regions: confirmations are polite, errors are assertive. The regions stay
+  // mounted, so that screen readers notice the text that is added to them. (An empty
+  // role="alert" would do the same, but it would also count as an alert on every page.)
+  const render = (t: Toast) => (
+    <div key={t.id} className={`toast ${t.kind}`}>
+      {t.kind === 'error' ? <AlertCircle /> : <CheckCircle2 />}
+      <div className="grow">{t.text}</div>
+      <button className="btn ghost icon sm" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
+        <X />
+      </button>
+    </div>
+  );
   return (
-    <div className="toasts" role="status" aria-live="polite">
-      {list.map((t) => (
-        <div key={t.id} className={`toast ${t.kind}`}>
-          {t.kind === 'error' ? <AlertCircle /> : <CheckCircle2 />}
-          <div className="grow">{t.text}</div>
-          <button className="btn ghost icon sm" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
-            <X />
-          </button>
-        </div>
-      ))}
+    <div className="toasts">
+      <div className="toast-region" aria-live="assertive" data-testid="toasts-errors">
+        {list.filter((t) => t.kind === 'error').map(render)}
+      </div>
+      <div className="toast-region" role="status" aria-live="polite" data-testid="toasts-status">
+        {list.filter((t) => t.kind !== 'error').map(render)}
+      </div>
     </div>
   );
 }
@@ -181,10 +190,17 @@ export function Tabs<T extends string>({ value, onChange, tabs, label }: { value
 export function Dialog({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => {
+  // showModal() traps focus inside the dialog. When the dialog closes, focus goes back to
+  // the control that opened it. The browser does this only when close() runs while the
+  // dialog is still in the document, and React removes it on unmount; so do it here.
+  useLayoutEffect(() => {
     const d = ref.current;
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     if (d && !d.open) d.showModal();
-    return () => d?.close();
+    return () => {
+      d?.close();
+      if (opener?.isConnected) opener.focus();
+    };
   }, []);
   return (
     <dialog
@@ -272,30 +288,64 @@ export function ConfirmDialog({
 
 // ---------------------------------------------------------------- menu
 
+/**
+ * A menu button (WAI-ARIA menu pattern). Opening moves focus to the first item. Arrow keys,
+ * Home and End move between items. Escape, Tab and choosing an item close the menu; Escape
+ * and choosing an item return focus to the trigger.
+ */
 export function Menu({ trigger, children, align = 'right' }: { trigger: (props: { onClick: () => void; 'aria-expanded': boolean; 'aria-haspopup': 'menu' }) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right' }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
+  const close = useCallback(() => {
+    setOpen(false);
+    ref.current?.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.focus();
+  }, []);
   useEffect(() => {
     if (!open) return;
+    items()[0]?.focus();
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) close();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const list = items();
+    const i = list.indexOf(document.activeElement as HTMLElement);
+    const move = (n: number) => {
+      e.preventDefault();
+      list[(n + list.length) % list.length]?.focus();
     };
-  }, [open, close]);
+    switch (e.key) {
+      case 'Escape':
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+        break;
+      case 'Tab':
+        setOpen(false);
+        break;
+      case 'ArrowDown':
+        move(i + 1);
+        break;
+      case 'ArrowUp':
+        move(i - 1);
+        break;
+      case 'Home':
+        move(0);
+        break;
+      case 'End':
+        move(list.length - 1);
+        break;
+    }
+  };
   return (
     <div className="menu-wrap" ref={ref}>
       {trigger({ onClick: () => setOpen((o) => !o), 'aria-expanded': open, 'aria-haspopup': 'menu' })}
       {open && (
-        <div className={`menu ${align === 'left' ? 'left' : ''}`} role="menu">
+        <div className={`menu ${align === 'left' ? 'left' : ''}`} role="menu" ref={menuRef} onKeyDown={onKeyDown}>
           {children(close)}
         </div>
       )}

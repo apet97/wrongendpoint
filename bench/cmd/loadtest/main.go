@@ -102,6 +102,7 @@ type sampler struct {
 
 func startSampler(pid int) *sampler {
 	s := &sampler{pid: pid, stop: make(chan struct{})}
+	s.sample() // a scenario can end before the first tick
 	go func() {
 		t := time.NewTicker(200 * time.Millisecond)
 		defer t.Stop()
@@ -110,21 +111,25 @@ func startSampler(pid int) *sampler {
 			case <-s.stop:
 				return
 			case <-t.C:
-				rss, _ := procStats(pid)
-				kb := uint64(rss * 1024)
-				for {
-					cur := s.peak.Load()
-					if kb <= cur || s.peak.CompareAndSwap(cur, kb) {
-						break
-					}
-				}
+				s.sample()
 			}
 		}
 	}()
 	return s
 }
 
-func (s *sampler) done() float64 { close(s.stop); return float64(s.peak.Load()) / 1024 }
+func (s *sampler) sample() {
+	rss, _ := procStats(s.pid)
+	kb := uint64(rss * 1024)
+	for {
+		cur := s.peak.Load()
+		if kb <= cur || s.peak.CompareAndSwap(cur, kb) {
+			break
+		}
+	}
+}
+
+func (s *sampler) done() float64 { s.sample(); close(s.stop); return float64(s.peak.Load()) / 1024 }
 
 func percentile(sorted []time.Duration, p float64) float64 {
 	if len(sorted) == 0 {
@@ -357,6 +362,17 @@ func main() {
 	for i := 0; i < 20; i++ {
 		must(post(plain, rare, nil))
 	}
+	// A term in 2 % of the events, spread evenly over the newest 5000 events. The newest
+	// rows then hold too few matches for one page, so search uses the trigram index and
+	// reads every match. This is the slowest case that docs/verification.md names.
+	mid := []byte(`{"id":"evt_mid","type":"invoice.created","note":"midterm-4b1e"}`)
+	for i := 0; i < 5000; i++ {
+		body := small
+		if i%50 == 0 {
+			body = mid
+		}
+		must(post(plain, body, nil))
+	}
 	// Refresh planner statistics, as autovacuum does about a minute after a bulk load.
 	conn, err = pgx.Connect(ctx, dbURL)
 	must(err)
@@ -364,7 +380,8 @@ func main() {
 	must(err)
 	conn.Close(ctx)
 	run(drive("API search, term in 20 events", 400, 8, pid, func(int) error { return a.call("GET", "/events?limit=20&q=needle-7f3a9c", nil, nil) }), 0, "substring search answered from the trigram index; the benchmark runs `ANALYZE events` first, as autovacuum does shortly after a bulk load")
-	run(drive("API search, term in every event", 100, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=payment_intent", nil, nil) }), 0, "worst case: the index selects every event and each one is rechecked; cost grows with the number of matching events")
+	run(drive("API search, term in 2 % of recent events", 200, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=midterm-4b1e", nil, nil) }), 0, "the newest rows hold too few matches for a page, so the trigram index selects every match; cost grows with the number of matching events in the workspace")
+	run(drive("API search, term in every event", 100, 4, pid, func(int) error { return a.call("GET", "/events?limit=20&q=payment_intent", nil, nil) }), 0, "the newest rows already hold a full page of matches, so the trigram index is not used")
 
 	conn, err = pgx.Connect(ctx, dbURL)
 	must(err)

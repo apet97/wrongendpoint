@@ -1,5 +1,5 @@
 import { Activity, BookOpen, Boxes, FlaskConical, History, Inbox, Route as RouteIcon, Send, Settings, Target, Webhook } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { useGet } from '../api';
 import { navigate } from '../router';
 
@@ -25,8 +25,15 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const endpoints = useGet('/endpoints', { query: { limit: 100 } });
   const mocks = useGet('/mocks', { query: { limit: 100 } });
 
-  useEffect(() => {
-    ref.current?.showModal();
+  // Return focus to the control that was focused before the palette opened (see Dialog).
+  useLayoutEffect(() => {
+    const d = ref.current;
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    d?.showModal();
+    return () => {
+      d?.close();
+      if (opener?.isConnected) opener.focus();
+    };
   }, []);
 
   const commands = useMemo(() => {
@@ -65,9 +72,10 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       <input
         autoFocus
         role="combobox"
+        aria-label="Go to a page, endpoint or mock"
         aria-expanded="true"
         aria-controls="palette-list"
-        aria-activedescendant={`palette-${index}`}
+        aria-activedescendant={commands.length > 0 ? `palette-${index}` : undefined}
         placeholder="Go to a page, endpoint or mock, or paste an event id…"
         value={q}
         onChange={(e) => setQ(e.target.value)}
@@ -84,8 +92,12 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
           }
         }}
       />
-      <ul id="palette-list" role="listbox">
-        {commands.length === 0 && <li className="faint">No matches</li>}
+      <ul id="palette-list" role="listbox" aria-label="Results">
+        {commands.length === 0 && (
+          <li className="faint" role="option" aria-selected={false} aria-disabled="true">
+            No matches
+          </li>
+        )}
         {commands.map((c, i) => (
           <li key={i} id={`palette-${i}`} role="option" aria-selected={i === index} onMouseEnter={() => setIndex(i)} onClick={c.run}>
             <c.icon />
