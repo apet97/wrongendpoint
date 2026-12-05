@@ -12,6 +12,6 @@
     "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.2",
     "@types/node": "^24.0.0",
-    "typescript": "5.9.3"
+    "typescript": "7.0.2"
   }
 }
