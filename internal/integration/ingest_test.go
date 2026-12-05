@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -300,6 +301,28 @@ func TestListFilterSearchAndPagination(t *testing.T) {
 	}
 	if n := count("&q=FINDME"); n != 1 {
 		t.Errorf("search must ignore case: %d", n)
+	}
+	// A term that many events contain is answered from the newest rows, a rare term from
+	// the index. Paging through a common term must give every match once, newest first,
+	// and the same set as one large page.
+	var paged []string
+	cursor = ""
+	for page := 0; page < 10; page++ {
+		r := f.c.Get("/events?limit=4&q=needle-0&endpoint_id=" + idA + cursor).Want(200).Map()
+		for _, it := range r["items"].([]any) {
+			paged = append(paged, it.(map[string]any)["id"].(string))
+		}
+		if r["has_more"] != true {
+			break
+		}
+		cursor = "&cursor=" + r["next_cursor"].(string)
+	}
+	var whole []string
+	for _, it := range f.c.Get("/events?limit=100&q=needle-0&endpoint_id=" + idA).Want(200).Map()["items"].([]any) {
+		whole = append(whole, it.(map[string]any)["id"].(string))
+	}
+	if len(whole) != 25 || strings.Join(paged, ",") != strings.Join(whole, ",") || !sort.SliceIsSorted(paged, func(i, j int) bool { return paged[i] > paged[j] }) {
+		t.Errorf("paged search differs from the full result: %d paged, %d whole", len(paged), len(whole))
 	}
 	// LIKE wildcards in the query are literals.
 	if n := count("&q=100%25_done"); n != 25 {

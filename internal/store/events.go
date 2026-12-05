@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,36 +138,52 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 	if f.After != "" {
 		order = "ASC"
 	}
-	// The search predicate is added only when a search is requested, as a single LIKE on
-	// the lower-cased, trigram-indexed column, so that the planner can choose the index for rare terms
-	// and the time-ordered index for common ones.
-	searchClause := ""
-	if search != nil {
-		searchClause = " AND ev.search_text LIKE $8"
-	} else {
-		searchClause = " AND $8::text IS NULL"
-	}
-	args := []any{ws, nullable(p.Cursor), nullable(f.EndpointID), nullable(f.MockID), f.Source, strings.ToUpper(f.Method), f.Verification, search,
-		f.Since, f.Until, f.Accepted, nullable(f.After), limit + 1}
-	if search != nil {
-		// Plan each search with its actual term. A cached generic plan cannot estimate how
-		// selective an unknown pattern is and may read every event of the workspace.
-		args = append([]any{pgx.QueryExecModeExec}, args...)
-	}
-	rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev
-		WHERE ev.workspace_id = $1
+	// Filters other than the search term. $8 is the search pattern and $13 the row limit.
+	const filters = `ev.workspace_id = $1
 		AND ($2::uuid IS NULL OR ev.id < $2)
 		AND ($3::uuid IS NULL OR ev.endpoint_id = $3)
 		AND ($4::uuid IS NULL OR ev.mock_id = $4)
 		AND ($5 = '' OR ev.source = $5)
 		AND ($6 = '' OR ev.method = $6)
-		AND ($7 = '' OR ev.verification_status = $7)`+searchClause+`
+		AND ($7 = '' OR ev.verification_status = $7)
 		AND ($9::timestamptz IS NULL OR ev.received_at >= $9)
 		AND ($10::timestamptz IS NULL OR ev.received_at < $10)
 		AND ($11::boolean IS NULL OR ev.accepted = $11)
-		AND ($12::uuid IS NULL OR ev.id > $12)
-		ORDER BY ev.id `+order+` LIMIT $13`,
-		args...)
+		AND ($12::uuid IS NULL OR ev.id > $12)`
+	args := []any{ws, nullable(p.Cursor), nullable(f.EndpointID), nullable(f.MockID), f.Source, strings.ToUpper(f.Method), f.Verification, search,
+		f.Since, f.Until, f.Accepted, nullable(f.After), limit + 1}
+	if search == nil {
+		rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE `+filters+`
+			AND $8::text IS NULL ORDER BY ev.id `+order+` LIMIT $13`, args...)
+		if err != nil {
+			return api.Page[api.Event]{}, err
+		}
+		return page(rows, limit, func(e api.Event) string { return e.ID }), nil
+	}
+	// Plan each search with its actual term. A cached generic plan cannot estimate how
+	// selective an unknown pattern is and may read every event of the workspace.
+	args = append([]any{pgx.QueryExecModeExec}, args...)
+
+	// Step 1, for a term that many events contain. The trigram index would select all of
+	// them and every row would be rechecked: measured at 2.8 s for one million matching
+	// events. A page needs only the newest matches, so look at the newest candidate rows
+	// first. If they hold a full page, those rows are the answer.
+	if order == "DESC" {
+		window := min(max(25*(limit+1), 500), 2500)
+		rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM (
+				SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id DESC LIMIT `+strconv.Itoa(window)+`) ev
+			WHERE ev.search_text LIKE $8 ORDER BY ev.id DESC LIMIT $13`, args...)
+		if err != nil {
+			return api.Page[api.Event]{}, err
+		}
+		if len(rows) > limit {
+			return page(rows, limit, func(e api.Event) string { return e.ID }), nil
+		}
+	}
+	// Step 2, for a term that few events contain: one LIKE on the lower-cased column, which
+	// PostgreSQL answers from the trigram index.
+	rows, err := queryAll[api.Event](ctx, s.Pool, `SELECT `+eventCols+` FROM events ev WHERE `+filters+`
+		AND ev.search_text LIKE $8 ORDER BY ev.id `+order+` LIMIT $13`, args...)
 	if err != nil {
 		return api.Page[api.Event]{}, err
 	}
