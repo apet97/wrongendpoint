@@ -61,7 +61,7 @@ func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Princi
 		s.log.Error("session lookup", "error", err)
 		return nil, newError(http.StatusServiceUnavailable, "", "Authentication is temporarily unavailable.")
 	}
-	p := &auth.Principal{Kind: "user", UserID: su.UserID, Email: su.Email, Name: su.Name, SessionID: su.SessionID, IsDemo: su.IsDemo}
+	p := &auth.Principal{Kind: "user", UserID: su.UserID, Email: su.Email, Name: su.Name, SessionID: su.SessionID, IsDemo: su.IsDemo, MFAVerified: su.MFAVerified}
 	if !needWorkspace {
 		return p, nil
 	}
@@ -75,6 +75,9 @@ func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Princi
 	if err != nil {
 		s.log.Error("workspace lookup", "error", err)
 		return nil, newError(http.StatusServiceUnavailable, "", "Authentication is temporarily unavailable.")
+	}
+	if ws.RequireMFA && !p.MFAVerified {
+		return nil, newError(403, "mfa_required", "This workspace requires a verified second factor.")
 	}
 	p.WorkspaceID, p.Role = ws.ID, ws.Role
 	return p, nil

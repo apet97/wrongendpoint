@@ -148,7 +148,7 @@ acknowledged event was lost and no delivery was stuck. See
 Limits that you must know:
 
 - Event payloads are stored in clear text in PostgreSQL. Use disk encryption.
-- There is no multi-factor authentication and no single sign-on.
+- [Authenticator MFA](docs/authentication.md) supports one-time codes, recovery codes and a workspace requirement for sessions. No single sign-on is verified here.
 - No external security audit has been done. See the [tool results and finding dispositions](docs/security-review.md) and the [independent review findings](docs/verification.md#findings-of-the-independent-review).
 
 See [docs/threat-model.md](docs/threat-model.md) and [SECURITY.md](SECURITY.md).

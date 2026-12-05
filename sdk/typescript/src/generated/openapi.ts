@@ -105,6 +105,23 @@ export interface paths {
         patch: operations["update-me"];
         trace?: never;
     };
+    "/auth/mfa/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finish sign-in with a one-time or recovery code */
+        post: operations["complete-mfa-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/register": {
         parameters: {
             query?: never;
@@ -815,6 +832,46 @@ export interface paths {
          * @description Requires a signed-in user session.
          */
         post: operations["accept-invitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/mfa/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify an authenticator and receive ten recovery codes once
+         * @description Requires a signed-in user session.
+         */
+        post: operations["confirm-mfa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/mfa/enroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start authenticator enrollment in a recent session
+         * @description Requires a signed-in user session.
+         */
+        post: operations["enroll-mfa"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1663,6 +1720,26 @@ export interface paths {
         patch: operations["update-member"];
         trace?: never;
     };
+    "/workspace/members/{user_id}/reset-mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a member's authenticator and revoke their sessions
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["reset-member-mfa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspace/usage": {
         parameters: {
             query?: never;
@@ -1837,6 +1914,13 @@ export interface components {
             request_id: string;
             target_id: string;
             target_type: string;
+        };
+        CompleteBody: {
+            challenge: string;
+            code: string;
+        };
+        ConfirmBody: {
+            code: string;
         };
         ContextDelivery: {
             attempts: components["schemas"]["AttemptEvidence"][] | null;
@@ -2264,7 +2348,13 @@ export interface components {
             id: string;
             label: string;
         };
+        Enrollment: {
+            qr_png_base64: string;
+            secret: string;
+        };
         Error: {
+            /** @description Short-lived second-factor challenge. Never log or share this value. */
+            challenge?: string;
             /**
              * @description Stable machine-readable error code.
              *
@@ -2288,6 +2378,7 @@ export interface components {
              *     endpoint_paused: Resume the endpoint before sending requests.
              *     error: Check the request ID with the operator.
              *     forbidden: Ask a workspace owner to review your access.
+             *     fresh_session_required: Sign in again before changing account security.
              *     gone: Select a resource that is still available.
              *     idempotency_in_progress: Retry the same request after Retry-After.
              *     idempotency_key_reused: Use a new key for a different request.
@@ -2295,10 +2386,13 @@ export interface components {
              *     insufficient_scope: Use a token with the required scope.
              *     internal_error: Give the request ID to the operator.
              *     invalid_credentials: Check the sign-in credentials.
+             *     invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
              *     invalid_token: Replace the invalid or revoked token.
              *     last_owner: Assign another owner first.
              *     limit_exceeded: Remove unused resources before creating more.
              *     method_not_allowed: Choose a method listed for this path.
+             *     mfa_challenge_required: Submit the challenge and an authenticator or recovery code to POST /auth/mfa/complete.
+             *     mfa_required: Enroll an authenticator in account settings before using this workspace.
              *     not_acceptable: Request a documented response media type.
              *     not_cancellable: Read the current delivery status.
              *     not_found: Check the resource ID and selected workspace.
@@ -2322,7 +2416,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -2927,6 +3021,9 @@ export interface components {
             /** Format: int64 */
             running: number;
         };
+        Recovery: {
+            recovery_codes: string[] | null;
+        };
         Redaction: {
             /** @description Additional header names to redact. Credentials such as Authorization and Cookie are always redacted. */
             headers?: string[] | null;
@@ -3504,6 +3601,8 @@ export interface components {
              */
             max_storage_bytes?: number;
             name?: string;
+            /** @description Only an owner with a verified MFA session can change this setting. */
+            require_mfa?: boolean;
             /**
              * Format: int64
              * @description Events older than this are deleted.
@@ -3518,6 +3617,7 @@ export interface components {
             id: string;
             is_demo: boolean;
             is_instance_admin: boolean;
+            mfa_enabled: boolean;
             name: string;
         };
         ValidationResult: {
@@ -3598,6 +3698,7 @@ export interface components {
             /** Format: int64 */
             max_storage_bytes: number;
             name: string;
+            require_mfa: boolean;
             /** Format: int64 */
             retention_days: number;
             /**
@@ -3810,6 +3911,40 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "complete-mfa-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5451,6 +5586,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "confirm-mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Recovery"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "enroll-mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Enrollment"];
                 };
             };
             /** @description Error */
@@ -7560,6 +7757,35 @@ export interface operations {
                 "application/json": components["schemas"]["UpdateMemberRequest"];
             };
         };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reset-member-mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description No Content */
             204: {

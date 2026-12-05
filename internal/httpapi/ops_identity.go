@@ -50,11 +50,26 @@ func (s *Server) cookie(value string, ttl time.Duration) http.Cookie {
 }
 
 func (s *Server) startSession(ctx context.Context, userID string, ttl time.Duration) (*sessionOut, error) {
+	return s.loginSession(ctx, userID, "", ttl)
+}
+func (s *Server) loginSession(ctx context.Context, userID, expectedHash string, ttl time.Duration) (*sessionOut, error) {
 	secret := ids.Token(32)
 	info := infoFrom(ctx)
-	if _, err := s.store.CreateSession(ctx, s.store.Pool, userID, ids.Hash(secret), info.IP, info.UserAgent, ttl); err != nil {
+	challenge, err := s.store.StartLogin(ctx, userID, expectedHash, secret, info.IP, info.UserAgent, ttl)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, newError(401, "invalid_credentials", "Sign in again.")
+	}
+	if err != nil {
 		return nil, s.mapStoreErr(err, "session")
 	}
+	if challenge != "" {
+		e := newError(401, "mfa_challenge_required", "Complete the second sign-in step.")
+		e.Challenge = challenge
+		return nil, e
+	}
+	return s.sessionResponse(ctx, userID, secret, ttl)
+}
+func (s *Server) sessionResponse(ctx context.Context, userID, secret string, ttl time.Duration) (*sessionOut, error) {
 	me, err := s.me(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -75,6 +90,7 @@ func (s *Server) me(ctx context.Context, userID string) (*api.Me, error) {
 }
 
 func (s *Server) registerIdentity() {
+	s.registerMFA()
 	const tagAuth, tagWs = "Authentication", "Workspace"
 
 	reg(s, http.MethodGet, "/instance", "get-instance", tagAuth, "Describe this installation", permPublic,
@@ -243,7 +259,7 @@ func (s *Server) registerIdentity() {
 			if !auth.VerifyPassword(hash, in.Body.Password) {
 				return nil, newError(http.StatusUnauthorized, "invalid_credentials", "The email address or password is not correct.")
 			}
-			return s.startSession(ctx, u.ID, sessionTTL)
+			return s.loginSession(ctx, u.ID, hash, sessionTTL)
 		})
 
 	type logoutOut struct {
@@ -446,6 +462,7 @@ func (s *Server) registerIdentity() {
 		Match
 		Body struct {
 			Name             *string `json:"name,omitempty" minLength:"1" maxLength:"100"`
+			RequireMFA       *bool   `json:"require_mfa,omitempty" doc:"Only an owner with a verified MFA session can change this setting."`
 			RetentionDays    *int    `json:"retention_days,omitempty" minimum:"1" maximum:"3650" doc:"Events older than this are deleted."`
 			MaxEvents        *int64  `json:"max_events,omitempty" minimum:"0" doc:"Instance administrators only."`
 			MaxStorageBytes  *int64  `json:"max_storage_bytes,omitempty" minimum:"0" doc:"Instance administrators only."`
@@ -482,6 +499,12 @@ func (s *Server) registerIdentity() {
 			set := func(name string, apply func()) { apply(); detail[name] = true }
 			if b.Name != nil {
 				set("name", func() { ws.Name = strings.TrimSpace(*b.Name) })
+			}
+			if b.RequireMFA != nil {
+				if p.Kind != "user" || p.Role != api.RoleOwner || !p.MFAVerified {
+					return nil, errForbidden("Only an owner signed in with MFA can change this policy.")
+				}
+				set("require_mfa", func() { ws.RequireMFA = *b.RequireMFA })
 			}
 			if b.RetentionDays != nil {
 				set("retention_days", func() { ws.RetentionDays = *b.RetentionDays })

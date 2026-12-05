@@ -279,6 +279,22 @@ window), so this is safe.
 
 **Consequence.** Confirmation is a client guard, not a replacement for authorization. The REST API remains the authority. The configuration tool stops at 512 KiB; larger exports still work through the streaming CLI.
 
+## Phase 5: verify a second factor before issuing a session
+
+**Context.** A password-only session must not count as a verified second factor. Recovery credentials and active OTP time steps must not work twice, even on different API processes.
+
+**Decision.** Lock the account before changing factor state or issuing a session. Keep one short-lived hashed login challenge. Confirm enrollment only in the recent session that started it. Encrypt the seed with account context; hash ten random 128-bit recovery codes. Consume proofs and record failures in PostgreSQL. Mark only the proven session and revoke pre-enrollment sessions.
+
+**Consequence.** Starting a new sign-in replaces the earlier challenge. A reused OTP can require waiting for the next step. Clock skew is limited to one step. Operators still need the secret key when restoring from backup.
+
+## Phase 5: limit the authority to reset MFA
+
+**Context.** A factor is account-wide, but a workspace role is not. Resetting another workspace's owner would weaken authentication outside the administrator's scope.
+
+**Decision.** Require a verified administrator session, reject self-reset and protect instance administrators. Limit ordinary administrators to a lower-role account with no other workspaces. Retain instance-level authority over other eligible members. Change factor state, revoke sessions, and write audit in one transaction. Apply the workspace MFA policy to sessions only.
+
+**Consequence.** An administrator may need the setup account's help with a multi-workspace member. A workspace policy does not invalidate automation tokens.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

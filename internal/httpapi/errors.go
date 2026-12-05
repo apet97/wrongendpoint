@@ -12,6 +12,7 @@ import (
 )
 
 type Error struct {
+	Challenge string              `json:"challenge,omitempty" doc:"Short-lived second-factor challenge. Never log or share this value."`
 	Status    int                 `json:"status" doc:"HTTP status code."`
 	Code      string              `json:"code" doc:"Stable machine-readable error code."`
 	Hint      string              `json:"hint" doc:"One action to take next."`

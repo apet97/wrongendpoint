@@ -9,6 +9,10 @@ import (
 )
 
 var problemHints = map[string]string{
+	"mfa_challenge_required":       "Submit the challenge and an authenticator or recovery code to POST /auth/mfa/complete.",
+	"mfa_required":                 "Enroll an authenticator in account settings before using this workspace.",
+	"invalid_mfa":                  "Check your authenticator time, or sign in again and use an unused recovery code.",
+	"fresh_session_required":       "Sign in again before changing account security.",
 	"active_deliveries":            "Cancel or finish active deliveries before deleting the event.",
 	"already_set_up":               "Sign in to the existing installation.",
 	"auth_required_for_new_origin": "Choose credentials explicitly for the new origin.",

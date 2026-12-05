@@ -292,6 +292,31 @@ components:
         - request_id
         - created_at
       type: object
+    CompleteBody:
+      additionalProperties: false
+      properties:
+        challenge:
+          maxLength: 128
+          minLength: 1
+          type: string
+        code:
+          maxLength: 128
+          minLength: 1
+          type: string
+      required:
+        - challenge
+        - code
+      type: object
+    ConfirmBody:
+      additionalProperties: false
+      properties:
+        code:
+          maxLength: 6
+          minLength: 6
+          type: string
+      required:
+        - code
+      type: object
     ContextDelivery:
       additionalProperties: false
       properties:
@@ -1190,9 +1215,23 @@ components:
         - hint
         - created_at
       type: object
+    Enrollment:
+      additionalProperties: false
+      properties:
+        qr_png_base64:
+          type: string
+        secret:
+          type: string
+      required:
+        - secret
+        - qr_png_base64
+      type: object
     Error:
       additionalProperties: false
       properties:
+        challenge:
+          description: Short-lived second-factor challenge. Never log or share this value.
+          type: string
         code:
           description: |-
             Stable machine-readable error code.
@@ -1217,6 +1256,7 @@ components:
             endpoint_paused: Resume the endpoint before sending requests.
             error: Check the request ID with the operator.
             forbidden: Ask a workspace owner to review your access.
+            fresh_session_required: Sign in again before changing account security.
             gone: Select a resource that is still available.
             idempotency_in_progress: Retry the same request after Retry-After.
             idempotency_key_reused: Use a new key for a different request.
@@ -1224,10 +1264,13 @@ components:
             insufficient_scope: Use a token with the required scope.
             internal_error: Give the request ID to the operator.
             invalid_credentials: Check the sign-in credentials.
+            invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
             invalid_token: Replace the invalid or revoked token.
             last_owner: Assign another owner first.
             limit_exceeded: Remove unused resources before creating more.
             method_not_allowed: Choose a method listed for this path.
+            mfa_challenge_required: Submit the challenge and an authenticator or recovery code to POST /auth/mfa/complete.
+            mfa_required: Enroll an authenticator in account settings before using this workspace.
             not_acceptable: Request a documented response media type.
             not_cancellable: Read the current delivery status.
             not_found: Check the resource ID and selected workspace.
@@ -1270,6 +1313,7 @@ components:
             - endpoint_paused
             - error
             - forbidden
+            - fresh_session_required
             - gone
             - idempotency_in_progress
             - idempotency_key_reused
@@ -1277,10 +1321,13 @@ components:
             - insufficient_scope
             - internal_error
             - invalid_credentials
+            - invalid_mfa
             - invalid_token
             - last_owner
             - limit_exceeded
             - method_not_allowed
+            - mfa_challenge_required
+            - mfa_required
             - not_acceptable
             - not_cancellable
             - not_found
@@ -2744,6 +2791,18 @@ components:
         - running
         - dead
       type: object
+    Recovery:
+      additionalProperties: false
+      properties:
+        recovery_codes:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - recovery_codes
+      type: object
     Redaction:
       additionalProperties: false
       properties:
@@ -4057,6 +4116,9 @@ components:
           maxLength: 100
           minLength: 1
           type: string
+        require_mfa:
+          description: Only an owner with a verified MFA session can change this setting.
+          type: boolean
         retention_days:
           description: Events older than this are deleted.
           format: int64
@@ -4079,9 +4141,12 @@ components:
           type: boolean
         is_instance_admin:
           type: boolean
+        mfa_enabled:
+          type: boolean
         name:
           type: string
       required:
+        - mfa_enabled
         - id
         - email
         - name
@@ -4226,6 +4291,8 @@ components:
           type: integer
         name:
           type: string
+        require_mfa:
+          type: boolean
         retention_days:
           format: int64
           type: integer
@@ -4241,6 +4308,7 @@ components:
           format: date-time
           type: string
       required:
+        - require_mfa
         - id
         - name
         - role
@@ -4521,6 +4589,36 @@ paths:
       security:
         - sessionCookie: []
       summary: Update profile or password
+      tags:
+        - Authentication
+  /auth/mfa/complete:
+    post:
+      operationId: complete-mfa-login
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security: []
+      summary: Finish sign-in with a one-time or recovery code
       tags:
         - Authentication
   /auth/register:
@@ -6661,6 +6759,56 @@ paths:
       security:
         - sessionCookie: []
       summary: Accept an invitation as the signed-in user
+      tags:
+        - Authentication
+  /me/mfa/confirm:
+    post:
+      description: Requires a signed-in user session.
+      operationId: confirm-mfa
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recovery"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - sessionCookie: []
+      summary: Verify an authenticator and receive ten recovery codes once
+      tags:
+        - Authentication
+  /me/mfa/enroll:
+    post:
+      description: Requires a signed-in user session.
+      operationId: enroll-mfa
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enrollment"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - sessionCookie: []
+      summary: Start authenticator enrollment in a recent session
       tags:
         - Authentication
   /me/permissions:
@@ -9139,6 +9287,34 @@ paths:
         - bearerAuth: []
         - sessionCookie: []
       summary: Change the role of a member
+      tags:
+        - Workspace
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /workspace/members/{user_id}/reset-mfa:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: reset-member-mfa
+      parameters:
+        - in: path
+          name: user_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Reset a member's authenticator and revoke their sessions
       tags:
         - Workspace
       x-required-role: admin

@@ -214,8 +214,7 @@ Controls:
   revoke any token of the workspace.
 - The first account needs `WE_SETUP_TOKEN`.
 
-Not provided: multi-factor authentication, single sign-on, password reset by email. An
-administrator resets access by a new invitation. See "Limitations".
+[Authenticator MFA](authentication.md) supports time-based codes and single-use recovery codes. A password alone does not issue a session for an enrolled account. The code limit and replay checks use database state shared by all API processes. A workspace can require MFA for sessions; bearer tokens remain independent credentials. There is no password reset by email.
 
 ### T10. Denial of service
 

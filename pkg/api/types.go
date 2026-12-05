@@ -29,6 +29,7 @@ type Header struct {
 const SensitiveValueMask = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
 
 type User struct {
+	MFAEnabled      bool      `json:"mfa_enabled"`
 	ID              string    `json:"id" format:"uuid"`
 	Email           string    `json:"email"`
 	Name            string    `json:"name"`
@@ -48,6 +49,7 @@ type Session struct {
 }
 
 type Workspace struct {
+	RequireMFA       bool       `json:"require_mfa"`
 	ID               string     `json:"id" format:"uuid"`
 	Name             string     `json:"name"`
 	Role             string     `json:"role" enum:"owner,admin,member,viewer" doc:"Role of the caller in this workspace."`

@@ -1,0 +1,218 @@
+[
+  {
+    "state": "start",
+    "width": 390,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "enrollment",
+    "width": 390,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "recovery-codes",
+    "width": 390,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "challenge",
+    "width": 390,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "invalid-code",
+    "width": 390,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "enabled",
+    "width": 390,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "start",
+    "width": 390,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "enrollment",
+    "width": 390,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "recovery-codes",
+    "width": 390,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "challenge",
+    "width": 390,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "invalid-code",
+    "width": 390,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "enabled",
+    "width": 390,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "start",
+    "width": 1440,
+    "theme": "light",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "enrollment",
+    "width": 1440,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "recovery-codes",
+    "width": 1440,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "challenge",
+    "width": 1440,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "invalid-code",
+    "width": 1440,
+    "theme": "light",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "enabled",
+    "width": 1440,
+    "theme": "light",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "start",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 3,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "enrollment",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "recovery-codes",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  },
+  {
+    "state": "challenge",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "invalid-code",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 4,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Verify your sign-in"
+  },
+  {
+    "state": "enabled",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 2,
+    "unnamed": 0,
+    "violations": [],
+    "heading": "Authenticator security"
+  }
+]

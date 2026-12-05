@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { call, errorMessage } from '../api';
+import { call, errorMessage, WrongEndpointError } from '../api';
 import { Logo } from '../components/Logo';
 import { Field, Spinner } from '../components/ui';
 import { Link, navigate, useLocation, useParams } from '../router';
@@ -35,7 +35,7 @@ function useSubmit(action: () => Promise<unknown>, next: string) {
     setBusy(true);
     setError('');
     try {
-      await action();
+      if (await action() === false) return;
       await refresh();
       navigate(next, { replace: true });
     } catch (err) {
@@ -70,8 +70,21 @@ export function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const next = query.get('next')?.startsWith('/') ? query.get('next')! : '/app/inbox';
-  const { busy, error, submit } = useSubmit(() => call('post', '/auth/login', { body: { email, password } }), next);
+  const [challenge, setChallenge] = useState('');
+  const [code, setCode] = useState('');
+  const { busy, error, submit } = useSubmit(async () => {
+    if (challenge) return call('post', '/auth/mfa/complete', {body: {challenge, code}});
+    try { return await call('post', '/auth/login', {body: {email, password}}); }
+    catch (err) {
+      if (!(err instanceof WrongEndpointError) || err.code !== 'mfa_challenge_required' || !err.challenge) throw err;
+      setPassword(''); setChallenge(err.challenge); return false;
+    }
+  }, next);
   const demo = useSubmit(() => call('post', '/auth/demo'), '/app/inbox');
+  if (challenge) return <AuthCard title="Verify your sign-in" lede="Use your authenticator app or one unused recovery code."><form className="col gap-12" onSubmit={submit}>
+    <Field label="Authenticator or recovery code">{id => <input id={id} className="input" autoComplete="one-time-code" autoFocus required value={code} onChange={e=>setCode(e.target.value)} />}</Field>
+    <FormError error={error}/><Submit busy={busy}>Verify and sign in</Submit><button type="button" className="btn" onClick={()=>{setCode('');setChallenge('')}}>Start again</button>
+  </form></AuthCard>;
   return (
     <AuthCard
       title="Sign in"

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { atLeast, call, currentWorkspaceId, errorMessage, useGet, useInvalidate, type APIToken } from '../api';
 import { CodeBlock, CopyButton, Dialog, Empty, ErrorState, Field, Loading, Spinner, Tabs, confirm, toast, toastError } from '../components/ui';
 import { ago, bytes, dateTime, num } from '../lib/format';
-import { navigate, useParams } from '../router';
+import { Link, navigate, useParams } from '../router';
 import { useSession, useWorkspace } from '../session';
 
 const SCOPES = ['events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'destinations:read', 'destinations:write', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'replays:write', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin'];
@@ -63,6 +63,10 @@ function WorkspaceTab() {
         )}
       </div>
       <div className="col">
+        <h2>Sign-in policy</h2>
+        <p>{ws.require_mfa ? 'Members must use an authenticator.' : 'An authenticator is optional.'} This policy does not change API token access.</p>
+        {ws.role === 'owner' && <button className="btn" disabled={busy || !me?.user.mfa_enabled || ws.is_demo} onClick={()=>void save({require_mfa:!ws.require_mfa})}>{ws.require_mfa?'Make MFA optional':'Require MFA'}</button>}
+      </div><div className="col">
         <h2>Usage and quotas</h2>
         {u && (
           <div className="stats">
@@ -209,6 +213,7 @@ function MembersTab() {
                   </td>
                   <td className="muted">{ago(m.created_at)}</td>
                   <td className="tight">
+                    {admin && me?.user.mfa_enabled && m.user_id !== me.user.id && !ws.is_demo && <button className="btn ghost sm" aria-label={`Reset authenticator for ${m.email}`} onClick={async()=>{if(!await confirm({title:`Reset authenticator for ${m.email}?`,body:'This deletes their recovery codes and signs them out of every session. API tokens are not affected.',label:'Reset authenticator',danger:true})) return;try{await call('post','/workspace/members/{user_id}/reset-mfa',{path:{user_id:m.user_id}});toast('Authenticator reset.')}catch(err){toastError(err)}}}>Reset MFA</button>}
                     {(admin || m.user_id === me?.user.id) && !ws.is_demo && (
                       <button className="btn ghost sm" onClick={() => void removeMember(m.user_id, m.email)}>
                         {m.user_id === me?.user.id ? 'Leave' : 'Remove'}
@@ -613,6 +618,7 @@ function AccountTab() {
     <div className="content">
       <div className="col">
         <h2>Profile</h2>
+        {!demo && <Link className="link" to="/account/security">Authenticator security</Link>}
         <div className="form-grid">
           <Field label="Email">{(id) => <input id={id} className="input" readOnly value={me?.user.email ?? ''} />}</Field>
           <Field label="Name">{(id) => <input id={id} className="input" disabled={demo} value={name} onChange={(e) => setName(e.target.value)} />}</Field>

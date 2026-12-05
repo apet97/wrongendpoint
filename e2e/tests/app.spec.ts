@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import path from 'node:path';
+import { createHmac } from 'node:crypto';
 
 const AUTH = path.join(import.meta.dirname, '..', '.auth', 'owner.json');
 const SHOTS = process.env.WE_SCREENSHOTS;
@@ -586,6 +587,35 @@ test.describe('signed in', () => {
     await link.focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('heading', { name: 'Order service' })).toBeVisible();
+  });
+
+  test('enroll an authenticator and sign in with a single-use recovery code', async ({ page }) => {
+    const email = 'mfa-fixture@example.org', password = 'only for the browser test';
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const invite = await page.request.post('/api/v1/workspace/invitations', { headers: {'X-WrongEndpoint-Workspace':who.workspaces[0].id},data:{email,role:'member'} });
+    expect(invite.status()).toBe(201);
+    const register = await page.request.post('/api/v1/auth/register', {data:{email, password,name:'MFA fixture',invitation_token:(await invite.json()).token}});
+    expect(register.status()).toBe(200);
+    await page.goto('/account/security');
+    await page.getByRole('button',{name:'Set up authenticator'}).click();
+    await expect(page.getByLabel('Six-digit code')).toBeFocused();
+    const base32 = (await page.getByTestId('setup-key').innerText()).trim();
+    const bits = [...base32].map(c=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')).join('');
+    const key = Buffer.from(bits.match(/.{8}/g)!.map(b=>parseInt(b,2)));
+    const counter = Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+    const mac = createHmac('sha1',key).update(counter).digest();
+    const otp = ((mac.readUInt32BE(mac[19]! & 15)&0x7fffffff)%1000000).toString().padStart(6,'0');
+    await expectAccessible(page,'MFA enrollment');
+    await page.getByLabel('Six-digit code').fill(otp);await page.getByRole('button',{name:'Confirm authenticator'}).click();
+    await expect(page.getByRole('heading',{name:'Save your recovery codes'})).toBeFocused();
+    await expect(page.getByRole('listitem')).toHaveCount(10);
+    const recovery = await page.getByRole('listitem').first().innerText();
+    await page.getByRole('button',{name:'Sign out'}).click();
+    await page.getByLabel('Email').fill(email);await page.getByLabel('Password').fill(password);
+    await page.getByRole('button',{name:'Sign in',exact:true}).click();
+    await expect(page.getByLabel('Authenticator or recovery code')).toBeFocused();await expectAccessible(page,'MFA challenge');
+    await page.getByLabel('Authenticator or recovery code').fill(recovery);await page.getByRole('button',{name:'Verify and sign in'}).click();
+    await expect(page).toHaveURL(/\/app\/inbox/);
   });
 
   test('sign out ends the session', async ({ page }) => {

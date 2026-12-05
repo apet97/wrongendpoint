@@ -10,7 +10,7 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-const userCols = `id, email, name, is_instance_admin, is_demo, created_at`
+const userCols = `id, email, name, is_instance_admin, is_demo, created_at, mfa_enabled`
 
 type UserAuth struct {
 	api.User
@@ -42,13 +42,14 @@ func (s *Store) UpdateUser(ctx context.Context, id string, name *string, passwor
 }
 
 type SessionUser struct {
-	SessionID  string
-	UserID     string
-	Email      string
-	Name       string
-	IsDemo     bool
-	ExpiresAt  time.Time
-	LastSeenAt time.Time
+	MFAVerified bool
+	SessionID   string
+	UserID      string
+	Email       string
+	Name        string
+	IsDemo      bool
+	ExpiresAt   time.Time
+	LastSeenAt  time.Time
 }
 
 func (s *Store) CreateSession(ctx context.Context, db DBTX, userID string, tokenHash []byte, ip, userAgent string, ttl time.Duration) (string, error) {
@@ -62,7 +63,7 @@ func (s *Store) CreateSession(ctx context.Context, db DBTX, userID string, token
 }
 
 func (s *Store) SessionByHash(ctx context.Context, tokenHash []byte) (*SessionUser, error) {
-	su, err := queryOne[SessionUser](ctx, s.Pool, `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, s.expires_at, s.last_seen_at
+	su, err := queryOne[SessionUser](ctx, s.Pool, `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, s.expires_at, s.last_seen_at,s.mfa_verified
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, tokenHash)
 	if err != nil {
@@ -89,7 +90,7 @@ func (s *Store) DeleteOtherSessions(ctx context.Context, userID, keepSessionID s
 }
 
 const workspaceCols = `w.id, w.name, w.retention_days, w.max_events, w.max_storage_bytes, w.max_body_bytes, w.max_endpoints,
-	w.max_destinations, w.max_mocks, w.ingest_rate_per_sec, w.is_demo, w.expires_at, w.created_at, w.updated_at`
+	w.max_destinations, w.max_mocks, w.ingest_rate_per_sec,w.require_mfa, w.is_demo, w.expires_at, w.created_at, w.updated_at`
 
 type WorkspaceDefaults struct {
 	RetentionDays    int
@@ -131,7 +132,7 @@ func (s *Store) PatchWorkspace(ctx context.Context, w *api.Workspace, fields map
 	for _, field := range []struct {
 		name  string
 		value any
-	}{{"name", w.Name}, {"retention_days", w.RetentionDays}, {"max_events", w.MaxEvents}, {"max_storage_bytes", w.MaxStorageBytes}, {"max_body_bytes", w.MaxBodyBytes}, {"ingest_rate_per_sec", w.IngestRatePerSec}, {"max_endpoints", w.MaxEndpoints}, {"max_destinations", w.MaxDestinations}, {"max_mocks", w.MaxMocks}} {
+	}{{"require_mfa", w.RequireMFA}, {"name", w.Name}, {"retention_days", w.RetentionDays}, {"max_events", w.MaxEvents}, {"max_storage_bytes", w.MaxStorageBytes}, {"max_body_bytes", w.MaxBodyBytes}, {"ingest_rate_per_sec", w.IngestRatePerSec}, {"max_endpoints", w.MaxEndpoints}, {"max_destinations", w.MaxDestinations}, {"max_mocks", w.MaxMocks}} {
 		_, ok := fields[field.name]
 		c.set(ok, field.name, field.value)
 	}

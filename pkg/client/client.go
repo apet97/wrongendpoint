@@ -19,6 +19,7 @@ import (
 )
 
 type Error struct {
+	Challenge string `json:"challenge,omitempty"`
 	Hint      string `json:"hint"`
 	DocsURL   string `json:"docs_url"`
 	Status    int    `json:"status"`

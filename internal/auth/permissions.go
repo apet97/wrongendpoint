@@ -38,6 +38,7 @@ type Permission struct {
 }
 
 type Principal struct {
+	MFAVerified bool
 	Kind        string
 	UserID      string
 	Email       string

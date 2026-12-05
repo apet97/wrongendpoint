@@ -133,6 +133,13 @@ export class WrongEndpoint {
 
   permissions = (o?: RequestOptions) => this.http.call('get','/me/permissions',o);
 
+  readonly mfa = {
+    enroll: (o?: RequestOptions) => this.http.call('post','/me/mfa/enroll',o),
+    confirm: (code: string, o?: RequestOptions) => this.http.call('post','/me/mfa/confirm',{...o,body:{code}}),
+    complete: (challenge: string, code: string, o?: RequestOptions) => this.http.call('post','/auth/mfa/complete',{...o,body:{challenge,code}}),
+    resetMember: (id: string, o?: RequestOptions) => this.http.call('post','/workspace/members/{user_id}/reset-mfa',{...o,path:{user_id:id}}),
+  };
+
   readonly workspace = {
     get: (o?: RequestOptions) => this.http.call('get', '/workspace', o),
     usage: (o?: RequestOptions) => this.http.call('get', '/workspace/usage', o),

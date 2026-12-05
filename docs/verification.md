@@ -136,7 +136,8 @@ One [pre-guard local run](../bench/results/chaos-before-send-fence.json) reached
 | Public page landmarks | `scripts/a11y-public.py`, [24 states](accessibility-public.json): landing, setup, sign-in, registration, invalid invitation and missing page. The public-landmark Playwright test failed on `978eb46`. |
 | Accessible names, focus and heading structure in both themes and viewports | `scripts/a11y-walk.py`, [318 state summaries](accessibility-results.json); agent-browser 0.43.0 snapshots and axe 4.12.0. Focus moved inside on all 134 dialog openings and returned to the opener on Escape. No unnamed controls in the checked roles and no axe violations. e2e “the event permalink has a page heading” and “page landmarks, headings, table headers and scrolling regions survive a narrow viewport” both failed on the pre-fix UI. |
 | Keyboard navigation, nested dialogs and inspector states | Playwright: “closed mobile navigation has no offscreen tab stops and Escape returns focus”, “a project deletion dialog can be dismissed without removing the project”, and the two-editor stale conflict. Each failed on `978eb46`. The inspector tests check the JSON group name and the verification outline. The snapshot walk includes 40 inspector tabs and a nested conflict at each size and theme. |
-| MFA and SSO accessibility | Not yet verified. The Phase 3 fixture has neither flow. Check their screens when implemented; the 318-state result does not cover them. |
+| MFA accessibility | `scripts/a11y-mfa.py` checked [24 additional states](accessibility-mfa.json): setup, enrollment, recovery, sign-in challenge, invalid code and enabled status at two widths and in two themes. No unnamed checked controls or axe violations. No secret values or QR images retained. The 318-state Phase 3 walk did not include these screens. |
+| SSO accessibility | Not covered by the Phase 3 or MFA fixtures. |
 | Keyboard use | e2e "keyboard: command palette and list navigation" |
 | Menus, focus return from dialogs, live announcements | e2e "keyboard and accessibility tree: menus, focus return from dialogs, announcements". Every assertion failed on commit 3dd81b5 |
 | Offline, error, empty and not-found states | e2e "states" |
@@ -276,7 +277,17 @@ Read this section before you depend on the project.
 - [Directed failover](failure-testing.md#streaming-replica-and-promotion) preserved 48/48 synchronous acknowledgements. With the async receiver disconnected, 32/48 were lost. Both modes accepted a new write after promotion without restarting the API. No external failover manager was tested.
 - The project has not been used in production.
 
+## Phase 5 identity checks
+
+| Requirement | Evidence |
+|---|---|
+| TOTP, stored credentials, challenge, member policy, API token compatibility | `TestTOTPMatchesRFC6238AndRejectsReusedSteps`, `TestMFAEnrollmentChallengeAndWorkspacePolicy`. On `8a369f9` the workspace schema rejected `require_mfa` as an unknown field. |
+| Administrator MFA reset | `TestMFAResetRespectsAccountAuthority` checks role, session, token and other-workspace boundaries, revoked sessions and committed audit. The parent returned 404 for the reset operation. |
+| MFA browser flow | Playwright “enroll an authenticator and sign in with a single-use recovery code” checks keyboard focus, the ten displayed codes and real sign-in. The enrolled account is disposable. |
+
 ## Phase 4 acceptance matrix
+
+[CI on `8a369f9`](https://github.com/apet97/wrongendpoint/actions/runs/47578208274) passed all eight jobs.
 
 On parent `3102c33`, the copied tests returned 404 for discovery, context and diagnosis. The event wait returned early. A sparse read returned unselected fields and accepted an unknown field. The dry-run POST created an endpoint (201). The MCP inventory contained 18 tools instead of 28. The CLI lacked the new commands and returned raw bytes in JSON body mode. The parent problem schema accepted an unknown code. The live SDK lacked `agentGuide`; compiling its README reported undeclared `eventId` and `id`. The unit, integration, SDK and three-engine browser results are separate from the hosted soak on `3102c33`.
 

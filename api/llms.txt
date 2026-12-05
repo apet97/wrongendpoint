@@ -8,6 +8,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /auth/logout (log-out): Sign out
 - GET /auth/me (get-me): Get the signed-in user and their workspaces
 - PATCH /auth/me (update-me): Update profile or password
+- POST /auth/mfa/complete (complete-mfa-login): Finish sign-in with a one-time or recovery code
 - POST /auth/register (register-account): Create an account
 - GET /auth/sessions (list-sessions): List active sessions
 - DELETE /auth/sessions/{id} (revoke-session): Revoke a session
@@ -49,6 +50,8 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /instance (get-instance): Describe this installation
 - GET /invitations/{token} (preview-invitation): Look up an invitation
 - POST /invitations/{token}/accept (accept-invitation): Accept an invitation as the signed-in user
+- POST /me/mfa/confirm (confirm-mfa): Verify an authenticator and receive ten recovery codes once
+- POST /me/mfa/enroll (enroll-mfa): Start authenticator enrollment in a recent session
 - GET /me/permissions (get-permissions): Discover effective workspace permissions
 - GET /metrics/overview (get-metrics-overview): Get the operational summary of the workspace
 - GET /metrics/queue (get-queue-stats): Get delivery queue depth and age
@@ -106,6 +109,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /workspace/members (list-members): List members
 - DELETE /workspace/members/{user_id} (remove-member): Remove a member (or leave the workspace)
 - PATCH /workspace/members/{user_id} (update-member): Change the role of a member
+- POST /workspace/members/{user_id}/reset-mfa (reset-member-mfa): Reset a member's authenticator and revoke their sessions
 - GET /workspace/usage (get-workspace-usage): Get storage usage and quotas
 - GET /workspaces (list-workspaces): List the workspaces of the signed-in user
 - POST /workspaces (create-workspace): Create a workspace

@@ -6,6 +6,7 @@ import { Landing } from './pages/Landing';
 import { matchPath, navigate, useLocation } from './router';
 import { SessionProvider, useSession } from './session';
 
+const MFA = lazy(() => import('./pages/MFA'));
 const Inbox = lazy(() => import('./pages/Inbox'));
 const Compare = lazy(() => import('./pages/Compare'));
 const Deliveries = lazy(() => import('./pages/Deliveries'));
@@ -61,8 +62,10 @@ function Routes() {
   if (path === '/setup') return me ? <Redirect to="/app/inbox" /> : <Setup />;
   if (path === '/register' || matchPath('/invite/:token', path)) return <Register />;
 
+  if (path === '/account/security') return me ? <Suspense fallback={<Loading/>}><MFA/></Suspense> : <Redirect to="/login?next=/account/security"/>;
   if (path.startsWith('/app')) {
     if (!me) return <Redirect to={instance.setup_required ? '/setup' : `/login?next=${encodeURIComponent(path)}`} />;
+    if (workspace?.require_mfa && !me.user.mfa_enabled) return <Redirect to="/account/security"/>;
     if (!workspace) {
       return (
         <main className="center">
