@@ -196,3 +196,11 @@ window), so this is safe.
 **Decision.** Scan test cases in 32-row locked batches. Match both the built-in names and the target endpoint's case-insensitive redaction list; seal the added headers with the existing ones.
 
 **Consequence.** Multiple startup processes cannot overwrite a concurrent edit or drop the old encrypted headers. Restarting an already converted database makes no changes.
+
+## Phase 3: run Scale on a checked workflow revision
+
+**Context.** The old 90-minute job timeout cannot finish a two-hour load plus setup and drain. GitHub cannot dispatch an unpushed workflow revision.
+
+**Decision.** Allow four hours per job, within the six-hour runner limit. Push the locally checked timeout change before dispatching the measured run on `main`. Record the workflow run separately from ordinary CI.
+
+**Consequence.** This verification checkpoint is not a completed phase. A dispatch, or an uploaded artifact from a failed job, is not evidence that its checks passed.
