@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,40 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
-
-// Run the real server migrations in a fresh schema of the selected test database.
-func bootstrapDatabase(t *testing.T) string {
-	t.Helper()
-	raw := testutil.AdminURL()
-	conn, err := pgx.Connect(t.Context(), raw)
-	if err != nil {
-		if os.Getenv("WE_TEST_DATABASE_URL") == "" {
-			t.Skip("set WE_TEST_DATABASE_URL to run the PostgreSQL bootstrap test")
-		}
-		t.Fatal(err)
-	}
-	schema := "we_bootstrap_" + ids.Token(8)
-	t.Cleanup(func() { conn.Close(context.Background()) }) //nolint:errcheck
-	if _, err := conn.Exec(t.Context(), "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := conn.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-			t.Error(err)
-		}
-	})
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := u.Query()
-	query.Set("search_path", schema+",public")
-	u.RawQuery = query.Encode()
-	return u.String()
-}
 
 func checkPrivateEnv(t *testing.T, path string, output []byte) map[string]string {
 	t.Helper()
@@ -111,7 +78,23 @@ func TestProtectedBootstrapComposeInit(t *testing.T) {
 }
 
 func TestProtectedBootstrap(t *testing.T) {
-	dbURL := bootstrapDatabase(t)
+	if testing.Short() {
+		t.Skip("builds and runs the server against PostgreSQL")
+	}
+	// A runner may supply its own empty, exclusively allocated fixture.
+	dbURL := os.Getenv("WE_TEST_BOOTSTRAP_DATABASE_URL")
+	if dbURL == "" {
+		dbURL = testutil.NewDatabase(t)
+	}
+	conn, err := pgx.Connect(t.Context(), dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background()) //nolint:errcheck
+	var empty bool
+	if err := conn.QueryRow(t.Context(), `SELECT to_regclass('users') IS NULL AND to_regclass('schema_migrations') IS NULL`).Scan(&empty); err != nil || !empty {
+		t.Fatalf("bootstrap requires an empty test fixture: %v", err)
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "wrongendpoint-server")
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../cmd/wrongendpoint-server").CombinedOutput(); err != nil {
@@ -144,10 +127,11 @@ func TestProtectedBootstrap(t *testing.T) {
 	serve := func(ctx context.Context, role, setup string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, bin, "serve")
 		cmd.Env = []string{"WE_DATABASE_URL=" + dbURL, "WE_SECRET_KEY=" + values["WE_SECRET_KEY"],
-			"WE_LISTEN_ADDR=127.0.0.1:0", "WE_ROLE=" + role, "WE_SETUP_TOKEN=" + setup, "WE_LOG_LEVEL=debug"}
+			"WE_REGISTRATION=open", "WE_LISTEN_ADDR=127.0.0.1:0", "WE_ROLE=" + role, "WE_SETUP_TOKEN=" + setup, "WE_LOG_LEVEL=debug"}
 		return cmd
 	}
-	for _, role := range []string{"all", "api"} {
+	assertInitRequired := func(role string) {
+		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		out, err := serve(ctx, role, "").CombinedOutput()
 		cancel()
@@ -160,6 +144,9 @@ func TestProtectedBootstrap(t *testing.T) {
 			t.Fatalf("fresh %s logged a setup credential or opened the listener", role)
 		}
 	}
+
+	assertInitRequired("all")
+	assertInitRequired("api")
 
 	run := func(setup string, requests func(string)) {
 		t.Helper()
@@ -203,19 +190,26 @@ func TestProtectedBootstrap(t *testing.T) {
 		})
 		requests(base)
 	}
-	request := func(base, path, body string, want int) []byte {
-		t.Helper()
-		client := http.Client{Timeout: 3 * time.Second}
-		var resp *http.Response
-		var err error
+	client := http.Client{Timeout: 15 * time.Second}
+	type result struct {
+		resp *http.Response
+		err  error
+	}
+	send := func(base, path, body string) result {
+		var r result
 		if body == "" {
-			resp, err = client.Get(base + path)
+			r.resp, r.err = client.Get(base + path)
 		} else {
-			resp, err = client.Post(base+path, "application/json", strings.NewReader(body))
+			r.resp, r.err = client.Post(base+path, "application/json", strings.NewReader(body))
 		}
-		if err != nil {
-			t.Fatal(err)
+		return r
+	}
+	check := func(path string, r result, want int) []byte {
+		t.Helper()
+		if r.err != nil {
+			t.Fatal(r.err)
 		}
+		resp := r.resp
 		defer resp.Body.Close()
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
@@ -228,24 +222,88 @@ func TestProtectedBootstrap(t *testing.T) {
 		}
 		return data
 	}
+	request := func(base, path, body string, want int) []byte {
+		t.Helper()
+		return check(path, send(base, path, body), want)
+	}
+	const registerPath = "/api/v1/auth/register"
 	const setupPath = "/api/v1/auth/setup"
 	body := fmt.Sprintf(`{"email":"owner@example.com","name":"Owner","password":%q,"setup_token":%q}`, password, token)
-	run(token, func(base string) {
-		for _, path := range []string{"/healthz", "/readyz", "/metrics", "/api/v1/instance"} {
-			request(base, path, "", 200)
-		}
-		request(base, setupPath, body[:len(body)-1], 400)
-		request(base, setupPath, strings.Replace(body, token, "", 1), 403)
-		request(base, setupPath, strings.Replace(body, token, "wrong-token", 1), 403)
+	assertAdmin := func(data []byte) {
+		t.Helper()
 		var account struct {
 			User struct {
 				IsInstanceAdmin bool `json:"is_instance_admin"`
 			} `json:"user"`
 		}
-		if json.Unmarshal(request(base, setupPath, body, 200), &account) != nil || !account.User.IsInstanceAdmin {
+		if json.Unmarshal(data, &account) != nil || !account.User.IsInstanceAdmin {
 			t.Fatal("configured setup token must create the instance administrator")
 		}
+	}
+	run(token, func(base string) {
+		for _, path := range []string{"/healthz", "/readyz", "/metrics", "/api/v1/instance"} {
+			request(base, path, "", 200)
+		}
+		register := fmt.Sprintf(`{"email":"member@example.com","name":"Member","password":%q}`, password)
+		request(base, registerPath, register, 403)
+		request(base, setupPath, body[:len(body)-1], 400)
+		request(base, setupPath, strings.Replace(body, token, "", 1), 403)
+		request(base, setupPath, strings.Replace(body, token, "wrong-token", 1), 403)
+		// Queue both real requests at the transaction boundary, with setup first.
+		tx, err := conn.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background()) //nolint:errcheck
+		if _, err := tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock(871263541)`); err != nil {
+			t.Fatal(err)
+		}
+		queued := func(path, payload, lockMode string) <-chan result {
+			t.Helper()
+			done := make(chan result, 1)
+			go func() { done <- send(base, path, payload) }()
+			testutil.Eventually(t, 5*time.Second, path+" to reach setup lock", func() bool {
+				var waiting bool
+				err := tx.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks
+					WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+					  AND locktype = 'advisory' AND classid = 0 AND objid = 871263541
+					  AND mode = $1 AND NOT granted)`, lockMode).Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting
+			})
+			return done
+		}
+		setupDone := queued(setupPath, body, "ExclusiveLock")
+		registerDone := queued(registerPath, register, "ShareLock")
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		assertAdmin(check(setupPath, <-setupDone, 200))
+		check(registerPath, <-registerDone, 200)
+		var admins, members int
+		if err := conn.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE is_instance_admin),
+			count(*) FILTER (WHERE NOT is_instance_admin) FROM users`).Scan(&admins, &members); err != nil || admins != 1 || members != 1 {
+			t.Fatalf("expected one administrator and one ordinary user, got %d and %d (%v)", admins, members, err)
+		}
 		request(base, setupPath, body, 409)
+	})
+	// Emulate a legacy installation that only has ordinary accounts.
+	if _, err := conn.Exec(t.Context(), `UPDATE users SET is_instance_admin=false WHERE email='owner@example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	assertInitRequired("api")
+	run(token, func(base string) {
+		var instance struct {
+			SetupRequired bool `json:"setup_required"`
+		}
+		if json.Unmarshal(request(base, "/api/v1/instance", "", 200), &instance) != nil || !instance.SetupRequired {
+			t.Fatal("ordinary accounts must not complete operator setup")
+		}
+		recovery := strings.Replace(body, "owner@example.com", "admin@example.com", 1)
+		assertAdmin(request(base, setupPath, recovery, 200))
+		request(base, setupPath, recovery, 409)
 	})
 	run("", func(base string) {
 		var instance struct {

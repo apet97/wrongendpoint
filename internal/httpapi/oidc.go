@@ -70,11 +70,11 @@ func (s *Server) registerOIDC() {
 		if !s.loginLimiter.Allow("oidc:" + infoFrom(ctx).IP) {
 			return nil, newError(429, "rate_limited", "Too many sign-in attempts.")
 		}
-		n, e := s.store.CountUsers(ctx)
+		complete, e := store.SetupComplete(ctx, s.store.Pool)
 		if e != nil {
 			return nil, s.mapStoreErr(e, "setup")
 		}
-		if n == 0 {
+		if !complete {
 			return nil, errForbidden("Complete instance setup before using single sign-on.")
 		}
 		r, e := s.issuer(ctx)

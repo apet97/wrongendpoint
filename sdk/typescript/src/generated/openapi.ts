@@ -335,7 +335,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create the first account */
+        /** Create the first instance administrator */
         post: operations["setup-instance"];
         delete?: never;
         options?: never;
@@ -2916,7 +2916,7 @@ export interface components {
             outbound_mode: "strict" | "trusted";
             /** @enum {string} */
             registration: "closed" | "invite" | "open";
-            /** @description True until the first account is created. */
+            /** @description True until the first instance administrator is created. */
             setup_required: boolean;
             single_user: boolean;
             version: string;
@@ -3657,7 +3657,7 @@ export interface components {
             email: string;
             name: string;
             password: string;
-            /** @description Value of WE_SETUP_TOKEN, or the token printed in the server log at first start. */
+            /** @description Operator-provided WE_SETUP_TOKEN. wrongendpoint-server init writes it to the private .env file. */
             setup_token: string;
             workspace_name?: string;
         };

@@ -4,6 +4,8 @@ node_modules/
 /internal/web/dist/*
 !/internal/web/dist/.gitkeep
 .env
+.env.????????
+.wrongendpoint-env-*
 *.log
 /web/dist/
 /sdk/typescript/dist/

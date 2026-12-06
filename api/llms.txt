@@ -23,7 +23,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /auth/reset-password (reset-password): Redeem a one-time link and revoke old sessions and API tokens
 - GET /auth/sessions (list-sessions): List active sessions
 - DELETE /auth/sessions/{id} (revoke-session): Revoke a session
-- POST /auth/setup (setup-instance): Create the first account
+- POST /auth/setup (setup-instance): Create the first instance administrator
 - GET /deliveries (list-deliveries): List deliveries
 - GET /deliveries/{id} (get-delivery): Get a delivery with its attempt history
 - POST /deliveries/{id}/cancel (cancel-delivery): Cancel a pending or running delivery

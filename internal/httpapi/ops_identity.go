@@ -93,16 +93,17 @@ func (s *Server) registerIdentity() {
 	s.registerMFA()
 	s.registerOIDC()
 	s.registerReset()
+	const setupLockKey = 871263541
 	const tagAuth, tagWs = "Authentication", "Workspace"
 
 	reg(s, http.MethodGet, "/instance", "get-instance", tagAuth, "Describe this installation", permPublic,
 		func(ctx context.Context, _ *struct{}) (*Out[api.Instance], error) {
-			n, err := s.store.CountUsers(ctx)
+			complete, err := store.SetupComplete(ctx, s.store.Pool)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "instance")
 			}
 			return out(api.Instance{
-				Version: config.Version, OIDCEnabled: s.cfg.OIDC.Issuer != "", SetupRequired: n == 0, SingleUser: s.cfg.SingleUser, Registration: s.cfg.Registration,
+				Version: config.Version, OIDCEnabled: s.cfg.OIDC.Issuer != "", SetupRequired: !complete, SingleUser: s.cfg.SingleUser, Registration: s.cfg.Registration,
 				Demo: s.cfg.Demo, BaseURL: s.cfg.BaseURL.String(), IngestBaseURL: s.cfg.IngestBaseURL.String(),
 				OutboundMode: s.cfg.Outbound.Mode, DestinationVerification: s.cfg.DestinationVerification, MaxBodyBytes: s.cfg.MaxBodyBytes,
 			}), nil
@@ -110,14 +111,14 @@ func (s *Server) registerIdentity() {
 
 	type setupIn struct {
 		Body struct {
-			SetupToken    string `json:"setup_token" maxLength:"200" doc:"Value of WE_SETUP_TOKEN, or the token printed in the server log at first start."`
+			SetupToken    string `json:"setup_token" maxLength:"200" doc:"Operator-provided WE_SETUP_TOKEN. wrongendpoint-server init writes it to the private .env file."`
 			Email         string `json:"email" maxLength:"254"`
 			Name          string `json:"name" maxLength:"100"`
 			Password      string `json:"password" minLength:"10" maxLength:"256"`
 			WorkspaceName string `json:"workspace_name,omitempty" maxLength:"100"`
 		}
 	}
-	reg(s, http.MethodPost, "/auth/setup", "setup-instance", tagAuth, "Create the first account", permPublic,
+	reg(s, http.MethodPost, "/auth/setup", "setup-instance", tagAuth, "Create the first instance administrator", permPublic,
 		func(ctx context.Context, in *setupIn) (*sessionOut, error) {
 			if !s.loginLimiter.Allow("setup:" + infoFrom(ctx).IP) {
 				return nil, newError(http.StatusTooManyRequests, "", "Too many attempts. Wait and try again.")
@@ -142,14 +143,14 @@ func (s *Server) registerIdentity() {
 			}
 			var user *api.User
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(871263541)`); err != nil {
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, setupLockKey); err != nil {
 					return err
 				}
-				var n int
-				if err := tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE NOT is_demo`).Scan(&n); err != nil {
+				complete, err := store.SetupComplete(ctx, tx)
+				if err != nil {
 					return err
 				}
-				if n > 0 {
+				if complete {
 					return errConflict("already_set_up", "This installation is already set up. Sign in instead.")
 				}
 				if user, err = s.store.CreateUser(ctx, tx, email, strings.TrimSpace(in.Body.Name), hash, true, false); err != nil {
@@ -202,6 +203,16 @@ func (s *Server) registerIdentity() {
 			}
 			var user *api.User
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, setupLockKey); err != nil {
+					return err
+				}
+				complete, err := store.SetupComplete(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if !complete {
+					return errForbidden("Complete instance setup before registering an account.")
+				}
 				var inv *store.PendingInvitation
 				if invited {
 					if inv, err = s.store.InvitationByHash(ctx, tx, ids.Hash(in.Body.InvitationToken), true); err != nil {
@@ -230,7 +241,7 @@ func (s *Server) registerIdentity() {
 					return s.store.InsertAudit(ctx, tx, store.AuditRecord{WorkspaceID: inv.WorkspaceID, ActorType: "user", ActorID: user.ID, ActorLabel: email,
 						Action: "invitation.accept", TargetType: "invitation", TargetID: inv.ID, Detail: map[string]any{"role": inv.Role}, IP: infoFrom(ctx).IP, RequestID: infoFrom(ctx).ID})
 				}
-				_, err := s.store.CreateWorkspace(ctx, tx, "Personal", user.ID, s.workspaceDefaults())
+				_, err = s.store.CreateWorkspace(ctx, tx, "Personal", user.ID, s.workspaceDefaults())
 				return err
 			})
 			if err != nil {

@@ -14,14 +14,17 @@ docker compose up -d --build
 ```
 
 Open `http://localhost:8080/setup`. Read `WE_SETUP_TOKEN` from the owner-only
-`.env` file and enter it to create the first account.
+`.env` file and enter it to create the first instance administrator.
 
 For a binary installation, `wrongendpoint-server init` creates the same private
 configuration file. Supply its values to the service through its environment.
 If you already have a configuration, preserve its encryption key and database
-password and add a randomly generated `WE_SETUP_TOKEN` to it. A fresh API or
-combined server requires this token before it listens. After creating the first
-account, you can remove the token from the service environment and restart.
+password and add a randomly generated `WE_SETUP_TOKEN` to it. API and combined
+servers require this token until an instance administrator exists. If an older
+installation has only ordinary users, use an unused email address at `/setup`
+to create its administrator. Registration opens according to the installation's
+policy after setup. You can then remove the token from the service environment
+and restart.
 
 The server is published on `127.0.0.1:8080` only. To reach it from other machines, put a
 reverse proxy with TLS in front of it.

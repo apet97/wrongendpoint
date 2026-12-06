@@ -146,8 +146,7 @@ export function Login() {
 
 export function Setup() {
   const { instance } = useSession();
-  const { query } = useLocation();
-  const [form, setForm] = useState({ setup_token: query.get('token') ?? '', email: '', name: '', password: '', workspace_name: '' });
+  const [form, setForm] = useState({ setup_token: '', email: '', name: '', password: '', workspace_name: '' });
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
   const { busy, error, submit } = useSubmit(() => call('post', '/auth/setup', { body: form }), '/app/inbox');
   if (!instance.setup_required) {
@@ -160,10 +159,10 @@ export function Setup() {
     );
   }
   return (
-    <AuthCard title="Set up WrongEndpoint" lede="Create the first account. It becomes the owner of the installation.">
+    <AuthCard title="Set up WrongEndpoint" lede="Create the administrator account for this installation.">
       <form className="col gap-12" onSubmit={submit}>
-        <Field label="Setup token" hint="WE_SETUP_TOKEN from your .env file, or the token printed in the server log at first start.">
-          {(id) => <input id={id} className="input mono" required autoComplete="off" value={form.setup_token} onChange={set('setup_token')} />}
+        <Field label="Setup token" hint="Enter the WE_SETUP_TOKEN supplied by your operator. wrongendpoint-server init writes it to the private .env file.">
+          {(id) => <input id={id} className="input mono" type="password" required autoComplete="off" value={form.setup_token} onChange={set('setup_token')} />}
         </Field>
         <Field label="Your name">{(id) => <input id={id} className="input" autoComplete="name" value={form.name} onChange={set('name')} />}</Field>
         <Field label="Email">{(id) => <input id={id} className="input" type="email" required autoComplete="username" value={form.email} onChange={set('email')} />}</Field>

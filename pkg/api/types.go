@@ -907,7 +907,7 @@ type Overview struct {
 type Instance struct {
 	OIDCEnabled             bool   `json:"oidc_enabled"`
 	Version                 string `json:"version"`
-	SetupRequired           bool   `json:"setup_required" doc:"True until the first account is created."`
+	SetupRequired           bool   `json:"setup_required" doc:"True until the first instance administrator is created."`
 	SingleUser              bool   `json:"single_user"`
 	Registration            string `json:"registration" enum:"closed,invite,open"`
 	Demo                    bool   `json:"demo"`

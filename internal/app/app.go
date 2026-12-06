@@ -94,12 +94,12 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	}
 	a.Store = store.New(pool, box)
 	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
-		n, err := a.Store.CountUsers(ctx)
+		complete, err := store.SetupComplete(ctx, pool)
 		if err != nil {
 			pool.Close()
 			return nil, fmt.Errorf("check initial setup: %w", err)
 		}
-		if n == 0 {
+		if !complete {
 			pool.Close()
 			return nil, errors.New("initial setup requires WE_SETUP_TOKEN: supply it in the server environment or generate a private configuration file with wrongendpoint-server init")
 		}
