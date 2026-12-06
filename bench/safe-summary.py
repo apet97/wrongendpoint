@@ -1,4 +1,9 @@
-"""Project fixed numeric measurements into the only benchmark CI upload."""
+"""Project fixed numeric measurements into the only benchmark CI upload.
+
+The two .md.tmpl files allowlist the human report text independently of the Go
+writers. Reconstruct the complete report from checked fields before selecting
+the summary. Raw diagnostics, including chaos violation examples, stay private.
+"""
 
 import json
 import math
@@ -6,6 +11,18 @@ import os
 import re
 import sys
 from pathlib import Path
+
+
+def reject_extra_fields(row, allowed):
+    if not isinstance(row, dict) or row.keys() - set(allowed):
+        raise ValueError("unexpected report fields")
+
+
+def unique_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate report field")
+    return fields
 
 
 def measurements(row, fields):
@@ -37,7 +54,7 @@ def scenario(row):
         r"ingest 1 KiB, sustained for [0-9]{1,12} events", name
     ):
         raise ValueError("unknown load scenario")
-    return {
+    result = {
         "name": name,
         **measurements(
             row,
@@ -57,6 +74,174 @@ def scenario(row):
             ),
         ),
     }
+    reject_extra_fields(row, {*result, "note"})
+    return result
+
+
+def require_match(pattern, text):
+    if not re.fullmatch(pattern, text):
+        raise ValueError("unexpected report field")
+
+
+def load_markdown(template, data):
+    require_match(
+        r"(?:darwin|linux|windows|freebsd|openbsd|netbsd|dragonfly|solaris|illumos|aix)/"
+        r"(?:386|amd64|arm|arm64|ppc64le|ppc64|riscv64|s390x|loong64|mips(?:64)?(?:le)?), "
+        r"[0-9]{1,6} logical CPUs \(load generator, server and PostgreSQL share this machine\)",
+        data["machine"],
+    )
+    require_match(
+        r"go[0-9]+\.[0-9]+(?:\.[0-9]+|(?:rc|beta)[0-9]+)?", data["go_version"]
+    )
+    rows, notes = [], []
+    start = template.index("- **")
+    end = template.index("- The load generator", start)
+    allowed_notes = dict(
+        line.removeprefix("- **").removesuffix(".").split("**: ", 1)
+        for line in template[start:end].splitlines()
+    )
+    template = template[:start] + "{notes}" + template[end:]
+    for row in data["scenarios"]:
+        name = row["name"]  # Already validated by scenario().
+        latency = "- | - | -"
+        if row["p50_ms"] or row["p99_ms"]:
+            latency = "{p50_ms:.1f} ms | {p95_ms:.1f} ms | {p99_ms:.1f} ms".format_map(
+                row
+            )
+        rows.append(
+            (
+                "| {name} | {requests:d} | {concurrency:d} | {requests_per_second:.0f}/s | "
+                + latency
+                + " | {errors:d} | {server_peak_rss_mib:.0f} MiB | {server_cpu_seconds:.1f} s |\n"
+            ).format_map(row)
+        )
+        note_key = re.sub(
+            r"sustained for [0-9]+ events", "sustained for {n} events", name
+        )
+        note = allowed_notes.get(note_key, "")
+        if row.get("note", "") != note:
+            raise ValueError("unexpected scenario note")
+        if note:
+            notes.append(f"- **{name}**: {note}.\n")
+    # The archived Docker run included an additional fixed configuration note.
+    for legacy in (
+        "",
+        " (in Docker, 1 GiB memory limit, default settings: `shared_buffers=128MB`, `fsync=on`)",
+    ):
+        yield template.format(
+            **data, scenario_rows="".join(rows), notes="".join(notes), legacy=legacy
+        )
+
+
+def count_rows(counts, label_pattern, layout):
+    rows = []
+    for label, count in sorted(counts.items()):
+        require_match(label_pattern, label)
+        if type(count) is not int or count < 0:
+            raise ValueError("invalid report count")
+        rows.append(layout.format(label=label, count=count) + "\n")
+    return "".join(rows)
+
+
+def chaos_markdown(template, data):
+    require_match(
+        r"(?:[0-9]{1,10}(?:\.[0-9]{1,9})?(?:ns|µs|ms|s|m|h)){1,3}",
+        data["load_duration"],
+    )
+    require_match(
+        r"[0-9]+ of [0-9]+ events sent after the faults were accepted and delivered",
+        data["recovery_probe"],
+    )
+    kinds = {}
+    fault_names = {
+        r"SIGKILL postgres": "SIGKILL of PostgreSQL",
+        r"SIGKILL api": "SIGKILL of the API process",
+        r"SIGKILL worker-[1-9][0-9]*": "SIGKILL of a worker process",
+        r"SIGSTOP worker-[1-9][0-9]* for 4s \(longer than the lease\)": "SIGSTOP of a worker process for 4 s, then SIGCONT",
+    }
+    for key, count in data["faults_injected"].items():
+        label = next(
+            (
+                label
+                for pattern, label in fault_names.items()
+                if re.fullmatch(pattern, key)
+            ),
+            None,
+        )
+        if label is None or type(count) is not int or count < 0:
+            raise ValueError("unexpected fault")
+        kinds[label] = kinds.get(label, 0) + count
+    counts = "| `{label}` | {count:d} |"
+    sink = count_rows(
+        data["destination_behaviour"],
+        r"ok|ok_slow|http_500|answer_after_timeout|process_then_drop_connection|drop_connection_before_processing|"
+        r"scripted_(?:500|500_slow|ok|ok_slow|slow_ok|extra_attempt)",
+        counts,
+    )
+    deliveries = count_rows(
+        data["deliveries_by_final_status"],
+        r"cancelled|dead|pending|running|succeeded",
+        "| Deliveries with final status `{label}` | {count:d} |",
+    )
+    attempts = count_rows(
+        data["attempts_by_final_status"],
+        r"running|failed|lost|succeeded",
+        "| Attempts with final status `{label}` | {count:d} |",
+    )
+    checks = {row["id"]: row for row in data["invariants"]}
+    if data["pass"] is not True or len(checks) != 16 or len(data["invariants"]) != 16:
+        raise ValueError("incomplete passing report")
+    statements = {
+        line.split(" | ")[0][2:]: line.split(" | ")[1]
+        for line in template.splitlines()
+        if line.startswith("| I")
+    }
+    for key, row in checks.items():
+        # Statements are fixed product text. Only the number checked varies.
+        if row["violations"] != 0 or row["statement"] != statements[key]:
+            raise ValueError("unexpected invariant output")
+    yield template.format_map(
+        {
+            **data,
+            "events_per_second": data.get("events_per_second", 120),
+            "fault_rows": "".join(f"| {k} | {v} |\n" for k, v in sorted(kinds.items())),
+            "sink_rows": sink,
+            "status_rows": deliveries + attempts,
+            "restart_rows": count_rows(
+                data["process_starts"],
+                r"api|worker-[1-9][0-9]*",
+                "| Starts of process `{label}` | {count:d} |",
+            ),
+            "checks": checks,
+        }
+    )
+
+
+def read_report(path, limit=256 * 1024):
+    with path.open("rb") as report:
+        contents = report.read(limit + 1)
+    if len(contents) > limit:
+        raise ValueError("oversized benchmark output")
+    return contents
+
+
+def validate_markdown(path, mode, data):
+    require_match(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", data["date"]
+    )
+    require_match(
+        r"[0-9]{1,2}\.[0-9]{1,3}(?: \(Homebrew\)| \((?:Debian|Ubuntu) "
+        r"[0-9]{1,2}\.[0-9]{1,3}-[0-9]{1,3}(?:\.pgdg[0-9.]{1,8}\+[0-9]{1,3}|"
+        r"ubuntu[0-9.]{1,15}|[+~]deb[0-9]{1,2}u[0-9]{1,2})?\))?",
+        data["postgres"],
+    )
+    template = (
+        Path(__file__).with_name(mode + "-report.md.tmpl").read_text(encoding="utf-8")
+    )
+    expected = (load_markdown if mode == "load" else chaos_markdown)(template, data)
+    contents = read_report(path)
+    if not any(contents == text.encode("utf-8") for text in expected):
+        raise ValueError("unrecognized benchmark Markdown")
 
 
 def main(mode):
@@ -86,20 +271,60 @@ def main(mode):
     }[mode]
     expected = {report, markdown, ".we-fixture-owner"}
     if (
-        root.is_symlink()
+        not root.is_absolute()
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", os.environ["WE_FIXTURE_OWNER"])
+        or root.is_symlink()
         or {p.name for p in root.iterdir()} != expected
         or any(p.is_symlink() or not p.is_file() for p in root.iterdir())
-        or (root / ".we-fixture-owner").read_text()
-        != os.environ["WE_FIXTURE_OWNER"] + "\n"
+        or read_report(root / ".we-fixture-owner", 97)
+        != (os.environ["WE_FIXTURE_OWNER"] + "\n").encode("ascii")
     ):
         raise ValueError("unexpected fixture output")
-    data = json.loads((root / report).read_bytes())
+    data = json.loads(read_report(root / report), object_pairs_hook=unique_object)
     result = measurements(data, fields)
     if mode == "load":
+        reject_extra_fields(
+            data, {*fields, "date", "go_version", "postgres", "machine", "scenarios"}
+        )
         result["scenarios"] = [scenario(row) for row in data["scenarios"]]
     else:
+        additional_counts = (
+            "seed",
+            "worker_processes",
+            "requests_sent",
+            "requests_not_acknowledged",
+            "events_stored_without_acknowledgement",
+            "deliveries_accepted_more_than_once",
+            "max_acceptances_of_one_delivery",
+            "dead_deliveries_the_destination_had_accepted",
+            "open_deliveries_at_drain_start",
+        )
+        measurements(data, additional_counts)
+        if "events_per_second" in data:
+            measurements(data, ["events_per_second"])
+        reject_extra_fields(
+            data,
+            {
+                *fields,
+                *additional_counts,
+                "date",
+                "load_duration",
+                "events_per_second",
+                "postgres",
+                "faults_injected",
+                "destination_behaviour",
+                "deliveries_by_final_status",
+                "attempts_by_final_status",
+                "recovery_probe",
+                "process_starts",
+                "destination_concurrency",
+                "invariants",
+                "pass",
+            },
+        )
         result["invariants"] = {}
         for row in data["invariants"]:
+            reject_extra_fields(row, ("id", "statement", "checked", "violations"))
             if not re.fullmatch(r"I([1-9]|1[0-6])", row["id"]):
                 raise ValueError("unexpected invariant")
             result["invariants"][row["id"]] = measurements(
@@ -112,6 +337,11 @@ def main(mode):
             )
             for path in ("/hook", "/late", "/c1")
         }
+        concurrency = result["destination_concurrency"]
+        reject_extra_fields(data["destination_concurrency"], concurrency)
+        for path, counts in concurrency.items():
+            reject_extra_fields(data["destination_concurrency"][path], counts)
+    validate_markdown(root / markdown, mode, data)
     with (root / "summary.json").open("x") as out:
         json.dump(result, out, allow_nan=False)
         out.write("\n")
@@ -120,5 +350,13 @@ def main(mode):
 if __name__ == "__main__":
     try:
         main(sys.argv[1])
-    except (OSError, ValueError, KeyError, OverflowError, TypeError):
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        OverflowError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
         sys.exit("Refusing benchmark output")

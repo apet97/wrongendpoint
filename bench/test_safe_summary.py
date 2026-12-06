@@ -1,0 +1,119 @@
+"""Run the benchmark upload selector on clean and contaminated report pairs."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BENCH = Path(__file__).resolve().parent
+CANARY = b"synthetic-private-value"
+LEGACY_DOCKER_NOTE = b" (in Docker, 1 GiB memory limit, default settings: `shared_buffers=128MB`, `fsync=on`)"
+
+
+class BenchmarkOutputTest(unittest.TestCase):
+    def check_report(self, mode, json_name, md_name, cases):
+        for name, raw, markdown, accepted in cases:
+            with (
+                self.subTest(mode=mode, case=name),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp)
+                (root / ".we-fixture-owner").write_text("selector-test\n")
+                (root / json_name).write_bytes(raw)
+                (root / md_name).write_bytes(markdown)
+                run = subprocess.run(
+                    [sys.executable, BENCH / "safe-summary.py", mode],
+                    env={
+                        **os.environ,
+                        "WE_FIXTURE_OUTPUT_DIR": tmp,
+                        "WE_FIXTURE_OWNER": "selector-test",
+                    },
+                    capture_output=True,
+                )
+                summary = root / "summary.json"
+                self.assertNotIn(CANARY, run.stdout + run.stderr)
+                if accepted:
+                    self.assertEqual(run.returncode, 0)
+                    self.assertEqual(
+                        json.loads(summary.read_bytes())["events_stored"],
+                        json.loads(raw)["events_stored"],
+                    )
+                else:
+                    self.assertEqual(run.returncode, 1)
+                    self.assertEqual(run.stderr.strip(), b"Refusing benchmark output")
+                    self.assertFalse(summary.exists())
+
+    def reports(self, mode, json_name, md_name):
+        raw = (BENCH / "results" / json_name).read_bytes()
+        markdown = (BENCH / "results" / md_name).read_bytes()
+        data = json.loads(raw)
+        if mode == "load":
+            private_field = data["scenarios"][0]["note"].encode()
+            # The current writer omits the archived run's Docker configuration.
+            current_json = raw
+            current_markdown = markdown.replace(LEGACY_DOCKER_NOTE, b"")
+        else:
+            private_field = data["invariants"][0]["statement"].encode()
+            current_json = json.dumps({**data, "events_per_second": 77}).encode()
+            current_markdown = markdown.replace(
+                b"120 events per second", b"77 events per second"
+            )
+        self.assertIn(private_field, raw)
+        self.assertIn(private_field, markdown)
+        self.assertNotEqual(current_markdown, markdown)
+        number = str(data["events_stored"]).encode()
+        self.assertIn(number, markdown)
+        self.check_report(
+            mode,
+            json_name,
+            md_name,
+            [
+                ("published pair", raw, markdown, True),
+                ("current format", current_json, current_markdown, True),
+                ("appended text", raw, markdown + CANARY + b"\n", False),
+                ("appended binary", raw, markdown + b"\x00", False),
+                (
+                    "changed heading",
+                    raw,
+                    markdown.replace(b"PostgreSQL", CANARY, 1),
+                    False,
+                ),
+                (
+                    "changed measurement",
+                    raw,
+                    markdown.replace(number, b"123456"),
+                    False,
+                ),
+                (
+                    "matching unsafe prose",
+                    raw.replace(private_field, CANARY),
+                    markdown.replace(private_field, CANARY),
+                    False,
+                ),
+                (
+                    "unexpected JSON field",
+                    json.dumps({**data, "diagnostic": CANARY.decode()}).encode(),
+                    markdown,
+                    False,
+                ),
+                (
+                    "duplicate JSON field",
+                    raw.replace(b'"date":', b'"date":"' + CANARY + b'","date":', 1),
+                    markdown,
+                    False,
+                ),
+            ],
+        )
+
+    def test_load(self):
+        self.reports("load", "latest.json", "RESULTS.md")
+
+    def test_chaos(self):
+        self.reports("chaos", "chaos-latest.json", "CHAOS.md")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -51,12 +51,17 @@ type dueAlert struct {
 }
 
 const alertLock int64 = 0x5745414c455254
+const alertLockClass int32 = 0x5745414c
 
 func (s *Store) ReserveAlerts(ctx context.Context, requireVerified bool) ([]AlertNotice, error) {
 	var notices []AlertNotice
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
 		var locked bool
-		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, alertLock).Scan(&locked); err != nil || !locked {
+		// Coordinate with older workers, then fence just this schema's rules.
+		const acquire = `SELECT CASE WHEN pg_try_advisory_xact_lock_shared($1)
+			THEN pg_try_advisory_xact_lock($2, ` + maintenanceNamespace + `)
+			ELSE false END`
+		if err := tx.QueryRow(ctx, acquire, alertLock, alertLockClass).Scan(&locked); err != nil || !locked {
 			return err
 		}
 		rules, err := queryAll[dueAlert](ctx, tx, `select `+alertCols+`,workspace_id from alert_rules where enabled and next_check<=now() and (last_fired_at is null or last_fired_at+cooldown_seconds*interval '1 second'<=now()) order by next_check,id limit 32 for update skip locked`)

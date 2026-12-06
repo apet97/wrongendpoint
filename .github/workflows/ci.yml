@@ -39,6 +39,7 @@ jobs:
       - name: Go tests with the race detector
         run: make test-race
       - run: make test-js
+      - run: python3 bench/test_safe_summary.py
 
   e2e:
     name: End-to-end and accessibility tests (${{ matrix.browser }})

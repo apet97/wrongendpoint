@@ -10,6 +10,14 @@ import (
 )
 
 const janitorLockKey int64 = 0x57454a616e69746f
+const janitorLockClass int32 = 0x57454a4e
+
+// Use the namespace of the visible application tables, including when callers
+// use different search paths to reach them. Empty schemas have no tables yet.
+const maintenanceNamespace = `COALESCE(
+ (SELECT relnamespace FROM pg_catalog.pg_class WHERE oid=to_regclass('workspaces')),
+ current_schema()::regnamespace::oid
+)::int`
 
 func (s *Store) WithJanitorLock(ctx context.Context, fn func(ctx context.Context) error) (bool, error) {
 	conn, err := s.Pool.Acquire(ctx)
@@ -18,10 +26,19 @@ func (s *Store) WithJanitorLock(ctx context.Context, fn func(ctx context.Context
 	}
 	defer conn.Release()
 	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, janitorLockKey).Scan(&locked); err != nil || !locked {
+	// Older replicas take this key exclusively. A shared lock preserves
+	// exclusion during an upgrade while allowing independent schemas to proceed.
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock_shared($1)", janitorLockKey).Scan(&locked); err != nil || !locked {
 		return false, err
 	}
-	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, janitorLockKey) //nolint:errcheck
+	defer conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock_shared($1)", janitorLockKey) //nolint:errcheck
+	var namespace int32
+	const acquire = `SELECT ns, pg_try_advisory_lock($1, ns)
+		FROM (SELECT ` + maintenanceNamespace + ` AS ns) resource`
+	if err := conn.QueryRow(ctx, acquire, janitorLockClass).Scan(&namespace, &locked); err != nil || !locked {
+		return false, err
+	}
+	defer conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1,$2)", janitorLockClass, namespace) //nolint:errcheck
 	return true, fn(ctx)
 }
 

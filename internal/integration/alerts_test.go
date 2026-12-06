@@ -50,7 +50,8 @@ func TestAlertRulesUseWorkerLockCooldownAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(0x5745414c455254)); err != nil {
+	// Fence the workers of this fixture while other schemas continue evaluating.
+	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1, current_schema()::regnamespace::oid::int)`, int32(0x5745414c)); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
