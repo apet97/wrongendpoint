@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 )
 
 func checkPrivateEnv(t *testing.T, path string, output []byte) map[string]string {
@@ -85,6 +86,12 @@ func TestProtectedBootstrap(t *testing.T) {
 	dbURL := os.Getenv("WE_TEST_BOOTSTRAP_DATABASE_URL")
 	if dbURL == "" {
 		dbURL = testutil.NewDatabase(t)
+	} else {
+		c, err := fixture.Open(t.Context(), dbURL, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close(t.Context())
 	}
 	conn, err := pgx.Connect(t.Context(), dbURL)
 	if err != nil {

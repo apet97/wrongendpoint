@@ -1,17 +1,10 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
-import path from 'node:path';
+import type { BrowserContext, Page } from '@playwright/test';
+import { expect, test } from './test';
 import { createHmac } from 'node:crypto';
 
-const AUTH = path.join(import.meta.dirname, '..', '.auth', 'owner.json');
-const SHOTS = process.env.WE_SCREENSHOTS;
+let ownerState: Awaited<ReturnType<BrowserContext['storageState']>>;
 const state = { endpointUrl: '', endpointId: '', mockUrl: '', firstEvent: '' };
-
-async function shot(page: Page, name: string) {
-  if (!SHOTS) return;
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
-}
 
 async function expectAccessible(page: Page, label: string) {
   const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
@@ -35,7 +28,6 @@ test.describe('first run', () => {
     await preview.getByRole('button', { name: /Pause/ }).click();
     await expect(preview).toContainText('Paused');
     await expectAccessible(page, 'landing');
-    await shot(page, 'landing');
   });
 
   test('public pages place their content in landmarks', async ({ page }) => {
@@ -61,11 +53,11 @@ test.describe('first run', () => {
     await expectAccessible(page, 'setup');
     await page.getByRole('button', { name: 'Create account' }).click();
     await expect(page.getByRole('alert')).toContainText('setup token is not correct');
-    await page.getByLabel('Setup token').fill('e2e-setup-token');
+    await page.getByLabel('Setup token').fill(process.env.WE_SETUP_TOKEN!);
     await page.getByRole('button', { name: 'Create account' }).click();
     await expect(page).toHaveURL(/\/app\/inbox/);
     await expect(page.getByRole('heading', { name: 'Create your first endpoint' })).toBeVisible();
-    await page.context().storageState({ path: AUTH });
+    ownerState = await page.context().storageState();
   });
 
   test('single sign-on validates a local issuer and links the existing account', async({page})=>{
@@ -89,7 +81,7 @@ test.describe('first run', () => {
 });
 
 test.describe('signed in', () => {
-  test.use({ storageState: AUTH });
+  test.use({ storageState: async ({}, use) => { await use(ownerState); } });
 
   test('create an endpoint, receive an event live and inspect it', async ({ page, request }) => {
     await page.goto('/app/inbox');
@@ -104,7 +96,6 @@ test.describe('signed in', () => {
     expect(state.endpointUrl).toContain('/in/');
     await expect(page.getByRole('status').filter({ hasText: 'Live' })).toBeVisible();
     await expectAccessible(page, 'onboarding');
-    await shot(page, 'onboarding');
 
     const res = await request.post(`${state.endpointUrl}/hooks/push?source=e2e&token=supersecret`, {
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer inbound-credential', 'X-GitHub-Event': 'push' },
@@ -126,7 +117,6 @@ test.describe('signed in', () => {
     await inspector.getByLabel('Go to JSON path').fill('commits[0].message');
     await inspector.getByLabel('Go to JSON path').press('Enter');
     await expect(inspector.locator('.pathbar').first()).toContainText('$.commits[0].message');
-    await shot(page, 'inspector-payload');
     await inspector.getByRole('button', { name: 'Raw' }).click();
     await expect(inspector.locator('pre.code')).toContainText('"ref":"refs/heads/main"');
 
@@ -193,7 +183,6 @@ test.describe('signed in', () => {
     await expect(inspector.getByText('Verified').first()).toBeVisible();
     await inspector.getByRole('tab', { name: /Verification/ }).click();
     await expect(inspector).toContainText('hmac-sha256');
-    await shot(page, 'inspector-verification');
 
     await page.goto(`/app/events/${state.firstEvent}`);
     await page.getByRole('tab', { name: /Headers/ }).click();
@@ -227,7 +216,6 @@ test.describe('signed in', () => {
     await addRule('GET', '/users/{id}', '200', '{"id": "{{ params.id }}", "name": "User {{ params.id }}"}', true);
     await expect(page.getByRole('row').filter({ hasText: '/users/{id}' })).toBeVisible();
     await expectAccessible(page, 'mock rules');
-    await shot(page, 'mock-rules');
 
     const user = await request.get(`${state.mockUrl}/users/42`);
     expect(await user.json()).toEqual({ id: '42', name: 'User 42' });
@@ -276,7 +264,6 @@ test.describe('signed in', () => {
     await expect(dialog.getByText('Matches', { exact: true })).toBeVisible();
     await expect(dialog.getByText('Nothing was sent.')).toBeVisible();
     await expect(dialog.locator('.json').getByText('"repo"')).toBeVisible();
-    await shot(page, 'route-editor');
     await dialog.getByRole('button', { name: 'Create route' }).click();
     await expect(page.getByRole('row').filter({ hasText: 'Pushes to services' })).toBeVisible();
     await expectAccessible(page, 'endpoint routes');
@@ -291,7 +278,6 @@ test.describe('signed in', () => {
     await expect(detail).toContainText('maximum number of attempts');
     await expect(detail.getByText('"always fails"').first()).toBeVisible();
     await expectAccessible(page, 'deliveries');
-    await shot(page, 'delivery-dead-letter');
 
     await page.getByRole('row').filter({ hasText: 'Order service' }).click();
     await detail.getByRole('button', { name: 'Request' }).first().click();
@@ -368,7 +354,7 @@ test.describe('signed in', () => {
     await page.getByRole('button', { name: 'Edit' }).click();
     await expect(dialog.getByTestId('new-origin-auth')).toBeHidden();
     const moved = new URL(state.mockUrl);
-    moved.port = String(Number(moved.port) + 1);
+    moved.hostname = moved.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
     await dialog.getByLabel('URL').fill(`${moved.origin}/hook`);
     await expect(dialog.getByTestId('new-origin-auth')).toContainText('different origin');
     const token = dialog.getByLabel('Token');
@@ -390,7 +376,7 @@ test.describe('signed in', () => {
   test('two editors cannot overwrite a destination changed after the form opened', async ({ page }) => {
     await page.goto('/app/destinations');
     const headers = { 'X-WrongEndpoint-Workspace': await page.evaluate(() => localStorage.getItem('we.workspace')!) };
-    const create = await page.request.post('/api/v1/destinations', { headers, data: { name: 'Concurrent edit', url: 'http://localhost:8480/hooks' } });
+    const create = await page.request.post('/api/v1/destinations', { headers, data: { name: 'Concurrent edit', url: state.mockUrl + '/hooks' } });
     expect(create.status()).toBe(201);
     const { id } = await create.json();
     await page.goto(`/app/destinations/${id}`);
@@ -437,7 +423,6 @@ test.describe('signed in', () => {
     await dialog.getByLabel('Edit the request before sending').check();
     await dialog.getByLabel('Body').fill('{"edited": true}');
     await dialog.getByLabel(/Note/).fill('e2e replay');
-    await shot(page, 'replay-dialog');
     await dialog.getByRole('button', { name: /Replay \(1\)/ }).click();
     await expect(page.getByText('Replay started')).toBeVisible();
     await page.getByRole('tab', { name: /Deliveries/ }).click();
@@ -462,7 +447,6 @@ test.describe('signed in', () => {
     await expect(page.getByText(/\d+ body/)).toBeVisible();
     await expect(page.getByRole('cell', { name: '$.ref' }).first()).toBeVisible();
     await expectAccessible(page, 'compare');
-    await shot(page, 'compare');
   });
 
   test('save a captured event as a test, run it, and run the suite', async ({ page }) => {
@@ -477,7 +461,6 @@ test.describe('signed in', () => {
     await page.getByRole('button', { name: 'Run all' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Suite passed' })).toBeVisible();
     await expectAccessible(page, 'tests');
-    await shot(page, 'tests');
     await page.getByRole('tab', { name: 'Signature & schema tools' }).click();
     await page.getByLabel('Secret').fill('some-secret');
     await page.getByRole('button', { name: 'Generate' }).click();
@@ -492,7 +475,6 @@ test.describe('signed in', () => {
     await expect(page.getByRole('img', { name: /Events and delivery attempts/ })).toBeVisible();
     await expect(page.getByRole('link', { name: /in the dead-letter queue/ })).toBeVisible();
     await expectAccessible(page, 'operations');
-    await shot(page, 'operations');
 
     await page.goto('/app/api');
     await page.getByLabel('Filter operations').fill('list-endpoints');
@@ -614,7 +596,7 @@ test.describe('signed in', () => {
   });
 
   test('dark theme and mobile layout stay usable and accessible', async ({ browser }) => {
-    const context = await browser.newContext({ storageState: AUTH, viewport: { width: 390, height: 800 }, colorScheme: 'dark' });
+    const context = await browser.newContext({ storageState: ownerState, viewport: { width: 390, height: 800 }, colorScheme: 'dark' });
     const page = await context.newPage();
     await page.goto('/app/inbox');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -622,21 +604,19 @@ test.describe('signed in', () => {
     await events(page).first().getByRole('button').click();
     await expect(page.getByRole('tab', { name: 'Payload' })).toBeVisible();
     await expectAccessible(page, 'mobile dark inspector');
-    await shot(page, 'mobile-dark-inspector');
     await page.getByRole('button', { name: 'Open navigation' }).click();
     await page.getByRole('link', { name: 'Operations' }).click();
     await expect(page.getByText('Events received')).toBeVisible();
     await expectAccessible(page, 'mobile dark operations');
     await context.close();
 
-    const wide = await browser.newContext({ storageState: AUTH, viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
+    const wide = await browser.newContext({ storageState: ownerState, viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
     const desktop = await wide.newPage();
     await desktop.goto('/app/inbox');
     await desktop.getByRole('link', { name: /GitHub staging/ }).click();
     await events(desktop).first().getByRole('button').click();
     await expect(desktop.getByRole('tab', { name: 'Payload' })).toBeVisible();
     await expectAccessible(desktop, 'desktop dark inspector');
-    await shot(desktop, 'inbox-dark');
     await wide.close();
   });
 

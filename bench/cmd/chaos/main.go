@@ -13,7 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
-	"net/url"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,35 +25,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 	"github.com/jackc/pgx/v5"
 )
 
+type fixtureFailure struct{ err error }
+
 func must(err error) {
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "chaos:", err)
-		os.Exit(2)
+		panic(fixtureFailure{err})
 	}
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}
-
-func freeAddr() string {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	must(err)
-	defer ln.Close()
-	return ln.Addr().String()
 }
 
 type proc struct {
 	name string
 	bin  string
 	env  []string
-	logf *os.File
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
@@ -70,7 +57,7 @@ func (p *proc) run() {
 		}
 		cmd := exec.Command(p.bin, "serve")
 		cmd.Env = p.env
-		cmd.Stdout, cmd.Stderr = p.logf, p.logf
+
 		if err := cmd.Start(); err != nil {
 			p.mu.Unlock()
 			time.Sleep(300 * time.Millisecond)
@@ -276,7 +263,7 @@ func (a *api) call(method, path string, body, out any) error {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: %d %s", method, path, resp.StatusCode, raw)
+		return fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)
@@ -322,10 +309,23 @@ type report struct {
 }
 
 func main() {
-	out := flag.String("out", "bench/results", "directory for the report")
+	defer func() {
+		if v := recover(); v != nil {
+			if failure, ok := v.(fixtureFailure); ok {
+				fmt.Fprintln(os.Stderr, "chaos:", failure.err)
+				os.Exit(2)
+			}
+			panic(v)
+		}
+	}()
+	run()
+}
+
+func run() {
+	out := flag.String("out", os.Getenv("WE_FIXTURE_OUTPUT_DIR"), "directory for the report")
 	bin := flag.String("bin", "bin/wrongendpoint-server", "server binary")
-	admin := flag.String("db", envOr("WE_TEST_DATABASE_URL", "postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable"), "PostgreSQL URL used to create the test database")
-	pgContainer := flag.String("pg-container", "wrongendpoint-dev-pg", "Docker container of PostgreSQL to kill; empty disables this fault")
+	database := flag.String("db", os.Getenv("WE_TEST_DATABASE_URL"), "allocated fixture database URL")
+	pgContainer := flag.String("pg-container", os.Getenv("WE_FIXTURE_CONTAINER_ID"), "Docker container of PostgreSQL to kill; empty disables this fault")
 	duration := flag.Duration("duration", 90*time.Second, "how long to send events and inject faults")
 	rate := flag.Int("rate", 120, "events per second")
 	workers := flag.Int("workers", 3, "worker processes")
@@ -338,13 +338,29 @@ func main() {
 			must(fmt.Errorf("-failover must be sync or async"))
 		}
 		c := exec.Command("python3", "bench/failover.py", *failover, *bin, *out)
+		if *pgContainer != os.Getenv("WE_FIXTURE_CONTAINER_ID") {
+			must(fmt.Errorf("expected allocated primary container"))
+		}
+		c.Env = append(os.Environ(), "WE_TEST_DATABASE_URL="+*database)
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		must(c.Run())
 		return
 	}
-	if *pgContainer != "" && *pgContainer != "wrongendpoint-dev-pg" {
-		must(fmt.Errorf("ordinary chaos can kill only wrongendpoint-dev-pg"))
+	if *pgContainer != "" {
+		must(fixture.Container(*pgContainer, *database))
+		must(fixture.DedicatedCluster(context.Background(), *database))
+	}
+	must(fixture.Output(*out))
+	apiAddr, err := fixture.AvailablePort(os.Getenv("WE_FIXTURE_API_PORT"))
+	must(err)
+	sinkAddr, err := fixture.Port(os.Getenv("WE_FIXTURE_SINK_PORT"))
+	must(err)
+	ln, err := net.Listen("tcp", sinkAddr)
+	must(err)
+	defer ln.Close()
+	if apiAddr == sinkAddr {
+		must(fmt.Errorf("API and receiver require separate ports"))
 	}
 	seed := *seedFlag
 	if seed == 0 {
@@ -352,41 +368,28 @@ func main() {
 	}
 	rnd := rand.New(rand.NewPCG(seed, 42))
 	ctx := context.Background()
-	must(os.MkdirAll(*out, 0o755))
-
-	if *pgContainer != "" {
-		must(checkContainerServes(*pgContainer, *admin))
-	}
-	conn, err := pgx.Connect(ctx, *admin)
-	must(err)
-	_, err = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_chaos WITH (FORCE)")
-	must(err)
-	_, err = conn.Exec(ctx, "CREATE DATABASE we_chaos")
+	dbURL := *database
+	conn, err := fixture.Open(ctx, dbURL, true)
 	must(err)
 	var pgVersion string
-	_ = conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion)
+	must(conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion))
 	conn.Close(ctx)
-	dbURL := (*admin)[:strings.LastIndex(*admin, "/")] + "/we_chaos?sslmode=disable"
-
-	logf, err := os.CreateTemp("", "we-chaos-*.log")
-	must(err)
-	defer os.Remove(logf.Name())
 
 	const loadSlots, lateSlots, cancelSlots = 32, 4, 1
 	const destTimeout = time.Second
 	const leaseDuration = destTimeout + time.Second
 	const frozenWorkerPause = leaseDuration + 2*time.Second
 	const timeoutThatOutlastsAFrozenWorker = 30 * time.Second
-	apiAddr := freeAddr()
+
 	base := "http://" + apiAddr
-	common := append(os.Environ(), "WE_DATABASE_URL="+dbURL, "WE_BASE_URL="+base,
+	common := append(os.Environ(), "WE_DATABASE_URL="+dbURL, "WE_BASE_URL="+base, "WE_INGEST_BASE_URL="+base,
 		"WE_SECRET_KEY=Y2hhb3Mtb25seS1rZXktbm90LWZvci1wcm9kLTAwMDE=", "WE_SETUP_TOKEN=chaos", "WE_OUTBOUND_MODE=trusted", "WE_LOG_LEVEL=warn",
 		"WE_DEFAULT_INGEST_RATE_PER_SEC=100000", "WE_API_RATE_PER_SEC=100000", "WE_DB_MAX_CONNS=10", "WE_WORKER_CONCURRENCY=32",
 		"WE_WORKER_POLL_INTERVAL_MS=200", "WE_LEASE_MARGIN_SECONDS=1", "WE_SHUTDOWN_GRACE_SECONDS=2")
-	procs := []*proc{{name: "api", bin: *bin, logf: logf, env: append(append([]string{}, common...), "WE_ROLE=api", "WE_LISTEN_ADDR="+apiAddr)}}
+	procs := []*proc{{name: "api", bin: *bin, env: append(append([]string{}, common...), "WE_ROLE=api", "WE_LISTEN_ADDR="+apiAddr)}}
 	for i := 0; i < *workers; i++ {
-		procs = append(procs, &proc{name: fmt.Sprintf("worker-%d", i+1), bin: *bin, logf: logf,
-			env: append(append([]string{}, common...), "WE_ROLE=worker", "WE_LISTEN_ADDR="+freeAddr())})
+		procs = append(procs, &proc{name: fmt.Sprintf("worker-%d", i+1), bin: *bin,
+			env: append(append([]string{}, common...), "WE_ROLE=worker", "WE_LISTEN_ADDR=127.0.0.1:0")})
 	}
 	go procs[0].run()
 	defer func() {
@@ -410,7 +413,7 @@ func main() {
 		return false
 	}
 	if !waitReady(20 * time.Second) {
-		must(fmt.Errorf("the API process did not become ready; log: %s", logf.Name()))
+		must(fmt.Errorf("the API process did not become ready"))
 	}
 	for _, p := range procs[1:] {
 		go p.run()
@@ -418,8 +421,7 @@ func main() {
 
 	sk := &sink{byID: map[string][]seen{}, timeout: destTimeout, rnd: rand.New(rand.NewPCG(seed, 7)), faults: map[string]int{}, stage: make(chan int, 16)}
 	sk.meters = map[string]*flightMeter{"/hook": newFlightMeter(loadSlots, destTimeout), "/late": newFlightMeter(lateSlots, timeoutThatOutlastsAFrozenWorker), "/c1": newFlightMeter(cancelSlots, destTimeout)}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	must(err)
+
 	sinkServer := &http.Server{Handler: sk, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: time.Minute, IdleTimeout: time.Minute}
 	go sinkServer.Serve(ln) //nolint:errcheck
 	defer sinkServer.Close()
@@ -542,6 +544,8 @@ faults:
 				continue
 			}
 			inject("SIGKILL postgres")
+			must(fixture.Container(*pgContainer, dbURL))
+			must(fixture.DedicatedCluster(ctx, dbURL))
 			if err := docker("kill", "-s", "KILL", *pgContainer); err != nil {
 				must(fmt.Errorf("docker kill %s: %w", *pgContainer, err))
 			}
@@ -561,7 +565,7 @@ faults:
 	fmt.Println("faults stopped; waiting for the system to settle")
 	var db *pgx.Conn
 	for i := 0; ; i++ {
-		if db, err = pgx.Connect(ctx, dbURL); err == nil {
+		if db, err = fixture.Open(ctx, dbURL, false); err == nil {
 			break
 		}
 		if i > 300 {
@@ -1123,7 +1127,7 @@ faults:
 	}
 
 	raw, _ := json.MarshalIndent(rep, "", "  ")
-	must(os.WriteFile(filepath.Join(*out, "chaos-latest.json"), append(raw, '\n'), 0o644))
+	must(fixture.WriteReport(*out, "chaos-latest.json", append(raw, '\n')))
 	var md strings.Builder
 	verdict := "PASS"
 	if !rep.Pass {
@@ -1179,7 +1183,7 @@ faults:
 		}
 	}
 	md.WriteString("\nDuplicates and events stored without an acknowledgement are expected. They are the visible cost of at-least-once delivery: when an answer is lost, the only safe action is to try again.\n")
-	must(os.WriteFile(filepath.Join(*out, "CHAOS.md"), []byte(md.String()), 0o644))
+	must(fixture.WriteReport(*out, "CHAOS.md", []byte(md.String())))
 
 	fmt.Printf("\nsent %d, acknowledged %d, stored %d, deliveries %v, destination requests %d, duplicates %d\n", rep.Sent, rep.Acked, rep.Stored, rep.Deliveries, rep.SinkReqs, rep.Duplicates)
 	for _, c := range rep.Checks {
@@ -1187,60 +1191,15 @@ faults:
 		if c.Violations > 0 {
 			mark = "FAIL"
 		}
-		fmt.Printf("%s %-3s checked %6d  violations %d  %s\n", mark, c.ID, c.Checked, c.Violations, c.Example)
+		fmt.Printf("%s %-3s checked %6d  violations %d\n", mark, c.ID, c.Checked, c.Violations)
 	}
 	fmt.Println("wrote", filepath.Join(*out, "CHAOS.md"), "-", verdict)
-	if rep.Pass {
-		for _, p := range procs {
-			p.stop()
-		}
-		time.Sleep(2500 * time.Millisecond)
-		db.Close(ctx)
-		if c, err := pgx.Connect(ctx, *admin); err == nil {
-			c.Exec(ctx, "DROP DATABASE IF EXISTS we_chaos WITH (FORCE)") //nolint:errcheck
-			c.Close(ctx)
-		}
-	}
 	if !rep.Pass {
-		fmt.Println("server log:", logf.Name())
-		for _, p := range procs {
-			p.stop()
-		}
-		os.Exit(1)
+		must(fmt.Errorf("chaos invariants failed"))
 	}
 }
 
 var start = time.Now()
-
-func checkContainerServes(container, dbURL string) error {
-	u, err := url.Parse(dbURL)
-	if err != nil {
-		return fmt.Errorf("parse database URL: %w", err)
-	}
-	if ip := net.ParseIP(u.Hostname()); !strings.EqualFold(u.Hostname(), "localhost") && (ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("ordinary chaos requires a loopback database host")
-	}
-	out, err := exec.Command("docker", "port", container, "5432/tcp").Output()
-	if err != nil {
-		return fmt.Errorf("docker port %s: %w (is the container running? use -pg-container= to disable the PostgreSQL fault)", container, err)
-	}
-	port := u.Port()
-	if port == "" {
-		port = "5432"
-	}
-	host := u.Hostname()
-	for _, line := range strings.Fields(string(out)) {
-		h, p, err := net.SplitHostPort(line)
-		if err != nil || p != port {
-			continue
-		}
-		if h == host || h == "0.0.0.0" || h == "::" || (host == "localhost" && (h == "127.0.0.1" || h == "::1")) {
-			return nil
-		}
-	}
-	return fmt.Errorf("container %s publishes %q, but the database URL uses %s:%s; refusing to kill a container that does not serve the test database",
-		container, strings.TrimSpace(string(out)), host, port)
-}
 
 func sortedKeys(m map[string]int) []string {
 	keys := make([]string, 0, len(m))

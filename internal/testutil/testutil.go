@@ -17,52 +17,36 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/apet97/wrongendpoint/internal/app"
 	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/httpapi"
-	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 )
 
-func AdminURL() string {
-	if v := os.Getenv("WE_TEST_DATABASE_URL"); v != "" {
-		return v
-	}
-	return "postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable"
-}
-
+// NewDatabase gives each test a private schema in the supplied fixture DB.
 func NewDatabase(t testing.TB) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, AdminURL())
-	if err != nil {
-		if os.Getenv("WE_TEST_DATABASE_URL") == "" {
-			t.Skipf("PostgreSQL is not reachable at the default development address (%v); set WE_TEST_DATABASE_URL", err)
-		}
-		t.Fatalf("connect to test database server: %v", err)
+	raw := os.Getenv("WE_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("integration test requires an allocated WE_TEST_DATABASE_URL")
 	}
-	defer conn.Close(ctx)
-	name := "we_test_" + ids.Token(8)
-	if _, err := conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatalf("create database: %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	uri, cleanup, err := fixture.Schema(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		c, err := pgx.Connect(ctx, AdminURL())
-		if err != nil {
-			return
+		if err := cleanup(ctx); err != nil {
+			t.Error(err)
 		}
-		defer c.Close(ctx)
-		c.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") //nolint:errcheck
 	})
-	u, _ := url.Parse(AdminURL())
-	u.Path = "/" + name
-	return u.String()
+	return uri
 }
 
 type Env struct {
@@ -109,6 +93,10 @@ func Start(t testing.TB, o Options) *Env {
 	cfg.BaseURL, cfg.IngestBaseURL = base, base
 	if o.Config != nil {
 		o.Config(cfg)
+	}
+	if err := fixture.CheckApplicationURL(t.Context(), cfg.DatabaseURL); err != nil {
+		ln.Close()
+		t.Fatal(err)
 	}
 	level := slog.LevelWarn
 	if os.Getenv("WE_TEST_VERBOSE") != "" {
@@ -238,15 +226,15 @@ func matchOperation(method, path string) (template string, op map[string]any) {
 	return best, op
 }
 
-func validateContract(t testing.TB, method, path string, status int, contentType string, body []byte) {
+func validateContract(t testing.TB, method, path string, status int, contentType string, body []byte) string {
 	contractOnce.Do(loadContract)
 	if contractErr != nil {
 		t.Fatalf("load OpenAPI contract: %v", contractErr)
 	}
 	tpl, op := matchOperation(method, path)
 	if op == nil {
-		t.Errorf("contract: %s %s is not described by the OpenAPI document", method, path)
-		return
+		t.Errorf("contract: %s request not described by the OpenAPI document", method)
+		return method
 	}
 	opID, _ := op["operationId"].(string)
 	Covered.Store(fmt.Sprintf("%s %d", opID, status), true)
@@ -255,7 +243,7 @@ func validateContract(t testing.TB, method, path string, status int, contentType
 	if _, ok := responses[code]; !ok {
 		if _, ok := responses["default"]; !ok {
 			t.Errorf("contract: %s returned undocumented status %d", opID, status)
-			return
+			return opID
 		}
 		code = "default"
 	}
@@ -263,11 +251,11 @@ func validateContract(t testing.TB, method, path string, status int, contentType
 	content, _ := resp["content"].(map[string]any)
 	mt := strings.TrimSpace(strings.Split(contentType, ";")[0])
 	if len(body) == 0 || !strings.Contains(mt, "json") || mt == "application/x-ndjson" {
-		return
+		return opID
 	}
 	if _, ok := content[mt]; !ok {
-		t.Errorf("contract: %s %d returned undocumented content type %q", opID, status, mt)
-		return
+		t.Errorf("contract: %s %d returned undocumented content type", opID, status)
+		return opID
 	}
 	ptr := specURL + "#/paths/" + escapePointer(tpl) + "/" + strings.ToLower(method) + "/responses/" + code + "/content/" + escapePointer(mt) + "/schema"
 	contractMu.Lock()
@@ -277,19 +265,20 @@ func validateContract(t testing.TB, method, path string, status int, contentType
 		if sch, err = contractC.Compile(ptr); err != nil {
 			contractMu.Unlock()
 			t.Errorf("contract: compile schema for %s %d: %v", opID, status, err)
-			return
+			return opID
 		}
 		contractSch[ptr] = sch
 	}
 	contractMu.Unlock()
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
 	if err != nil {
-		t.Errorf("contract: %s %d returned invalid JSON: %v", opID, status, err)
-		return
+		t.Errorf("contract: %s %d returned invalid JSON", opID, status)
+		return opID
 	}
 	if err := sch.Validate(inst); err != nil {
-		t.Errorf("contract: response of %s %d violates the OpenAPI schema:\n%v\nbody: %.600s", opID, status, err, body)
+		t.Errorf("contract: response of %s %d violates the OpenAPI schema", opID, status)
 	}
+	return opID
 }
 
 type Client struct {
@@ -338,7 +327,7 @@ func (c *Client) Do(method, path string, body any) *Resp {
 	}
 	req, err := http.NewRequest(method, c.Base+"/api/v1"+path, rdr)
 	if err != nil {
-		c.T.Fatal(err)
+		c.T.Fatal("invalid fixture request")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -354,7 +343,7 @@ func (c *Client) Do(method, path string, body any) *Resp {
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		c.T.Fatalf("%s %s: %v", method, path, err)
+		c.T.Fatalf("%s fixture request failed", method)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
@@ -362,8 +351,8 @@ func (c *Client) Do(method, path string, body any) *Resp {
 	if i := strings.IndexByte(plain, '?'); i >= 0 {
 		plain = plain[:i]
 	}
-	validateContract(c.T, method, plain, resp.StatusCode, resp.Header.Get("Content-Type"), raw)
-	return &Resp{T: c.T, Status: resp.StatusCode, Header: resp.Header, Raw: raw, what: method + " " + path}
+	operation := validateContract(c.T, method, plain, resp.StatusCode, resp.Header.Get("Content-Type"), raw)
+	return &Resp{T: c.T, Status: resp.StatusCode, Header: resp.Header, Raw: raw, what: operation}
 }
 
 func (c *Client) Get(path string) *Resp             { c.T.Helper(); return c.Do("GET", path, nil) }
@@ -374,7 +363,7 @@ func (c *Client) Delete(path string) *Resp          { c.T.Helper(); return c.Do(
 func (r *Resp) Want(status int) *Resp {
 	r.T.Helper()
 	if r.Status != status {
-		r.T.Fatalf("%s: status %d, want %d\n%.800s", r.what, r.Status, status, r.Raw)
+		r.T.Fatalf("%s: status %d, want %d", r.what, r.Status, status)
 	}
 	return r
 }
@@ -382,7 +371,7 @@ func (r *Resp) Want(status int) *Resp {
 func (r *Resp) JSON(v any) *Resp {
 	r.T.Helper()
 	if err := json.Unmarshal(r.Raw, v); err != nil {
-		r.T.Fatalf("%s: decode response: %v\n%.400s", r.what, err, r.Raw)
+		r.T.Fatalf("%s: invalid JSON response", r.what)
 	}
 	return r
 }

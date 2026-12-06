@@ -19,6 +19,11 @@ secret_key="$(openssl rand -base64 32)"
 setup_token="$(openssl rand -hex 16)"
 db_password="$(openssl rand -hex 20)"
 
+if [ -z "$secret_key" ] || [ -z "$setup_token" ] || [ -z "$db_password" ]; then
+  echo "Credential generation failed." >&2
+  exit 1
+fi
+
 umask 077
 tmp_env="$(mktemp .env.XXXXXXXX)"
 trap 'rm -f "$tmp_env"' EXIT
@@ -50,6 +55,6 @@ fi
 echo "Wrote .env (mode 600)."
 echo
 echo "  docker compose up -d --build"
-echo "  open ${base_url}/setup"
+echo "  open /setup at the configured base URL"
 echo
 echo "Enter WE_SETUP_TOKEN from the private .env file to create the first account."
