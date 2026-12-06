@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/secrets"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -24,13 +25,14 @@ type DBTX interface {
 }
 
 type Store struct {
-	Pool        *pgxpool.Pool
-	Box         *secrets.Box
-	shortSearch shortPageHints
+	Pool            *pgxpool.Pool
+	Box             *secrets.Box
+	shortSearch     shortPageHints
+	dataCredentials config.DataCredentials
 }
 
-func New(pool *pgxpool.Pool, box *secrets.Box) *Store {
-	return &Store{Pool: pool, Box: box}
+func New(pool *pgxpool.Pool, box *secrets.Box, credentials config.DataCredentials) *Store {
+	return &Store{Pool: pool, Box: box, dataCredentials: credentials}
 }
 
 func (s *Store) Tx(ctx context.Context, fn func(tx pgx.Tx) error) error {

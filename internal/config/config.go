@@ -146,22 +146,25 @@ func Load() (*Config, error) {
 		fail(fmt.Errorf("WE_REGISTRATION: %q must be closed, invite or open", c.Registration))
 	}
 
-	base, err := url.Parse(env("WE_BASE_URL", "http://localhost:8080"))
-	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") {
-		fail(errors.New("WE_BASE_URL must be an absolute http(s) URL"))
+	base, ok := publicBaseURL(env("WE_BASE_URL", "http://localhost:8080"))
+	if !ok {
+		fail(errors.New("WE_BASE_URL must be an absolute HTTP(S) URL without user info, query, or fragment"))
 		base = &url.URL{Scheme: "http", Host: "localhost:8080"}
 	}
-	base.Path = strings.TrimRight(base.Path, "/")
+	var err error
 	c.OIDC, err = loadOIDC()
 	fail(err)
 	c.BaseURL = base
 	c.IngestBaseURL = base
 	if v := env("WE_INGEST_BASE_URL", ""); v != "" {
-		u, err := url.Parse(v)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			fail(errors.New("WE_INGEST_BASE_URL must be an absolute http(s) URL"))
+		u, ok := publicBaseURL(v)
+		if !ok {
+			fail(errors.New("WE_INGEST_BASE_URL must be an absolute HTTP(S) URL without user info, query, or fragment"))
 		} else {
-			u.Path = strings.TrimRight(u.Path, "/")
+			// Host-only cookies are shared across ports and schemes.
+			if strings.EqualFold(u.Hostname(), base.Hostname()) && !sameOrigin(u, base) {
+				fail(errors.New("separate application and ingest origins require distinct hostnames"))
+			}
 			c.IngestBaseURL = u
 		}
 	}
@@ -304,6 +307,35 @@ func (c *Config) ApplyDemoPolicy() {
 	c.DestinationVerification = "off"
 }
 
+func publicBaseURL(value string) (*url.URL, bool) {
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u, true
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if u.Scheme == "https" {
+			return "443"
+		}
+		return "80"
+	}
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+}
+
 func (c *Config) SeparateIngestOrigin() bool {
-	return c.IngestBaseURL.Scheme != c.BaseURL.Scheme || c.IngestBaseURL.Host != c.BaseURL.Host
+	return !sameOrigin(c.IngestBaseURL, c.BaseURL)
+}
+
+// MatchesAuthority checks the request's Host against a configured public URL.
+// Omitted and explicit default ports identify the same HTTP origin.
+func MatchesAuthority(u *url.URL, host string) bool {
+	return sameOrigin(u, &url.URL{Scheme: u.Scheme, Host: host})
 }

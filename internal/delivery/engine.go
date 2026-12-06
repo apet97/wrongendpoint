@@ -255,6 +255,8 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		fail("internal", "the event no longer exists")
+	case errors.Is(err, store.ErrProtectedCapture):
+		fail("config", store.ErrProtectedCapture.Error())
 	case err != nil:
 		log.Error("load event for delivery", "error", err)
 		return

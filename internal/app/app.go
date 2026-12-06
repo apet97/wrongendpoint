@@ -92,7 +92,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		pool.Close()
 		return nil, err
 	}
-	a.Store = store.New(pool, box)
+	a.Store = store.New(pool, box, cfg.DataCredentials())
 	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
 		complete, err := store.SetupComplete(ctx, pool)
 		if err != nil {

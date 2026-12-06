@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/url"
 	"strings"
 
 	"github.com/apet97/wrongendpoint/internal/secrets"
@@ -63,7 +65,54 @@ func openEventMeta(b *secrets.Box, ws string, e *api.Event, cipher []byte) error
 	e.RemoteAddr, e.RequestID = m.RemoteAddr, m.RequestID
 	return nil
 }
+
+var ErrProtectedCapture = errors.New("the capture contains a protected request target")
+
+// A legacy public event may contain platform fields in either storage format.
 func (s *Store) openEvent(e *EventRow) error {
+	if err := s.decryptEvent(e); err != nil {
+		return err
+	}
+	if e.Origin != "ingest" {
+		return nil
+	}
+	if s.filterPublicSummary(&e.Event) {
+		return ErrProtectedCapture
+	}
+	kept := e.Headers[:0]
+	for _, field := range e.Headers {
+		if value, ok := s.dataCredentials.PublicHeader(field.Name, field.Value); ok {
+			field.Value = value
+			kept = append(kept, field)
+		}
+	}
+	clear(e.Headers[len(kept):])
+	e.Headers = kept
+	return nil
+}
+
+// filterPublicSummary reports whether using the original target must be denied.
+func (s *Store) filterPublicSummary(e *api.Event) bool {
+	if e.Origin != "ingest" {
+		return false
+	}
+	// Old request IDs could be supplied verbatim by a browser, including
+	// opaque cookie values. Only expose IDs in the server-generated format.
+	if len(e.RequestID) != 20 || !strings.HasPrefix(e.RequestID, "req_") ||
+		strings.Trim(e.RequestID[4:], "abcdefghijklmnopqrstuvwxyz234567") != "" {
+		e.RequestID = "req_" + e.ID
+	}
+	e.UserAgent, _ = s.dataCredentials.PublicHeader("User-Agent", e.UserAgent)
+	e.ContentType, _ = s.dataCredentials.PublicHeader("Content-Type", e.ContentType)
+	path, err := url.PathUnescape(e.Path)
+	if err != nil || s.dataCredentials.ProtectedTarget(&url.URL{Path: path, RawQuery: e.Query}) {
+		e.Path, e.Query = "[protected]", ""
+		return true
+	}
+	return false
+}
+
+func (s *Store) decryptEvent(e *EventRow) error {
 	if e.SealedMeta == nil {
 		return nil
 	}
@@ -95,18 +144,18 @@ func (s *Store) readSummaries(ctx context.Context, ws, query string, args ...any
 	var box *secrets.Box
 	for i, r := range rows {
 		result[i] = r.Event
-		if r.SealedMeta == nil {
-			continue
-		}
-		if box == nil {
-			box, err = s.Box.EventWorkspace(ws)
-			if err != nil {
+		if r.SealedMeta != nil {
+			if box == nil {
+				box, err = s.Box.EventWorkspace(ws)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if err = openEventMeta(box, ws, &result[i], r.SealedMeta); err != nil {
 				return nil, err
 			}
 		}
-		if err = openEventMeta(box, ws, &result[i], r.SealedMeta); err != nil {
-			return nil, err
-		}
+		s.filterPublicSummary(&result[i])
 	}
 	return result, nil
 }

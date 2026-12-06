@@ -1,0 +1,68 @@
+package config
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestDataOriginConfiguration(t *testing.T) {
+	t.Setenv("WE_SECRET_KEY", "ZTJlLW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE=")
+	t.Setenv("WE_DATABASE_URL", "unused")
+	t.Setenv("WE_BASE_URL", "https://app.example")
+	for _, tc := range []struct {
+		ingest          string
+		valid, separate bool
+	}{
+		{"https://APP.example:443", true, false}, {"https://data.example", true, true},
+		{"http://app.example", false, false}, {"https://app.example:8443", false, false},
+		{"https://name:secret@data.example", false, false}, {"https://data.example?key=secret", false, false},
+	} {
+		t.Setenv("WE_INGEST_BASE_URL", tc.ingest)
+		cfg, err := Load()
+		if (err == nil) != tc.valid || (err == nil && cfg.SeparateIngestOrigin() != tc.separate) {
+			t.Fatal("incorrect data origin classification")
+		}
+		if err != nil && strings.Contains(err.Error(), "secret") {
+			t.Fatal("origin diagnostic contains credentials")
+		}
+	}
+}
+
+func FuzzPublicCookie(f *testing.F) {
+	for _, line := range []string{"a=1; we_session=value; a=2", "we_oidc_browser=\"abc\"", "a=1, we_session=value"} {
+		f.Add(line)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		c := DataCredentials{}
+		clean, ok := c.PublicHeader("Cookie", line+"; we_session=private-cookie-value")
+		if ok {
+			cookies, err := http.ParseCookie(clean)
+			if err != nil {
+				t.Fatal("invalid public cookie field")
+			}
+			for _, cookie := range cookies {
+				if platformCookie(cookie.Name) {
+					t.Fatal("platform cookie survived")
+				}
+			}
+		}
+		again, ok2 := c.PublicHeader("Cookie", clean)
+		if clean != again || ok != ok2 {
+			t.Fatal("cookie projection is not idempotent")
+		}
+	})
+}
+
+func TestOperatorCredentialFields(t *testing.T) {
+	c := (&Config{SetupToken: "setup value", MetricsToken: "metrics, value"}).DataCredentials()
+	for _, value := range []string{"Bearer setup value", "Bearer metrics, value", "Basic producer, BEARER\tmetrics, value, Basic another"} {
+		if _, ok := c.PublicHeader("Authorization", value); ok {
+			t.Fatal("operator authorization survived")
+		}
+	}
+	const producer = "Bearer setup values"
+	if value, ok := c.PublicHeader("Authorization", producer); !ok || value != producer {
+		t.Fatal("unrelated producer authorization changed")
+	}
+}

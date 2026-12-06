@@ -51,7 +51,7 @@ func (s *Server) issuer(ctx context.Context) (*issuerRuntime, error) {
 	return r, nil
 }
 
-const oidcCookie = "we_oidc_browser"
+const oidcCookie = config.OIDCCookie
 
 func invalidIdentity() error {
 	return newError(401, "invalid_oidc", "The identity response is invalid, expired or not verified.")

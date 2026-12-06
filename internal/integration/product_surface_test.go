@@ -150,6 +150,12 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 			}
 			switch fn.Sel.Name {
 			case "Handle", "HandleFunc":
+				// Inventory the forwarding binding as well as its concrete callers.
+				if site == "internal/httpapi.Handle" && types.TypeString(info.TypeOf(fn.X), nil) == "net/http.ServeMux" &&
+					identifier(v.Args[0]) == "pattern" {
+					inv.raw = append(inv.raw, "RouteMux.Handle pattern")
+					break
+				}
 				inv.raw = append(inv.raw, identifier(fn.X)+" "+literal(v.Args[0]))
 			case "InsertAudit":
 				// Mandatory store writes return the insert error from the mutation transaction.

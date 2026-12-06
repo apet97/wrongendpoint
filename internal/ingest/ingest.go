@@ -423,7 +423,10 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 }
 
 var blockedResponseHeaders = map[string]bool{
-	"Set-Cookie": true, "Set-Cookie2": true, "Content-Security-Policy": true, "Content-Security-Policy-Report-Only": true,
+	"Location": true, "Content-Location": true, "Refresh": true, "Link": true,
+	"X-Content-Type-Options": true, "Cross-Origin-Resource-Policy": true,
+	"Cache-Control": true, "Cdn-Cache-Control": true, "Surrogate-Control": true, "Expires": true, "Referrer-Policy": true,
+	"Access-Control-Allow-Credentials": true, "Set-Cookie": true, "Set-Cookie2": true, "Content-Security-Policy": true, "Content-Security-Policy-Report-Only": true,
 	"Strict-Transport-Security": true, "Clear-Site-Data": true, "Service-Worker-Allowed": true, "X-Frame-Options": true,
 	"Content-Length": true, "Transfer-Encoding": true, "Connection": true, "Keep-Alive": true, "Upgrade": true, "Trailer": true,
 	"Public-Key-Pins": true, "Alt-Svc": true, "Nel": true, "Report-To": true, "Reporting-Endpoints": true, "Origin-Agent-Cluster": true,
@@ -432,6 +435,21 @@ var blockedResponseHeaders = map[string]bool{
 
 func ResponseHeaderAllowed(name string) bool {
 	return rules.ValidHeaderName(name) && !blockedResponseHeaders[http.CanonicalHeaderKey(name)]
+}
+
+// ProtectResponse enforces the public response policy at the point of disclosure,
+// including previously stored configurations and handler-generated errors.
+func ProtectResponse(h http.Header) {
+	for name := range h {
+		if !ResponseHeaderAllowed(name) {
+			delete(h, name)
+		}
+	}
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
 }
 
 func WriteUntrusted(w http.ResponseWriter, status int, headers map[string]string, body []byte, extra map[string]string) {
@@ -444,12 +462,7 @@ func WriteUntrusted(w http.ResponseWriter, status int, headers map[string]string
 	for name, value := range extra {
 		h.Set(name, value)
 	}
-	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
-	if h.Get("Cache-Control") == "" {
-		h.Set("Cache-Control", "no-store")
-	}
+	ProtectResponse(h)
 	if h.Get("Content-Type") == "" && len(body) > 0 {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 	}
