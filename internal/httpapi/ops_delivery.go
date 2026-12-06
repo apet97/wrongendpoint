@@ -290,7 +290,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 
 // Keep destination-auth masks exactly as recorded. The server appends its own
 // delivery identity fields after ingress.
-func attemptHeaders(fields []api.Header, credentials config.DataCredentials) ([]api.Header, bool) {
+func attemptHeaders(fields []api.Header, credentials config.DataCredentials, filteredRequest bool) ([]api.Header, bool) {
 	kept := make([]api.Header, 0, len(fields))
 	protected := false
 	for _, h := range fields {
@@ -298,6 +298,16 @@ func attemptHeaders(fields []api.Header, credentials config.DataCredentials) ([]
 		// Delivery identity comes from Finalize, and some stored credential
 		// carriers contain a display mask instead of a parseable field.
 		switch http.CanonicalHeaderKey(h.Name) {
+		case "X-Request-Id":
+			if filteredRequest {
+				clean, ok = credentials.PublicHeader("Value", h.Value)
+			}
+		case "Authorization", "Proxy-Authorization":
+			// A legacy mask cannot distinguish producer auth, a rotated
+			// platform credential or auth supplied by a destination.
+			if !filteredRequest && strings.HasSuffix(h.Value, deliveryMask) {
+				protected = true
+			}
 		case delivery.HeaderEventID, delivery.HeaderDeliveryID:
 			ok = ids.Valid(h.Value)
 		case delivery.HeaderAttempt, delivery.HeaderHops:
@@ -330,7 +340,7 @@ func attemptHeaders(fields []api.Header, credentials config.DataCredentials) ([]
 	return kept, protected
 }
 
-func attemptView(a *store.AttemptRow, cfg api.Redaction, credentials config.DataCredentials) api.Attempt {
+func attemptView(a *store.AttemptRow, cfg api.Redaction, credentials config.DataCredentials, protectedSource bool) api.Attempt {
 	out := a.Attempt
 	credentials = credentials.WithHeaderCookies(out.RequestHeaders)
 	target, err := url.Parse(out.RequestURL)
@@ -340,23 +350,29 @@ func attemptView(a *store.AttemptRow, cfg api.Redaction, credentials config.Data
 	} else {
 		out.RequestURL = maskURL(out.RequestURL)
 	}
-	request, unsafeHeaders := attemptHeaders(out.RequestHeaders, credentials)
+	request, unsafeHeaders := attemptHeaders(out.RequestHeaders, credentials, a.FilteredRequest)
 	out.RequestHeaders = maskHeaders(request, cfg)
 	// A receiver could have echoed a protected target, referrer or credential
 	// anywhere in its response or transport diagnostic.
-	if unsafeTarget || unsafeHeaders {
+	if unsafeTarget || unsafeHeaders || a.ProtectedRequest || protectedSource {
 		out.ResponseHeaders = []api.Header{}
 		if out.ErrorMessage != "" {
 			out.ErrorMessage = deliveryMask
 		}
 		return out
 	}
-	if _, ok := credentials.PublicHeader("Diagnostic", out.ErrorMessage); !ok {
+	if credentials.ContainsOutputCredential(out.ErrorMessage) {
 		out.ErrorMessage = deliveryMask
 	}
-	response, _ := attemptHeaders(out.ResponseHeaders, credentials)
+	for _, h := range out.ResponseHeaders {
+		if credentials.ContainsOutputCredential(h.Name) || credentials.ContainsOutputCredential(h.Value) {
+			out.ResponseHeaders = []api.Header{}
+			return out
+		}
+	}
+	response, _ := attemptHeaders(out.ResponseHeaders, credentials, a.FilteredRequest)
 	out.ResponseHeaders = maskHeaders(response, api.Redaction{})
-	if _, ok := credentials.PublicHeader("Body", string(a.ResponseBodyRaw)); a.ResponseStatus != nil && ok {
+	if a.ResponseStatus != nil && !credentials.ContainsOutputCredential(string(a.ResponseBodyRaw)) {
 		b := displayBody(a.ResponseBodyRaw, false)
 		b.Truncated = a.ResponseTruncated
 		out.ResponseBody = &b
@@ -411,18 +427,27 @@ func (s *Server) registerDeliveries() {
 				return nil, s.mapStoreErr(err, "attempts")
 			}
 			detail := api.DeliveryDetail{Delivery: *d, Attempts: make([]api.Attempt, len(rows))}
-			credentials, err := s.store.EventCredentials(ctx, ws, d.EventID)
-			if err != nil {
-				return nil, s.mapStoreErr(err, "event credentials")
+			credentials := s.cfg.DataCredentials()
+			legacyCredentials := credentials
+			var protectedSource bool
+			for _, a := range rows {
+				if !a.FilteredRequest {
+					legacyCredentials, protectedSource, err = s.store.HistoricalAttemptSource(ctx, ws, d.EventID)
+					if err != nil {
+						return nil, s.mapStoreErr(err, "event credentials")
+					}
+					break
+				}
 			}
 			cfg, err := s.store.EventRedaction(ctx, ws, d.EventID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "event redaction")
 			}
 			for i := range rows {
-				detail.Attempts[i] = attemptView(&rows[i], cfg, credentials)
-				if detail.LastError != "" && detail.LastError == rows[i].ErrorMessage {
-					detail.LastError = detail.Attempts[i].ErrorMessage
+				if rows[i].FilteredRequest {
+					detail.Attempts[i] = attemptView(&rows[i], cfg, credentials, false)
+				} else {
+					detail.Attempts[i] = attemptView(&rows[i], cfg, legacyCredentials, protectedSource)
 				}
 			}
 			return out(detail), nil

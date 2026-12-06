@@ -92,7 +92,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		pool.Close()
 		return nil, err
 	}
-	a.Store = store.New(pool, box, cfg.DataCredentials())
+	a.Store = store.New(pool, box, cfg)
 	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
 		complete, err := store.SetupComplete(ctx, pool)
 		if err != nil {
@@ -110,12 +110,6 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			return nil, fmt.Errorf("encrypt stored test case credential headers: %w", err)
 		} else if n > 0 {
 			log.Info("encrypted credential headers of stored test cases", "test_cases", n)
-		}
-	}
-	if cfg.Role == "all" || cfg.Role == "api" {
-		if err := a.Store.RebuildPublicSearch(ctx); err != nil {
-			pool.Close()
-			return nil, fmt.Errorf("rebuild public event search: %w", err)
 		}
 	}
 	a.Outbound = outbound.NewClient(OutboundPolicy(cfg), "WrongEndpoint/"+config.Version+" (+"+cfg.BaseURL.String()+")")
@@ -204,6 +198,22 @@ func (a *App) Run(ctx context.Context) error {
 		go func() {
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errc <- err
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for bg.Err() == nil {
+				err := a.Store.RebuildPublicSearch(bg)
+				if err == nil || bg.Err() != nil {
+					return
+				}
+				a.Log.Error("public search repair failed", "error", err)
+				select {
+				case <-bg.Done():
+					return
+				case <-time.After(time.Minute):
+				}
 			}
 		}()
 	}

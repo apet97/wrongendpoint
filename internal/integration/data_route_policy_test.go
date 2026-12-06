@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/httpapi"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
@@ -422,8 +424,104 @@ func TestDataPlaneCredentialBoundaryHistoricalAttempt(t *testing.T) {
 	}
 }
 
-func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
+func TestDataPlaneCredentialBoundaryMaskedAuthorization(t *testing.T) {
+	const operator = "operator-metrics-fixture"
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) { c.MetricsToken = operator }})
+	viewer := invite(t, f.env, f.c, "masked@example.invalid", "viewer")
+	ep, target := f.endpoint(nil)
+	dest := f.destination("receiver", newSink(t).URL, nil)
+	f.route(ep, []string{dest}, nil)
+	_, id := send(t, target, "sample", nil)
+	d := f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+	ctx := t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.env.App.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diagnostic := "receiver error while handling " + operator
+	// Reproduce all three copies made by the historical completion transaction.
+	exec("UPDATE events SET headers=$2 WHERE id=$1", id, []api.Header{{Name: "Authorization", Value: "Bearer " + operator}})
+	exec(`UPDATE delivery_attempts SET status='failed',error_kind='http',response_status=502,
+		error_message=$2,request_url='https://receiver.invalid/safe',request_headers=$3,response_headers=$4,response_body=$5
+		WHERE delivery_id=$1`, d, diagnostic, []api.Header{{Name: "Authorization", Value: api.SensitiveValueMask}},
+		[]api.Header{{Name: "X-Echo", Value: "operator saw " + operator}}, []byte(`{"detail":"`+operator+`"}`))
+	exec("UPDATE deliveries SET status='dead',last_error=$2,last_error_kind='http',last_status_code=502 WHERE id=$1", d, diagnostic)
+	exec("UPDATE destination_state SET last_error=$2,consecutive_failures=1,last_failure_at=now() WHERE destination_id=$1", dest, diagnostic)
+	for _, path := range []string{"/deliveries/" + d, "/deliveries?event_id=" + id, "/destinations/" + dest, "/destinations"} {
+		r := viewer.Get(path).Want(200)
+		if bytes.Contains(r.Raw, []byte(operator)) || !bytes.Contains(r.Raw, []byte(api.SensitiveValueMask)) {
+			t.Errorf("unprotected diagnostic at %s", path)
+		}
+		if strings.HasPrefix(path, "/deliveries") && (!bytes.Contains(r.Raw, []byte(`"last_status_code":502`)) || !bytes.Contains(r.Raw, []byte(`"last_error_kind":"http"`))) {
+			t.Error("lost safe failure status or kind")
+		}
+	}
+	checkAttempt := func() {
+		t.Helper()
+		var detail api.DeliveryDetail
+		r := viewer.Get("/deliveries/" + d).Want(200)
+		if err := json.Unmarshal(r.Raw, &detail); err != nil {
+			t.Fatal(err)
+		}
+		a := detail.Attempts[0]
+		if a.ResponseBody != nil || len(a.ResponseHeaders) != 0 || a.ErrorMessage != api.SensitiveValueMask || a.ErrorKind != "http" || a.ResponseStatus == nil || *a.ResponseStatus != 502 {
+			t.Fatal("historical receiver evidence was not safely projected")
+		}
+	}
+	checkAttempt()
+	// Historical transformations could remove the header after deriving a
+	// new field. Even an incomplete snapshot must consult its source.
+	exec(`UPDATE delivery_attempts SET request_headers='[]'::jsonb, response_headers=$2,
+		response_body=$3,error_message='receiver took a private branch' WHERE delivery_id=$1`, d,
+		[]api.Header{{Name: "X-Result", Value: "derived"}}, []byte(`{"decision":"derived"}`))
+	checkAttempt()
+	// Exercise the same decision with source headers held only in the
+	// authenticated sealed details.
+	row, err := f.env.App.Store.GetEvent(ctx, f.c.Workspace, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ID = ids.New()
+	row.Headers = []api.Header{{Name: "Authorization", Value: "Bearer " + operator}}
+	f.c.Patch("/workspace", map[string]bool{"encrypt_events": true}).Want(200)
+	if err := f.env.App.Store.InsertEventWithDeliveries(ctx, row, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE deliveries SET event_id=$2 WHERE id=$1", d, row.ID)
+	checkAttempt()
+}
+
+func TestDataPlaneCredentialBoundaryGeneratedCorrelation(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
+	ep, target := f.endpoint(nil)
+	correlation := api.Header{Name: "X-Request-Id", Value: "downstream-correlation"}
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(correlation.Name) != correlation.Value {
+			t.Error("receiver did not receive the transformed ID")
+		}
+		w.Header().Set(correlation.Name, r.Header.Get(correlation.Name))
+		io.WriteString(w, `{"ok":true}`) //nolint:errcheck
+	}))
+	t.Cleanup(sink.Close)
+	f.route(ep, []string{f.destination("trace", sink.URL, nil)}, map[string]any{
+		"transform": map[string]any{"set_headers": map[string]string{"X-Request-Id": "downstream-correlation"}}})
+	_, id := send(t, target, "sample", nil)
+	d := f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+	var detail api.DeliveryDetail
+	if err := json.Unmarshal(f.c.Get("/deliveries/"+d).Want(200).Raw, &detail); err != nil {
+		t.Fatal(err)
+	}
+	a := detail.Attempts[0]
+	if !slices.Contains(a.RequestHeaders, correlation) || !slices.Contains(a.ResponseHeaders, correlation) ||
+		a.ResponseBody == nil || a.ResponseBody.Data != `{"ok":true}` {
+		t.Fatal("safe transformed request lost its receiver response")
+	}
+}
+
+func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) { c.Role = "api" }})
 	viewer := invite(t, f.env, f.c, "search@example.invalid", "viewer")
 	_, target := f.endpoint(nil)
 	_, id := send(t, target, "sample", nil)
@@ -447,15 +545,46 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	// Sealed legacy projections contained only the path. A protected path
 	// must not count towards search pagination, even if it sorts first.
 	f.c.Patch("/workspace", map[string]bool{"encrypt_events": true}).Want(200)
+	ctx := t.Context()
+	row.Path = "/safe-sealed-path"
 	row.ID = ids.New()
+	if err := f.env.App.Store.InsertEventWithDeliveries(ctx, row, nil); err != nil {
+		t.Fatal(err)
+	}
 	row.Path = "/producer-parcels/private-sealed-marker"
 	row.Headers = []api.Header{{Name: "Cookie", Value: "we_session=private-sealed-marker"}}
-	if err := f.env.App.Store.InsertEventWithDeliveries(t.Context(), row, nil); err != nil {
+	var blockID string
+	const hiddenCount = 70
+	const totalRows = originalCount + 1 + hiddenCount
+	for i := 0; i < hiddenCount; i++ {
+		row.ID = ids.New()
+		if i == 0 {
+			blockID = row.ID
+		}
+		if err := f.env.App.Store.InsertEventWithDeliveries(ctx, row, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.env.App.Pool.Exec(ctx, "UPDATE events SET search_text=lower(path) WHERE sealed_meta IS NOT NULL"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.env.App.Pool.Exec(t.Context(), "UPDATE events SET search_text=lower(path) WHERE id=$1", row.ID); err != nil {
+	// Use a dedicated pool to count the actual SQL reads, independent of
+	// background activity. A per-candidate decrypt/filter loop needs 35+.
+	pool, err := db.Connect(ctx, f.env.DBURL, 2)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer pool.Close()
+	reader := store.New(pool, f.env.App.Store.Box, f.env.Cfg)
+	checkSingleRead := func() {
+		t.Helper()
+		before := pool.Stat().AcquireCount()
+		page, err := reader.ListEvents(ctx, viewer.Workspace, store.EventFilter{Search: "private-sealed-marker"}, store.PageParams{Limit: 1})
+		if err != nil || len(page.Items) != 0 || page.HasMore || pool.Stat().AcquireCount()-before != 1 {
+			t.Fatal("hidden matches required extra page reads or changed pagination", err)
+		}
+	}
+	checkSingleRead()
 	if len(viewer.Get("/events?q=private-sealed-marker").Want(200).Items()) != 0 {
 		t.Fatal("sealed path disclosed its protected marker")
 	}
@@ -464,7 +593,51 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	}
 	dbURL := f.env.DBURL
 	f.env.Stop()
+	// Hold one old row across startup. Other batches can commit and the API
+	// must serve while this batch waits. Stop the process mid-repair.
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background()) //nolint:errcheck
+	if _, err := lock.Exec(ctx, "SELECT id FROM events WHERE id=$1 FOR UPDATE", blockID); err != nil {
+		t.Fatal(err)
+	}
+	partial := testutil.Start(t, testutil.Options{DBURL: dbURL})
+	countRepaired := func() int {
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE starts_with(search_text,'PUBLIC')").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for countRepaired() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	n := countRepaired()
+	if n == 0 || n >= totalRows {
+		t.Fatal("expected a committed, incomplete repair", n)
+	}
+	pv := partial.NewClient()
+	pv.Post("/auth/login", map[string]string{"email": "search@example.invalid", "password": "another long password"}).Want(200)
+	pv.Workspace = viewer.Workspace
+	if len(pv.Get("/events?q=private-referrer").Want(200).Items()) != 0 {
+		t.Fatal("pending projection was searchable")
+	}
+	partial.Stop()
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	env := testutil.Start(t, testutil.Options{DBURL: dbURL})
+	deadline = time.Now().Add(5 * time.Second)
+	for countRepaired() != totalRows && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if countRepaired() != totalRows {
+		t.Fatal("repair did not resume after restart")
+	}
+	checkSingleRead()
 	v := env.NewClient()
 	v.Post("/auth/login", map[string]string{"email": "search@example.invalid", "password": "another long password"}).Want(200)
 	v.Workspace = viewer.Workspace
@@ -475,9 +648,47 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	if len(items) != originalCount || items[len(items)-1]["id"] != id {
 		t.Error("rebuilt search did not preserve all producer matches")
 	}
+	if len(v.Get("/events?q=safe-sealed-path").Want(200).Items()) != 1 {
+		t.Fatal("safe legacy sealed path lost its search entry")
+	}
 	pg := v.Get("/events?q=producer-parcels&limit=1").Want(200)
 	if len(pg.Items()) != 1 || pg.Items()[0]["id"] == row.ID || pg.Map()["has_more"] != true {
 		t.Error("protected path changed the visible search page")
+	}
+	// A completed repair uses only its durable record on subsequent starts.
+	// An exclusive event-table lock would time out even a zero-match scan.
+	env.Stop()
+	lock, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background()) //nolint:errcheck
+	if _, err := lock.Exec(ctx, "LOCK events IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	limited, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := reader.RebuildPublicSearch(limited); err != nil {
+		t.Fatal("completed repair revisited events", err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Credential rotation invalidates the old completion record as well as
+	// the projection. An old path match must disappear before the rebuild.
+	cfg := *env.Cfg
+	cfg.MetricsToken = "safe-sealed-path"
+	rotated := store.New(pool, reader.Box, &cfg)
+	for _, pending := range []bool{true, false} {
+		if !pending {
+			if err := rotated.RebuildPublicSearch(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err := rotated.ListEvents(ctx, viewer.Workspace, store.EventFilter{Search: "safe-sealed-path"}, store.PageParams{})
+		if err != nil || len(result.Items) != 0 {
+			t.Fatal("stale search policy exposed a protected path", err)
+		}
 	}
 }
 

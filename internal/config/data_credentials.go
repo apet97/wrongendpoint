@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"maps"
 	"net/http"
 	"net/url"
@@ -22,6 +24,21 @@ type DataCredentials struct {
 
 func (c *Config) DataCredentials() DataCredentials {
 	return DataCredentials{metricsToken: c.MetricsToken, setupToken: c.SetupToken}
+}
+
+// PublicSearchVersion binds a projection to the credential policy used to
+// build it. The keyed mark discloses no operator literals. Only uppercase
+// letters are used so it cannot match any lowercased search term.
+func (c *Config) PublicSearchVersion() string {
+	mac := hmac.New(sha256.New, c.SecretKey)
+	mac.Write([]byte("wrongendpoint/public-search/v1\x00" + c.MetricsToken + "\x00" + c.SetupToken))
+	var version strings.Builder
+	version.WriteString("PUBLIC")
+	for _, b := range mac.Sum(nil)[:16] {
+		version.WriteByte('A' + b>>4)
+		version.WriteByte('A' + b&15)
+	}
+	return version.String()
 }
 
 func platformCookie(name string) bool {
@@ -96,6 +113,14 @@ func (c DataCredentials) platformToken(value string) bool {
 	}
 	return ids.ContainsAPIToken(value) ||
 		(value != "" && (value == c.metricsToken || value == c.setupToken))
+}
+
+// Receiver output and transport errors can embed a credential in arbitrary
+// text, including inside JSON strings.
+func (c DataCredentials) ContainsOutputCredential(value string) bool {
+	return c.platformToken(value) ||
+		(c.metricsToken != "" && strings.Contains(value, c.metricsToken)) ||
+		(c.setupToken != "" && strings.Contains(value, c.setupToken))
 }
 
 func (c DataCredentials) platformAuthorization(value string, reserveBearerPrefix bool) bool {

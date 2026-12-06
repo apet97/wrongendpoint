@@ -272,6 +272,8 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			fail("config", err.Error())
 			break
 		}
+		o.FilteredRequest = true
+		o.ProtectedRequest = e.store.ProtectedDispatch(req.URL, send)
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
 		if !time.Now().Before(c.SendBy) {
 			log.Warn("claim no longer has time for the request; leaving it for lease recovery")

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -115,60 +114,28 @@ func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deli
 	})
 }
 
-// Legacy unsealed projections are entirely lowercase. An uppercase version
-// prefix therefore cannot be produced by any captured path, header or body.
-// Sealed rows retain their existing path-only index.
-const searchVersion = "PUBLIC"
-const searchableProjection = "(ev.origin <> 'ingest' OR ev.sealed_meta IS NOT NULL OR starts_with(ev.search_text, '" + searchVersion + "'))"
-
-func (s *Store) eventSearchText(row *EventRow, sealed bool) string {
-	if row.Origin == "ingest" {
-		credentials := s.dataCredentials.WithHeaderCookies(row.Headers)
-		summary := row.Event
-		if filterPublicSummary(&summary, credentials) {
-			if sealed {
-				return ""
-			}
-			return searchVersion
-		}
-		if !sealed {
-			return searchVersion + redact.SearchText(row.Path, row.Query, credentials.PublicHeaders(row.Headers), row.Body)
-		}
-	}
-	if sealed {
-		return strings.ToLower(row.Path)
-	}
-	return redact.SearchText(row.Path, row.Query, row.Headers, row.Body)
+// Every legacy projection is lowercase. The uppercase marker is neither
+// forgeable by captured text nor matched by a lowercased search term.
+func searchableProjection(versionParam string) string {
+	return "(ev.origin <> 'ingest' OR starts_with(ev.search_text, " + versionParam + "))"
 }
 
-// RebuildPublicSearch commits a bounded keyset page at a time. The version
-// travels with the projection in the same update. Concurrent readers ignore
-// unfinished rows, and a restart can skip every committed update.
-func (s *Store) RebuildPublicSearch(ctx context.Context) error {
-	var cursor string
-	for {
-		var count int
-		err := s.Tx(ctx, func(tx pgx.Tx) error {
-			rows, err := queryAll[EventRow](ctx, tx, `SELECT id,path,query,origin,headers,substring(body from 1 for $2) AS body FROM events ev
-				WHERE ($1::uuid IS NULL OR ev.id > $1) AND ev.origin='ingest' AND ev.sealed_meta IS NULL
-				AND NOT coalesce(starts_with(ev.search_text,'`+searchVersion+`'),false)
-				ORDER BY ev.id LIMIT 32 FOR UPDATE`, nullable(cursor), redact.SearchBodyLimit+1)
-			if err != nil || len(rows) == 0 {
-				return err
-			}
-			b := &pgx.Batch{}
-			for i := range rows {
-				row := &rows[i]
-				b.Queue("UPDATE events SET search_text=$2 WHERE id=$1", row.ID, s.eventSearchText(row, false))
-			}
-			count = len(rows)
-			cursor = rows[count-1].ID
-			return tx.SendBatch(ctx, b).Close()
-		})
-		if err != nil || count == 0 {
-			return err
+func (s *Store) eventSearchText(row *EventRow, sealed bool) string {
+	var prefix string
+	headers := row.Headers
+	if row.Origin == "ingest" {
+		prefix = s.searchVersion
+		credentials := s.dataCredentials.WithHeaderCookies(headers)
+		summary := row.Event
+		if filterPublicSummary(&summary, credentials) {
+			return prefix
 		}
+		headers = credentials.PublicHeaders(headers)
 	}
+	if sealed {
+		return prefix + strings.ToLower(row.Path)
+	}
+	return prefix + redact.SearchText(row.Path, row.Query, headers, row.Body)
 }
 
 type EventFilter struct {
@@ -189,33 +156,12 @@ func likePattern(q string) string {
 	return "%" + r.Replace(q) + "%"
 }
 
-// Older sealed projections contain the path alone. A protected path must
-// not contribute a hit, page boundary or has_more bit to a search result.
 func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p PageParams) (api.Page[api.Event], error) {
-	limit := p.limit()
-	var visible []api.Event
-	for {
-		rows, err := s.listEventRows(ctx, ws, f, p)
-		if err != nil {
-			return api.Page[api.Event]{}, err
-		}
-		full := len(rows) > limit
-		if full {
-			last := rows[len(rows)-1].ID
-			if f.After != "" {
-				f.After = last
-			} else {
-				p.Cursor = last
-			}
-		}
-		if strings.TrimSpace(f.Search) != "" {
-			rows = slices.DeleteFunc(rows, func(e api.Event) bool { return e.Origin == "ingest" && e.Path == protectedPath })
-		}
-		visible = append(visible, rows...)
-		if !full || len(visible) > limit {
-			return page(visible, limit, func(e api.Event) string { return e.ID }), nil
-		}
+	rows, err := s.listEventRows(ctx, ws, f, p)
+	if err != nil {
+		return api.Page[api.Event]{}, err
 	}
+	return page(rows, p.limit(), func(e api.Event) string { return e.ID }), nil
 }
 
 func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p PageParams) ([]api.Event, error) {
@@ -232,8 +178,8 @@ func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p P
 	filters := `ev.workspace_id = $1`
 	args := []any{ws, limit + 1}
 	if search != nil {
-		filters += " AND " + searchableProjection
-		args = append(args, *search, 2*(limit+1))
+		filters += " AND " + searchableProjection("$5")
+		args = append(args, *search, 2*(limit+1), s.searchVersion)
 	}
 	add := func(condition string, value any) {
 		args = append(args, value)
@@ -277,7 +223,7 @@ func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p P
 	unfiltered := f == (EventFilter{Search: f.Search}) && p.Cursor == ""
 	key := shortPageKey(ws, *search)
 	if unfiltered && s.shortSearch.recent(key, time.Now()) {
-		return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id=$1 AND `+searchableProjection+` AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1)
+		return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id=$1 AND `+searchableProjection("$4")+` AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1, s.searchVersion)
 	}
 	rows, err := s.readSummaries(ctx, ws, `WITH hits AS MATERIALIZED (
 		SELECT `+summaryCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $4) ev

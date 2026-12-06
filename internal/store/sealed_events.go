@@ -20,7 +20,7 @@ type eventDetails struct {
 	SchemaErrors []string
 }
 
-// Summary and attempt reads need only the original Cookie fields to recognize
+// Summary reads need only the original Cookie fields to recognize
 // aliases. For sealed events those fields live inside the authenticated details.
 const cookieCols = `jsonb_path_query_array(ev.headers, '$[*] ? (@.name like_regex "^cookie$" flag "i")') AS cookies, ev.sealed_details`
 const summaryCols = eventCols + ", " + cookieCols
@@ -46,27 +46,37 @@ func openEventDetails(b *secrets.Box, ws, id string, cipher []byte) (eventDetail
 	return details, err
 }
 
-func (s *Store) eventCredentials(ws, id string, r cookieRow) (config.DataCredentials, error) {
-	if r.SealedDetails != nil {
-		box, err := s.Box.EventWorkspace(ws)
-		if err != nil {
-			return config.DataCredentials{}, err
-		}
-		d, err := openEventDetails(box, ws, id, r.SealedDetails)
-		if err != nil {
-			return config.DataCredentials{}, err
-		}
-		r.Cookies = d.Headers
+func (s *Store) originalHeaders(ws, id string, plain []api.Header, sealed []byte) ([]api.Header, error) {
+	if sealed == nil {
+		return plain, nil
 	}
-	return s.dataCredentials.WithHeaderCookies(r.Cookies), nil
+	box, err := s.Box.EventWorkspace(ws)
+	if err != nil {
+		return nil, err
+	}
+	details, err := openEventDetails(box, ws, id, sealed)
+	return details.Headers, err
 }
 
-func (s *Store) EventCredentials(ctx context.Context, ws, id string) (config.DataCredentials, error) {
-	row, err := queryOne[cookieRow](ctx, s.Pool, `SELECT `+cookieCols+` FROM events ev WHERE ev.workspace_id=$1 AND ev.id=$2`, ws, id)
+// Historical attempt snapshots contain display masks. Inspect the original
+// fields (including encrypted originals) before deciding whether a receiver
+// could have seen a protected field and echoed it into an arbitrary result.
+func (s *Store) HistoricalAttemptSource(ctx context.Context, ws, id string) (config.DataCredentials, bool, error) {
+	row, err := queryOne[EventRow](ctx, s.Pool, `SELECT headers,sealed_details FROM events WHERE workspace_id=$1 AND id=$2`, ws, id)
 	if err != nil {
-		return config.DataCredentials{}, err
+		return config.DataCredentials{}, false, err
 	}
-	return s.eventCredentials(ws, id, *row)
+	headers, err := s.originalHeaders(ws, id, row.Headers, row.SealedDetails)
+	if err != nil {
+		return config.DataCredentials{}, false, err
+	}
+	credentials := s.dataCredentials.WithHeaderCookies(headers)
+	for _, h := range headers {
+		if v, ok := credentials.PublicHeader(h.Name, h.Value); !ok || v != h.Value {
+			return credentials, true, nil
+		}
+	}
+	return credentials, false, nil
 }
 
 func eventPart(ws, id, part string) string { return "event/v1/" + ws + "/" + id + "/" + part }
@@ -193,11 +203,11 @@ func (s *Store) readSummaries(ctx context.Context, ws, query string, args ...any
 			}
 		}
 		if r.Origin == "ingest" {
-			credentials, err := s.eventCredentials(ws, r.ID, r.cookieRow)
+			fields, err := s.originalHeaders(ws, r.ID, r.Cookies, r.SealedDetails)
 			if err != nil {
 				return nil, err
 			}
-			filterPublicSummary(&result[i], credentials)
+			filterPublicSummary(&result[i], s.dataCredentials.WithHeaderCookies(fields))
 		}
 	}
 	return result, nil

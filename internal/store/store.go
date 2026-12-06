@@ -28,11 +28,12 @@ type Store struct {
 	Pool            *pgxpool.Pool
 	Box             *secrets.Box
 	shortSearch     shortPageHints
+	searchVersion   string
 	dataCredentials config.DataCredentials
 }
 
-func New(pool *pgxpool.Pool, box *secrets.Box, credentials config.DataCredentials) *Store {
-	return &Store{Pool: pool, Box: box, dataCredentials: credentials}
+func New(pool *pgxpool.Pool, box *secrets.Box, cfg *config.Config) *Store {
+	return &Store{Pool: pool, Box: box, dataCredentials: cfg.DataCredentials(), searchVersion: cfg.PublicSearchVersion()}
 }
 
 func (s *Store) Tx(ctx context.Context, fn func(tx pgx.Tx) error) error {

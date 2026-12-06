@@ -101,7 +101,7 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 			return run(&c.Invitations, `DELETE FROM invitations WHERE expires_at < now() - interval '30 days'`)
 		},
 		func() error {
-			return run(&c.IdempotencyKeys, `DELETE FROM idempotency_keys WHERE created_at < now() - interval '24 hours'`)
+			return run(&c.IdempotencyKeys, `DELETE FROM idempotency_keys WHERE actor <> '`+searchRepairActor+`' AND created_at < now() - interval '24 hours'`)
 		},
 		func() error {
 			return run(&c.TestRuns, `DELETE FROM test_runs WHERE created_at < now() - $1::interval`, testRunRetention.String())

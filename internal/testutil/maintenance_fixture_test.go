@@ -21,7 +21,7 @@ func TestIndependentFixtureJanitors(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(pool.Close)
-		return store.New(pool, nil, config.DataCredentials{})
+		return store.New(pool, nil, &config.Config{})
 	}
 	uri := NewDatabase(t)
 	a, peer, b := connect(uri), connect(uri), connect(NewDatabase(t))
