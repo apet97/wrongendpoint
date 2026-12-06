@@ -67,7 +67,7 @@ function Stat({ label, value, foot, tone }: { label: string; value: React.ReactN
 function Activity({ title, rows, link, okLabel, failLabel }: { title: string; rows: Overview['endpoints']; link: (id: string) => string; okLabel: string; failLabel: string }) {
   const max = Math.max(1, ...(rows ?? []).map((r) => r.total));
   return (
-    <div className="panel">
+    <div className="panel" style={{ minWidth: 0, overflowX: 'auto' }}>
       <div className="panel-head">
         <h2>{title}</h2>
       </div>
@@ -166,7 +166,7 @@ export default function Operations() {
               <Chart data={d} />
             </div>
           </div>
-          <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))' }}>
+          <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))' }}>
             <Activity title="Endpoints" rows={d.endpoints} link={(id) => `/app/inbox/${id}`} okLabel="Accepted" failLabel="Rejected" />
             <Activity title="Destinations" rows={d.destinations} link={(id) => `/app/destinations/${id}`} okLabel="Delivered" failLabel="Failed" />
           </div>

@@ -1,25 +1,15 @@
 import {
-  Activity, BookOpen, Boxes, Check, ChevronsUpDown, FlaskConical, History, Inbox, LogOut, Menu as MenuIcon, Monitor, Moon, Route as RouteIcon, Search, Send, Settings, Sun, Target, WifiOff,
+  Check, ChevronsUpDown, LogOut, Menu as MenuIcon, Monitor, Moon, Search, Settings, Sun, WifiOff,
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useGet } from '../api';
+import { destinations, resolveDestination, sections, visible } from '../navigation';
 import { Link, navigate, useLocation } from '../router';
 import { useSession } from '../session';
 import { useTheme } from '../lib/theme';
 import { CommandPalette } from './CommandPalette';
 import { Logo } from './Logo';
 import { Menu, useModalDialog } from './ui';
-
-const NAV = [
-  { to: '/app/inbox', label: 'Inbox', icon: Inbox },
-  { to: '/app/deliveries', label: 'Deliveries', icon: Send },
-  { to: '/app/destinations', label: 'Destinations', icon: Target },
-  { to: '/app/routes', label: 'Routes', icon: RouteIcon },
-  { to: '/app/replays', label: 'Replays', icon: History },
-  { to: '/app/mocks', label: 'Mocks', icon: Boxes },
-  { to: '/app/tests', label: 'Tests', icon: FlaskConical },
-  { to: '/app/operations', label: 'Operations', icon: Activity },
-];
 
 function useOnline() {
   const [online, setOnline] = useState(navigator.onLine);
@@ -74,6 +64,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
   const nextTheme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
   const ThemeIcon = theme === 'system' ? Monitor : theme === 'light' ? Sun : Moon;
+  const current = workspace && resolveDestination(path, workspace)?.destination;
   const dead = queue.data?.dead ?? 0;
 
   return (
@@ -142,23 +133,22 @@ export function Shell({ children }: { children: ReactNode }) {
               <span className="kbd">⌘K</span>
             </span>
           </button>
-          {NAV.map((item) => (
-            <Link key={item.to} to={item.to} className="nav-item" aria-current={path.startsWith(item.to) ? 'page' : undefined}>
-              <item.icon /> {item.label}
-              {item.to === '/app/deliveries' && dead > 0 && (
-                <span className="count" title={`${dead} dead letters`}>
-                  <span className="badge red">{dead}</span>
-                </span>
-              )}
-            </Link>
-          ))}
-          <div className="nav-label">Reference</div>
-          <Link to="/app/api" className="nav-item" aria-current={path.startsWith('/app/api') ? 'page' : undefined}>
-            <BookOpen /> API reference
-          </Link>
-          <Link to="/app/settings/workspace" className="nav-item" aria-current={path.startsWith('/app/settings') ? 'page' : undefined}>
-            <Settings /> Settings
-          </Link>
+          {sections.map(section => {
+            const items = destinations.filter(d => d.section === section && workspace && visible(d, workspace));
+            return items.length > 0 && (
+              <div key={section} role="group" aria-labelledby={`nav-${section}`}>
+                <div className="nav-label" id={`nav-${section}`}>{section}</div>
+                {items.map(item => (
+                  <Link key={item.to} to={item.to} className="nav-item" aria-current={current === item ? 'page' : undefined} onClick={() => setOpen(false)}>
+                    <item.icon /> {item.label}
+                    {item.to === '/app/deliveries' && dead > 0 && (
+                      <span className="count" title={`${dead} dead letters`}><span className="badge red">{dead}</span></span>
+                    )}
+                  </Link>
+                ))}
+              </div>
+            );
+          })}
         </nav>
         <div className="rail-foot">
           <button className="nav-item" onClick={() => setTheme(nextTheme)} aria-label={`Theme: ${theme}. Switch to ${nextTheme}`}>

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { CircleSlash, GitCompareArrows, Inbox, Pause, Play, RotateCw, Search, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, call, currentWorkspaceId, type Event } from '../api';
 import { ago, bytes, clock } from '../lib/format';
 import { useLiveStream, type LiveState } from '../lib/live';
@@ -29,17 +29,18 @@ export interface EventListProps {
   mockId?: string;
   selectedId?: string;
   onSelect: (id: string) => void;
-  initialSearch?: string;
+  searchState?: readonly [string, (value: string) => void];
   onReplay?: (eventIds: string[]) => void;
   empty: ReactNode;
   canWrite: boolean;
 }
 
-export function EventList({ endpointId, mockId, selectedId, onSelect, initialSearch = '', onReplay, empty, canWrite }: EventListProps) {
+export function EventList({ endpointId, mockId, selectedId, onSelect, searchState, onReplay, empty, canWrite }: EventListProps) {
   const searchHint = useId();
   const qc = useQueryClient();
-  const [search, setSearch] = useState(initialSearch);
-  const [debounced, setDebounced] = useState(initialSearch);
+  const localSearch = useState('');
+  const [search, setSearch] = searchState ?? localSearch;
+  const [debounced, setDebounced] = useState(search.trim());
   const [method, setMethod] = useState('');
   const [verification, setVerification] = useState('');
   const [paused, setPaused] = useState(false);
@@ -66,14 +67,15 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
     const t = setTimeout(() => setDebounced(search.trim()), 250);
     return () => clearTimeout(t);
   }, [search]);
-  useEffect(() => setChecked(new Set()), [endpointId, mockId]);
+  const workspaceId = currentWorkspaceId() ?? '';
+  useLayoutEffect(() => setChecked(new Set()), [workspaceId, endpointId, mockId, search, method, verification]);
 
   const filters = useMemo(
     () => ({ endpoint_id: endpointId, mock_id: mockId, source: mockId ? ('mock' as const) : endpointId ? ('endpoint' as const) : undefined, q: debounced || undefined, method: method || undefined, verification: (verification || undefined) as Event['verification_status'] | undefined }),
     [endpointId, mockId, debounced, method, verification],
   );
   const filtered = Boolean(debounced || method || verification);
-  const queryKey = useMemo(() => [currentWorkspaceId() ?? '', '/events#list', filters], [filters]);
+  const queryKey = useMemo(() => [workspaceId, '/events#list', filters], [workspaceId, filters]);
 
   const query = useInfiniteQuery({
     queryKey,
@@ -81,7 +83,11 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
     queryFn: ({ pageParam, signal }) => api.call('get', '/events', { query: { ...filters, limit: 100, cursor: pageParam }, signal }) as Promise<EventsPage>,
     getNextPageParam: (last) => (last.has_more ? last.next_cursor : undefined),
   });
-  const events = useMemo(() => query.data?.pages.flatMap((p) => p.items ?? []) ?? [], [query.data]);
+  const waitingForSearch = debounced !== search.trim();
+  const events = useMemo(
+    () => waitingForSearch ? [] : query.data?.pages.flatMap((p) => p.items ?? []) ?? [],
+    [waitingForSearch, query.data],
+  );
 
   const live = useLiveStream({
     endpointId,
@@ -116,8 +122,8 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
   const items = virtual.getVirtualItems();
   const lastIndex = items[items.length - 1]?.index ?? 0;
   useEffect(() => {
-    if (lastIndex >= events.length - 10 && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
-  }, [lastIndex, events.length, query]);
+    if (!waitingForSearch && lastIndex >= events.length - 10 && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
+  }, [lastIndex, events.length, query, waitingForSearch]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -229,7 +235,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
         </div>
       )}
       <div ref={scrollRef} className="pane-scroll">
-        {query.isPending ? (
+        {waitingForSearch || query.isPending ? (
           <Loading />
         ) : query.isError ? (
           <ErrorState error={query.error} retry={() => void query.refetch()} />

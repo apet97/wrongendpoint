@@ -1,0 +1,102 @@
+package integration
+
+// Product conformance cases. Keys name concrete mux bindings, transaction
+// owners, encrypted fields and transport constructors and sends. The tests discover
+// the other side of each comparison from production code or the running store.
+var rawRoutes = []string{
+	"apiMux GET /api/v1/stream", "apiMux /api/", "root /api/", "root /in/", "root /mock/",
+	"root GET /llms.txt", "root GET /healthz", "root GET /readyz", "root GET /metrics",
+	"root /demo/sink/", "root /",
+}
+
+var transactionalAudits = []string{
+	"setup-instance workspace.create", "create-workspace workspace.create",
+	"register-account invitation.accept", "accept-invitation invitation.accept",
+	"update-member member.update", "remove-member member.remove",
+	"reset-member-mfa member.mfa_reset",
+}
+
+var handlerAudits = []string{
+	"add-endpoint-secret endpoint.secret.add",
+	"cancel-delivery delivery.cancel",
+	"create-alert-rule alert.create",
+	"create-destination destination.create",
+	"create-endpoint endpoint.create",
+	"create-invitation invitation.create",
+	"create-mock mock.create",
+	"create-project project.create",
+	"create-replay replay.create",
+	"create-route route.create",
+	"create-test-case-from-event event.reveal",
+	"create-token token.create",
+	"delete-alert-rule alert.delete",
+	"delete-destination destination.delete",
+	"delete-endpoint endpoint.delete",
+	"delete-endpoint-secret endpoint.secret.remove",
+	"delete-event event.delete",
+	"delete-events event.delete",
+	"delete-mock mock.delete",
+	"delete-project project.delete",
+	"delete-route route.delete",
+	"download-event-body event.download",
+	"export-data workspace.export",
+	"export-event-curl event.reveal",
+	"get-event event.reveal",
+	"get-test-case test_case.reveal",
+	"import-mock-openapi mock.import_openapi",
+	"replace-alert-rule alert.update",
+	"retry-delivery delivery.retry",
+	"revoke-invitation invitation.revoke",
+	"revoke-token token.revoke",
+	"rotate-endpoint-url endpoint.rotate_url",
+	"rotate-token token.rotate",
+	"test-destination destination.test",
+	"update-destination destination.update",
+	"update-endpoint endpoint.update",
+	"update-mock mock.update",
+	"update-route route.update",
+	"update-workspace workspace.update",
+	"verify-destination destination.verify",
+}
+
+// Fields are keyed by the store operation that seals them. An event body can
+// also hold plaintext when workspace sealing is disabled.
+var ciphertextOwners = map[string][]string{
+	"internal/store.AddEndpointSecret":   {"endpoint_secrets.ciphertext"},
+	"internal/store.sealAuth":            {"destinations.auth_ciphertext"},
+	"internal/store.sealTestCaseHeaders": {"test_cases.sensitive_ciphertext"},
+	"internal/store.BeginEnrollment":     {"user_mfa.secret"},
+	"internal/store.SaveOIDCLogin":       {"oidc_logins.verifier_secret"},
+	"internal/store.sealEvent":           {"events.sealed_meta", "events.sealed_details", "events.body"},
+}
+
+// All other binary columns in the migrated product schema.
+var otherBinaryFields = []string{
+	"sessions.token_hash", "invitations.token_hash", "api_tokens.token_hash",
+	"idempotency_keys.request_hash", "idempotency_keys.response",
+	"deliveries.body_override", "delivery_attempts.response_body",
+	"user_mfa.challenge_hash", "mfa_recovery_codes.code_hash",
+	"oidc_logins.state_hash", "oidc_logins.browser_hash", "password_reset_links.token_hash",
+}
+
+var transportSites = []string{
+	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
+	"internal/httpapi.registerRouting outbound.Request", "internal/httpapi.runTestCase outbound.Request",
+	// Verification can dispatch a challenge POST and a well-known GET.
+	"internal/httpapi.verifyOwnership outbound.Request", "internal/httpapi.verifyOwnership outbound.Request",
+	"internal/outbound.Do RoundTrip",
+	"internal/outbound.NewClient net.Dialer", "internal/outbound.NewClient net/http.Transport",
+	"internal/cli.newForwarder net.Dialer", "internal/cli.newForwarder net/http.Transport",
+	"internal/cli.newForwarder net/http.Client", "internal/cli.runLocal net/http.Client",
+	"internal/httpapi.issuer net/http.Client", "cmd/wrongendpoint-server.healthcheck net/http.Client",
+	"cmd/wrongendpoint-server.healthcheck net/http.Client.Get",
+	"pkg/client.New net/http.Client", "pkg/client.Stream net/http.Client",
+	"pkg/client.do net/http.Client.Do", "pkg/client.Stream net/http.Client.Do",
+	"pkg/client.AgentGuide net/http.Client.Do", "pkg/client.ExportStream net/http.Client.Do",
+	"internal/cli.forward net/http.Client.Do", "internal/cli.runLocal net/http.Client.Do",
+	"internal/delivery.send outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
+	"internal/httpapi.registerRouting outbound.Client.Do", "internal/httpapi.runTestCase outbound.Client.Do",
+	"internal/httpapi.verifyOwnership outbound.Client.Do", "internal/httpapi.verifyOwnership outbound.Client.Do",
+}
+
+var configurationKinds = []string{"endpoint", "destination", "route", "mock", "mock_rule", "test_case"}

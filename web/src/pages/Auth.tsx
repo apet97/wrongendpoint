@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { call, errorMessage, WrongEndpointError } from '../api';
 import { Logo } from '../components/Logo';
 import { Field, Spinner } from '../components/ui';
-import { Link, navigate, useLocation, useParams } from '../router';
+import { Link, navigate, safeNext, useLocation, useParams } from '../router';
 import { useSession } from '../session';
 
 function AuthCard({ title, lede, children, footer }: { title: string; lede?: ReactNode; children: ReactNode; footer?: ReactNode }) {
@@ -62,11 +62,6 @@ function FormError({ error }: { error: string }) {
       {error}
     </div>
   ) : null;
-}
-
-export function safeNext(value: string | null) {
-  if (!value || !/^\/(app\/|invite\/|account\/(security|reset-links)$)/.test(value) || value.includes('\\')) return '/app/inbox';
-  return value;
 }
 
 function FactorChallenge({challenge,next,restart}:{challenge:string;next:string;restart:()=>void}) {

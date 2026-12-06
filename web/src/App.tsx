@@ -1,25 +1,14 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Shell } from './components/Shell';
 import { Dialog, ErrorState, Loading } from './components/ui';
-import { Login, Register, Setup, OIDCCallback, safeNext } from './pages/Auth';
+import { Login, Register, Setup, OIDCCallback } from './pages/Auth';
 import { ResetLinks, ResetPassword } from './pages/PasswordReset';
 import { Landing } from './pages/Landing';
-import { matchPath, navigate, useLocation } from './router';
+import { matchPath, navigate, safeNext, useLocation } from './router';
+import { resolveDestination } from './navigation';
 import { SessionProvider, useSession } from './session';
 
 const MFA = lazy(() => import('./pages/MFA'));
-const Inbox = lazy(() => import('./pages/Inbox'));
-const Compare = lazy(() => import('./pages/Compare'));
-const Deliveries = lazy(() => import('./pages/Deliveries'));
-const Destinations = lazy(() => import('./pages/Destinations'));
-const RoutesPage = lazy(() => import('./pages/Routes'));
-const Replays = lazy(() => import('./pages/Replays'));
-const Mocks = lazy(() => import('./pages/Mocks'));
-const Tests = lazy(() => import('./pages/Tests'));
-const Operations = lazy(() => import('./pages/Operations'));
-const Settings = lazy(() => import('./pages/Settings'));
-const ApiReference = lazy(() => import('./pages/ApiReference'));
-const EventPermalink = lazy(() => import('./pages/EventPermalink'));
 
 class Boundary extends Component<{ children: ReactNode; resetKey: string }, { error: unknown }> {
   state = { error: null as unknown };
@@ -39,21 +28,6 @@ function Redirect({ to }: { to: string }) {
   return null;
 }
 
-const APP_ROUTES: Array<[string, React.ComponentType]> = [
-  ['/app/inbox/:endpoint?/:event?', Inbox],
-  ['/app/events/:event', EventPermalink],
-  ['/app/compare/:left/:right', Compare],
-  ['/app/deliveries/:delivery?', Deliveries],
-  ['/app/destinations/:destination?', Destinations],
-  ['/app/routes/:route?', RoutesPage],
-  ['/app/replays', Replays],
-  ['/app/mocks/:mock?/:tab?/:event?', Mocks],
-  ['/app/tests/:tab?/:id?', Tests],
-  ['/app/operations', Operations],
-  ['/app/settings/:section?', Settings],
-  ['/app/api', ApiReference],
-];
-
 function Routes() {
   const { path, query } = useLocation();
   const { me, workspace, instance } = useSession();
@@ -66,10 +40,15 @@ function Routes() {
   if (path === '/setup') return me ? <Redirect to="/app/inbox" /> : <Setup />;
   if (path === '/register' || matchPath('/invite/:token', path)) return <Register />;
 
-  if (path === '/account/security') return me ? <Suspense fallback={<Loading/>}><MFA/></Suspense> : <Redirect to="/login?next=/account/security"/>;
-  if (path.startsWith('/app')) {
-    if (!me) return <Redirect to={instance.setup_required ? '/setup' : `/login?next=${encodeURIComponent(path)}`} />;
-    if (workspace?.require_mfa && !me.user.mfa_enabled) return <Redirect to="/account/security"/>;
+  if (path === '/account/security') {
+    const returnTo = safeNext(query.get('next'), 'workspace');
+    if (!me) return <Redirect to={`/login?next=${encodeURIComponent(path + window.location.search)}`} />;
+    return <Suspense fallback={<Loading/>}><MFA returnTo={returnTo}/></Suspense>;
+  }
+  if (path === '/app' || path.startsWith('/app/')) {
+    const bookmark = (path === '/app' ? '/app/inbox' : path) + window.location.search + window.location.hash;
+    if (!me) return <Redirect to={instance.setup_required ? '/setup' : `/login?next=${encodeURIComponent(bookmark)}`} />;
+    if (workspace?.require_mfa && !me.user.mfa_enabled) return <Redirect to={`/account/security?next=${encodeURIComponent(bookmark)}`}/>;
     if (!workspace) {
       return (
         <main className="center">
@@ -80,19 +59,19 @@ function Routes() {
         </main>
       );
     }
-    if (path === '/app') return <Redirect to="/app/inbox" />;
-    for (const [pattern, Page] of APP_ROUTES) {
-      if (matchPath(pattern, path)) {
-        return (
-          <Shell>
-            <Boundary resetKey={path}>
-              <Suspense fallback={<Loading />}>
-                <Page />
-              </Suspense>
-            </Boundary>
-          </Shell>
-        );
-      }
+    if (path === '/app') return <Redirect to={bookmark} />;
+    const route = resolveDestination(path, workspace);
+    if (route) {
+      const { Page } = route;
+      return (
+        <Shell>
+          <Boundary resetKey={path}>
+            <Suspense fallback={<Loading />}>
+              <Page />
+            </Suspense>
+          </Boundary>
+        </Shell>
+      );
     }
   }
   return (

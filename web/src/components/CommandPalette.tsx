@@ -1,6 +1,8 @@
-import { Activity, BookOpen, Boxes, FlaskConical, History, Inbox, Route as RouteIcon, Send, Settings, Target, Webhook } from 'lucide-react';
+import { Boxes, Inbox, Webhook } from 'lucide-react';
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { useGet } from '../api';
+import { pageCommands } from '../navigation';
+import { useWorkspace } from '../session';
 import { navigate } from '../router';
 import { useModalDialog } from './ui';
 
@@ -11,14 +13,8 @@ interface Command {
   run: () => void;
 }
 
-const PAGES: Array<[string, string, ComponentType]> = [
-  ['Inbox', '/app/inbox', Inbox], ['Deliveries', '/app/deliveries', Send], ['Dead letters', '/app/deliveries?status=dead', Send], ['Destinations', '/app/destinations', Target],
-  ['Routes', '/app/routes', RouteIcon], ['Replays', '/app/replays', History], ['Mocks', '/app/mocks', Boxes], ['Tests', '/app/tests', FlaskConical],
-  ['Operations', '/app/operations', Activity], ['API reference', '/app/api', BookOpen], ['Workspace settings', '/app/settings/workspace', Settings],
-  ['Members', '/app/settings/members', Settings], ['API tokens', '/app/settings/tokens', Settings], ['Audit log', '/app/settings/audit', Settings], ['Account', '/app/settings/account', Settings],
-];
-
 export function CommandPalette({ onClose }: { onClose: () => void }) {
+  const workspace = useWorkspace();
   const modal = useModalDialog(onClose);
   const [q, setQ] = useState('');
   const [index, setIndex] = useState(0);
@@ -31,7 +27,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       onClose();
     };
     const all: Command[] = [
-      ...PAGES.map(([label, to, icon]) => ({ label, hint: 'Go to', icon, run: go(to) })),
+      ...pageCommands(workspace).map(({ label, to, icon }) => ({ label, hint: 'Go to', icon, run: go(to) })),
       ...(endpoints.data?.items ?? []).map((e) => ({ label: e.name, hint: 'Endpoint', icon: Webhook, run: go(`/app/inbox/${e.id}`) })),
       ...(mocks.data?.items ?? []).map((m) => ({ label: m.name, hint: 'Mock', icon: Boxes, run: go(`/app/mocks/${m.id}`) })),
     ];
@@ -43,7 +39,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       filtered.push({ label: `Search events for "${q.trim()}"`, hint: 'Search', icon: Inbox, run: go(`/app/inbox?q=${encodeURIComponent(q.trim())}`) });
     }
     return filtered.slice(0, 40);
-  }, [q, endpoints.data, mocks.data, onClose]);
+  }, [workspace, q, endpoints.data, mocks.data, onClose]);
 
   useEffect(() => setIndex(0), [q]);
 

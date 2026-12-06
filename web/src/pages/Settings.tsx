@@ -4,6 +4,7 @@ import { atLeast, call, currentWorkspaceId, errorMessage, useGet, useInvalidate,
 import { CodeBlock, CopyButton, Dialog, Empty, ErrorState, Field, Loading, Spinner, Tabs, confirm, toast, toastError } from '../components/ui';
 import { ago, bytes, dateTime, num } from '../lib/format';
 import { Link, navigate, useParams } from '../router';
+import { settingsTabs } from './Settings.navigation';
 import { useSession, useWorkspace } from '../session';
 import { AlertsTab } from './Alerts';
 
@@ -709,14 +710,7 @@ export default function Settings() {
   const { section = 'workspace' } = useParams('/app/settings/:section?');
   const ws = useWorkspace();
   const admin = atLeast(ws, 'admin');
-  const tabs = [
-    { id: 'workspace', label: 'Workspace' },
-    { id: 'members', label: 'Members' },
-    { id: 'tokens', label: 'API tokens' },
-    { id: 'projects', label: 'Projects' },
-    ...(admin ? [{ id: 'alerts', label: 'Alerts' }, { id: 'audit', label: 'Audit log' }] : []),
-    { id: 'account', label: 'Account' },
-  ];
+  const tabs = settingsTabs.filter(tab => !('minRole' in tab) || atLeast(ws, tab.minRole));
   return (
     <div className="page">
       <header className="page-head">
