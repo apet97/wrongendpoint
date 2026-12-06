@@ -39,7 +39,7 @@ func (s *Store) RebuildPublicSearch(ctx context.Context) error {
 			return err
 		}
 		for step := startRebuild; ; step = continueRebuild {
-			done, err := s.repairSearchBatch(ctx, ws, step)
+			done, err := s.repairSearchBatch(ctx, ws, step, 0)
 			if err != nil {
 				return err
 			}
@@ -59,12 +59,14 @@ func (s *Store) nextRepairWorkspace(ctx context.Context, after string) (string, 
 // Older writers need not publish a notification or know the active policy.
 // Revisit one bounded page at a time even after the initial rebuild. The
 // exclusive cursor commits with the updates and wraps at the end, so a late
-// commit on either side of it is eventually seen. Polls never take ownership
-// back from a newer deployment.
+// commit on either side of it is eventually seen. A completed page renews
+// the workspace owner's lease, including when no rows need to change.
 func (s *Store) MonitorPublicSearch(ctx context.Context) error {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var previous string
+	var reclaimAfter time.Duration
+	sweepStart := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -73,28 +75,35 @@ func (s *Store) MonitorPublicSearch(ctx context.Context) error {
 		}
 		ws, err := s.nextRepairWorkspace(ctx, previous)
 		if err == pgx.ErrNoRows {
+			// Measure a whole pass before reclaiming. On installations with
+			// many workspaces, a healthy owner visits each less frequently.
+			reclaimAfter = max(10*time.Second, 3*time.Since(sweepStart))
+			sweepStart = time.Now()
 			previous = ""
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := s.repairSearchBatch(ctx, ws, checkLateWrites); err != nil {
+		if _, err := s.repairSearchBatch(ctx, ws, checkLateWrites, reclaimAfter); err != nil {
 			return err
 		}
 		previous = ws
 	}
 }
 
-func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRepairStep) (done bool, err error) {
+func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRepairStep, reclaimAfter time.Duration) (done bool, err error) {
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
-		// A different credential generation may supersede this job. Only
-		// start it once, so concurrent upgrades cannot reset each other's cursors.
+		// Startup may supersede the previous credential policy. A monitor
+		// may reclaim a foreign cursor only after its progress lease expires.
+		// The row lock fences every page and its checkpoint in this transaction.
 		if step != continueRebuild {
 			if _, err := tx.Exec(ctx, `INSERT INTO idempotency_keys (workspace_id, actor, key, request_hash)
 			SELECT id,$2,$3,$4 FROM workspaces WHERE id=$1 ON CONFLICT (workspace_id, actor, key) DO UPDATE
 			SET request_hash=excluded.request_hash,status=NULL,response=NULL
-			WHERE $5 AND idempotency_keys.request_hash<>excluded.request_hash`, ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion), step == startRebuild); err != nil {
+			WHERE idempotency_keys.request_hash<>excluded.request_hash AND
+				($5 OR ($6::float8 > 0 AND idempotency_keys.created_at < clock_timestamp() - make_interval(secs => $6)))`,
+				ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion), step == startRebuild, reclaimAfter.Seconds()); err != nil {
 				return err
 			}
 		}

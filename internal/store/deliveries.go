@@ -89,7 +89,7 @@ type AttemptRow struct {
 }
 
 func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]AttemptRow, error) {
-	return queryAll[AttemptRow](ctx, s.Pool, `SELECT id, attempt, status, worker_id, started_at, finished_at, duration_ms, request_method,
+	rows, err := queryAll[AttemptRow](ctx, s.Pool, `SELECT id, attempt, status, worker_id, started_at, finished_at, duration_ms, request_method,
 		request_url, CASE WHEN jsonb_typeof(request_headers) = 'array' THEN request_headers
 			ELSE coalesce(request_headers->'headers','[]'::jsonb) END AS request_headers,
 		coalesce(request_headers->>'policy' = 'public-v1' OR
@@ -101,6 +101,15 @@ func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]Atte
 		coalesce(response_headers, '[]'::jsonb) AS response_headers, response_body, response_truncated, remote_addr, error_kind,
 		error_message, will_retry
 		FROM delivery_attempts WHERE workspace_id = $1 AND delivery_id = $2 ORDER BY attempt`, ws, deliveryID)
+	// Intermediate workers persisted the full wire request in a protected
+	// object. Apply its classification before passing request fields to readers.
+	for i := range rows {
+		a := &rows[i]
+		if a.ProtectedRequest {
+			a.RequestURL, a.RequestHeaders, a.RequestBodySize = protectedAttemptRequest(deliveryID, a.RequestHeaders)
+		}
+	}
+	return rows, err
 }
 
 type DeliverySnapshot struct {
@@ -388,6 +397,18 @@ type AttemptOutcome struct {
 	ErrorMessage     string
 }
 
+// A protected request may contain derived values in ordinary fields. Keep
+// only the delivery identity that can be verified against the owning row.
+func protectedAttemptRequest(deliveryID string, headers []api.Header) (string, []api.Header, int) {
+	const name = "X-Wrongendpoint-Delivery-Id"
+	for _, h := range headers {
+		if http.CanonicalHeaderKey(h.Name) == name && h.Value == deliveryID {
+			return api.SensitiveValueMask, []api.Header{{Name: name, Value: deliveryID}}, 0
+		}
+	}
+	return api.SensitiveValueMask, []api.Header{}, 0
+}
+
 func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerID string, o AttemptOutcome) (applied bool, err error) {
 	if o.RequestHeaders == nil {
 		o.RequestHeaders = []api.Header{}
@@ -399,15 +420,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		// Older readers do not interpret the projection mark. Preserve the
 		// generated delivery identity and keep private wire bytes out of
 		// the snapshot those readers can open.
-		identity := o.RequestHeaders[:0]
-		for _, h := range o.RequestHeaders {
-			if http.CanonicalHeaderKey(h.Name) == "X-Wrongendpoint-Delivery-Id" && h.Value == c.ID {
-				identity = append(identity, h)
-			}
-		}
-		o.RequestHeaders = identity
-		o.RequestURL = api.SensitiveValueMask
-		o.RequestBodySize = 0
+		o.RequestURL, o.RequestHeaders, o.RequestBodySize = protectedAttemptRequest(c.ID, o.RequestHeaders)
 		o.ResponseBody = nil
 		o.ResponseHeaders = []api.Header{}
 		o.Truncated = false

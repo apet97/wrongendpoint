@@ -433,7 +433,7 @@ func (s *Server) registerDeliveries() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
-			rows, err := s.store.ListAttempts(ctx, ws, in.ID)
+			rows, err := s.store.ListAttempts(ctx, ws, d.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "attempts")
 			}

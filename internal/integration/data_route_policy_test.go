@@ -665,6 +665,43 @@ func TestDataPlaneCredentialBoundaryPreviousAttemptReader(t *testing.T) {
 	}
 }
 
+func TestDataPlaneCredentialBoundaryProtectedObjectAttempt(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	viewer := invite(t, f.env, f.c, "object-reader@example.invalid", "viewer")
+	ep, target := f.endpoint(nil)
+	f.route(ep, []string{f.destination("receiver", newSink(t).URL, nil)}, nil)
+	_, id := send(t, target, "sample", nil)
+	d := f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+
+	// The intermediate worker marked protected dispatches but persisted the
+	// complete request alongside the mark, including transformed copies.
+	const referrer = "https://app.invalid/invite/private-worker-reference"
+	identity := api.Header{Name: delivery.HeaderDeliveryID, Value: d}
+	fields := []api.Header{
+		{Name: "Referer", Value: referrer}, {Name: "X-Copy", Value: referrer},
+		{Name: delivery.HeaderDeliveryID, Value: ids.New()}, identity,
+	}
+	_, err := f.env.App.Pool.Exec(t.Context(), `UPDATE delivery_attempts SET request_headers=
+		jsonb_build_object('headers',$2::jsonb,'policy','public-v1','protected',true),
+		request_url='https://receiver.invalid/derived-path', request_body_size=123,
+		response_headers=$3, response_body=$4, response_truncated=true, error_message=$5
+		WHERE delivery_id=$1`, d, fields, []api.Header{{Name: "X-Echo", Value: referrer}}, []byte(referrer), referrer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := viewer.Get("/deliveries/" + strings.ToUpper(d)).Want(200)
+	var detail api.DeliveryDetail
+	if err := json.Unmarshal(r.Raw, &detail); err != nil || len(detail.Attempts) != 1 {
+		t.Fatal("expected the protected attempt", err)
+	}
+	a := detail.Attempts[0]
+	if bytes.Contains(r.Raw, []byte(referrer)) || a.RequestURL != api.SensitiveValueMask || a.RequestBodySize != 0 ||
+		!slices.Equal(a.RequestHeaders, []api.Header{identity}) || a.ResponseStatus == nil || *a.ResponseStatus != 200 ||
+		len(a.ResponseHeaders) != 0 || a.ResponseBody != nil || a.ResponseTruncated || a.ErrorMessage != api.SensitiveValueMask {
+		t.Fatal("viewer received an incorrect protected object projection")
+	}
+}
+
 func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *config.Config) { c.Role = "api" }})
 	viewer := invite(t, f.env, f.c, "search@example.invalid", "viewer")
@@ -888,6 +925,55 @@ func TestDataPlaneCredentialBoundaryLateSearchWrite(t *testing.T) {
 	})
 	if len(list(current.App.Store, protected)) != 0 {
 		t.Fatal("repair indexed a newly protected literal")
+	}
+}
+
+func TestDataPlaneCredentialBoundarySearchRepairOwnerRetires(t *testing.T) {
+	const safe = "safe-producer-parcels"
+	const protected = "current-private-search-token"
+	current := newFixture(t, testutil.Options{Config: func(c *config.Config) { c.Role, c.MetricsToken = "api", protected }})
+	viewer := invite(t, current.env, current.c, "repair-reader@example.invalid", "viewer")
+	_, target := current.endpoint(nil)
+	// Seed a retained original whose ordinary header contains a literal
+	// that only the current generation treats as protected.
+	_, id := send(t, target, "sample", nil)
+	ctx := t.Context()
+	pool := current.env.App.Pool
+	_, err := pool.Exec(ctx, `UPDATE events SET headers=$2, search_text='legacy' WHERE id=$1`, id,
+		[]api.Header{{Name: "X-Note", Value: safe}, {Name: "X-Operator", Value: protected}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := func(st *store.Store, term string) []api.Event {
+		t.Helper()
+		page, err := st.ListEvents(ctx, current.c.Workspace, store.EventFilter{Search: term}, store.PageParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.Items
+	}
+	currentRepaired := func() bool {
+		if len(matches(current.env.App.Store, protected)) != 0 {
+			t.Fatal("current API exposed the protected search literal")
+		}
+		items := matches(current.env.App.Store, safe)
+		return len(items) == 1 && items[0].ID == id
+	}
+	testutil.Eventually(t, 10*time.Second, "current generation to index the safe field", currentRepaired)
+
+	previous := testutil.Start(t, testutil.Options{DBURL: current.env.DBURL,
+		Config: func(c *config.Config) { c.Role, c.MetricsToken = "api", "previous-generation" }})
+	testutil.Eventually(t, 5*time.Second, "previous replica to finish its repair", func() bool {
+		return len(matches(previous.App.Store, protected)) == 1
+	})
+	if currentRepaired() {
+		t.Fatal("current replica searched a previous-generation projection")
+	}
+	previous.Stop()
+	testutil.Eventually(t, 25*time.Second, "running API to recover the retired replica's repair", currentRepaired)
+	items := viewer.Get("/events?q=" + safe).Want(200).Items()
+	if len(items) != 1 || items[0]["id"] != id || len(viewer.Get("/events?q="+protected).Want(200).Items()) != 0 {
+		t.Fatal("viewer search did not recover its credential-filtered results")
 	}
 }
 
