@@ -43,7 +43,7 @@ class Browser:
 
 class Failure(BaseHTTPRequestHandler):
     def do_POST(self):
-        self.send_response(503); self.send_header('Content-Length','0'); self.end_headers()
+        self.send_response(204 if self.path=='/ok' else 503); self.send_header('Content-Length','0'); self.end_headers()
 
     def log_message(self,*args): pass
 
@@ -67,7 +67,25 @@ def breaker(b,base,ws,width,theme,sink):
     return rows
 
 
-def walk(port,output):
+def alerts(b,base,ws,width,theme,sink):
+    rows=[]
+    def record(name,text):
+        b.wait(text);rows.append(b.record(name,width,theme))
+    subject=b.post('/destinations',{'name':'Walk alert subject','url':sink+'/broken'},ws)
+    target=b.post('/destinations',{'name':'Walk alert target','url':sink+'/ok'},ws)
+    ep=b.post('/endpoints',{'name':'Walk source'},ws)
+    b.post('/routes',{'name':'Walk source route','endpoint_id':ep['id'],'destination_ids':[subject['id']]},ws)
+    with urlopen(Request(ep['url'],data=b'fixture'),timeout=5) as r:
+        if r.status!=200:raise RuntimeError('fixture capture failed')
+    b.call('wait','--fn','fetch('+json.dumps('/api/v1/destinations/'+subject['id'])+',{headers:'+json.dumps({'X-WrongEndpoint-Workspace':ws})+'}).then(r=>r.json()).then(d=>d.health.consecutive_failures>0)')
+    b.call('open',base+'/app/settings/alerts');record('list','Firing history')
+    b.call('find','role','button','click','--name','New alert rule');record('new','Rule name')
+    b.call('find','label','Rule name','fill','Walk notification');b.call('find','label','Monitored destination ID','fill',subject['id']);b.call('find','label','Notification destination ID','fill',target['id']);b.call('find','role','button','click','--name','Save rule');record('saved','Walk notification');record('history',' · sent')
+    b.call('find','role','button','click','--name','Edit Walk notification');record('edit','Edit alert rule');b.call('find','role','button','click','--name','Cancel')
+    b.call('find','role','button','click','--name','Delete Walk notification');record('confirm','Delete rule');b.call('find','role','button','click','--name','Delete rule','--exact');b.call('wait','--fn',"!document.querySelector('[role=dialog]') && !document.querySelector('[aria-label=\"Edit Walk notification\"]')");record('deleted','Firing history');return rows
+
+
+def walk(port,output,feature):
     base=f'http://localhost:{port}';rows=[];account=dict(email='owner@example.invalid',password=secrets.token_urlsafe(28))
     with ThreadingHTTPServer(('127.0.0.1',0),Failure) as sink, tempfile.TemporaryDirectory() as tmp:
         t=threading.Thread(target=sink.serve_forever,daemon=True);t.start();config=Path(tmp)/'config.json';config.write_text('{}')
@@ -78,11 +96,11 @@ def walk(port,output):
                     try:
                         b.call('open',base+'/login');b.call('set','viewport',str(width),'860');b.js('localStorage.setItem("we.theme",'+json.dumps(theme)+')')
                         me=b.post('/auth/login',account) if rows else b.post('/auth/setup',dict(account,name='Walk owner',setup_token=os.environ['WE_SETUP_TOKEN']))
-                        rows.extend(breaker(b,base,me['workspaces'][0]['id'],width,theme,'http://127.0.0.1:'+str(sink.server_port)))
+                        rows.extend(feature(b,base,me['workspaces'][0]['id'],width,theme,'http://127.0.0.1:'+str(sink.server_port)))
                     finally:b.call('close')
         finally:sink.shutdown();t.join()
     output.write_text(json.dumps(rows,indent=2)+'\n');print(f'{len(rows)} states')
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,required=True);parser.add_argument('--out',type=Path,required=True);args=parser.parse_args();walk(args.port,args.out)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,required=True);parser.add_argument('--out',type=Path,required=True);parser.add_argument('--feature',choices=['breaker','alerts'],default='breaker');args=parser.parse_args();walk(args.port,args.out,{'breaker':breaker,'alerts':alerts}[args.feature])

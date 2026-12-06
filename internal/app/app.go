@@ -58,6 +58,7 @@ type App struct {
 	Store    *store.Store
 	Server   *httpapi.Server
 	Engine   *delivery.Engine
+	Alerts   *delivery.Alerts
 	Notifier *live.Notifier
 	Ingest   *ingest.Service
 	Janitor  *lifecycle.Janitor
@@ -142,6 +143,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			ec.ResponseCapture = cfg.ResponseCaptureSize
 		}
 		a.Engine = delivery.NewEngine(ec, a.Store, a.Outbound, log)
+		a.Alerts = &delivery.Alerts{Store: a.Store, Client: a.Outbound, RequireVerified: cfg.DestinationVerification == "required", Log: log}
 		a.Engine.OnAttempt = a.Notifier.DeliveryChanged
 		a.Notifier.OnWake = a.Engine.Wake
 		a.Janitor = &lifecycle.Janitor{Store: a.Store, Log: log, Interval: cfg.JanitorInterval}
@@ -198,6 +200,8 @@ func (a *App) Run(ctx context.Context) error {
 		go func() { defer close(engineDone); a.Engine.Run(ctx) }() //nolint:errcheck
 		wg.Add(1)
 		go func() { defer wg.Done(); a.Janitor.Run(bg) }()
+		wg.Add(1)
+		go func() { defer wg.Done(); a.Alerts.Run(ctx) }()
 	} else {
 		close(engineDone)
 	}

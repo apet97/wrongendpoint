@@ -187,6 +187,14 @@ The operations page of the application shows the same data for one workspace.
 Logs are JSON on standard output. Each API response has an `X-Request-Id` header, and the
 same identifier is in the log line and in the error body.
 
+### Webhook alerts
+
+Administrators manage rules in **Settings → Alerts** or `/api/v1/alert-rules`. The worker role evaluates up to 32 eligible rules at a time under a PostgreSQL advisory lock. A quiet rule is checked again after 15 s. `destination_failing` fires at the configured number of consecutive failures of one destination. `dead_letters_over` compares the workspace dead-letter count to the threshold. `queue_oldest_due_over` compares the age in whole seconds of the oldest due pending delivery to the threshold. The last two comparisons are strictly greater than.
+
+Choose an existing notification destination. Generic JSON carries the firing ID, rule ID, condition, observed value, threshold and time. Slack format carries a `text` field. Both use the destination credentials, timeout and outbound network policy. A paused, archived or required-but-unverified destination cannot receive a notification. The worker does not enqueue alert deliveries or change the destination's health. The circuit breaker gates ordinary delivery claims, not these notifications.
+
+Each firing reserves the rule's cooldown before the HTTP call. A failed or blocked send also consumes the cooldown. There is no immediate retry. If the worker dies after reservation, the result stays `reserved` (unknown). The condition can fire again after cooldown if it still holds. View the newest 1,000 workspace firings in Settings or `/api/v1/alert-history`. Deleting a rule stops future evaluations; it does not erase history or recall an already reserved send.
+
 ## Data lifecycle
 
 - **Retention.** A janitor deletes events that are older than the retention of the

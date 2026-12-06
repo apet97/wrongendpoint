@@ -28,6 +28,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/alert-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List alert firings and outcomes
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["list-alert-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alert-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List alert rules
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["list-alert-rules"];
+        put?: never;
+        /**
+         * Create an alert rule
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["create-alert-rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alert-rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an alert rule
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["get-alert-rule"];
+        /**
+         * Replace an alert rule
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        put: operations["replace-alert-rule"];
+        post?: never;
+        /**
+         * Delete an alert rule and retain its history
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        delete: operations["delete-alert-rule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit-log": {
         parameters: {
             query?: never;
@@ -1906,6 +1978,83 @@ export interface components {
             /** @description Signing secret as issued by the provider. Stored encrypted; never returned. */
             secret: string;
         };
+        AlertFiring: {
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: date-time */
+            fired_at: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            /** Format: int64 */
+            observed: number;
+            /** @enum {string} */
+            outcome: "reserved" | "sent" | "failed" | "blocked";
+            /** Format: int64 */
+            response_status?: number;
+            /** Format: uuid */
+            rule_id: string;
+            /** Format: uuid */
+            subject_destination_id?: string;
+            /** Format: int64 */
+            threshold: number;
+        };
+        AlertInput: {
+            /** Format: int64 */
+            cooldown_seconds: number;
+            /**
+             * Format: uuid
+             * @description Existing destination to notify.
+             */
+            destination_id: string;
+            enabled: boolean;
+            /** @enum {string} */
+            format: "generic" | "slack";
+            /** @enum {string} */
+            kind: "destination_failing" | "dead_letters_over" | "queue_oldest_due_over";
+            name: string;
+            /**
+             * Format: uuid
+             * @description Required only for destination_failing.
+             */
+            subject_destination_id?: string;
+            /**
+             * Format: int64
+             * @description Consecutive destination failures (at least), workspace dead letters (over), or oldest due seconds (over).
+             */
+            threshold: number;
+        };
+        AlertRule: {
+            /** Format: int64 */
+            cooldown_seconds: number;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: uuid
+             * @description Existing destination to notify.
+             */
+            destination_id: string;
+            enabled: boolean;
+            /** @enum {string} */
+            format: "generic" | "slack";
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "destination_failing" | "dead_letters_over" | "queue_oldest_due_over";
+            name: string;
+            /**
+             * Format: uuid
+             * @description Required only for destination_failing.
+             */
+            subject_destination_id?: string;
+            /**
+             * Format: int64
+             * @description Consecutive destination failures (at least), workspace dead letters (over), or oldest due seconds (over).
+             */
+            threshold: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
         Assertion: {
             /** @description Header name or JSON path, depending on type. */
             name?: string;
@@ -3039,6 +3188,18 @@ export interface components {
             /** Format: int64 */
             window_seconds: number;
         };
+        PageAlertFiring: {
+            has_more: boolean;
+            items: components["schemas"]["AlertFiring"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageAlertRule: {
+            has_more: boolean;
+            items: components["schemas"]["AlertRule"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageAuditEntry: {
             has_more: boolean;
             items: components["schemas"]["AuditEntry"][] | null;
@@ -3926,6 +4087,236 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResetLink"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-alert-history": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageAlertFiring"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-alert-rules": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageAlertRule"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-alert-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertRule"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-alert-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertRule"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "replace-alert-rule": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertRule"];
+                };
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "delete-alert-rule": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Precondition failed */
+            412: {
+                headers: {
+                    /** @description Current strong ETag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */

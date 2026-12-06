@@ -24,6 +24,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 	epID, epURL := fa.endpoint(map[string]any{"name": "A endpoint", "verification": map[string]any{"provider": "github"}, "secret": "a-secret", "project_id": project})
 	secretID := a.Get("/endpoints/" + epID + "/secrets").Want(200).List()[0]["id"].(string)
 	destID := fa.destination("A destination", sink.URL, nil)
+	alertBody := map[string]any{"name": "isolated", "kind": "dead_letters_over", "threshold": 2, "destination_id": destID, "format": "generic", "cooldown_seconds": 60, "enabled": false}
+	alertID := a.Post("/alert-rules", alertBody).Want(201).Str("id")
 	routeID := fa.route(epID, []string{destID}, nil)
 	_, eventID := send(t, epURL, `{"marker":"`+marker+`"}`, nil)
 	_, event2 := send(t, epURL, `{"marker":"`+marker+`","n":2}`, nil)
@@ -67,6 +69,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return ownerA
 		case param == "token":
 			return "not-a-valid-invitation-token"
+		case strings.HasPrefix(path, "/alert-rules/"):
+			return alertID
 		case strings.HasPrefix(path, "/endpoints/"):
 			return epID
 		case strings.HasPrefix(path, "/events/"):
@@ -105,7 +109,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"update-mock-rule": map[string]any{"name": "pwned"}, "import-mock-openapi": map[string]any{"document": `{"openapi":"3.0.0","paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}`},
 		"verify-mock-requests": map[string]any{}, "reset-mock": map[string]any{"delete_requests": true}, "update-test-case": map[string]any{"name": "pwned"},
 		"create-test-case-from-event": map[string]any{}, "run-test-case": map[string]any{}, "update-project": map[string]any{"name": "pwned"},
-		"update-member": map[string]any{"role": "viewer"},
+		"update-member": map[string]any{"role": "viewer"}, "replace-alert-rule": alertBody,
 	}
 	param := regexp.MustCompile(`\{([a-z_]+)\}`)
 	attacked := 0

@@ -5,6 +5,7 @@ import { CodeBlock, CopyButton, Dialog, Empty, ErrorState, Field, Loading, Spinn
 import { ago, bytes, dateTime, num } from '../lib/format';
 import { Link, navigate, useParams } from '../router';
 import { useSession, useWorkspace } from '../session';
+import { AlertsTab } from './Alerts';
 
 const SCOPES = ['events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'destinations:read', 'destinations:write', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'replays:write', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin'];
 const READ_ONLY = SCOPES.filter((s) => s.endsWith(':read'));
@@ -713,7 +714,7 @@ export default function Settings() {
     { id: 'members', label: 'Members' },
     { id: 'tokens', label: 'API tokens' },
     { id: 'projects', label: 'Projects' },
-    ...(admin ? [{ id: 'audit', label: 'Audit log' }] : []),
+    ...(admin ? [{ id: 'alerts', label: 'Alerts' }, { id: 'audit', label: 'Audit log' }] : []),
     { id: 'account', label: 'Account' },
   ];
   return (
@@ -733,6 +734,7 @@ export default function Settings() {
         {section === 'tokens' && <TokensTab />}
         {section === 'projects' && <ProjectsTab />}
         {section === 'audit' && admin && <AuditTab />}
+        {section === 'alerts' && admin && <AlertsTab />}
         {section === 'account' && <AccountTab />}
       </div>
     </div>

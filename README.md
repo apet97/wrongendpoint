@@ -147,6 +147,7 @@ acknowledged event was lost and no delivery was stuck. See
 
 Limits that you must know:
 
+- Administrators can send [webhook alerts](docs/operations.md#webhook-alerts) for failing destinations, dead letters and overdue queues. Firings and their outcomes are visible in Settings.
 - An optional [destination circuit breaker](docs/architecture.md#optional-destination-circuit-breaker) stops new delivery claims after consecutive failures and allows one probe after cooldown. It is off by default.
 - By default, event payloads are stored in clear text. A workspace owner can seal new event headers, query strings and bodies in Settings. Search then checks only the path of those events. The setting does not change earlier events. Exports decrypt; protect them and use disk encryption.
 - [Authenticator MFA](docs/authentication.md) supports one-time codes, recovery codes and a workspace requirement for sessions. Optional OIDC single sign-on uses a trusted issuer and verified email. It is tested against a local issuer, not a hosted provider tenant.

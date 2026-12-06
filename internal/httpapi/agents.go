@@ -15,6 +15,7 @@ import (
 )
 
 func (s *Server) registerAgentAPI() {
+	s.registerAlerts()
 	s.registerDiagnostics()
 	reg(s, http.MethodGet, "/me/permissions", "get-permissions", "Account", "Discover effective workspace permissions", auth.Permission{Role: api.RoleViewer}, func(ctx context.Context, _ *struct{}) (*Out[api.Permissions], error) {
 		p := mustPrincipal(ctx)

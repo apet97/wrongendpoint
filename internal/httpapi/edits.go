@@ -104,12 +104,14 @@ func regRead[I, T any](s *Server, method, path, id, tag, summary string, p auth.
 	}, opts...)
 }
 
-var editTables = map[string]string{"/workspace": "workspaces", "/projects/{id}": "projects", "/endpoints/{id}": "endpoints", "/destinations/{id}": "destinations", "/routes/{id}": "routes", "/mocks/{id}": "mocks", "/mocks/{id}/rules/{rule_id}": "mock_rules", "/test-cases/{id}": "test_cases"}
+var editTables = map[string]string{"/alert-rules/{id}": "alert_rules", "/workspace": "workspaces", "/projects/{id}": "projects", "/endpoints/{id}": "endpoints", "/destinations/{id}": "destinations", "/routes/{id}": "routes", "/mocks/{id}": "mocks", "/mocks/{id}/rules/{rule_id}": "mock_rules", "/test-cases/{id}": "test_cases"}
 
 func (s *Server) editView(ctx context.Context, table, ws, id, parent string) (any, error) {
 	switch table {
 	case "workspaces":
 		return s.store.WorkspaceForUser(ctx, ws, mustPrincipal(ctx).UserID)
+	case "alert_rules":
+		return s.store.AlertRule(ctx, ws, id)
 	case "projects":
 		return s.store.GetProject(ctx, ws, id)
 	case "destinations":

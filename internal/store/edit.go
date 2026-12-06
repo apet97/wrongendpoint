@@ -28,7 +28,7 @@ func (s *Store) LockedEdit(ctx context.Context, table, ws, id, parent string, ap
 	case "mock_rules":
 		where = "workspace_id=$1 AND id=$2 AND mock_id=$3"
 		args = append(args, parent)
-	case "destinations", "endpoints", "routes", "mocks", "test_cases", "projects":
+	case "alert_rules", "destinations", "endpoints", "routes", "mocks", "test_cases", "projects":
 		where = "workspace_id=$1 AND id=$2"
 	default:
 		return fmt.Errorf("unknown editable resource %q", table)

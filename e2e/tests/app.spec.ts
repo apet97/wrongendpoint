@@ -321,6 +321,36 @@ test.describe('signed in', () => {
     await expect(page.getByLabel('Destination detail').getByText('disabled', { exact: true })).toBeVisible();
   });
 
+  test('administrator manages an alert and sees its firing history', async ({ page, request }) => {
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+    const create = async (path: string, data: object) => {
+      const res = await page.request.post('/api/v1'+path,{headers,data}); expect(res.status()).toBe(201); return res.json();
+    };
+    const subject = await create('/destinations',{name:'Monitored alert sink',url:state.mockUrl+'/broken'});
+    const target = await create('/destinations',{name:'Alert receiver',url:state.mockUrl+'/ok'});
+    const ep = await create('/endpoints',{name:'Alert source'});
+    await create('/routes',{name:'Alert fixture route',endpoint_id:ep.id,destination_ids:[subject.id]});
+    expect((await request.post(ep.url,{data:'alarm'})).status()).toBe(200);
+    await expect.poll(async ()=>(await(await page.request.get('/api/v1/destinations/'+subject.id,{headers})).json()).health.consecutive_failures).toBeGreaterThan(0);
+    await page.goto('/app/settings/alerts');
+    await page.getByRole('button',{name:'New alert rule'}).click();
+    const dialog=page.getByRole('dialog');
+    await dialog.getByLabel('Rule name').fill('Notify operations');
+    await dialog.getByLabel('Monitored destination ID').fill(subject.id);
+    await dialog.getByLabel('Notification destination ID').fill(target.id);
+    await dialog.getByLabel('Alert format').selectOption('slack');
+    await dialog.getByRole('button',{name:'Save rule'}).click();
+    await expect(page.getByText(/destination_failing · observed .* · sent/)).toBeVisible({timeout:15000});
+    await page.getByRole('button',{name:'Edit Notify operations'}).click();
+    await dialog.getByLabel('Rule enabled').uncheck();await dialog.getByRole('button',{name:'Save rule'}).click();
+    await expect(page.getByRole('listitem').filter({hasText:'Notify operations'})).toContainText('disabled');
+    await page.getByRole('button',{name:'Delete Notify operations'}).click();
+    await dialog.getByRole('button',{name:'Delete rule'}).click();
+    await expect(page.getByRole('button',{name:'Edit Notify operations'})).toHaveCount(0);
+    await expect(page.getByText(/destination_failing · observed .* · sent/)).toBeVisible();
+  });
+
   test('editing a destination URL to a new origin asks for credentials again', async ({ page }) => {
     await page.goto('/app/destinations');
     await page.getByRole('button', { name: 'New destination' }).first().click();

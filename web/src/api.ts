@@ -49,10 +49,10 @@ export function useInvalidate() {
   };
 }
 
-const editable = new Set<string>(['/workspace', '/projects/{id}', '/endpoints/{id}', '/destinations/{id}', '/routes/{id}', '/mocks/{id}', '/mocks/{id}/rules/{rule_id}', '/test-cases/{id}']);
+const editable = new Set<string>(['/alert-rules/{id}', '/workspace', '/projects/{id}', '/endpoints/{id}', '/destinations/{id}', '/routes/{id}', '/mocks/{id}', '/mocks/{id}/rules/{rule_id}', '/test-cases/{id}']);
 
 export async function call<M extends HttpMethod, P extends PathsWith<M>>(method: M, path: P, init?: CallInit<P, M> & { baseline?: object }) {
-  if ((method !== 'patch' && method !== 'delete') || !editable.has(path)) return api.call(method, path, init);
+  if ((method !== 'patch' && method !== 'put' && method !== 'delete') || !editable.has(path)) return api.call(method, path, init);
   const baseline = init?.baseline;
   if (!baseline) throw new Error('Cannot save without the version that was opened. Reload the page.');
   const workspace = api.workspaceId;

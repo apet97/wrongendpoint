@@ -327,6 +327,14 @@ window), so this is safe.
 
 **Consequence.** Open circuits leave pending deliveries untouched. Normal rate, timeout and concurrency limits still apply. Disabling the breaker removes its state. The gate cannot cancel HTTP requests that a destination already accepted. Directed integration and a separate finite model check the single-probe rule; ordinary chaos tests regressions with the default policy off.
 
+## Phase 5: reserve alert firings before network I/O
+
+**Context.** More than one worker can see the same condition. Sending a notification while holding a database lock would tie health evaluation to the receiver's response time.
+
+**Decision.** Evaluate bounded batches under a transaction-scoped advisory lock. Commit history and cooldown together before sending. Capture the destination URL, credentials and eligibility from the same row version; use the normal guarded HTTP client. Only workspace administrators manage and inspect rules. Keep no response body or credentials in firing history.
+
+**Consequence.** Concurrent workers do not send the same reservation twice. A worker crash can leave an unknown outcome; do not resend that firing automatically. Alerts cannot recursively create more delivery failures. Keep the last 1,000 firings per workspace independently of rule deletion.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

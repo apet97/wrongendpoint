@@ -1,7 +1,7 @@
 import { ConnectionError, TimeoutError, WrongEndpointError, type ErrorDetail } from './errors.js';
 import type { paths } from './generated/openapi.js';
 
-export type HttpMethod = 'get' | 'post' | 'patch' | 'delete';
+export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
 
 export type PathsWith<M extends HttpMethod> = {
   [P in keyof paths]: paths[P] extends Record<M, { responses: unknown }> ? P : never;

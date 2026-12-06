@@ -193,6 +193,15 @@ export class WrongEndpoint {
     stream: (options: StreamOptions = {}): AsyncGenerator<StreamMessage, void, undefined> => this.stream(options),
   };
 
+  readonly alerts = {
+    list: (query?: Query<'list-alert-rules'>, o?: RequestOptions) => this.http.call('get', '/alert-rules', { ...o, query }),
+    history: (query?: Query<'list-alert-history'>, o?: RequestOptions) => this.http.call('get', '/alert-history', { ...o, query }),
+    get: (id: string, o?: RequestOptions) => this.http.call('get', '/alert-rules/{id}', { ...o, path: { id } }),
+    create: (body: S['AlertInput'], o?: RequestOptions) => this.http.call('post', '/alert-rules', { ...o, body }),
+    replace: (id: string, body: S['AlertInput'], o?: RequestOptions) => this.http.call('put', '/alert-rules/{id}', { ...o, path: { id }, body }),
+    delete: (id: string, o?: RequestOptions) => this.http.call('delete', '/alert-rules/{id}', { ...o, path: { id } }),
+  };
+
   readonly destinations = {
     list: (query?: Query<'list-destinations'>, o?: RequestOptions) => this.http.call('get', '/destinations', { ...o, query }),
     iterate: (query?: Omit<Query<'list-destinations'>, 'cursor'>, o?: RequestOptions) => paginate((cursor) => this.destinations.list({ ...query, cursor }, o)),

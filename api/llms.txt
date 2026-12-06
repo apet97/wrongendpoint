@@ -4,6 +4,12 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 
 - GET /admin/password-reset-links (list-password-reset-links): Read the last 100 link audit records without their secrets
 - POST /admin/password-reset-links (create-password-reset-link): Issue a one-hour password reset link as the setup account
+- GET /alert-history (list-alert-history): List alert firings and outcomes
+- GET /alert-rules (list-alert-rules): List alert rules
+- POST /alert-rules (create-alert-rule): Create an alert rule
+- DELETE /alert-rules/{id} (delete-alert-rule): Delete an alert rule and retain its history
+- GET /alert-rules/{id} (get-alert-rule): Read an alert rule
+- PUT /alert-rules/{id} (replace-alert-rule): Replace an alert rule
 - GET /audit-log (list-audit-log): List administrative audit entries
 - POST /auth/demo (start-demo): Start an isolated demo session
 - POST /auth/login (log-in): Sign in
