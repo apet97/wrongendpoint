@@ -6,33 +6,15 @@ the summary. Raw diagnostics, including chaos violation examples, stay private.
 """
 
 import json
-import math
 import os
 import re
 import sys
 from pathlib import Path
 
-
-def reject_extra_fields(row, allowed):
-    if not isinstance(row, dict) or row.keys() - set(allowed):
-        raise ValueError("unexpected report fields")
-
-
-def unique_object(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate report field")
-    return fields
-
-
-def measurements(row, fields):
-    result = {key: row[key] for key in fields}
-    if any(
-        type(n) not in (int, float) or not math.isfinite(n) or n < 0
-        for n in result.values()
-    ):
-        raise ValueError("invalid measurement")
-    return result
+from report_fields import (
+    DATE, GO_VERSION, MACHINE, POSTGRES_VERSION, SCENARIO_MEASUREMENTS,
+    measurements, reject_extra_fields, require_match, unique_object,
+)
 
 
 def scenario(row):
@@ -56,43 +38,18 @@ def scenario(row):
         raise ValueError("unknown load scenario")
     result = {
         "name": name,
-        **measurements(
-            row,
-            (
-                "requests",
-                "concurrency",
-                "body_bytes",
-                "seconds",
-                "requests_per_second",
-                "errors",
-                "p50_ms",
-                "p95_ms",
-                "p99_ms",
-                "max_ms",
-                "server_peak_rss_mib",
-                "server_cpu_seconds",
-            ),
-        ),
+        **measurements(row, SCENARIO_MEASUREMENTS),
     }
     reject_extra_fields(row, {*result, "note"})
     return result
 
 
-def require_match(pattern, text):
-    if not re.fullmatch(pattern, text):
-        raise ValueError("unexpected report field")
-
-
 def load_markdown(template, data):
     require_match(
-        r"(?:darwin|linux|windows|freebsd|openbsd|netbsd|dragonfly|solaris|illumos|aix)/"
-        r"(?:386|amd64|arm|arm64|ppc64le|ppc64|riscv64|s390x|loong64|mips(?:64)?(?:le)?), "
-        r"[0-9]{1,6} logical CPUs \(load generator, server and PostgreSQL share this machine\)",
+        MACHINE + r" \(load generator, server and PostgreSQL share this machine\)",
         data["machine"],
     )
-    require_match(
-        r"go[0-9]+\.[0-9]+(?:\.[0-9]+|(?:rc|beta)[0-9]+)?", data["go_version"]
-    )
+    require_match(GO_VERSION, data["go_version"])
     rows, notes = [], []
     start = template.index("- **")
     end = template.index("- The load generator", start)
@@ -226,15 +183,8 @@ def read_report(path, limit=256 * 1024):
 
 
 def validate_markdown(path, mode, data):
-    require_match(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", data["date"]
-    )
-    require_match(
-        r"[0-9]{1,2}\.[0-9]{1,3}(?: \(Homebrew\)| \((?:Debian|Ubuntu) "
-        r"[0-9]{1,2}\.[0-9]{1,3}-[0-9]{1,3}(?:\.pgdg[0-9.]{1,8}\+[0-9]{1,3}|"
-        r"ubuntu[0-9.]{1,15}|[+~]deb[0-9]{1,2}u[0-9]{1,2})?\))?",
-        data["postgres"],
-    )
+    require_match(DATE, data["date"])
+    require_match(POSTGRES_VERSION, data["postgres"])
     template = (
         Path(__file__).with_name(mode + "-report.md.tmpl").read_text(encoding="utf-8")
     )

@@ -152,6 +152,49 @@ func TestFixture(t *testing.T) {
                 json.loads(fresh.read_text()), json.loads(groups.read_text())
             )
 
+    def test_search_save_refuses_contaminated_comparison(self):
+        archive = (BENCH / "results/search-regular.json").read_bytes()
+        canary = "synthetic-private-diagnostic"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".we-fixture-owner").write_text("gate\n")
+            source, target = root / "input.json", root / "comparison.json"
+
+            def assert_refused(contents):
+                source.write_bytes(contents)
+                run = subprocess.run(
+                    [
+                        sys.executable, BENCH / "search-gate.py", "--regular",
+                        "--results", source, "--save", target,
+                    ],
+                    env={**os.environ, "WE_FIXTURE_OWNER": "gate", "WE_FIXTURE_OUTPUT_DIR": tmp},
+                    capture_output=True,
+                )
+                self.assertNotIn(canary.encode(), run.stdout + run.stderr)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.stdout, b"")
+                self.assertEqual(run.stderr.strip(), b"Refusing search comparison")
+                self.assertFalse(target.exists())
+
+            for path, field, value in (
+                (("candidate", 0), "diagnostic", canary),
+                ((), canary, []),
+                (("parent", 0, "scenarios", 0), "note", canary),
+                (("index", 0), "date", canary),
+                (("parent", 0, "scenarios", 0), "seconds", {"error": canary}),
+                (("index", 0, "scenarios", 0), "errors", False),
+                (("candidate", 0), "idle_rss_mib", float("inf")),
+            ):
+                with self.subTest(path=path, field=field):
+                    data = json.loads(archive)
+                    row = data
+                    for key in path:
+                        row = row[key]
+                    row[field] = value
+                    assert_refused(json.dumps(data).encode())
+            with self.subTest(field="duplicate"):
+                assert_refused(archive.replace(b'"date":', f'"date":"{canary}", "date":'.encode(), 1))
+
 
 if __name__ == "__main__":
     unittest.main()
