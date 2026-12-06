@@ -88,8 +88,7 @@ func TestConcurrentEditsMergeOrReject(t *testing.T) {
 				}()
 			}
 			testutil.Eventually(t, 10*time.Second, "both writers waiting for the endpoint row", func() bool {
-				var n int
-				err := f.env.App.Pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%endpoints%'`).Scan(&n)
+				n, err := testutil.BlockedQueries(t.Context(), f.env.App.Pool, tx, "%endpoints%")
 				return err == nil && n >= 2
 			})
 			if err := tx.Commit(t.Context()); err != nil {

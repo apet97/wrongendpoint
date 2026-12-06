@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import subprocess
 from pathlib import Path
 from statistics import median
 
@@ -56,7 +57,7 @@ if __name__ == '__main__':
     parser.add_argument('--results', type=Path, help='a saved comparison JSON file')
     for name in ('parent', 'index', 'candidate'):
         parser.add_argument('--' + name, nargs='+', type=Path, help='one search.json per independent server run')
-    parser.add_argument('--save', type=Path, help='save all input reports together')
+    parser.add_argument('--save', type=Path, help='save passing reports to a new file in WE_FIXTURE_OUTPUT_DIR')
     args = parser.parse_args()
     if args.results:
         groups = json.loads(args.results.read_text())
@@ -67,6 +68,13 @@ if __name__ == '__main__':
             if not paths or len(set(p.resolve() for p in paths)) != len(paths):
                 parser.error(f'provide distinct --{name} reports')
             groups[name] = [json.loads(p.read_text()) for p in paths]
+    if not check(groups, args.regular):
+        raise SystemExit(1)
     if args.save:
-        args.save.write_text(json.dumps(groups, indent=2) + '\n')
-    raise SystemExit(0 if check(groups, args.regular) else 1)
+        saved = subprocess.run(
+            ["go", "run", "./internal/testutil/fixture/cmd/fixture-check", "save-report", str(args.save.absolute())],
+            cwd=Path(__file__).resolve().parents[1],
+            input=json.dumps(groups, indent=2) + "\n",
+            text=True,
+        )
+        raise SystemExit(saved.returncode)

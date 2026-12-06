@@ -5,11 +5,16 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 )
@@ -62,4 +67,65 @@ func TestChaosContainerGuardBeforeConnecting(t *testing.T) {
 	if err == nil || !strings.Contains(string(out), "full allocated container ID required") {
 		t.Fatalf("unexpected guard: %v %s", err, out)
 	}
+}
+
+func TestFixtureRestartRetainsAPIListener(t *testing.T) {
+	if os.Getenv("WE_TEST_API_LISTENER_CHILD") == "1" {
+		file := os.NewFile(3, "test listener")
+		ln, err := net.FileListener(file)
+		if err != nil {
+			t.Fatal("missing inherited listener")
+		}
+		file.Close()
+		defer ln.Close()
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, os.Getpid())
+		})
+		_ = http.Serve(ln, handler)
+		return
+	}
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	file, err := ln.File()
+	ln.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	// Run the test HTTP child through the same supervisor as the real API.
+	script := filepath.Join(t.TempDir(), "api")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec \"$WE_TEST_BINARY\" -test.run='^TestFixtureRestartRetainsAPIListener$'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := &proc{bin: script, listener: file, env: append(os.Environ(), "WE_TEST_BINARY="+os.Args[0], "WE_TEST_API_LISTENER_CHILD=1")}
+	done := make(chan struct{})
+	go func() { defer close(done); p.run() }()
+	defer func() { p.stop(); <-done }()
+	client := &http.Client{Timeout: 250 * time.Millisecond}
+	waitForChild := func(previous string) string {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+			resp, err := client.Get("http://" + addr + "/readyz")
+			if err == nil {
+				body, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err == nil && len(body) > 0 && string(body) != previous {
+					return string(body)
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("supervised child failed to serve on the inherited port")
+		return ""
+	}
+	first := waitForChild("")
+	p.signal(syscall.SIGKILL)
+	if competitor, err := net.Listen("tcp4", addr); err == nil {
+		competitor.Close()
+		t.Fatal("competing listener acquired API port during restart")
+	}
+	waitForChild(first)
 }

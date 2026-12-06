@@ -249,3 +249,25 @@ func TestFixtureOutputRejectsForeignOwnerAndLateSymlink(t *testing.T) {
 		t.Fatal("overwrote fixture marker")
 	}
 }
+
+func TestFixtureURIHasOneEffectivePeer(t *testing.T) {
+	t.Setenv("WE_FIXTURE_DATABASE", "we_fixture_test")
+	// These inputs are checked offline, before a driver can dial either peer.
+	for _, authority := range []string{
+		"name:p@ss@127.0.0.1:5432",
+		"name@127.0.0.2:5432,127.0.0.1:5432",
+		"name@127.0.0.1:5432,127.0.0.1:5433",
+	} {
+		if _, err := fixture.URL("postgres://" + authority + "/we_fixture_test?sslmode=disable"); err == nil {
+			t.Fatal("accepted an ambiguous authority or alternate peer")
+		}
+	}
+	uri, err := fixture.URL("postgres://a%40b:p%40ss%2Fword%3A%25@127.0.0.1:5432/we_fixture_test?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgx.ParseConfig(uri.String())
+	if err != nil || cfg.Host != "127.0.0.1" || cfg.Port != 5432 || cfg.Database != "we_fixture_test" || len(cfg.Fallbacks) != 0 || cfg.User != "a@b" || cfg.Password != "p@ss/word:%" {
+		t.Fatal("canonical connection changed the peer or escaped credentials")
+	}
+}

@@ -38,9 +38,10 @@ func must(err error) {
 }
 
 type proc struct {
-	name string
-	bin  string
-	env  []string
+	name     string
+	bin      string
+	env      []string
+	listener *os.File
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
@@ -56,6 +57,10 @@ func (p *proc) run() {
 			return
 		}
 		cmd := exec.Command(p.bin, "serve")
+		if p.listener != nil {
+			cmd.Args = append(cmd.Args, "-listen-fd=3")
+			cmd.ExtraFiles = []*os.File{p.listener}
+		}
 		cmd.Env = p.env
 
 		if err := cmd.Start(); err != nil {
@@ -325,7 +330,7 @@ func main() {
 func run() {
 	out := flag.String("out", os.Getenv("WE_FIXTURE_OUTPUT_DIR"), "directory for the report")
 	bin := flag.String("bin", "bin/wrongendpoint-server", "server binary")
-	database := flag.String("db", os.Getenv("WE_TEST_DATABASE_URL"), "allocated fixture database URL")
+	database := flag.String("db", "", "allocated fixture database URL")
 	pgContainer := flag.String("pg-container", os.Getenv("WE_FIXTURE_CONTAINER_ID"), "Docker container of PostgreSQL to kill; empty disables this fault")
 	duration := flag.Duration("duration", 90*time.Second, "how long to send events and inject faults")
 	rate := flag.Int("rate", 120, "events per second")
@@ -334,6 +339,12 @@ func run() {
 	staleRoundsFlag := flag.Int("stale-rounds", 3, "rounds of the directed stale-worker scenario")
 	failover := flag.String("failover", "", "run the isolated primary/standby test instead: sync or async")
 	flag.Parse()
+	if *database == "" {
+		*database = os.Getenv("WE_TEST_DATABASE_URL")
+	}
+	uri, err := fixture.URL(*database)
+	must(err)
+	*database = uri.String()
 	if *failover != "" {
 		if *failover != "sync" && *failover != "async" {
 			must(fmt.Errorf("-failover must be sync or async"))
@@ -353,8 +364,9 @@ func run() {
 		must(fixture.DedicatedCluster(context.Background(), *database))
 	}
 	must(fixture.Output(*out))
-	apiAddr, err := fixture.AvailablePort(os.Getenv("WE_FIXTURE_API_PORT"))
+	listener, apiAddr, err := fixture.ListenerFile(os.Getenv("WE_FIXTURE_API_PORT"))
 	must(err)
+	defer listener.Close()
 	sinkAddr, err := fixture.Port(os.Getenv("WE_FIXTURE_SINK_PORT"))
 	must(err)
 	ln, err := net.Listen("tcp", sinkAddr)
@@ -387,7 +399,7 @@ func run() {
 		"WE_SECRET_KEY=Y2hhb3Mtb25seS1rZXktbm90LWZvci1wcm9kLTAwMDE=", "WE_SETUP_TOKEN=chaos", "WE_OUTBOUND_MODE=trusted", "WE_LOG_LEVEL=warn",
 		"WE_DEFAULT_INGEST_RATE_PER_SEC=100000", "WE_API_RATE_PER_SEC=100000", "WE_DB_MAX_CONNS=10", "WE_WORKER_CONCURRENCY=32",
 		"WE_WORKER_POLL_INTERVAL_MS=200", "WE_LEASE_MARGIN_SECONDS=1", "WE_SHUTDOWN_GRACE_SECONDS=2")
-	procs := []*proc{{name: "api", bin: *bin, env: append(append([]string{}, common...), "WE_ROLE=api", "WE_LISTEN_ADDR="+apiAddr)}}
+	procs := []*proc{{name: "api", bin: *bin, listener: listener, env: append(append([]string{}, common...), "WE_ROLE=api", "WE_LISTEN_ADDR="+apiAddr)}}
 	for i := 0; i < *workers; i++ {
 		procs = append(procs, &proc{name: fmt.Sprintf("worker-%d", i+1), bin: *bin,
 			env: append(append([]string{}, common...), "WE_ROLE=worker", "WE_LISTEN_ADDR=127.0.0.1:0")})
@@ -399,10 +411,11 @@ func run() {
 		}
 		time.Sleep(2500 * time.Millisecond)
 	}()
+	readyClient := &http.Client{Timeout: 250 * time.Millisecond}
 	waitReady := func(d time.Duration) bool {
 		deadline := time.Now().Add(d)
 		for time.Now().Before(deadline) {
-			resp, err := http.Get(base + "/readyz")
+			resp, err := readyClient.Get(base + "/readyz")
 			if err == nil {
 				resp.Body.Close()
 				if resp.StatusCode == 200 {

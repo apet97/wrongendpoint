@@ -180,19 +180,20 @@ deterministic tests.
 
 ### Reproduce
 
+Supply a fresh database URL and name, owner marker, labelled container ID, API and
+receiver ports, and private output directory for each run. Build the server and run
+one of the following commands with that allocation. [Fixture setup](../CONTRIBUTING.md#supplying-a-fixture)
+
 ```sh
-make db
-make chaos                                            # 90 s
-go run ./bench/cmd/chaos -duration 5m -out bench/results
-go run ./bench/cmd/chaos -seed 1796484785574182000    # the same fault schedule
+make chaos
+# With a separate fresh allocation, choose the duration or replay a fault schedule.
+go run ./bench/cmd/chaos -duration 5m -seed 1796484785574182000
 ```
 
-The tool kills the PostgreSQL container named by `-pg-container` (default
-`wrongendpoint-dev-pg`). Do not point it at a database that you need. Before it starts, it
-checks that the container publishes the port of the database URL, and it stops if not.
-Use `-pg-container=` to run without the PostgreSQL fault. The same seed gives
-the same schedule of faults, but not the same timing, so a run is not bit-for-bit
-repeatable.
+The PostgreSQL fault targets the full container ID in `WE_FIXTURE_CONTAINER_ID`.
+Supply a dedicated cluster with unused maintenance databases for that fault.
+Use `-pg-container=` to exercise application process faults alone.
+The caller owns teardown. A seed repeats the fault schedule. Process timing can vary.
 
 ## 3. Deterministic tests
 
@@ -231,7 +232,19 @@ after the delivery had finished through another path. Such rows are now closed (
 
 ## Streaming replica and promotion
 
-From the repository root, run `make build`, then `go run ./bench/cmd/chaos -failover sync` and `go run ./bench/cmd/chaos -failover async`. Docker Compose starts a fresh pair from `deploy/compose.replica.yml`, on random loopback ports. The harness generates a password, verifies each container's project, service, name and ID, and removes only those resources. It does not use the ordinary chaos database.
+Build once with `make build`. Supply a separately allocated, already streaming
+primary and standby pair for **each** mode. Both servers must have the allocated
+database name and owner marker, matching credentials, distinct published loopback
+ports, and distinct full container IDs bearing the owner label. Supply the primary
+through `WE_TEST_DATABASE_URL` and `WE_FIXTURE_CONTAINER_ID`, and the standby through
+`WE_FIXTURE_REPLICA_URL` and `WE_FIXTURE_REPLICA_CONTAINER_ID`. Supply the allocated
+API port and marked output directory as for ordinary chaos. [Fixture setup](../CONTRIBUTING.md#supplying-a-fixture)
+
+Run `go run ./bench/cmd/chaos -failover sync` with the first allocation and
+`go run ./bench/cmd/chaos -failover async` with the second. After promotion the
+original primary is stopped and the former standby is running as the writable
+primary. The caller is responsible for teardown of each pair, including after
+partial failure.
 
 The API process starts once. Its pgx connection string lists both hosts and ports with `target_session_attrs=read-write`. The harness checks each acknowledgement against its stored UUID and sequence number. After a forced primary kill it calls `pg_promote()` on the standby and verifies another write, without restarting the API. `synchronous_standby_names='FIRST 1 (we_replica)'` requires one synchronous standby after it begins streaming. Set it only once the standby is ready: a synchronous commit can wait indefinitely without a suitable standby.
 

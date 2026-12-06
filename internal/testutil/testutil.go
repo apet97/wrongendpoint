@@ -94,7 +94,8 @@ func Start(t testing.TB, o Options) *Env {
 	if o.Config != nil {
 		o.Config(cfg)
 	}
-	if err := fixture.CheckApplicationURL(t.Context(), cfg.DatabaseURL); err != nil {
+	cfg.DatabaseURL, err = fixture.ApplicationURL(t.Context(), cfg.DatabaseURL)
+	if err != nil {
 		ln.Close()
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func Start(t testing.TB, o Options) *Env {
 		t.Fatalf("start app: %v", err)
 	}
 	a.Listener = ln
-	env := &Env{T: t, App: a, Cfg: cfg, BaseURL: base.String(), DBURL: o.DBURL, stop: cancel, done: make(chan struct{})}
+	env := &Env{T: t, App: a, Cfg: cfg, BaseURL: base.String(), DBURL: cfg.DatabaseURL, stop: cancel, done: make(chan struct{})}
 	if cfg.Role == "worker" {
 		ln.Close()
 	}

@@ -2,8 +2,11 @@ package testutil
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/db"
@@ -89,6 +92,46 @@ func TestIndependentFixtureAlertReservations(t *testing.T) {
 		return nil
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFixtureUnrelatedWaiterDoesNotReleaseBarrier(t *testing.T) {
+	ctx := t.Context()
+	pool := func() *pgxpool.Pool {
+		p, err := db.Connect(ctx, NewDatabase(t), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.Close)
+		if _, err := p.Exec(ctx, "create table fixture_waiter(id int primary key); insert into fixture_waiter values (1)"); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b := pool(), pool()
+	hold := func(p *pgxpool.Pool) pgx.Tx {
+		tx, err := p.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if _, err = tx.Exec(ctx, "select * from fixture_waiter for update"); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	first, other := hold(a), hold(b)
+	done := make(chan error, 1)
+	go func() { _, err := b.Exec(ctx, "update fixture_waiter set id=id"); done <- err }()
+	Eventually(t, 5*time.Second, "the second schema's writer to block", func() bool { n, err := BlockedQueries(ctx, b, other, "%fixture_waiter%"); return err == nil && n == 1 })
+	if n, err := BlockedQueries(ctx, a, first, "%fixture_waiter%"); err != nil || n != 0 {
+		t.Fatal("foreign wait satisfied the first barrier")
+	}
+	if err := other.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 }

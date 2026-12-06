@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +16,11 @@ import (
 // Schema creates a test's application tables under a private search path.
 // Only the shared pg_trgm extension lives in public, outside the cleanup scope.
 func Schema(ctx context.Context, raw string) (string, func(context.Context) error, error) {
+	u, err := URL(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	raw = u.String()
 	c, err := Open(ctx, raw, true)
 	if err != nil {
 		return "", nil, err
@@ -53,49 +59,54 @@ func Schema(ctx context.Context, raw string) (string, func(context.Context) erro
 			return err
 		})
 	}
-	u, _ := url.Parse(raw)
 	q := u.Query()
 	q.Set("search_path", name+",public")
 	u.RawQuery = q.Encode()
 	return u.String(), cleanup, nil
 }
 
-// CheckApplicationURL revalidates an existing test schema when another app or
-// worker reuses it. Unscoped callers must supply a fresh marked database.
-func CheckApplicationURL(ctx context.Context, raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return errors.New("invalid fixture URL")
-	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return errors.New("invalid fixture URL options")
+// ApplicationURL returns the canonical URL after validating the database and
+// any schema allocation. Reused workers must pass the same ownership check.
+func ApplicationURL(ctx context.Context, raw string) (string, error) {
+	base, query, _ := strings.Cut(raw, "?")
+	q, err := url.ParseQuery(query)
+	if err != nil || q.Encode() != query {
+		return "", errors.New("invalid fixture URL options")
 	}
 	path := q.Get("search_path")
-	if path == "" {
-		c, err := Open(ctx, raw, true)
-		if err != nil {
-			return err
+	var schema string
+	if _, scoped := q["search_path"]; scoped {
+		m := schemaPath.FindStringSubmatch(path)
+		if m == nil || len(q["search_path"]) != 1 {
+			return "", errors.New("invalid fixture search path")
 		}
-		return c.Close(ctx)
+		schema = m[1]
+		q.Del("search_path")
 	}
-	m := schemaPath.FindStringSubmatch(path)
-	if m == nil || len(q["search_path"]) != 1 || q.Encode() != u.RawQuery {
-		return errors.New("invalid fixture search path")
-	}
-	q.Del("search_path")
-	u.RawQuery = q.Encode()
-	c, err := Open(ctx, u.String(), true)
+	u, err := URL(base + "?" + q.Encode())
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer c.Close(ctx)
-	var owned bool
-	err = c.QueryRow(ctx, "SELECT obj_description(oid,'pg_namespace')=$2 FROM pg_namespace WHERE nspname=$1", m[1], "we-fixture:"+os.Getenv("WE_FIXTURE_OWNER")+":"+m[1]).Scan(&owned)
-	if err != nil || !owned {
-		return errors.New("fixture schema ownership mismatch")
+	conn, err := Open(ctx, u.String(), true)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	defer conn.Close(ctx)
+	if schema != "" {
+		var owned bool
+		err = conn.QueryRow(ctx, `SELECT pg_catalog.obj_description(oid,'pg_namespace')=$2 FROM pg_catalog.pg_namespace WHERE nspname=$1`, schema, "we-fixture:"+os.Getenv("WE_FIXTURE_OWNER")+":"+schema).Scan(&owned)
+		if err != nil || !owned {
+			return "", errors.New("fixture schema ownership mismatch")
+		}
+		q.Set("search_path", path)
+		u.RawQuery = q.Encode()
+	}
+	return u.String(), nil
+}
+
+func CheckApplicationURL(ctx context.Context, raw string) error {
+	_, err := ApplicationURL(ctx, raw)
+	return err
 }
 
 var schemaPath = regexp.MustCompile(`^(we_test_[a-z2-7]{16}),public$`)

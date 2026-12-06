@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
-
 	"syscall"
 	"time"
 
@@ -20,11 +20,12 @@ func run() error {
 		return err
 	}
 	port := os.Getenv("WE_E2E_PORT")
-	addr, err := fixture.AvailablePort(port)
+	listener, addr, err := fixture.ListenerFile(port)
 	if err != nil {
 		return err
 	}
-	base := "http://localhost:" + port
+	defer listener.Close()
+	base := "http://127.0.0.1:" + port
 	if base != os.Getenv("WE_BASE_URL") || addr != os.Getenv("WE_LISTEN_ADDR") {
 		return errors.New("browser fixture listener mismatch")
 	}
@@ -47,9 +48,34 @@ func run() error {
 			fmt.Fprintln(os.Stderr, "fixture schema cleanup failed")
 		}
 	}()
-	cmd := exec.CommandContext(ctx, "./bin/wrongendpoint-server", "serve")
+	cmd := exec.CommandContext(ctx, "./bin/wrongendpoint-server", "serve", "-listen-fd=3")
+	cmd.ExtraFiles = []*os.File{listener}
 	cmd.Env = append(os.Environ(), "WE_DATABASE_URL="+raw, "WE_OIDC_ISSUER="+issuer.URL, "WE_OIDC_CLIENT_ID=fixture-client", "WE_OIDC_CLIENT_SECRET=fixture-secret")
-	return cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	// Only this process or its child can serve on the retained socket.
+	// Playwright waits for this line before giving any page its credentials.
+	client := &http.Client{Timeout: 250 * time.Millisecond}
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-tick.C:
+			resp, err := client.Get(base + "/readyz")
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					fmt.Println("Fixture API ready")
+					return <-done
+				}
+			}
+		}
+	}
 }
 func main() {
 	if err := run(); err != nil {

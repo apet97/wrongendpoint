@@ -33,15 +33,14 @@ export default defineConfig({
   quiet: true,
   reporter: [['./tests/status-reporter.ts']],
   use: {
-    baseURL: `http://localhost:${port}`,
+    baseURL: `http://127.0.0.1:${port}`,
     ...engines[engine],
     trace: 'off', screenshot: 'off', video: 'off',
     viewport: { width: 1440, height: 900 },
   },
   webServer: probe ? undefined : {
     command: './scripts/serve.sh',
-    url: `http://localhost:${port}/readyz`,
-    reuseExistingServer: false,
+    wait: { stdout: /^Fixture API ready$/m },
     gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
     timeout: 60_000,
     stdout: 'ignore',

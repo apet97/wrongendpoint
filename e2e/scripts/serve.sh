@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 # and marked by the caller, and the application requires a fresh public schema.
 export WE_DATABASE_URL="$WE_TEST_DATABASE_URL"
 export WE_LISTEN_ADDR="127.0.0.1:$WE_E2E_PORT"
-export WE_BASE_URL="http://localhost:$WE_E2E_PORT"
+export WE_BASE_URL="http://127.0.0.1:$WE_E2E_PORT"
 export WE_INGEST_BASE_URL="$WE_BASE_URL"
 export WE_ROLE=all
 export WE_SECRET_KEY="ZTJlLW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE="

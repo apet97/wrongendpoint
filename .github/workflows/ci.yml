@@ -37,9 +37,10 @@ jobs:
           git diff --exit-code -- api/openapi.yaml api/llms.txt sdk/typescript/src/generated
       - run: make lint
       - name: Go tests with the race detector
-        run: make test-race
+        run: python3 scripts/fixture-go-test.py ./... -count=1 -race
       - run: make test-js
       - run: python3 bench/test_safe_summary.py
+      - run: python3 bench/test_fixture_tools.py
 
   e2e:
     name: End-to-end and accessibility tests (${{ matrix.browser }})
@@ -108,6 +109,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/test-fixture
+      - run: bash .github/actions/test-fixture/check-cluster-guard.sh
       - run: make chaos
       - run: python3 bench/safe-summary.py chaos
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -135,7 +137,7 @@ jobs:
           ./bin/wrongendpoint-server.exe version
           ./bin/wrongendpoint.exe sign --provider github --secret s3cret --data "{}"
       - name: Unit tests
-        run: go test ./... -short -count=1
+        run: python scripts/fixture-go-test.py ./... -short -count=1
       - name: Start the PostgreSQL server of the runner image
         shell: pwsh
         run: |
@@ -156,7 +158,7 @@ jobs:
           $env:WE_FIXTURE_OWNER = $owner
           $env:WE_FIXTURE_DATABASE = $db
           $env:WE_TEST_DATABASE_URL = "postgres://postgres:root@127.0.0.1:5432/${db}?sslmode=disable"
-          go test ./internal/integration/ -short -count=1
+          python scripts/fixture-go-test.py ./internal/integration/ -short -count=1
 
   image:
     name: Container image builds

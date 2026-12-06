@@ -15,9 +15,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from fixture_pg import psql_env
-
-ROOT = Path(__file__).resolve().parents[1]
+from fixture_pg import check_fixture, psql_env
 
 
 def wait(reason, check, timeout=45):
@@ -45,15 +43,8 @@ def run(mode, binary, out):
         raise ValueError("distinct containers and allocated output directory required")
 
     def guard(mode, service="primary"):
-        subprocess.run(
-            ["go", "run", "./internal/testutil/fixture/cmd/fixture-check", mode],
-            cwd=ROOT,
-            check=True,
-            env={
-                **os.environ,
-                "WE_TEST_DATABASE_URL": urls[service],
-                "WE_FIXTURE_CONTAINER_ID": ids[service],
-            },
+        urls[service] = check_fixture(
+            mode, urls[service], WE_FIXTURE_CONTAINER_ID=ids[service]
         )
 
     guard("output")
@@ -72,8 +63,6 @@ def run(mode, binary, out):
     port = int(os.environ["WE_FIXTURE_API_PORT"])
     if not 1 <= port <= 65535:
         raise ValueError("invalid allocated API port")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", port))
     addr = f"127.0.0.1:{port}"
     base = "http://" + addr
     proc = None
@@ -102,7 +91,10 @@ def run(mode, binary, out):
             stderr=subprocess.DEVNULL,
         ).strip()
 
+    listener = socket.socket()
     try:
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
         if (
             sql("primary", "select pg_is_in_recovery()") != "f"
             or sql("replica", "select pg_is_in_recovery()") != "t"
@@ -160,7 +152,8 @@ def run(mode, binary, out):
             "WE_LOG_LEVEL": "warn",
         }
         proc = subprocess.Popen(
-            [str(binary.resolve()), "serve"],
+            [str(binary.resolve()), "serve", f"-listen-fd={listener.fileno()}"],
+            pass_fds=(listener.fileno(),),
             env=server_env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -265,6 +258,7 @@ def run(mode, binary, out):
         if mode == "sync" and lost:
             raise RuntimeError("I1 failed with synchronous replication")
     finally:
+        listener.close()
         if proc is not None and proc.poll() is None:
             proc.terminate()
             try:

@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from fixture_pg import psql_env
+from fixture_pg import check_fixture, psql_env
 
 root = Path(__file__).resolve().parents[1]
 code = (root / "internal/store/deliveries.go").read_text()
@@ -43,15 +43,11 @@ INSERT INTO delivery_attempts SELECT md5('12')::uuid,2,'succeeded',now()+interva
     + query
     + ";\nROLLBACK;"
 )
-subprocess.run(
-    ["go", "run", "./internal/testutil/fixture/cmd/fixture-check", "database"],
-    cwd=root,
-    check=True,
-)
+database = check_fixture("database", os.environ["WE_TEST_DATABASE_URL"])
 # Keep database credentials out of subprocess arguments and exceptions.
 p = subprocess.run(
     ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"],
-    env=psql_env(os.environ["WE_TEST_DATABASE_URL"]),
+    env=psql_env(database),
     input=sql,
     text=True,
     capture_output=True,

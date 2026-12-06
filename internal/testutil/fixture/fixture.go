@@ -5,12 +5,15 @@ package fixture
 import (
 	"context"
 	"errors"
+	"io"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,23 +35,44 @@ func Owner() (string, error) {
 // URL admits only a single, explicit loopback peer. Query options such as
 // host, dbname, service, and options can override the apparent URI authority.
 func URL(raw string) (*url.URL, error) {
+	u, _, err := connection(raw)
+	return u, err
+}
+
+// Compare the driver's effective target and credentials before it can dial.
+// Only an unambiguous authority can be passed on to another URI consumer.
+func connection(raw string) (*url.URL, *pgx.ConnConfig, error) {
+	invalid := errors.New("expected the allocated loopback fixture database URL and name")
 	u, err := url.Parse(raw)
 	name := os.Getenv("WE_FIXTURE_DATABASE")
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
-		u.Hostname() != "127.0.0.1" || u.User.Username() == "" ||
+		u.Hostname() != "127.0.0.1" || u.User.Username() == "" || strings.Count(raw, "@") != 1 ||
 		u.Fragment != "" || u.RawPath != "" || u.RawQuery != "sslmode=disable" ||
 		!databasePattern.MatchString(name) || u.Path != "/"+name {
-		return nil, errors.New("expected the allocated loopback fixture database URL and name")
+		return nil, nil, invalid
 	}
-	if _, err := Port(u.Port()); err != nil {
-		return nil, err
+	addr, err := Port(u.Port())
+	if err != nil || addr != u.Host {
+		return nil, nil, invalid
 	}
 	for _, key := range []string{"PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGTARGETSESSIONATTRS", "PGSSLMODE"} {
 		if os.Getenv(key) != "" {
-			return nil, errors.New("ambient PostgreSQL connection settings are not supported for fixtures")
+			return nil, nil, errors.New("ambient PostgreSQL connection settings are not supported for fixtures")
 		}
 	}
-	return u, nil
+	cfg, err := pgx.ParseConfig(raw)
+	password, hasPassword := u.User.Password()
+	if err != nil || cfg.Host != u.Hostname() || strconv.Itoa(int(cfg.Port)) != u.Port() ||
+		cfg.Database != name || cfg.User != u.User.Username() || cfg.Password != password ||
+		len(cfg.Fallbacks) != 0 || cfg.TLSConfig != nil || strings.ContainsRune(cfg.User+cfg.Password, 0) {
+		return nil, nil, invalid
+	}
+	user := url.User(cfg.User)
+	if hasPassword {
+		user = url.UserPassword(cfg.User, cfg.Password)
+	}
+	canonical := &url.URL{Scheme: u.Scheme, User: user, Host: net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))), Path: "/" + cfg.Database, RawQuery: "sslmode=disable"}
+	return canonical, cfg, nil
 }
 
 func Port(port string) (string, error) {
@@ -64,27 +88,28 @@ func Port(port string) (string, error) {
 func Open(ctx context.Context, raw string, fresh bool) (*pgx.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := URL(raw); err != nil {
+	_, cfg, err := connection(raw)
+	if err != nil {
 		return nil, err
 	}
 	owner, err := Owner()
 	if err != nil {
 		return nil, err
 	}
-	c, err := pgx.Connect(ctx, raw)
+	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, errors.New("cannot connect to fixture database")
 	}
 	var ok bool
 	err = c.QueryRow(ctx, `SELECT current_database()=$1 AND current_schema()='public' AND
  coalesce(shobj_description(oid,'pg_database'),'')='we-fixture:' || $2
- FROM pg_database WHERE datname=current_database()`, os.Getenv("WE_FIXTURE_DATABASE"), owner).Scan(&ok)
+ FROM pg_catalog.pg_database WHERE datname=current_database()`, os.Getenv("WE_FIXTURE_DATABASE"), owner).Scan(&ok)
 	if err != nil || !ok {
 		c.Close(ctx)
 		return nil, errors.New("fixture database ownership mismatch")
 	}
 	if fresh {
-		err = c.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v','m','f','S'))`).Scan(&ok)
+		err = c.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v','m','f','S'))`).Scan(&ok)
 		if err != nil || !ok {
 			c.Close(ctx)
 			return nil, errors.New("fixture requires an empty application schema")
@@ -95,78 +120,102 @@ func Open(ctx context.Context, raw string, fresh bool) (*pgx.Conn, error) {
 
 // OutputOwner verifies the directory assigned to this run.
 func OutputOwner(dir string) error {
-	owner, err := Owner()
+	root, err := openOutput(dir)
 	if err != nil {
 		return err
 	}
+	return root.Close()
+}
+
+// Pin the directory while checking its marker and creating an output file.
+func openOutput(dir string) (*os.Root, error) {
+	owner, err := Owner()
+	if err != nil {
+		return nil, err
+	}
 	if !filepath.IsAbs(dir) || dir != os.Getenv("WE_FIXTURE_OUTPUT_DIR") {
-		return errors.New("expected the allocated absolute output directory")
+		return nil, errors.New("expected the allocated absolute output directory")
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
-		return errors.New("invalid fixture output directory")
+		return nil, errors.New("invalid fixture output directory")
 	}
-	marker := filepath.Join(dir, ".we-fixture-owner")
-	info, err = os.Lstat(marker)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(owner)+1) {
-		return errors.New("invalid fixture owner marker")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
 	}
-	b, err := os.ReadFile(marker)
-	if err != nil || string(b) != owner+"\n" {
-		return errors.New("fixture output ownership mismatch")
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		root.Close()
+		return nil, errors.New("fixture output directory changed")
 	}
-	return nil
+	const marker = ".we-fixture-owner"
+	marked, err := root.Lstat(marker)
+	if err != nil || !marked.Mode().IsRegular() || marked.Size() != int64(len(owner)+1) {
+		root.Close()
+		return nil, errors.New("invalid fixture owner marker")
+	}
+	f, err := root.Open(marker)
+	if err != nil {
+		root.Close()
+		return nil, errors.New("invalid fixture owner marker")
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(marked, actual) {
+		root.Close()
+		return nil, errors.New("fixture owner marker changed")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(owner)+2)))
+	if err != nil || string(data) != owner+"\n" {
+		root.Close()
+		return nil, errors.New("fixture output ownership mismatch")
+	}
+	return root, nil
 }
 
 // Output checks that benchmark writers can create reports without replacing
 // any previous output.
 func Output(dir string) error {
-	if err := OutputOwner(dir); err != nil {
+	root, err := openOutput(dir)
+	if err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dir)
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil || len(entries) != 1 {
 		return errors.New("fixture output must contain only its owner marker")
 	}
 	return nil
 }
 
-// AvailablePort detects a stale or conflicting allocation before the fixture starts.
-func AvailablePort(port string) (string, error) {
+// ListenerFile keeps the supplied port bound even while a child restarts.
+func ListenerFile(port string) (*os.File, string, error) {
 	addr, err := Port(port)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen("tcp4", addr)
 	if err != nil {
-		return "", errors.New("allocated listener port is occupied")
+		return nil, "", errors.New("allocated listener port is occupied")
 	}
-	return addr, ln.Close()
-}
-
-// DedicatedCluster guards cluster-wide faults against a container that has
-// also been used to host an unrelated database.
-func DedicatedCluster(ctx context.Context, raw string) error {
-	c, err := Open(ctx, raw, false)
-	if err != nil {
-		return err
-	}
-	defer c.Close(ctx)
-	var exclusive bool
-	err = c.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname NOT IN (current_database(),'template0','template1','postgres'))`).Scan(&exclusive)
-	if err != nil || !exclusive {
-		return errors.New("fixture container must serve a dedicated database cluster")
-	}
-	return nil
+	defer ln.Close()
+	file, err := ln.(*net.TCPListener).File()
+	return file, addr, err
 }
 
 // WriteReport creates a private file once. A stale file or symlink appearing
 // after preflight must never be followed or truncated.
 func WriteReport(dir, name string, data []byte) error {
-	if err := OutputOwner(dir); err != nil {
+	if !filepath.IsLocal(name) || name != filepath.Base(name) || name == "." {
+		return errors.New("invalid fixture report name")
+	}
+	root, err := openOutput(dir)
+	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}

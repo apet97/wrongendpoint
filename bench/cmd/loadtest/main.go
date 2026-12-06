@@ -212,7 +212,7 @@ func main() {
 func run() {
 	out := flag.String("out", os.Getenv("WE_FIXTURE_OUTPUT_DIR"), "directory for the report")
 	bin := flag.String("bin", "bin/wrongendpoint-server", "server binary")
-	database := flag.String("db", os.Getenv("WE_TEST_DATABASE_URL"), "allocated fixture database URL")
+	database := flag.String("db", "", "allocated fixture database URL")
 	events := flag.Int("events", 6000, "requests per ingestion scenario")
 	conc := flag.Int("concurrency", 32, "concurrent senders")
 	dbConns := flag.Int("db-conns", 20, "server database pool size")
@@ -221,11 +221,19 @@ func run() {
 	regularSearch := flag.Bool("regular-search-fixture", false, "check the exact 21,520-event default benchmark fixture instead of requiring a million events")
 	searchOnly := flag.String("search-only", "", "reuse the allocated database; measure all, rare, mid, or common search")
 	flag.Parse()
+	if *database == "" {
+		*database = os.Getenv("WE_TEST_DATABASE_URL")
+	}
+
 	ctx := context.Background()
 
 	must(fixture.Output(*out))
-	addr, err := fixture.AvailablePort(os.Getenv("WE_FIXTURE_API_PORT"))
+	uri, err := fixture.URL(*database)
 	must(err)
+	*database = uri.String()
+	listener, addr, err := fixture.ListenerFile(os.Getenv("WE_FIXTURE_API_PORT"))
+	must(err)
+	defer listener.Close()
 	sinkAddr, err := fixture.Port(os.Getenv("WE_FIXTURE_SINK_PORT"))
 	must(err)
 	sinkListener, err := net.Listen("tcp", sinkAddr)
@@ -242,7 +250,8 @@ func run() {
 	conn.Close(ctx)
 	base := "http://" + addr
 
-	server := exec.Command(*bin, "serve")
+	server := exec.Command(*bin, "serve", "-listen-fd=3")
+	server.ExtraFiles = []*os.File{listener}
 	server.Env = append(os.Environ(), "WE_DATABASE_URL="+dbURL, "WE_LISTEN_ADDR="+addr, "WE_BASE_URL="+base, "WE_INGEST_BASE_URL="+base,
 		"WE_SECRET_KEY=YmVuY2gtb25seS1rZXktbm90LWZvci1wcm9kLTAwMDE=", "WE_SETUP_TOKEN=bench", "WE_OUTBOUND_MODE=trusted", "WE_LOG_LEVEL=error",
 		"WE_DEFAULT_INGEST_RATE_PER_SEC=100000", "WE_DB_MAX_CONNS="+strconv.Itoa(*dbConns), "WE_WORKER_CONCURRENCY=64", "WE_WORKER_POLL_INTERVAL_MS=100",
@@ -254,11 +263,14 @@ func run() {
 		server.Wait()                          //nolint:errcheck
 	})
 	defer stopServer()
+	readyClient := &http.Client{Timeout: 250 * time.Millisecond}
 	for i := 0; ; i++ {
-		resp, err := http.Get(base + "/readyz")
-		if err == nil && resp.StatusCode == 200 {
+		resp, err := readyClient.Get(base + "/readyz")
+		if err == nil {
 			resp.Body.Close()
-			break
+			if resp.StatusCode == 200 {
+				break
+			}
 		}
 		if i > 100 {
 			must(fmt.Errorf("server did not start"))

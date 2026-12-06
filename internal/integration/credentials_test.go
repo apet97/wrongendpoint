@@ -25,7 +25,7 @@ func TestDestinationURLChangeRequiresAuthForNewOrigin(t *testing.T) {
 
 	r := f.c.Patch("/destinations/"+dest, map[string]any{"url": sinkB.URL + "/hook"}).Want(422)
 	if r.Code() != "auth_required_for_new_origin" {
-		t.Fatalf("origin change without auth: code %q, want auth_required_for_new_origin", r.Code())
+		t.Fatal("origin change without auth must return auth_required_for_new_origin")
 	}
 
 	f.c.Patch("/destinations/"+dest, map[string]any{"url": sinkA.URL + "/moved"}).Want(200)
@@ -36,7 +36,7 @@ func TestDestinationURLChangeRequiresAuthForNewOrigin(t *testing.T) {
 		t.Fatal("a path-only change must keep the credentials")
 	}
 	if got := reqs[len(reqs)-1].Path; !strings.HasPrefix(got, "/moved") {
-		t.Fatalf("delivery went to %q, want the new path", got)
+		t.Fatal("delivery must use the new path")
 	}
 
 	member := invite(t, f.env, f.c, "member@example.com", "member")
@@ -68,12 +68,12 @@ func TestDestinationURLChangeRequiresAuthForNewOrigin(t *testing.T) {
 	f.waitDeliveries("&destination_id="+dest, "succeeded", 3, 10*time.Second)
 	reqs = sinkA.Requests()
 	if got := reqs[len(reqs)-1].Header.Get("Authorization"); got != "" {
-		t.Fatalf("auth type none must clear the credentials, got Authorization %q", got)
+		t.Fatal("auth type none left an Authorization header")
 	}
 
 	plain := f.destination("no-creds", sinkA.URL+"/plain", nil)
 	if r := f.c.Patch("/destinations/"+plain, map[string]any{"url": sinkB.URL + "/plain"}).Want(422); r.Code() != "auth_required_for_new_origin" {
-		t.Fatal(r.Code())
+		t.Fatal("new origin requires explicit authentication choice")
 	}
 	f.c.Patch("/destinations/"+plain, map[string]any{"url": sinkB.URL + "/plain", "auth": map[string]any{"type": "none"}}).Want(200)
 }
@@ -93,27 +93,25 @@ func TestTestCaseCredentialHeadersAreEncrypted(t *testing.T) {
 		"assertions": []map[string]any{{"type": "status", "op": "equals", "value": "2xx"}}}).Want(201)
 	tcID := tc.Str("id")
 	if strings.Contains(string(tc.Raw), "TC-SEKRET-1") {
-		t.Fatalf("the create response returns the credential in clear text: %.400s", tc.Raw)
+		t.Fatal("the create response returns the credential in clear text")
 	}
 
 	var stored string
 	if err := f.env.App.Pool.QueryRow(context.Background(), `SELECT request::text FROM test_cases WHERE id = $1`, tcID).Scan(&stored); err != nil {
-		t.Fatal(err)
+		t.Fatal("could not read the stored credential fixture")
 	}
 	if strings.Contains(stored, "TC-SEKRET-1") {
-		t.Fatalf("the credential header is stored in clear text: %.400s", stored)
+		t.Fatal("the credential header is stored in clear text")
 	}
 
 	got := viewer.Get("/test-cases/" + tcID).Want(200)
-	if strings.Contains(string(got.Raw), "TC-SEKRET-1") || !strings.Contains(string(got.Raw), `"sensitive":true`) {
-		t.Fatalf("the credential must be masked with sensitive true: %.400s", got.Raw)
-	}
+	requireMaskedCredential(t, got.Raw, "TC-SEKRET-1")
 	if r := viewer.Get("/test-cases/" + tcID + "?reveal=true"); r.Status != 403 || r.Code() != "reveal_not_permitted" {
-		t.Fatalf("reveal as viewer: status %d code %q", r.Status, r.Code())
+		t.Fatal("viewer reveal must return forbidden with reveal_not_permitted")
 	}
 	revealed := owner.Get("/test-cases/" + tcID + "?reveal=true").Want(200)
 	if !strings.Contains(string(revealed.Raw), "TC-SEKRET-1") {
-		t.Fatalf("reveal must return the stored value: %.400s", revealed.Raw)
+		t.Fatal("reveal must return the stored value")
 	}
 	audited := false
 	for _, e := range owner.Get("/audit-log?action=test_case.reveal").Want(200).Items() {
@@ -154,26 +152,26 @@ func TestTestCaseCredentialHeadersAreEncrypted(t *testing.T) {
 	evID := ev.Str("id")
 	for _, s := range []string{"EV-SEKRET-AUTH", "EV-SEKRET-KEY"} {
 		if strings.Contains(string(ev.Raw), s) {
-			t.Fatalf("from-event response contains %s in clear text", s)
+			t.Fatal("from-event response contains a cleartext credential")
 		}
 	}
 	if err := f.env.App.Pool.QueryRow(context.Background(), `SELECT request::text FROM test_cases WHERE id = $1`, evID).Scan(&stored); err != nil {
-		t.Fatal(err)
+		t.Fatal("could not read the stored event test case")
 	}
 	for _, s := range []string{"EV-SEKRET-AUTH", "EV-SEKRET-KEY"} {
 		if strings.Contains(stored, s) {
-			t.Fatalf("from-event row stores %s in clear text", s)
+			t.Fatal("from-event row stores a cleartext credential")
 		}
 	}
 	body := viewer.Get("/test-cases/" + evID).Want(200)
 	if strings.Contains(string(body.Raw), "EV-SEKRET-CARD") {
-		t.Fatalf("the body shown to a viewer must have the endpoint's body redaction applied: %.400s", body.Raw)
+		t.Fatal("the body shown to a viewer must have the endpoint's body redaction applied")
 	}
 	if !strings.Contains(string(body.Raw), `"body_redacted":true`) {
-		t.Fatalf("body_redacted must be set: %.400s", body.Raw)
+		t.Fatal("body_redacted must be set")
 	}
 	if r := owner.Get("/test-cases/" + evID + "?reveal=true").Want(200); !strings.Contains(string(r.Raw), "EV-SEKRET-CARD") || !strings.Contains(string(r.Raw), "EV-SEKRET-AUTH") {
-		t.Fatalf("reveal must return the original body and headers: %.400s", r.Raw)
+		t.Fatal("reveal must return the original body and headers")
 	}
 	_ = epID
 }
@@ -196,7 +194,7 @@ func TestSavedRequestDisplayIsConsistentAcrossResponses(t *testing.T) {
 	}
 	var rep api.TestCase
 	if err := json.Unmarshal(direct.Raw, &rep); err != nil {
-		t.Fatal(err)
+		t.Fatal("masked test case has an invalid representation")
 	}
 	rep.Request.Path = "/new"
 	f.c.Patch("/test-cases/"+rep.ID, map[string]any{"request": rep.Request}).Want(200)
@@ -218,35 +216,35 @@ func TestTestCaseSensitiveHeaderBackfill(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO test_cases (id, workspace_id, name, target, request, assertions)
 		VALUES ($1, $2, 'legacy', '{"type":"url","url":"http://localhost:1/"}',
 		'{"method":"POST","path":"/","headers":[{"name":"Authorization","value":"LEGACY-SEKRET"},{"name":"X-Keep","value":"plain"}]}', '[]')`, id, ws); err != nil {
-		t.Fatal(err)
+		t.Fatal("could not insert the legacy credential fixture")
 	}
 	ep, _ := f.endpoint(map[string]any{"redaction": map[string]any{"headers": []string{"X-Customer-Key"}}})
 	if _, err := pool.Exec(ctx, `UPDATE test_cases SET target=jsonb_build_object('type','endpoint','id',$2::text), request=jsonb_set(request,'{headers}',(request->'headers') || '[{"name":"x-customer-key","value":"CUSTOM-LEGACY"}]'::jsonb) WHERE id=$1`, id, ep); err != nil {
-		t.Fatal(err)
+		t.Fatal("could not configure the legacy credential fixture")
 	}
 	n, err := st.MigrateTestCaseSensitiveHeaders(ctx, delivery.IsSensitiveHeader)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("credential backfill failed")
 	}
 	if n != 1 {
 		t.Fatalf("backfill converted %d rows, want 1", n)
 	}
 	var stored string
 	if err := pool.QueryRow(ctx, `SELECT request::text FROM test_cases WHERE id = $1`, id).Scan(&stored); err != nil {
-		t.Fatal(err)
+		t.Fatal("could not read the backfilled request")
 	}
 	if strings.Contains(stored, "LEGACY-SEKRET") || strings.Contains(stored, "CUSTOM-LEGACY") || !strings.Contains(stored, "plain") {
-		t.Fatalf("backfill result: %s", stored)
+		t.Fatal("backfill did not preserve the public value and seal both credentials")
 	}
 	headers, err := st.TestCaseSensitiveHeaders(ctx, ws, id)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("could not read the sealed credential headers")
 	}
 	if len(headers) != 2 || headers[0].Value != "LEGACY-SEKRET" || headers[1].Value != "CUSTOM-LEGACY" {
-		t.Fatalf("sealed headers: %+v", headers)
+		t.Fatal("sealed headers did not round-trip")
 	}
 	if n, err = st.MigrateTestCaseSensitiveHeaders(ctx, delivery.IsSensitiveHeader); err != nil || n != 0 {
-		t.Fatalf("backfill must be idempotent: n=%d err=%v", n, err)
+		t.Fatal("repeating the credential backfill must succeed without changes")
 	}
 }
 
@@ -279,7 +277,7 @@ func makeLatestEventUnreadable(t *testing.T, f *fixture) {
 	t.Helper()
 	tag, err := f.env.App.Pool.Exec(t.Context(), `UPDATE events SET headers = '{}'::jsonb WHERE id = (SELECT id FROM events ORDER BY id DESC LIMIT 1)`)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("prepare unreadable event: %s, %v", tag, err)
+		t.Fatal("expected to prepare exactly one unreadable event")
 	}
 }
 
@@ -299,7 +297,7 @@ func TestExportEndMarker(t *testing.T) {
 		Count    int    `json:"count"`
 	}
 	if err := json.Unmarshal([]byte(last), &end); err != nil || end.Kind != "end" || !end.Complete || end.Count != n || len(lines) != n+1 {
-		t.Fatalf("last line must be a complete end marker with count %d, got %q (%d lines, err %v)", n, last, len(lines), err)
+		t.Fatal("export has an invalid end marker or count")
 	}
 
 	makeLatestEventUnreadable(t, f)
@@ -312,9 +310,16 @@ func TestExportEndMarker(t *testing.T) {
 		Code string `json:"code"`
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-2]), &errLine); err != nil || errLine.Kind != "error" || errLine.Code != "export_failed" {
-		t.Fatalf("the second to last line must be the error marker, got %q", lines[len(lines)-2])
+		t.Fatal("export lacks the expected error marker")
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &end); err != nil || end.Kind != "end" || end.Complete || end.Count != len(lines)-2 {
-		t.Fatalf("after a failure the end line must report complete false and the emitted count, got %q", lines[len(lines)-1])
+		t.Fatal("failed export has an invalid end marker or count")
+	}
+}
+
+func requireMaskedCredential(t *testing.T, raw []byte, secret string) {
+	t.Helper()
+	if strings.Contains(string(raw), secret) || !strings.Contains(string(raw), `"sensitive":true`) {
+		t.Fatal("credential must be masked and marked sensitive")
 	}
 }
