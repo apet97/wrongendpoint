@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
 const SessionCookie = "we_session"
@@ -36,18 +38,18 @@ func (c DataCredentials) cleanCookie(line string) string {
 }
 
 func (c DataCredentials) platformToken(value string) bool {
-	return strings.HasPrefix(value, "we_") ||
+	return ids.ContainsAPIToken(value) ||
 		(value != "" && (value == c.metricsToken || value == c.setupToken))
 }
 
-func (c DataCredentials) platformAuthorization(value string) bool {
+func (c DataCredentials) platformAuthorization(value string, reserveBearerPrefix bool) bool {
 	for value != "" {
 		value = strings.TrimLeft(value, " \t")
 		part, next, _ := strings.Cut(value, ",")
 		split := strings.IndexAny(part, " \t")
 		if split >= 0 && strings.EqualFold(part[:split], "Bearer") {
 			candidate := strings.TrimLeft(value[split:], " \t")
-			if strings.HasPrefix(candidate, "we_") {
+			if reserveBearerPrefix && strings.HasPrefix(candidate, ids.APITokenPrefix) {
 				return true
 			}
 			// The metrics endpoint accepts the operator's literal token. A
@@ -69,6 +71,11 @@ func (c DataCredentials) platformAuthorization(value string) bool {
 	return false
 }
 
+// URL policy reserves the platform namespace even for incomplete credentials.
+func (c DataCredentials) protectedURLValue(value string) bool {
+	return strings.HasPrefix(value, ids.APITokenPrefix) || c.platformToken(value)
+}
+
 // A protected request target is refused as a whole. Rewriting it could cause
 // URL-bound verification to authenticate bytes other than those sent.
 func (c DataCredentials) ProtectedTarget(u *url.URL) bool {
@@ -76,7 +83,7 @@ func (c DataCredentials) ProtectedTarget(u *url.URL) bool {
 		return true
 	}
 	for part := range strings.SplitSeq(u.Path, "/") {
-		if c.platformToken(part) {
+		if c.protectedURLValue(part) {
 			return true
 		}
 	}
@@ -84,9 +91,9 @@ func (c DataCredentials) ProtectedTarget(u *url.URL) bool {
 		key, value, _ := strings.Cut(pair, "=")
 		key, kerr := url.QueryUnescape(key)
 		value, verr := url.QueryUnescape(value)
-		if kerr != nil || verr != nil || c.platformToken(key) ||
+		if kerr != nil || verr != nil || c.protectedURLValue(key) ||
 			platformCookie(key) || strings.EqualFold(key, "setup_token") ||
-			c.platformToken(value) || c.platformAuthorization(value) {
+			c.protectedURLValue(value) || c.platformAuthorization(value, true) {
 			return true
 		}
 	}
@@ -106,7 +113,7 @@ func (c DataCredentials) PublicHeader(name, value string) (string, bool) {
 		value = c.cleanCookie(value)
 		return value, value != ""
 	}
-	if c.platformToken(strings.TrimSpace(value)) || c.platformAuthorization(value) {
+	if c.platformToken(strings.TrimSpace(value)) || c.platformAuthorization(value, canon == "Authorization" || canon == "Proxy-Authorization") {
 		return "", false
 	}
 	return value, true

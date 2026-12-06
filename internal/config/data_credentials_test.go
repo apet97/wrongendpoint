@@ -1,9 +1,12 @@
 package config
 
 import (
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
 func TestDataOriginConfiguration(t *testing.T) {
@@ -51,6 +54,14 @@ func FuzzPublicCookie(f *testing.F) {
 		if clean != again || ok != ok2 {
 			t.Fatal("cookie projection is not idempotent")
 		}
+
+		// The hyphen and hex suffix cannot encode an issued token. Whatever
+		// bytes the fuzzer supplies, both producer pairs must survive in order.
+		producer := "team=we_design-" + hex.EncodeToString([]byte(line))
+		got, kept := c.PublicHeader("Cookie", producer+"; we_session=private-cookie-value; team=dispatch")
+		if !kept || got != producer+"; team=dispatch" {
+			t.Fatal("public cookie lost or changed a producer pair")
+		}
 	})
 }
 
@@ -64,5 +75,28 @@ func TestOperatorCredentialFields(t *testing.T) {
 	const producer = "Bearer setup values"
 	if value, ok := c.PublicHeader("Authorization", producer); !ok || value != producer {
 		t.Fatal("unrelated producer authorization changed")
+	}
+}
+
+func TestProducerCredentialRecognition(t *testing.T) {
+	issued := ids.APIToken()
+	c := (&Config{SetupToken: "we_operator-secret"}).DataCredentials()
+	for _, producer := range []string{
+		"we_received 2 parcels", "we_design-v2", "Bearer we_design-v2", issued[:len(issued)-1],
+		issued[:len(issued)-1] + "0", issued[:len(issued)-1] + "A",
+	} {
+		if got, ok := c.PublicHeader("X-Producer", producer); !ok || got != producer {
+			t.Fatal("ordinary field was changed")
+		}
+	}
+	for _, protected := range []string{issued, "Bearer " + issued, issued + "; note", issued + "a", "we_" + issued, "we_operator-secret"} {
+		if _, ok := c.PublicHeader("X-Producer", protected); ok {
+			t.Fatal("credential survived in producer field")
+		}
+	}
+	for _, name := range []string{"Authorization", "Proxy-Authorization"} {
+		if _, ok := c.PublicHeader(name, "Bearer we_reserved"); ok {
+			t.Fatal("reserved bearer was admitted")
+		}
 	}
 }

@@ -72,6 +72,15 @@ func TestDataPlaneCredentialBoundary(t *testing.T) {
 				t.Fatal("could not subscribe")
 			}
 
+			shippingNotes := []string{"packed", "we_received 2 parcels", "dispatched"}
+			wantCookies := []string{"trace=a", "team=we_design-v2", "trace=b"}
+			checkFields := func(surface string, fields http.Header) {
+				t.Helper()
+				if !slices.Equal(fields.Values("X-Shipping-Note"), shippingNotes) ||
+					!slices.Equal(fields.Values("Cookie"), wantCookies) {
+					t.Errorf("%s lost or reordered producer fields", surface)
+				}
+			}
 			sendBrowser := func(target string) (string, []byte) {
 				t.Helper()
 				u, err := url.Parse(target)
@@ -80,8 +89,11 @@ func TestDataPlaneCredentialBoundary(t *testing.T) {
 				}
 				req, _ := http.NewRequest("GET", f.env.BaseURL+u.RequestURI(), nil)
 				req.Host = u.Host
-				req.Header["Cookie"] = []string{"we_session=" + session + "; trace=a", "trace=b; we_oidc_browser=oidc-private-marker"}
+				req.Header["Cookie"] = []string{"we_session=" + session + "; trace=a", "team=we_design-v2", "trace=b; we_oidc_browser=oidc-private-marker"}
 				req.Header["Authorization"] = []string{"bEaReR\t" + token, "Bearer producer"}
+				req.Header["X-Shipping-Note"] = shippingNotes
+				req.Header.Add("X-Shipping-Note", token)
+				req.Header.Add("Cookie", "alias="+token)
 				req.Header["X-Repeat"] = []string{"first", "second"}
 				req.Header.Set("Referer", f.env.BaseURL+"/invite/invitation-private-marker")
 				req.Header.Set("X-Wrongendpoint-Workspace", f.c.Workspace)
@@ -115,6 +127,15 @@ func TestDataPlaneCredentialBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 				check("PostgreSQL original", original)
+				var row struct{ Headers []api.Header }
+				if err := json.Unmarshal(original, &row); err != nil {
+					t.Fatal(err)
+				}
+				stored := make(http.Header)
+				for _, field := range row.Headers {
+					stored.Add(field.Name, field.Value)
+				}
+				checkFields("PostgreSQL original", stored)
 				detail := f.c.Get("/events/" + id + "?reveal=true").Want(200)
 				check("revealed original", detail.Raw)
 				if detail.Str("origin") != "ingest" {
@@ -141,8 +162,8 @@ func TestDataPlaneCredentialBoundary(t *testing.T) {
 			}
 			wire, _ := json.Marshal(recs[0])
 			check("forward", wire)
+			checkFields("receiver", recs[0].Header)
 			if !slices.Equal(recs[0].Header.Values("X-Repeat"), []string{"first", "second"}) ||
-				!slices.Equal(recs[0].Header.Values("Cookie"), []string{"trace=a", "trace=b"}) ||
 				!slices.Equal(recs[0].Header.Values("Authorization"), []string{"Bearer producer"}) ||
 				recs[0].Header.Get("X-Wrongendpoint-Workspace") != "" {
 				t.Fatal("forwarded field selection or multiplicity changed")
