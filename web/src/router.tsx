@@ -11,6 +11,18 @@ function read(): Location {
   return { path: window.location.pathname.replace(/\/+$/, '') || '/', query: new URLSearchParams(window.location.search) };
 }
 
+// Only return internal bookmarks. Check the parsed pathname so dot segments
+// and browser URL normalization cannot take a return outside its allowed area.
+export function safeNext(value: string | null, scope: 'login' | 'workspace' = 'login') {
+  if (value?.startsWith('/') && !value.startsWith('//') && !/[\\\u0000-\u001f]/.test(value)) {
+    const url = new URL(value, 'https://workspace.invalid');
+    if (url.pathname.startsWith('/app/') || (scope === 'login' && (
+      url.pathname.startsWith('/invite/') || ['/account/security', '/account/reset-links'].includes(url.pathname)
+    ))) return url.pathname + url.search + url.hash;
+  }
+  return '/app/inbox';
+}
+
 export function navigate(to: string, options: { replace?: boolean } = {}) {
   if (to === window.location.pathname + window.location.search) return;
   if (options.replace) window.history.replaceState(null, '', to);

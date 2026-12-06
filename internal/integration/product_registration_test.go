@@ -1,7 +1,7 @@
 package integration
 
 // Product conformance cases. Keys name concrete mux bindings, transaction
-// owners, encrypted fields and transport construction sites. The tests discover
+// owners, encrypted fields and transport constructors and sends. The tests discover
 // the other side of each comparison from production code or the running store.
 var rawRoutes = []string{
 	"apiMux GET /api/v1/stream", "apiMux /api/", "root /api/", "root /in/", "root /mock/",
@@ -9,11 +9,54 @@ var rawRoutes = []string{
 	"root /demo/sink/", "root /",
 }
 
-var requiredAudits = []string{
+var transactionalAudits = []string{
 	"setup-instance workspace.create", "create-workspace workspace.create",
 	"register-account invitation.accept", "accept-invitation invitation.accept",
-	"changeMember action", // member.update and member.remove share the transaction
+	"update-member member.update", "remove-member member.remove",
 	"reset-member-mfa member.mfa_reset",
+}
+
+var handlerAudits = []string{
+	"add-endpoint-secret endpoint.secret.add",
+	"cancel-delivery delivery.cancel",
+	"create-alert-rule alert.create",
+	"create-destination destination.create",
+	"create-endpoint endpoint.create",
+	"create-invitation invitation.create",
+	"create-mock mock.create",
+	"create-project project.create",
+	"create-replay replay.create",
+	"create-route route.create",
+	"create-test-case-from-event event.reveal",
+	"create-token token.create",
+	"delete-alert-rule alert.delete",
+	"delete-destination destination.delete",
+	"delete-endpoint endpoint.delete",
+	"delete-endpoint-secret endpoint.secret.remove",
+	"delete-event event.delete",
+	"delete-events event.delete",
+	"delete-mock mock.delete",
+	"delete-project project.delete",
+	"delete-route route.delete",
+	"download-event-body event.download",
+	"export-data workspace.export",
+	"export-event-curl event.reveal",
+	"get-event event.reveal",
+	"get-test-case test_case.reveal",
+	"import-mock-openapi mock.import_openapi",
+	"replace-alert-rule alert.update",
+	"retry-delivery delivery.retry",
+	"revoke-invitation invitation.revoke",
+	"revoke-token token.revoke",
+	"rotate-endpoint-url endpoint.rotate_url",
+	"rotate-token token.rotate",
+	"test-destination destination.test",
+	"update-destination destination.update",
+	"update-endpoint endpoint.update",
+	"update-mock mock.update",
+	"update-route route.update",
+	"update-workspace workspace.update",
+	"verify-destination destination.verify",
 }
 
 // Fields are keyed by the store operation that seals them. An event body can
@@ -46,7 +89,14 @@ var transportSites = []string{
 	"internal/cli.newForwarder net.Dialer", "internal/cli.newForwarder net/http.Transport",
 	"internal/cli.newForwarder net/http.Client", "internal/cli.runLocal net/http.Client",
 	"internal/httpapi.issuer net/http.Client", "cmd/wrongendpoint-server.healthcheck net/http.Client",
+	"cmd/wrongendpoint-server.healthcheck net/http.Client.Get",
 	"pkg/client.New net/http.Client", "pkg/client.Stream net/http.Client",
+	"pkg/client.do net/http.Client.Do", "pkg/client.Stream net/http.Client.Do",
+	"pkg/client.AgentGuide net/http.Client.Do", "pkg/client.ExportStream net/http.Client.Do",
+	"internal/cli.forward net/http.Client.Do", "internal/cli.runLocal net/http.Client.Do",
+	"internal/delivery.send outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
+	"internal/httpapi.registerRouting outbound.Client.Do", "internal/httpapi.runTestCase outbound.Client.Do",
+	"internal/httpapi.verifyOwnership outbound.Client.Do", "internal/httpapi.verifyOwnership outbound.Client.Do",
 }
 
 var configurationKinds = []string{"endpoint", "destination", "route", "mock", "mock_rule", "test_case"}

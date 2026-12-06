@@ -4,10 +4,17 @@ import { atLeast, call, errorMessage, useGet, useInvalidate, type Endpoint, type
 import { RouteList } from '../components/RouteEditor';
 import { CodeBlock, CopyButton, Field, Spinner, Tabs, confirm, toast, toastError } from '../components/ui';
 import { ago, dateTime } from '../lib/format';
-import { Link, navigate } from '../router';
+import { Link, navigate, useLocation } from '../router';
 import { useSession, useWorkspace } from '../session';
 
-type Tab = 'general' | 'routes' | 'verification' | 'response' | 'validation' | 'limits';
+const tabs = [
+  { id: 'general', label: 'General' },
+  { id: 'routes', label: 'Routes' },
+  { id: 'verification', label: 'Verification' },
+  { id: 'response', label: 'Response' },
+  { id: 'validation', label: 'Schema & redaction' },
+  { id: 'limits', label: 'Limits & retention' },
+];
 
 const SavedEndpoint = createContext<(e: Endpoint) => void>(() => {});
 
@@ -409,11 +416,17 @@ function Limits({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: boolean 
   );
 }
 
-export default function EndpointSettings({ endpoint: initial, initialTab }: { endpoint: Endpoint; initialTab?: string }) {
+export default function EndpointSettings({ endpoint: initial }: { endpoint: Endpoint }) {
   const ws = useWorkspace();
   const [endpoint, saved] = useState(initial);
   const canWrite = atLeast(ws, 'member') && !endpoint.archived_at;
-  const [tab, setTab] = useState<Tab>((initialTab as Tab) || 'general');
+  const { path, query } = useLocation();
+  const tab = tabs.find(item => item.id === query.get('tab'))?.id ?? 'general';
+  function setTab(id: string) {
+    const next = new URLSearchParams(query);
+    next.set('tab', id);
+    navigate(path + '?' + next.toString() + window.location.hash);
+  }
   return (
     <SavedEndpoint.Provider value={saved}>
       <div className="pane-head">
@@ -422,19 +435,7 @@ export default function EndpointSettings({ endpoint: initial, initialTab }: { en
         </Link>
         <h2 className="truncate grow">{endpoint.name}</h2>
       </div>
-      <Tabs
-        label="Endpoint settings"
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { id: 'general', label: 'General' },
-          { id: 'routes', label: 'Routes' },
-          { id: 'verification', label: 'Verification' },
-          { id: 'response', label: 'Response' },
-          { id: 'validation', label: 'Schema & redaction' },
-          { id: 'limits', label: 'Limits & retention' },
-        ]}
-      />
+      <Tabs label="Endpoint settings" value={tab} onChange={setTab} tabs={tabs} />
       <div className="pane-scroll" role="tabpanel">
         <div className="content" key={endpoint.id + endpoint.updated_at}>
           {tab === 'general' && <General endpoint={endpoint} canWrite={atLeast(ws, 'member')} canAdmin={atLeast(ws, 'admin')} />}

@@ -3,11 +3,9 @@ package integration
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"io/fs"
+	"go/types"
 	"maps"
-	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -16,11 +14,18 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/tools/go/packages"
 )
 
+type auditSite struct {
+	operation, action string
+	transactional     bool
+}
+
 type productInventory struct {
-	raw, audits, transports, kinds []string
-	sealers                        map[string]bool
+	raw, transports, kinds []string
+	audits                 []auditSite
+	sealers                map[string]bool
 }
 
 func identifier(expr ast.Expr) string {
@@ -38,39 +43,59 @@ func literal(expr ast.Expr) string {
 	return ""
 }
 
-func auditOwner(stack []ast.Node) string {
+func registeredOperation(stack []ast.Node) string {
 	for _, n := range slices.Backward(stack) {
-		switch v := n.(type) {
-		case *ast.CallExpr:
-			if identifier(v.Fun) == "reg" && len(v.Args) > 3 {
-				return literal(v.Args[3])
-			}
-		case *ast.AssignStmt:
-			if len(v.Rhs) == 1 {
-				if _, ok := v.Rhs[0].(*ast.FuncLit); ok {
-					return identifier(v.Lhs[0])
-				}
+		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) > 3 {
+			switch identifier(call.Fun) {
+			case "reg", "regMutation", "regPatch", "regRead", "regDelete", "regFieldList":
+				return literal(call.Args[3])
 			}
 		}
 	}
 	return ""
+}
+
+// An audit in a shared local handler belongs to each operation that calls
+// that handler. Match the declared Go object, including across nested closures.
+func auditOperations(file *ast.File, stack []ast.Node, info *types.Info) []string {
+	if op := registeredOperation(stack); op != "" {
+		return []string{op}
+	}
+	for _, n := range slices.Backward(stack) {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			continue
+		}
+		name, ok := assign.Lhs[0].(*ast.Ident)
+		if _, closure := assign.Rhs[0].(*ast.FuncLit); !ok || !closure {
+			continue
+		}
+		var ops []string
+		ast.PreorderStack(file, nil, func(n ast.Node, parents []ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && info.Uses[id] == info.Defs[name] {
+					ops = append(ops, registeredOperation(parents))
+				}
+			}
+			return true
+		})
+		return ops
+	}
+	return nil
 }
 
 func auditAction(expr ast.Expr) string {
 	if record, ok := expr.(*ast.CompositeLit); ok {
 		for _, field := range record.Elts {
 			if kv, ok := field.(*ast.KeyValueExpr); ok && identifier(kv.Key) == "Action" {
-				if s := literal(kv.Value); s != "" {
-					return s
-				}
-				return identifier(kv.Value)
+				return literal(kv.Value)
 			}
 		}
 	}
 	return ""
 }
 
-func (inv *productInventory) scan(file *ast.File, dir string) {
+func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info *types.Info) {
 	imports := map[string]string{}
 	for _, item := range file.Imports {
 		p := literal(item.Path)
@@ -79,6 +104,15 @@ func (inv *productInventory) scan(file *ast.File, dir string) {
 			name = item.Name.Name
 		}
 		imports[name] = p
+	}
+	recordAudit := func(stack []ast.Node, action string, transactional bool) {
+		ops := auditOperations(file, stack, info)
+		if len(ops) == 0 || slices.Contains(ops, "") {
+			t.Fatalf("unresolved audit operation in %s", dir)
+		}
+		for _, op := range ops {
+			inv.audits = append(inv.audits, auditSite{operation: op, action: action, transactional: transactional})
+		}
 	}
 	ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
 		var site string
@@ -120,8 +154,27 @@ func (inv *productInventory) scan(file *ast.File, dir string) {
 			case "InsertAudit":
 				// Mandatory store writes return the insert error from the mutation transaction.
 				_, returned := stack[len(stack)-1].(*ast.ReturnStmt)
-				if returned && len(v.Args) == 3 && identifier(v.Args[1]) == "tx" {
-					inv.audits = append(inv.audits, auditOwner(stack)+" "+auditAction(v.Args[2]))
+				if returned && len(v.Args) == 3 && types.TypeString(info.TypeOf(v.Args[1]), nil) == "github.com/jackc/pgx/v5.Tx" {
+					recordAudit(stack, auditAction(v.Args[2]), true)
+				}
+			case "audit":
+				if dir == "internal/httpapi" {
+					recordAudit(stack, literal(v.Args[1]), false)
+				}
+			case "Do", "Get", "Head", "Post", "PostForm":
+				method, ok := info.Uses[fn.Sel].(*types.Func)
+				if !ok {
+					break
+				}
+				if recv := method.Signature().Recv(); recv != nil {
+					switch types.TypeString(recv.Type(), nil) {
+					case "*net/http.Client":
+						inv.transports = append(inv.transports, site+" net/http.Client."+fn.Sel.Name)
+					case "*github.com/apet97/wrongendpoint/internal/outbound.Client":
+						inv.transports = append(inv.transports, site+" outbound.Client."+fn.Sel.Name)
+					}
+				} else if method.Pkg() != nil && method.Pkg().Path() == "net/http" {
+					inv.transports = append(inv.transports, site+" net/http."+fn.Sel.Name)
 				}
 			case "Seal":
 				if dir != "internal/secrets" {
@@ -129,10 +182,6 @@ func (inv *productInventory) scan(file *ast.File, dir string) {
 				}
 			case "Dial", "DialContext", "DialTimeout", "DialTLS", "DialTLSContext", "RoundTrip":
 				inv.transports = append(inv.transports, site+" "+fn.Sel.Name)
-			default:
-				if imports[identifier(fn.X)] == "net/http" && slices.Contains([]string{"Get", "Post", "PostForm", "Head"}, fn.Sel.Name) {
-					inv.transports = append(inv.transports, site+" net/http."+fn.Sel.Name)
-				}
 			}
 		}
 		return true
@@ -142,34 +191,59 @@ func (inv *productInventory) scan(file *ast.File, dir string) {
 func discoverProduct(t *testing.T) productInventory {
 	t.Helper()
 	inv := productInventory{sealers: map[string]bool{}}
-	repo := os.DirFS("../..")
-	for _, dir := range []string{"cmd", "internal", "pkg"} {
-		err := fs.WalkDir(repo, dir, func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if name == "internal/testutil" || d.IsDir() && d.Name() == "testdata" {
-				return fs.SkipDir
-			}
-			if d.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				return nil
-			}
-			src, err := fs.ReadFile(repo, name)
-			if err != nil {
-				return err
-			}
-			file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
-			inv.scan(file, path.Dir(name))
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
+	pkgs, err := packages.Load(&packages.Config{Dir: "../..", Mode: packages.LoadSyntax},
+		"./cmd/...", "./internal/...", "./pkg/...")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packages.PrintErrors(pkgs) != 0 {
+		t.Fatal("could not type-check the product inventory")
+	}
+	for _, pkg := range pkgs {
+		dir := strings.TrimPrefix(pkg.PkgPath, "github.com/apet97/wrongendpoint/")
+		if dir == "internal/testutil" || strings.HasPrefix(dir, "internal/testutil/") {
+			continue
+		}
+		for _, file := range pkg.Syntax {
+			inv.scan(t, file, dir, pkg.TypesInfo)
 		}
 	}
 	return inv
+}
+
+// These handlers select their audit action at runtime. Read the record for
+// each successful request in its workspace, scoped to the affected resource.
+func observedDynamicAudits(t *testing.T) map[string]string {
+	t.Helper()
+	f := newFixture(t, testutil.Options{})
+	observed := map[string]string{}
+	record := func(op, target string, response *testutil.Resp) {
+		t.Helper()
+		rows, err := f.env.App.Pool.Query(t.Context(), `SELECT action FROM audit_log
+			WHERE workspace_id=$1 AND request_id=$2 AND target_id=$3`,
+			f.c.Workspace, response.Header.Get("X-Request-Id"), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s audit: %v", op, err)
+		}
+		observed[op] = action
+	}
+	member := invite(t, f.env, f.c, "audit-member@example.org", "member")
+	id := member.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+	record("update-member", id, f.c.Patch("/workspace/members/"+id, map[string]string{"role": "viewer"}).Want(204))
+	record("remove-member", id, f.c.Delete("/workspace/members/"+id).Want(204))
+
+	dest := f.destination("Audit receiver", newSink(t).URL, nil)
+	rule := map[string]any{"name": "Queue audit", "kind": "dead_letters_over", "format": "generic",
+		"destination_id": dest, "threshold": 1, "cooldown_seconds": 120, "enabled": false}
+	created := f.c.Post("/alert-rules", rule).Want(201)
+	id = created.Str("id")
+	record("create-alert-rule", id, created)
+	record("replace-alert-rule", id, f.c.Do("PUT", "/alert-rules/"+id, rule).Want(200))
+	return observed
 }
 
 // Compare both directions, including multiplicity, so a stale registration or
@@ -196,9 +270,31 @@ func checkInventory(t *testing.T, registered, observed []string, omit string) {
 func TestProductSurfaceInventory(t *testing.T) {
 	inv := discoverProduct(t)
 	t.Run("raw_routes", func(t *testing.T) { checkInventory(t, rawRoutes, inv.raw, "root /in/") })
-	t.Run("required_audits", func(t *testing.T) { checkInventory(t, requiredAudits, inv.audits, "create-workspace workspace.create") })
+	t.Run("required_audits", func(t *testing.T) {
+		actions := observedDynamicAudits(t)
+		var transactional, handler, dynamic []string
+		for _, site := range inv.audits {
+			if site.action == "" {
+				dynamic = append(dynamic, site.operation)
+				site.action = actions[site.operation]
+			}
+			binding := site.operation + " " + site.action
+			if site.transactional {
+				transactional = append(transactional, binding)
+			} else {
+				handler = append(handler, binding)
+			}
+		}
+		if err := compareCases(slices.Collect(maps.Keys(actions)), dynamic); err != nil {
+			t.Fatal(err)
+		}
+		checkInventory(t, transactionalAudits, transactional, "create-workspace workspace.create")
+		checkInventory(t, transactionalAudits, transactional, "remove-member member.remove")
+		checkInventory(t, handlerAudits, handler, "get-test-case test_case.reveal")
+	})
 	t.Run("dial_sites", func(t *testing.T) {
 		checkInventory(t, transportSites, inv.transports, "internal/cli.newForwarder net.Dialer")
+		checkInventory(t, transportSites, inv.transports, "pkg/client.ExportStream net/http.Client.Do")
 	})
 	t.Run("ciphertext_owners", func(t *testing.T) {
 		checkInventory(t, slices.Collect(maps.Keys(ciphertextOwners)), slices.Collect(maps.Keys(inv.sealers)), "internal/store.SaveOIDCLogin")

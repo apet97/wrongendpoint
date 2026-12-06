@@ -249,7 +249,7 @@ export default function Inbox() {
 
       {settings && selected ? (
         <section className="pane inspector" style={{ gridColumn: 'span 2' }} aria-label="Endpoint settings">
-          <EndpointSettings key={selected.id} endpoint={selected} initialTab={query.get('tab') ?? undefined} />
+          <EndpointSettings key={selected.id} endpoint={selected} />
         </section>
       ) : (
         <>

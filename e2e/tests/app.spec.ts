@@ -12,6 +12,14 @@ async function expectAccessible(page: Page, label: string) {
   expect(blocking.map((v) => `${v.id}: ${v.help} (${v.nodes.length} node(s), e.g. ${v.nodes[0]?.target.join(' ')})`), `accessibility violations on ${label}`).toEqual([]);
 }
 
+function authenticatorCode(base32: string) {
+  const bits = [...base32].map(c=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g)!.map(b=>parseInt(b,2)));
+  const counter = Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+  const mac = createHmac('sha1',key).update(counter).digest();
+  return ((mac.readUInt32BE(mac[19]! & 15)&0x7fffffff)%1000000).toString().padStart(6,'0');
+}
+
 const events = (page: Page) => page.getByRole('list', { name: 'Events' }).getByRole('listitem');
 
 test.describe.configure({ mode: 'serial' });
@@ -692,6 +700,14 @@ test.describe('signed in', () => {
       const audit = await new AxeBuilder({ page }).withRules(['page-has-heading-one', 'heading-order', 'empty-table-header', 'region', 'scrollable-region-focusable']).analyze();
       expect.soft(audit.violations.map(v => v.id), path).toEqual([]);
     }
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto('/app/operations');
+    await expect(page.getByRole('heading', { name: 'Storage' })).toBeVisible();
+    const activity = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'Endpoints', exact: true }) });
+    await expect(activity.getByRole('table')).toBeVisible();
+    expect(await page.locator('.page-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 390, height: 800 });
     await page.goto('/app/destinations');
     const link = page.getByRole('link', { name: 'Order service' });
     await link.focus();
@@ -760,13 +776,8 @@ test.describe('signed in', () => {
     await page.getByRole('button',{name:'Set up authenticator'}).click();
     await expect(page.getByLabel('Six-digit code')).toBeFocused();
     const base32 = (await page.getByTestId('setup-key').innerText()).trim();
-    const bits = [...base32].map(c=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')).join('');
-    const key = Buffer.from(bits.match(/.{8}/g)!.map(b=>parseInt(b,2)));
-    const counter = Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
-    const mac = createHmac('sha1',key).update(counter).digest();
-    const otp = ((mac.readUInt32BE(mac[19]! & 15)&0x7fffffff)%1000000).toString().padStart(6,'0');
     await expectAccessible(page,'MFA enrollment');
-    await page.getByLabel('Six-digit code').fill(otp);await page.getByRole('button',{name:'Confirm authenticator'}).click();
+    await page.getByLabel('Six-digit code').fill(authenticatorCode(base32));await page.getByRole('button',{name:'Confirm authenticator'}).click();
     await expect(page.getByRole('heading',{name:'Save your recovery codes'})).toBeFocused();
     await expect(page.getByRole('listitem')).toHaveCount(10);
     const recovery = await page.getByRole('listitem').first().innerText();
@@ -778,6 +789,76 @@ test.describe('signed in', () => {
     await expect(page).toHaveURL(/\/app\/inbox/);
   });
 
+  test('required authenticator enrollment returns a member to their filtered bookmark', async ({ page, playwright, baseURL }) => {
+    const workspace = await page.request.post('/api/v1/workspaces', { data: { name: 'Enrollment policy' } });
+    expect(workspace.status()).toBe(201);
+    const headers = { 'X-WrongEndpoint-Workspace': (await workspace.json()).id };
+    async function register(email: string, role: string) {
+      const invitation = await page.request.post('/api/v1/workspace/invitations', { headers, data: { email, role } });
+      expect(invitation.status()).toBe(201);
+      const result = await page.request.post('/api/v1/auth/register', {
+        data: { email, name: role, password: 'only for the browser test', invitation_token: (await invitation.json()).token },
+      });
+      expect(result.status()).toBe(200);
+    }
+    const operator = await playwright.request.newContext({ baseURL, storageState: ownerState });
+    try {
+      await register('policy-owner@example.org', 'member');
+      const me = await (await page.request.get('/api/v1/auth/me')).json();
+      const promotion = await operator.patch('/api/v1/workspace/members/' + me.user.id, { headers, data: { role: 'owner' } });
+      expect(promotion.status()).toBe(204);
+    } finally {
+      await operator.dispose();
+    }
+    const enroll = await page.request.post('/api/v1/me/mfa/enroll');
+    expect(enroll.status()).toBe(200);
+    const confirm = await page.request.post('/api/v1/me/mfa/confirm', { data: { code: authenticatorCode((await enroll.json()).secret) } });
+    expect(confirm.status()).toBe(200);
+    const policy = await page.request.patch('/api/v1/workspace', { headers, data: { require_mfa: true } });
+    expect(policy.status()).toBe(200);
+    await register('policy-member@example.org', 'member');
+
+    const bookmark = '/app/deliveries?status=dead';
+    await page.goto(bookmark);
+    await expect(page).toHaveURL(url => url.pathname === '/account/security' && url.searchParams.get('next') === bookmark);
+    await page.reload();
+    await page.getByRole('button', { name: 'Set up authenticator' }).click();
+    await page.getByLabel('Six-digit code').fill(authenticatorCode(await page.getByTestId('setup-key').innerText()));
+    await page.getByRole('button', { name: 'Confirm authenticator' }).click();
+    await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeFocused();
+    await expect(page.getByRole('listitem')).toHaveCount(10);
+    await page.getByRole('link', { name: 'Return to workspace' }).click();
+    await expect(page).toHaveURL(/\/app\/deliveries\?status=dead$/);
+    await expect(page.getByRole('tab', { name: /Dead letters/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('endpoint settings tabs preserve the bookmark through keyboard changes, reload and history', async ({ page }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const endpoint = await page.request.post('/api/v1/endpoints', {
+      headers: { 'X-WrongEndpoint-Workspace': me.workspaces[0].id }, data: { name: 'Settings navigation' },
+    });
+    expect(endpoint.status()).toBe(201);
+    const path = '/app/inbox/' + (await endpoint.json()).id + '/settings';
+    await page.goto(path + '?q=keep&tab=routes');
+    const panel = page.getByRole('tabpanel');
+    const routes = page.getByRole('tab', { name: 'Routes', exact: true });
+    const verification = page.getByRole('tab', { name: 'Verification' });
+    await expect(panel.getByRole('button', { name: 'New route' })).toBeVisible();
+    await routes.press('ArrowRight');
+    await expect(verification).toBeFocused();
+    await expect(page).toHaveURL(path + '?q=keep&tab=verification');
+    await page.reload();
+    await expect(verification).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByLabel('Provider')).toBeVisible();
+    await page.goBack();
+    await expect(routes).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByRole('button', { name: 'New route' })).toBeVisible();
+    await page.goForward();
+    await expect(panel.getByLabel('Provider')).toBeVisible();
+    await page.goto(path + '?tab=unknown');
+    await expect(page.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true');
+  });
+
   test('Inbox search follows palette, history and narrow bookmarks', async ({ page, request }) => {
     const me = await (await page.request.get('/api/v1/auth/me')).json();
     const response = await page.request.post('/api/v1/endpoints', {
@@ -785,8 +866,11 @@ test.describe('signed in', () => {
     });
     expect(response.status()).toBe(201);
     const endpoint = await response.json();
+    const ids: Record<string, string> = {};
     for (const word of ['violet', 'amber']) {
-      expect((await request.post(endpoint.url + '/' + word)).status()).toBe(200);
+      const capture = await request.post(endpoint.url + '/' + word);
+      expect(capture.status()).toBe(200);
+      ids[word] = capture.headers()['x-wrongendpoint-event-id']!;
     }
     async function expectSearch(word: string) {
       await expect(page.getByLabel('Search events', { exact: true })).toHaveValue(word);
@@ -821,6 +905,22 @@ test.describe('signed in', () => {
     await expect(page.getByLabel('Search events', { exact: true })).toHaveValue('');
     await page.getByRole('link', { name: 'Back to endpoints' }).click();
     await expect(page.getByRole('region', { name: 'Endpoints', exact: true })).toBeVisible();
+
+    await page.goto('/app/inbox?q=violet');
+    await events(page).getByRole('checkbox').check();
+    await page.keyboard.press('ControlOrMeta+k');
+    await palette.getByRole('combobox').fill('amber');
+    await palette.getByRole('combobox').press('Enter');
+    await expectSearch('amber');
+    await expect(page.getByRole('button', { name: 'Clear selection' })).toHaveCount(0);
+    await events(page).getByRole('checkbox').check();
+    const deletion = page.waitForResponse(r => r.url().endsWith('/api/v1/events/delete'));
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    const deleted = await deletion;
+    expect(deleted.status()).toBe(200);
+    expect(deleted.request().postDataJSON()).toEqual({ event_ids: [ids.amber] });
+    await page.goBack();
+    await expectSearch('violet');
   });
 
   test('sign out ends the session', async ({ page }) => {

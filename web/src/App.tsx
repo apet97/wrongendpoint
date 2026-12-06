@@ -1,10 +1,10 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Shell } from './components/Shell';
 import { Dialog, ErrorState, Loading } from './components/ui';
-import { Login, Register, Setup, OIDCCallback, safeNext } from './pages/Auth';
+import { Login, Register, Setup, OIDCCallback } from './pages/Auth';
 import { ResetLinks, ResetPassword } from './pages/PasswordReset';
 import { Landing } from './pages/Landing';
-import { matchPath, navigate, useLocation } from './router';
+import { matchPath, navigate, safeNext, useLocation } from './router';
 import { resolveDestination } from './navigation';
 import { SessionProvider, useSession } from './session';
 
@@ -40,11 +40,15 @@ function Routes() {
   if (path === '/setup') return me ? <Redirect to="/app/inbox" /> : <Setup />;
   if (path === '/register' || matchPath('/invite/:token', path)) return <Register />;
 
-  if (path === '/account/security') return me ? <Suspense fallback={<Loading/>}><MFA/></Suspense> : <Redirect to="/login?next=/account/security"/>;
+  if (path === '/account/security') {
+    const returnTo = safeNext(query.get('next'), 'workspace');
+    if (!me) return <Redirect to={`/login?next=${encodeURIComponent(path + window.location.search)}`} />;
+    return <Suspense fallback={<Loading/>}><MFA returnTo={returnTo}/></Suspense>;
+  }
   if (path === '/app' || path.startsWith('/app/')) {
     const bookmark = (path === '/app' ? '/app/inbox' : path) + window.location.search + window.location.hash;
     if (!me) return <Redirect to={instance.setup_required ? '/setup' : `/login?next=${encodeURIComponent(bookmark)}`} />;
-    if (workspace?.require_mfa && !me.user.mfa_enabled) return <Redirect to="/account/security"/>;
+    if (workspace?.require_mfa && !me.user.mfa_enabled) return <Redirect to={`/account/security?next=${encodeURIComponent(bookmark)}`}/>;
     if (!workspace) {
       return (
         <main className="center">

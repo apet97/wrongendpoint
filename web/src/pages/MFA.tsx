@@ -4,7 +4,7 @@ import { Field } from '../components/ui';
 import { Link } from '../router';
 import { useSession } from '../session';
 
-export default function MFA() {
+export default function MFA({ returnTo }: { returnTo: string }) {
   const { me, refresh, signOut } = useSession();
   const [enrollment, setEnrollment] = useState<{secret: string; qr_png_base64: string}>();
   const [recovery, setRecovery] = useState<string[]>();
@@ -32,6 +32,6 @@ export default function MFA() {
         <button className="btn primary" disabled={busy}>{enrollment?'Confirm authenticator':'Set up authenticator'}</button>
       </form>}
     {error && <p role="alert" className="notice red">{error}</p>}
-    <Link className="link" to="/app/inbox">Return to workspace</Link><button className="btn" onClick={()=>void signOut()}>Sign out</button>
+    <Link className="link" to={returnTo}>Return to workspace</Link><button className="btn" onClick={()=>void signOut()}>Sign out</button>
   </div></main>;
 }

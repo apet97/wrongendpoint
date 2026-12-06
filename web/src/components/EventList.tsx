@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { CircleSlash, GitCompareArrows, Inbox, Pause, Play, RotateCw, Search, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, call, currentWorkspaceId, type Event } from '../api';
 import { ago, bytes, clock } from '../lib/format';
 import { useLiveStream, type LiveState } from '../lib/live';
@@ -67,14 +67,15 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, searchStat
     const t = setTimeout(() => setDebounced(search.trim()), 250);
     return () => clearTimeout(t);
   }, [search]);
-  useEffect(() => setChecked(new Set()), [endpointId, mockId]);
+  const workspaceId = currentWorkspaceId() ?? '';
+  useLayoutEffect(() => setChecked(new Set()), [workspaceId, endpointId, mockId, search, method, verification]);
 
   const filters = useMemo(
     () => ({ endpoint_id: endpointId, mock_id: mockId, source: mockId ? ('mock' as const) : endpointId ? ('endpoint' as const) : undefined, q: debounced || undefined, method: method || undefined, verification: (verification || undefined) as Event['verification_status'] | undefined }),
     [endpointId, mockId, debounced, method, verification],
   );
   const filtered = Boolean(debounced || method || verification);
-  const queryKey = useMemo(() => [currentWorkspaceId() ?? '', '/events#list', filters], [filters]);
+  const queryKey = useMemo(() => [workspaceId, '/events#list', filters], [workspaceId, filters]);
 
   const query = useInfiniteQuery({
     queryKey,

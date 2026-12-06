@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { destinations, pageCommands, resolveDestination, sections, type Destination } from './navigation';
-import { matchPath } from './router';
+import { matchPath, safeNext } from './router';
 
 const owner = { role: 'owner' } as const;
 const viewer = { role: 'viewer' } as const;
@@ -100,4 +100,14 @@ describe('product navigation', () => {
       expect(pageCommands({ role: 'admin' }).map(c => c.to)).toContain(path);
     }
   });
+});
+
+it('restricts enrollment returns to workspace bookmarks', () => {
+  const bookmark = '/app/deliveries?status=dead&name=a%2Fb#attempts';
+  expect(safeNext(bookmark, 'workspace')).toBe(bookmark);
+  for (const next of [null, 'https://example.com/app/inbox', '//example.com/app/inbox', '/app/%2e%2e/account/security', '/invite/token', '/account/security']) {
+    expect(safeNext(next, 'workspace')).toBe('/app/inbox');
+  }
+  const enrollment = '/account/security?next=' + encodeURIComponent(bookmark);
+  expect(safeNext(enrollment)).toBe(enrollment);
 });
