@@ -80,6 +80,10 @@ func init() {
 		return newError(status, "", msg, errs...)
 	}
 	huma.NewErrorWithContext = func(ctx huma.Context, status int, msg string, errs ...error) huma.StatusError {
+		// Decoder errors may include the entire request, including the setup token and password.
+		if ctx != nil && ctx.Operation() != nil && ctx.Operation().OperationID == "setup-instance" {
+			errs = nil
+		}
 		e := newError(status, "", msg, errs...)
 		if ctx != nil {
 			if info := infoFrom(ctx.Context()); info != nil {

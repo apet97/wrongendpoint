@@ -51,7 +51,7 @@ scripts/init-env.sh              # writes .env with generated secrets
 docker compose up -d --build
 ```
 
-Open <http://localhost:8080/setup>. Enter the setup token that the script printed.
+Open <http://localhost:8080/setup>. Enter `WE_SETUP_TOKEN` from the private `.env` file.
 
 Then:
 

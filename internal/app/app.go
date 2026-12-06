@@ -93,6 +93,17 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		return nil, err
 	}
 	a.Store = store.New(pool, box)
+	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
+		n, err := a.Store.CountUsers(ctx)
+		if err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("check initial setup: %w", err)
+		}
+		if n == 0 {
+			pool.Close()
+			return nil, errors.New("initial setup requires WE_SETUP_TOKEN: supply it in the server environment or generate a private configuration file with wrongendpoint-server init")
+		}
+	}
 	if !opts.SkipMigrate {
 		if n, err := a.Store.MigrateTestCaseSensitiveHeaders(ctx, delivery.IsSensitiveHeader); err != nil {
 			pool.Close()
@@ -112,11 +123,6 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		a.Notifier.OnConfig = func(key string) {
 			a.Ingest.Invalidate(key)
 			mocks.Invalidate(key)
-		}
-		if n, err := a.Store.CountUsers(ctx); err == nil && n == 0 && cfg.SetupToken == "" {
-			cfg.SetupToken = ids.Token(20)
-			log.Warn("no account exists yet; open the web application and create the first account with this setup token",
-				"setup_token", cfg.SetupToken, "url", cfg.BaseURL.String()+"/setup")
 		}
 		a.Server = httpapi.New(httpapi.Deps{Config: cfg, Store: a.Store, Hub: hub, Notifier: a.Notifier, Ingest: a.Ingest,
 			Mocks: mocks, Outbound: a.Outbound, Log: log, Static: web.FS()})
