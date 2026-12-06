@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [ -e .env ] && [ "${FORCE:-}" != "1" ]; then
+if [ -d .env ]; then
+  echo ".env is a directory. Choose a configuration file." >&2
+  exit 1
+fi
+if { [ -e .env ] || [ -L .env ]; } && [ "${FORCE:-}" != "1" ]; then
   echo ".env already exists. Keep it: WE_SECRET_KEY decrypts stored secrets." >&2
   echo "Set FORCE=1 to overwrite (this makes stored signing secrets and credentials unreadable)." >&2
   exit 1
@@ -15,7 +20,9 @@ setup_token="$(openssl rand -hex 16)"
 db_password="$(openssl rand -hex 20)"
 
 umask 077
-cat > .env <<ENV
+tmp_env="$(mktemp .env.XXXXXXXX)"
+trap 'rm -f "$tmp_env"' EXIT
+cat > "$tmp_env" <<ENV
 # WrongEndpoint configuration, generated $(date -u +%Y-%m-%dT%H:%M:%SZ).
 # Keep this file private and back it up: WE_SECRET_KEY encrypts stored signing
 # secrets and destination credentials. See docs/configuration.md for every option.
@@ -34,9 +41,15 @@ WE_SINGLE_USER=true
 WE_OUTBOUND_MODE=strict
 ENV
 
+if [ "${FORCE:-}" = "1" ]; then
+  mv -f "$tmp_env" .env
+else
+  ln "$tmp_env" .env
+fi
+
 echo "Wrote .env (mode 600)."
 echo
 echo "  docker compose up -d --build"
 echo "  open ${base_url}/setup"
 echo
-echo "Setup token for the first account: ${setup_token}"
+echo "Enter WE_SETUP_TOKEN from the private .env file to create the first account."

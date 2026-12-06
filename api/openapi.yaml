@@ -2161,7 +2161,7 @@ components:
             - open
           type: string
         setup_required:
-          description: True until the first account is created.
+          description: True until the first instance administrator is created.
           type: boolean
         single_user:
           type: boolean
@@ -3885,7 +3885,7 @@ components:
           minLength: 10
           type: string
         setup_token:
-          description: Value of WE_SETUP_TOKEN, or the token printed in the server log at first start.
+          description: Operator-provided WE_SETUP_TOKEN. wrongendpoint-server init writes it to the private .env file.
           maxLength: 200
           type: string
         workspace_name:
@@ -5524,7 +5524,7 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       security: []
-      summary: Create the first account
+      summary: Create the first instance administrator
       tags:
         - Authentication
   /deliveries:

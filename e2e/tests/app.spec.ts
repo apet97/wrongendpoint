@@ -50,6 +50,9 @@ test.describe('first run', () => {
   test('setup creates the first account and requires the setup token', async ({ page }) => {
     await page.goto('/app/inbox');
     await expect(page).toHaveURL(/\/setup/);
+    await page.goto('/setup?token=ignored-test-value');
+    await expect(page.getByLabel('Setup token')).toHaveValue('');
+    await expect(page.getByText(/WE_SETUP_TOKEN.*private \.env file/)).toBeVisible();
     await page.getByLabel('Setup token').fill('wrong-token');
     await page.getByLabel('Email').fill('owner@example.com');
     await page.getByLabel('Your name').fill('Olivia Owner');

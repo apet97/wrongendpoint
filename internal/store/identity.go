@@ -19,10 +19,10 @@ type UserAuth struct {
 	DisabledAt      *time.Time
 }
 
-func (s *Store) CountUsers(ctx context.Context) (int, error) {
-	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE NOT is_demo`).Scan(&n)
-	return n, err
+func SetupComplete(ctx context.Context, db DBTX) (bool, error) {
+	var complete bool
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE is_instance_admin AND NOT is_demo)`).Scan(&complete)
+	return complete, err
 }
 
 func (s *Store) CreateUser(ctx context.Context, db DBTX, email, name, passwordHash string, instanceAdmin, demo bool) (*api.User, error) {
