@@ -2479,6 +2479,8 @@ export interface components {
             description: string;
             /** Format: uuid */
             id: string;
+            /** @description Allowed client IP ranges; empty allows any address. */
+            ip_allowlist: string[] | null;
             /** Format: int64 */
             max_body_bytes?: number;
             name: string;
@@ -2521,6 +2523,8 @@ export interface components {
         };
         EndpointInput: {
             description?: string;
+            /** @description Optional IPv4 or IPv6 CIDR ranges. Administrator only. */
+            ip_allowlist?: string[] | null;
             /** Format: int64 */
             max_body_bytes?: number;
             name: string;
@@ -2551,6 +2555,8 @@ export interface components {
         EndpointPatch: {
             archived?: boolean;
             description?: string;
+            /** @description Replace the allowed CIDR ranges. An empty array allows all. Administrator only. */
+            ip_allowlist?: string[];
             /**
              * Format: int64
              * @description 0 clears the override.
@@ -2640,6 +2646,7 @@ export interface components {
              *     invalid_oidc: Start single sign-on again in the same browser.
              *     invalid_reset_link: Ask the instance administrator for a new one-hour reset link.
              *     invalid_token: Replace the invalid or revoked token.
+             *     ip_not_allowed: Send from an allowed network or ask a workspace administrator to update the endpoint CIDRs.
              *     last_owner: Assign another owner first.
              *     limit_exceeded: Remove unused resources before creating more.
              *     method_not_allowed: Choose a method listed for this path.
@@ -2670,7 +2677,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */

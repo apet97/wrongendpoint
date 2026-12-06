@@ -195,6 +195,12 @@ Choose an existing notification destination. Generic JSON carries the firing ID,
 
 Each firing reserves the rule's cooldown before the HTTP call. A failed or blocked send also consumes the cooldown. There is no immediate retry. If the worker dies after reservation, the result stays `reserved` (unknown). The condition can fire again after cooldown if it still holds. View the newest 1,000 workspace firings in Settings or `/api/v1/alert-history`. Deleting a rule stops future evaluations; it does not erase history or recall an already reserved send.
 
+### Endpoint sender IP allowlist
+
+A workspace administrator can set `ip_allowlist` in **Endpoint settings → Limits & retention** or in the endpoint create or PATCH request. Supply up to 128 IPv4 or IPv6 CIDR prefixes; `[]` clears the restriction. Addresses outside the list receive 403 `ip_not_allowed`. No event or delivery is stored. Monitor `wrongendpoint_ingest_requests_total{result="ip_not_allowed"}`; it has no client-address label.
+
+The server uses the peer address unless that peer is in `WE_TRUSTED_PROXIES`. A trusted proxy must set or append the client address correctly. The address check runs before reading the public body and again under a database row lock before insertion. A policy change can therefore reject a request whose upload has already started. API-generated endpoint requests use the caller's resolved client address. An allowlist is not a replacement for signature verification.
+
 ## Data lifecycle
 
 - **Retention.** A janitor deletes events that are older than the retention of the

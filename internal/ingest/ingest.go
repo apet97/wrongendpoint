@@ -198,7 +198,28 @@ func refuse(status int, code, message string) Result {
 		Headers: map[string]string{"Content-Type": "application/json"}}
 }
 
-func (s *Service) Lookup(ctx context.Context, token string) (maxBody int, refusal *Result) {
+func addressDenied() Result {
+	return refuse(http.StatusForbidden, "ip_not_allowed", "The client address is not in the endpoint IP allowlist.")
+}
+func (s *Service) checkAddress(ctx context.Context, c *endpointConfig, token, ip string) *Result {
+	err := s.store.CheckEndpointIP(ctx, c.WorkspaceID, c.ID, token, ip)
+	if err == nil {
+		return nil
+	}
+	var r Result
+	switch {
+	case errors.Is(err, store.ErrIPDenied):
+		r = addressDenied()
+	case errors.Is(err, store.ErrNotFound):
+		r = refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
+	default:
+		r = refuse(http.StatusServiceUnavailable, "unavailable", "The endpoint IP policy is unavailable.")
+		r.RetryAfter = 5
+	}
+	return &r
+}
+
+func (s *Service) Lookup(ctx context.Context, token, ip string) (maxBody int, refusal *Result) {
 	c, err := s.config(ctx, token)
 	if errors.Is(err, errUnknownEndpoint) {
 		r := refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
@@ -209,6 +230,9 @@ func (s *Service) Lookup(ctx context.Context, token string) (maxBody int, refusa
 		r := refuse(http.StatusServiceUnavailable, "unavailable", "The service is temporarily unavailable. Retry the request.")
 		r.RetryAfter = 5
 		return 0, &r
+	}
+	if denied := s.checkAddress(ctx, c, token, ip); denied != nil {
+		return 0, denied
 	}
 	return c.maxBody, nil
 }
@@ -248,6 +272,11 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		r := refuse(http.StatusServiceUnavailable, "unavailable", "The service is temporarily unavailable. Retry the request.")
 		r.RetryAfter = 5
 		return r
+	}
+	if req.WireURI == "" {
+		if denied := s.checkAddress(ctx, c, token, req.RemoteAddr); denied != nil {
+			return *denied
+		}
 	}
 	switch {
 	case c.WorkspaceExpired:
@@ -376,6 +405,9 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 
 	ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 	if err := s.store.InsertEventWithDeliveries(ctx, ev, deliveries); err != nil {
+		if errors.Is(err, store.ErrIPDenied) {
+			return addressDenied()
+		}
 		s.log.Error("store event", "error", err, "endpoint_id", c.ID, "workspace_id", c.WorkspaceID)
 		r := refuse(http.StatusServiceUnavailable, "unavailable", "The event could not be stored. Retry the request.")
 		r.RetryAfter = 5

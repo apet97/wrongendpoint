@@ -10,8 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/ingest"
+	"github.com/apet97/wrongendpoint/internal/netutil"
 	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/signature"
@@ -30,6 +32,11 @@ func (s *Server) finishEndpoint(e *api.Endpoint) *api.Endpoint {
 }
 
 func validateEndpoint(e *api.Endpoint) error {
+	var rangeErr error
+	e.IPAllowlist, rangeErr = netutil.NormalizeCIDRs(e.IPAllowlist)
+	if rangeErr != nil {
+		return errInvalid("ip_allowlist", rangeErr.Error())
+	}
 	if strings.TrimSpace(e.Name) == "" {
 		return errInvalid("name", "The name must not be empty.")
 	}
@@ -134,8 +141,11 @@ func (s *Server) registerEndpoints() {
 			if err := s.checkProject(ctx, p.WorkspaceID, b.ProjectID); err != nil {
 				return nil, err
 			}
+			if b.IPAllowlist != nil && !auth.RoleAtLeast(p.Role, api.RoleAdmin) {
+				return nil, errForbidden("Only a workspace administrator can set the endpoint IP allowlist.")
+			}
 			e := &api.Endpoint{
-				ProjectID: b.ProjectID, Name: strings.TrimSpace(b.Name), Description: b.Description,
+				IPAllowlist: b.IPAllowlist, ProjectID: b.ProjectID, Name: strings.TrimSpace(b.Name), Description: b.Description,
 				ResponseStatus: b.ResponseStatus, ResponseHeaders: b.ResponseHeaders, ResponseBody: b.ResponseBody,
 				ResponseDelayMs: b.ResponseDelayMs, RejectInvalid: b.RejectInvalid, RequestSchema: b.RequestSchema,
 				RetentionDays: b.RetentionDays, MaxBodyBytes: b.MaxBodyBytes, RateLimitPerSec: b.RateLimitPerSec,
@@ -243,6 +253,13 @@ func (s *Server) registerEndpoints() {
 			if b.Verification != nil {
 				e.Verification = *b.Verification
 				mark("verification")
+			}
+			if b.IPAllowlist != nil {
+				if !auth.RoleAtLeast(p.Role, api.RoleAdmin) {
+					return nil, errForbidden("Only a workspace administrator can set the endpoint IP allowlist.")
+				}
+				e.IPAllowlist = *b.IPAllowlist
+				mark("ip_allowlist")
 			}
 			if b.RejectInvalid != nil {
 				e.RejectInvalid = *b.RejectInvalid

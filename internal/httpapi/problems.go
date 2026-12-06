@@ -34,6 +34,7 @@ var problemHints = map[string]string{
 	"email_taken":                  "Sign in with the existing account.",
 	"endpoint_archived":            "Restore the endpoint or choose another one.",
 	"endpoint_not_found":           "Check the endpoint URL.",
+	"ip_not_allowed":               "Send from an allowed network or ask a workspace administrator to update the endpoint CIDRs.",
 	"endpoint_paused":              "Resume the endpoint before sending requests.",
 	"error":                        "Check the request ID with the operator.",
 	"forbidden":                    "Ask a workspace owner to review your access.",

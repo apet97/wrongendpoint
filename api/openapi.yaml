@@ -1213,6 +1213,13 @@ components:
         id:
           format: uuid
           type: string
+        ip_allowlist:
+          description: Allowed client IP ranges; empty allows any address.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         max_body_bytes:
           format: int64
           type: integer
@@ -1266,6 +1273,7 @@ components:
         verification:
           $ref: "#/components/schemas/VerificationPolicy"
       required:
+        - ip_allowlist
         - id
         - name
         - description
@@ -1289,6 +1297,14 @@ components:
         description:
           maxLength: 1000
           type: string
+        ip_allowlist:
+          description: Optional IPv4 or IPv6 CIDR ranges. Administrator only.
+          items:
+            type: string
+          maxItems: 128
+          type:
+            - array
+            - "null"
         max_body_bytes:
           format: int64
           maximum: 33554432
@@ -1351,6 +1367,12 @@ components:
         description:
           maxLength: 1000
           type: string
+        ip_allowlist:
+          description: Replace the allowed CIDR ranges. An empty array allows all. Administrator only.
+          items:
+            type: string
+          maxItems: 128
+          type: array
         max_body_bytes:
           description: 0 clears the override.
           format: int64
@@ -1481,6 +1503,7 @@ components:
             invalid_oidc: Start single sign-on again in the same browser.
             invalid_reset_link: Ask the instance administrator for a new one-hour reset link.
             invalid_token: Replace the invalid or revoked token.
+            ip_not_allowed: Send from an allowed network or ask a workspace administrator to update the endpoint CIDRs.
             last_owner: Assign another owner first.
             limit_exceeded: Remove unused resources before creating more.
             method_not_allowed: Choose a method listed for this path.
@@ -1542,6 +1565,7 @@ components:
             - invalid_oidc
             - invalid_reset_link
             - invalid_token
+            - ip_not_allowed
             - last_owner
             - limit_exceeded
             - method_not_allowed

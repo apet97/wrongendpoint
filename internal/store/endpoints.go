@@ -15,7 +15,7 @@ import (
 
 const endpointCols = `e.id, e.project_id, e.name, e.description, e.token, e.response_status, e.response_headers, e.response_body,
 	e.response_delay_ms, e.verification, e.reject_invalid, e.request_schema, e.redaction, e.retention_days, e.max_body_bytes,
-	e.rate_limit_per_sec, e.paused, e.archived_at, e.created_at, e.updated_at,
+	e.rate_limit_per_sec,e.ip_allowlist, e.paused, e.archived_at, e.created_at, e.updated_at,
 	(SELECT count(*) FROM endpoint_secrets s WHERE s.endpoint_id = e.id AND (s.expires_at IS NULL OR s.expires_at > now()))::int AS secret_count`
 
 type EndpointFilter struct {
@@ -50,10 +50,10 @@ func (s *Store) CreateEndpoint(ctx context.Context, db DBTX, ws, createdBy strin
 	}
 	return queryOne[api.Endpoint](ctx, db, `INSERT INTO endpoints AS e (id, workspace_id, project_id, name, description, token, response_status,
 		response_headers, response_body, response_delay_ms, verification, reject_invalid, request_schema, redaction, retention_days,
-		max_body_bytes, rate_limit_per_sec, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING `+endpointCols,
+		max_body_bytes, rate_limit_per_sec, created_by,ip_allowlist)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,coalesce($19,'{}'::text[])) RETURNING `+endpointCols,
 		ids.New(), ws, e.ProjectID, e.Name, e.Description, e.Token, e.ResponseStatus, e.ResponseHeaders, e.ResponseBody, e.ResponseDelayMs,
-		e.Verification, e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, nullable(createdBy))
+		e.Verification, e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, nullable(createdBy), e.IPAllowlist)
 }
 
 func (s *Store) UpdateEndpoint(ctx context.Context, ws string, e *api.Endpoint, b api.EndpointPatch) (*api.Endpoint, error) {
@@ -72,6 +72,7 @@ func (s *Store) UpdateEndpoint(ctx context.Context, ws string, e *api.Endpoint, 
 	c.set(b.RetentionDays != nil, "retention_days", e.RetentionDays)
 	c.set(b.MaxBodyBytes != nil, "max_body_bytes", e.MaxBodyBytes)
 	c.set(b.RateLimitPerSec != nil, "rate_limit_per_sec", e.RateLimitPerSec)
+	c.set(b.IPAllowlist != nil, "ip_allowlist", e.IPAllowlist)
 	c.set(b.Paused != nil, "paused", e.Paused)
 	c.set(b.Archived != nil, "archived_at", e.ArchivedAt)
 	if err := c.update(ctx, s.DB(ctx), "endpoints", ws, e.ID); err != nil {

@@ -97,6 +97,24 @@ def providers(b,base,ws,width,theme,sink):
     return rows
 
 
+def allowlist(b,base,ws,width,theme,sink):
+    ep=b.post('/endpoints',{'name':'Walk sender ranges'},ws);rows=[]
+    b.call('open',base+'/app/inbox/'+ep['id']+'/settings?tab=limits');b.wait('Allowed sender CIDRs');rows.append(b.record('unrestricted',width,theme))
+    for value,state,status in [('192.0.2.0/24','restricted',403),('','cleared',200)]:
+        if value:
+            b.call('find','label','Allowed sender CIDRs','fill',value)
+        else:
+            b.call('find','label','Allowed sender CIDRs','click');b.call('press','Home');b.call('press','Shift+End');b.call('press','Backspace')
+        b.call('wait','--fn',"[...document.querySelectorAll('button')].some(el=>el.textContent.trim()==='Save changes'&&!el.disabled)");rows.append(b.record(state+'-draft',width,theme))
+        b.call('find','role','button','click','--name','Save changes','--exact');b.call('wait','--fn',"[...document.querySelectorAll('button')].some(el=>el.textContent.trim()==='Save changes'&&el.disabled) && !document.body.innerText.includes('Unsaved changes')")
+        policy='fetch('+json.dumps('/api/v1/endpoints/'+ep['id'])+',{headers:'+json.dumps({'X-WrongEndpoint-Workspace':ws})+'}).then(r=>r.json()).then(ep=>JSON.stringify(ep.ip_allowlist)===JSON.stringify('+json.dumps([value] if value else [])+'))'
+        b.call('wait','--fn',policy)
+        actual=b.js('fetch('+json.dumps(ep['url'])+',{method:"POST",body:"walk",credentials:"omit"}).then(r=>r.status)')
+        if actual!=status:raise RuntimeError(f'{state}: expected {status}, got {actual}')
+        rows.append(b.record(state,width,theme))
+    return rows
+
+
 def walk(port,output,feature):
     base=f'http://localhost:{port}';rows=[];account=dict(email='owner@example.invalid',password=secrets.token_urlsafe(28))
     with ThreadingHTTPServer(('127.0.0.1',0),Failure) as sink, tempfile.TemporaryDirectory() as tmp:
@@ -115,4 +133,4 @@ def walk(port,output,feature):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,required=True);parser.add_argument('--out',type=Path,required=True);parser.add_argument('--feature',choices=['breaker','alerts','providers'],default='breaker');args=parser.parse_args();walk(args.port,args.out,{'breaker':breaker,'alerts':alerts,'providers':providers}[args.feature])
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,required=True);parser.add_argument('--out',type=Path,required=True);parser.add_argument('--feature',choices=['breaker','alerts','providers','allowlist'],default='breaker');args=parser.parse_args();walk(args.port,args.out,{'breaker':breaker,'alerts':alerts,'providers':providers,'allowlist':allowlist}[args.feature])

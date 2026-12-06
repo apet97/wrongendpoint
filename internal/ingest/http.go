@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/netutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -70,8 +71,11 @@ func (s *Service) Handler() http.Handler {
 			write(refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL."))
 			return
 		}
-		maxBody, refusal := s.Lookup(r.Context(), token)
+		maxBody, refusal := s.Lookup(r.Context(), token, ip)
 		if refusal != nil {
+			if refusal.ErrorCode == "ip_not_allowed" {
+				metrics.IngestRequests.WithLabelValues(refusal.ErrorCode).Inc()
+			}
 			if refusal.Status == http.StatusNotFound && !scanLimiter.Allow(ip) {
 				r := refuse(http.StatusTooManyRequests, "rate_limited", "Too many requests to unknown endpoints.")
 				r.RetryAfter = 30

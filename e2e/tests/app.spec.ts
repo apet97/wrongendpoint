@@ -652,6 +652,19 @@ test.describe('signed in', () => {
     await expect(page.getByRole('heading', { name: 'Order service' })).toBeVisible();
   });
 
+  test('an endpoint administrator restricts and reopens sender networks', async ({ page, request }) => {
+    const me=await(await page.request.get('/api/v1/auth/me')).json();const headers={'X-WrongEndpoint-Workspace':me.workspaces[0].id};
+    const ep=await(await page.request.post('/api/v1/endpoints',{headers,data:{name:'CIDR fixture'}})).json();
+    await page.goto(`/app/inbox/${ep.id}/settings?tab=limits`);
+    const field=page.getByLabel('Allowed sender CIDRs');
+    await field.fill('192.0.2.0/24\n2001:db8::/32');await page.getByRole('button',{name:'Save changes',exact:true}).click();
+    await expect.poll(async ()=>(await(await page.request.get('/api/v1/endpoints/'+ep.id,{headers})).json()).ip_allowlist).toEqual(['192.0.2.0/24','2001:db8::/32']);
+    const blocked=await request.post(ep.url,{data:'blocked'});expect(blocked.status()).toBe(403);expect(blocked.headers()['x-wrongendpoint-event-id']).toBeUndefined();
+    await field.fill('');await page.getByRole('button',{name:'Save changes',exact:true}).click();
+    await expect.poll(async ()=>(await(await page.request.get('/api/v1/endpoints/'+ep.id,{headers})).json()).ip_allowlist).toEqual([]);
+    expect((await request.post(ep.url,{data:'allowed'})).status()).toBe(200);
+  });
+
   test('six provider policies and their sample payloads are available', async ({ page }) => {
     const me=await (await page.request.get('/api/v1/auth/me')).json();
     const headers={'X-WrongEndpoint-Workspace':me.workspaces[0].id};

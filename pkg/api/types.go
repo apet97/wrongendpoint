@@ -153,6 +153,7 @@ type Redaction struct {
 }
 
 type Endpoint struct {
+	IPAllowlist     []string          `json:"ip_allowlist" doc:"Allowed client IP ranges; empty allows any address."`
 	ID              string            `json:"id" format:"uuid"`
 	ProjectID       *string           `json:"project_id,omitempty" format:"uuid"`
 	Name            string            `json:"name"`
@@ -178,6 +179,7 @@ type Endpoint struct {
 }
 
 type EndpointInput struct {
+	IPAllowlist     []string          `json:"ip_allowlist,omitempty" maxItems:"128" doc:"Optional IPv4 or IPv6 CIDR ranges. Administrator only."`
 	Name            string            `json:"name" minLength:"1" maxLength:"100"`
 	Description     string            `json:"description,omitempty" maxLength:"1000"`
 	ProjectID       *string           `json:"project_id,omitempty" format:"uuid"`
@@ -196,6 +198,7 @@ type EndpointInput struct {
 }
 
 type EndpointPatch struct {
+	IPAllowlist     *[]string          `json:"ip_allowlist,omitempty" maxItems:"128" doc:"Replace the allowed CIDR ranges. An empty array allows all. Administrator only."`
 	Name            *string            `json:"name,omitempty" minLength:"1" maxLength:"100"`
 	Description     *string            `json:"description,omitempty" maxLength:"1000"`
 	ProjectID       *string            `json:"project_id,omitempty" doc:"Project identifier, or an empty string to clear."`

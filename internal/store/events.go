@@ -92,8 +92,8 @@ func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
 
 func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deliveries []NewDelivery) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
-		var enabled bool
-		if err := tx.QueryRow(ctx, `select encrypt_events from workspaces where id=$1 for share`, e.WorkspaceID).Scan(&enabled); err != nil {
+		enabled, err := eventWritePolicy(ctx, tx, e)
+		if err != nil {
 			return err
 		}
 		row := *e

@@ -385,7 +385,10 @@ function Limits({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: boolean 
   const [retention, setRetention] = useState(endpoint.retention_days ?? 0);
   const [maxBody, setMaxBody] = useState(endpoint.max_body_bytes ?? 0);
   const [rate, setRate] = useState(endpoint.rate_limit_per_sec ?? 0);
-  const dirty = retention !== (endpoint.retention_days ?? 0) || maxBody !== (endpoint.max_body_bytes ?? 0) || rate !== (endpoint.rate_limit_per_sec ?? 0);
+  const baselineRanges=(endpoint.ip_allowlist ?? []).join('\n');
+  const [ranges,setRanges]=useState(baselineRanges);
+  const canSetRanges=canWrite && atLeast(ws,'admin');
+  const dirty = retention !== (endpoint.retention_days ?? 0) || maxBody !== (endpoint.max_body_bytes ?? 0) || rate !== (endpoint.rate_limit_per_sec ?? 0) || ranges !== baselineRanges;
   return (
     <div className="col">
       <p className="muted">Overrides for this endpoint. 0 uses the workspace value. An override can only be stricter than the workspace limit.</p>
@@ -400,7 +403,8 @@ function Limits({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: boolean 
           {(id) => <input id={id} className="input" type="number" min={0} disabled={!canWrite} value={rate} onChange={(e) => setRate(Number(e.target.value))} />}
         </Field>
       </div>
-      {canWrite && <SaveBar busy={busy} dirty={dirty} onSave={() => void save({ retention_days: retention, max_body_bytes: maxBody, rate_limit_per_sec: rate })} />}
+      <Field label="Allowed sender CIDRs" hint="One IPv4 or IPv6 range per line. Empty allows all addresses. Other senders receive 403 and no event is stored.">{id=><textarea id={id} className="textarea mono" rows={3} disabled={!canSetRanges} value={ranges} onChange={e=>setRanges(e.target.value)} />}</Field>
+      {canWrite && <SaveBar busy={busy} dirty={dirty} onSave={() => void save({ retention_days: retention, max_body_bytes: maxBody, rate_limit_per_sec: rate, ...(canSetRanges && ranges!==baselineRanges ? {ip_allowlist:ranges.split(/\s+/).filter(Boolean)} : {}) })} />}
     </div>
   );
 }

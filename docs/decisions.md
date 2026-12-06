@@ -343,6 +343,14 @@ window), so this is safe.
 
 **Consequence.** An incorrectly configured public origin will fail verification. A rotated endpoint URL cannot silently stand in for a historical one. Timestamped schemes can expire; Square and Twilio need application-level duplicate handling. The samples do not certify a hosted provider account.
 
+## Phase 5: enforce the current sender policy before acknowledging a capture
+
+**Context.** A cached endpoint record can outlive a policy update. A sender can also begin a slow upload before a new restriction takes effect.
+
+**Decision.** Administrators set canonical CIDRs. Use the existing trusted-proxy resolver, not an arbitrary forwarded header. Read the policy before accepting the public body and recheck it under a shared endpoint lock in the event insert transaction. Count the denial in the existing ingest counter without an IP label.
+
+**Consequence.** The empty default permits any address. A denied request creates neither an event nor its deliveries. The extra policy reads cost database work, including when the allowlist is empty. The network operator still has to configure trusted proxies correctly.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.
