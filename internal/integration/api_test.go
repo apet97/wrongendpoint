@@ -23,7 +23,7 @@ func TestSetupLoginAndSessions(t *testing.T) {
 	env := testutil.Start(t, testutil.Options{})
 	anon := env.NewClient()
 	if inst := anon.Get("/instance").Want(200).Map(); inst["setup_required"] != true {
-		t.Fatalf("fresh instance must require setup: %v", inst)
+		t.Fatal("fresh instance must require setup")
 	}
 	anon.Get("/auth/me").Want(401)
 	bad := map[string]any{"setup_token": "wrong", "email": "a@example.com", "name": "A", "password": "correct horse battery"}
@@ -37,7 +37,7 @@ func TestSetupLoginAndSessions(t *testing.T) {
 	}
 	again := env.NewClient()
 	if code := again.Post("/auth/setup", map[string]any{"setup_token": env.Cfg.SetupToken, "email": "evil@example.com", "name": "E", "password": "correct horse battery"}).Want(409).Code(); code != "already_set_up" {
-		t.Fatalf("second setup: %s", code)
+		t.Fatal("repeated setup must return already_set_up")
 	}
 	again.Post("/auth/register", map[string]any{"email": "x@example.com", "name": "X", "password": "correct horse battery"}).Want(403)
 
@@ -50,7 +50,7 @@ func TestSetupLoginAndSessions(t *testing.T) {
 	login := c.Post("/auth/login", map[string]any{"email": "OWNER@example.com", "password": "correct horse battery"}).Want(200)
 	cookie := login.Header.Get("Set-Cookie")
 	if !strings.Contains(cookie, "HttpOnly") || !strings.Contains(cookie, "SameSite=Lax") || !strings.Contains(cookie, "Path=/") {
-		t.Fatalf("session cookie attributes: %s", cookie)
+		t.Fatal("session cookie has incorrect security attributes")
 	}
 	c.Workspace = owner.Workspace
 	sessions := c.Get("/auth/sessions").Want(200).List()
@@ -67,10 +67,19 @@ func TestSetupLoginAndSessions(t *testing.T) {
 	c.Post("/auth/login", map[string]any{"email": "owner@example.com", "password": "a brand new password"}).Want(200)
 	c.Workspace = ""
 	if code := c.Get("/endpoints").Want(400).Code(); code != "workspace_required" {
-		t.Fatalf("missing workspace: %s", code)
+		t.Fatal("an unscoped request must return workspace_required")
 	}
 	c.Workspace = "01900000-0000-7000-8000-000000000000"
 	c.Get("/endpoints").Want(404)
+}
+
+func issuedToken(t *testing.T, token map[string]any) string {
+	t.Helper()
+	secret, ok := token["secret"].(string)
+	if !ok || !strings.HasPrefix(secret, "we_") || token["prefix"] == secret {
+		t.Fatal("issued token has an invalid secret or display prefix")
+	}
+	return secret
 }
 
 func TestRolesTokensAndAudit(t *testing.T) {
@@ -82,7 +91,7 @@ func TestRolesTokensAndAudit(t *testing.T) {
 
 	viewer.Get("/endpoints").Want(200)
 	if code := viewer.Post("/endpoints", map[string]any{"name": "x"}).Want(403).Code(); code != "insufficient_role" {
-		t.Fatalf("viewer write: %s", code)
+		t.Fatal("viewer writes must return insufficient_role")
 	}
 	viewer.Get("/audit-log").Want(403)
 	viewer.Get("/workspace/invitations").Want(403)
@@ -105,22 +114,19 @@ func TestRolesTokensAndAudit(t *testing.T) {
 	admin.Patch("/workspace", map[string]any{"retention_days": 7}).Want(200)
 	admin.Delete("/workspace?confirm=Acme").Want(403)
 	if code := owner.Patch("/workspace/members/"+idOf["owner"], map[string]any{"role": "admin"}).Want(409).Code(); code != "last_owner" {
-		t.Fatalf("last owner: %s", code)
+		t.Fatal("demoting the last owner must return last_owner")
 	}
 	owner.Delete("/workspace/members/" + idOf["owner"]).Want(409)
 	owner.Patch("/workspace/members/"+idOf["member"], map[string]any{"role": "admin"}).Want(204)
 	owner.Patch("/workspace/members/"+idOf["member"], map[string]any{"role": "member"}).Want(204)
 
 	tok := member.Post("/tokens", map[string]any{"name": "ci", "scopes": []string{"endpoints:read", "endpoints:write"}}).Want(201).Map()
-	secret := tok["secret"].(string)
-	if !strings.HasPrefix(secret, "we_") || tok["prefix"] == secret {
-		t.Fatalf("token: %v", tok)
-	}
+	secret := issuedToken(t, tok)
 	api := owner.WithToken(secret)
 	api.Get("/endpoints").Want(200)
 	created := api.Post("/endpoints", map[string]any{"name": "from token"}).Want(201).Str("id")
 	if code := api.Get("/events").Want(403).Code(); code != "insufficient_scope" {
-		t.Fatalf("missing scope: %s", code)
+		t.Fatal("a token without the requested scope must return insufficient_scope")
 	}
 	api.Delete("/endpoints/" + created).Want(403)
 	api.Get("/auth/me").Want(403)
@@ -160,12 +166,12 @@ func TestRolesTokensAndAudit(t *testing.T) {
 	for _, e := range entries {
 		seen[e["action"].(string)] = true
 		if e["actor_label"] == "" || e["request_id"] == "" {
-			t.Errorf("audit entry without actor or request id: %v", e)
+			t.Error("audit entry lacks actor or request id")
 		}
 	}
 	for _, want := range []string{"workspace.create", "invitation.create", "invitation.accept", "member.update", "member.remove", "token.create", "token.rotate", "endpoint.create", "endpoint.delete", "workspace.update"} {
 		if !seen[want] {
-			t.Errorf("audit log lacks %s (have %v)", want, seen)
+			t.Errorf("audit log lacks %s", want)
 		}
 	}
 	if n := len(owner.Get("/audit-log?action=token.").Want(200).Items()); n < 3 {
@@ -177,7 +183,7 @@ func TestSingleUserMode(t *testing.T) {
 	env := testutil.Start(t, testutil.Options{Config: func(c *testutilConfig) { c.SingleUser, c.Registration = true, "closed" }})
 	owner := env.Setup()
 	if inst := owner.Get("/instance").Want(200).Map(); inst["single_user"] != true || inst["registration"] != "closed" {
-		t.Fatalf("instance: %v", inst)
+		t.Fatal("incorrect single-user instance settings")
 	}
 	owner.Post("/workspace/invitations", map[string]any{"email": "x@example.com", "role": "member"}).Want(403)
 	env.NewClient().Post("/auth/register", map[string]any{"email": "x@example.com", "name": "X", "password": "correct horse battery"}).Want(403)
@@ -240,7 +246,7 @@ func TestTrustedPageIsolationHeaders(t *testing.T) {
 		r.Body.Close()
 		for k, v := range map[string]string{"Cross-Origin-Embedder-Policy": "require-corp", "Cross-Origin-Resource-Policy": "same-origin", "Permissions-Policy": "camera=(), microphone=(), geolocation=()"} {
 			if r.Header.Get(k) != v {
-				t.Errorf("%s: %s=%q", path, k, r.Header.Get(k))
+				t.Errorf("%s returned an invalid %s policy", path, k)
 			}
 		}
 		csp := r.Header.Get("Content-Security-Policy")

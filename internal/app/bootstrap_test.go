@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 )
 
 func checkPrivateEnv(t *testing.T, path string, output []byte) map[string]string {
@@ -85,6 +88,17 @@ func TestProtectedBootstrap(t *testing.T) {
 	dbURL := os.Getenv("WE_TEST_BOOTSTRAP_DATABASE_URL")
 	if dbURL == "" {
 		dbURL = testutil.NewDatabase(t)
+	} else {
+		uri, err := fixture.URL(dbURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbURL = uri.String()
+		c, err := fixture.Open(t.Context(), dbURL, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close(t.Context())
 	}
 	conn, err := pgx.Connect(t.Context(), dbURL)
 	if err != nil {
@@ -124,9 +138,18 @@ func TestProtectedBootstrap(t *testing.T) {
 			}
 		}
 	}
+	// Identify the actual child pool even when another fixture waits on the global setup lock.
+	childName := "bootstrap-" + ids.Token(8)
+	childURL, err := url.Parse(dbURL)
+	if err != nil {
+		t.Fatal("invalid fixture URL")
+	}
+	q := childURL.Query()
+	q.Set("application_name", childName)
+	childURL.RawQuery = q.Encode()
 	serve := func(ctx context.Context, role, setup string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, bin, "serve")
-		cmd.Env = []string{"WE_DATABASE_URL=" + dbURL, "WE_SECRET_KEY=" + values["WE_SECRET_KEY"],
+		cmd.Env = []string{"WE_DATABASE_URL=" + childURL.String(), "WE_SECRET_KEY=" + values["WE_SECRET_KEY"],
 			"WE_REGISTRATION=open", "WE_LISTEN_ADDR=127.0.0.1:0", "WE_ROLE=" + role, "WE_SETUP_TOKEN=" + setup, "WE_LOG_LEVEL=debug"}
 		return cmd
 	}
@@ -264,10 +287,14 @@ func TestProtectedBootstrap(t *testing.T) {
 			go func() { done <- send(base, path, payload) }()
 			testutil.Eventually(t, 5*time.Second, path+" to reach setup lock", func() bool {
 				var waiting bool
-				err := tx.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks
+				// Statistics are cached within the observer's transaction.
+				if _, err := tx.Exec(t.Context(), "select pg_stat_clear_snapshot()"); err != nil {
+					t.Fatal(err)
+				}
+				err := tx.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
 					WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
 					  AND locktype = 'advisory' AND classid = 0 AND objid = 871263541
-					  AND mode = $1 AND NOT granted)`, lockMode).Scan(&waiting)
+					  AND mode = $1 AND NOT granted AND application_name=$2 AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`, lockMode, childName).Scan(&waiting)
 				if err != nil {
 					t.Fatal(err)
 				}

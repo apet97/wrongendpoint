@@ -12,25 +12,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  WE_TEST_DATABASE_URL: postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable
-
 jobs:
   test:
     name: Lint, unit and integration tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:18.6
-        env:
-          POSTGRES_USER: wrongendpoint
-          POSTGRES_PASSWORD: devpassword
-          POSTGRES_DB: wrongendpoint
-        ports: ['55440:5432']
-        options: >-
-          --health-cmd "pg_isready -U wrongendpoint" --health-interval 5s
-          --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
@@ -42,6 +28,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/test-fixture
       - name: Build the web application and both binaries
         run: make build
       - name: The generated files are current
@@ -50,8 +37,10 @@ jobs:
           git diff --exit-code -- api/openapi.yaml api/llms.txt sdk/typescript/src/generated
       - run: make lint
       - name: Go tests with the race detector
-        run: make test-race
+        run: python3 scripts/fixture-go-test.py ./... -count=1 -race
       - run: make test-js
+      - run: python3 bench/test_safe_summary.py
+      - run: python3 bench/test_fixture_tools.py
 
   e2e:
     name: End-to-end and accessibility tests (${{ matrix.browser }})
@@ -75,13 +64,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @wrongendpoint/e2e exec playwright install --with-deps ${{ matrix.browser }}
-      - run: make db
+      - uses: ./.github/actions/test-fixture
       - run: make e2e
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: Select sanitized failure summary
+        id: select
         if: failure()
+        run: node e2e/scripts/safe-results.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure() && steps.select.outcome == 'success'
         with:
           name: playwright-report-${{ matrix.browser }}
-          path: e2e/test-results
+          path: ${{ env.WE_FIXTURE_OUTPUT_DIR }}/summary.json
           retention-days: 7
 
   model:
@@ -115,13 +108,14 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: make db
+      - uses: ./.github/actions/test-fixture
+      - run: bash .github/actions/test-fixture/check-cluster-guard.sh
       - run: make chaos
+      - run: python3 bench/safe-summary.py chaos
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
         with:
           name: chaos-report
-          path: bench/results/CHAOS.md
+          path: ${{ env.WE_FIXTURE_OUTPUT_DIR }}/summary.json
           retention-days: 14
 
   windows:
@@ -143,7 +137,7 @@ jobs:
           ./bin/wrongendpoint-server.exe version
           ./bin/wrongendpoint.exe sign --provider github --secret s3cret --data "{}"
       - name: Unit tests
-        run: go test ./... -short -count=1
+        run: python scripts/fixture-go-test.py ./... -short -count=1
       - name: Start the PostgreSQL server of the runner image
         shell: pwsh
         run: |
@@ -152,9 +146,19 @@ jobs:
           Start-Service -Name $svc.Name
           & "$env:PGBIN\pg_isready.exe" -h 127.0.0.1 -p 5432 -t 60
       - name: Integration tests against PostgreSQL
-        env:
-          WE_TEST_DATABASE_URL: postgres://postgres:root@127.0.0.1:5432/postgres?sslmode=disable
-        run: go test ./internal/integration/ -short -count=1
+        shell: pwsh
+        run: |
+          $owner = [Guid]::NewGuid().ToString('N')
+          $db = "we_fixture_$owner"
+          $env:PGPASSWORD = 'root'
+          & "$env:PGBIN\createdb.exe" -h 127.0.0.1 -U postgres $db
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$env:PGBIN\psql.exe" -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d $db -c "COMMENT ON DATABASE $db IS 'we-fixture:$owner'"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:WE_FIXTURE_OWNER = $owner
+          $env:WE_FIXTURE_DATABASE = $db
+          $env:WE_TEST_DATABASE_URL = "postgres://postgres:root@127.0.0.1:5432/${db}?sslmode=disable"
+          python scripts/fixture-go-test.py ./internal/integration/ -short -count=1
 
   image:
     name: Container image builds

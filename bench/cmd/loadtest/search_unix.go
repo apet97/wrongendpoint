@@ -7,8 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 	"runtime"
 	"slices"
 	"time"
@@ -97,12 +96,9 @@ func searchBench(ctx context.Context, a *api, dbURL string, pid int, out, select
 	if len(r.Scenarios) == 0 {
 		return fmt.Errorf("unknown search workload %q", selected)
 	}
-	if err := os.MkdirAll(out, 0755); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(out, "search.json"), append(data, '\n'), 0644)
+	return fixture.WriteReport(out, "search.json", append(data, '\n'))
 }

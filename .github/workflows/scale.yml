@@ -23,23 +23,22 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
-      - run: make db
+      - uses: ./.github/actions/test-fixture
       - run: go build -o bin/wrongendpoint-server ./cmd/wrongendpoint-server
-      - run: go run ./bench/cmd/loadtest -out bench/scale -preload "$EVENTS"
+      - run: go run ./bench/cmd/loadtest -preload "$EVENTS"
         env:
           EVENTS: ${{ inputs.events }}
       - name: Table and index sizes
-        if: always()
         run: |
-          docker exec wrongendpoint-dev-pg psql -U wrongendpoint -d we_bench -c "
+          docker exec "$WE_FIXTURE_CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U wrongendpoint -d "$WE_FIXTURE_DATABASE" -c "
             SELECT relname, pg_size_pretty(pg_total_relation_size(oid)) AS total, reltuples::bigint AS rows
             FROM pg_class WHERE relname IN ('events', 'deliveries', 'delivery_attempts', 'events_search_trgm_idx')
-            ORDER BY pg_total_relation_size(oid) DESC" | tee -a bench/scale/sizes.txt
+            ORDER BY pg_total_relation_size(oid) DESC"
+      - run: python3 bench/safe-summary.py load
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
         with:
           name: large-database
-          path: bench/scale
+          path: ${{ env.WE_FIXTURE_OUTPUT_DIR }}/summary.json
           retention-days: 30
 
   soak:
@@ -51,14 +50,14 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
-      - run: make db
+      - uses: ./.github/actions/test-fixture
       - run: go build -o bin/wrongendpoint-server ./cmd/wrongendpoint-server
-      - run: go run ./bench/cmd/chaos -out bench/soak -duration "$DURATION"
+      - run: go run ./bench/cmd/chaos -duration "$DURATION"
         env:
           DURATION: ${{ inputs.soak }}
+      - run: python3 bench/safe-summary.py chaos
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
         with:
           name: soak
-          path: bench/soak
+          path: ${{ env.WE_FIXTURE_OUTPUT_DIR }}/summary.json
           retention-days: 30

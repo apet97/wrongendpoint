@@ -12,19 +12,6 @@ jobs:
     name: Tests on the tagged commit
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      WE_TEST_DATABASE_URL: postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable
-    services:
-      postgres:
-        image: postgres:18.6
-        env:
-          POSTGRES_USER: wrongendpoint
-          POSTGRES_PASSWORD: devpassword
-          POSTGRES_DB: wrongendpoint
-        ports: ['55440:5432']
-        options: >-
-          --health-cmd "pg_isready -U wrongendpoint" --health-interval 5s
-          --health-timeout 3s --health-retries 20
     steps:
       - name: The tag is a version
         run: |
@@ -44,7 +31,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: make build
       - run: make lint
-      - run: make test
+      - uses: ./.github/actions/test-fixture
+      - run: python3 scripts/fixture-go-test.py ./... -count=1
       - run: make test-js
 
   release:

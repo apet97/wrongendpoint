@@ -88,12 +88,12 @@ fuzz: ## Run each fuzz target for 20 seconds
 
 .PHONY: bench
 bench: build ## Run the load and resource benchmark (see bench/README.md)
-	go run ./bench/cmd/loadtest -out bench/results $(BENCH_ARGS)
+	go run ./bench/cmd/loadtest $(BENCH_ARGS)
 
 .PHONY: chaos
 chaos: build ## Failure test: kill and freeze processes and PostgreSQL under load, then check invariants
-	go run ./bench/cmd/chaos -out bench/results
-	python3 bench/check-chaos-coverage.py bench/results/chaos-latest.json
+	go run ./bench/cmd/chaos
+	python3 bench/check-chaos-coverage.py "$${WE_FIXTURE_OUTPUT_DIR:?}/chaos-latest.json"
 	python3 bench/claim-work.py
 
 .PHONY: tla

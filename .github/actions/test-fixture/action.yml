@@ -1,0 +1,42 @@
+name: Allocate a fixture on the disposable GitHub-hosted Linux runner
+description: Supply a fresh labelled PostgreSQL container, database, ports and output directory
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        owner=$(openssl rand -hex 16)
+        db=we_fixture_${owner}
+        password=$(openssl rand -hex 24)
+        token=$(openssl rand -hex 24)
+        echo "::add-mask::$password"
+        echo "::add-mask::$token"
+        # Keep the host port on restart during the PostgreSQL kill fault.
+        cid=$(docker run -d --label "org.wrongendpoint.fixture-owner=$owner" \
+          -e POSTGRES_USER=wrongendpoint -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB="$db" \
+          -p 127.0.0.1:18495:5432 postgres:18.6)
+        for i in {1..60}; do
+          if docker exec "$cid" pg_isready -q -h 127.0.0.1 -U wrongendpoint -d "$db"; then break; fi
+          sleep 1
+        done
+        docker exec "$cid" psql -X -v ON_ERROR_STOP=1 -U wrongendpoint -d "$db" \
+          -c "COMMENT ON DATABASE $db IS 'we-fixture:$owner'"
+        port=$(docker port "$cid" 5432/tcp)
+        url="postgres://wrongendpoint:$password@${port}/$db?sslmode=disable"
+        output=$(mktemp -d "$RUNNER_TEMP/we-fixture.XXXXXXXX")
+        printf '%s\n' "$owner" > "$output/.we-fixture-owner"
+        # Each job has its own network namespace on a fresh hosted runner.
+        {
+          echo "WE_FIXTURE_OWNER=$owner"
+          echo "WE_FIXTURE_DATABASE=$db"
+          echo "WE_FIXTURE_CONTAINER_ID=$cid"
+          echo "WE_FIXTURE_OUTPUT_DIR=$output"
+          echo "WE_DATABASE_URL=$url"
+          echo "WE_TEST_DATABASE_URL=$url"
+          echo "WE_SETUP_TOKEN=$token"
+          echo "WE_E2E_PORT=18492"
+          echo "WE_FIXTURE_API_PORT=18493"
+          echo "WE_FIXTURE_SINK_PORT=18494"
+        } >> "$GITHUB_ENV"

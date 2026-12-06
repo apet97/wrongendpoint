@@ -1,9 +1,12 @@
 """Measure the real slot-count query against expired history in temporary PostgreSQL tables."""
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
+
+from fixture_pg import check_fixture, psql_env
 
 root = Path(__file__).resolve().parents[1]
 code = (root / "internal/store/deliveries.go").read_text()
@@ -40,21 +43,11 @@ INSERT INTO delivery_attempts SELECT md5('12')::uuid,2,'succeeded',now()+interva
     + query
     + ";\nROLLBACK;"
 )
+database = check_fixture("database", os.environ["WE_TEST_DATABASE_URL"])
+# Keep database credentials out of subprocess arguments and exceptions.
 p = subprocess.run(
-    [
-        "docker",
-        "exec",
-        "-i",
-        "wrongendpoint-dev-pg",
-        "psql",
-        "-XqAt",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-U",
-        "wrongendpoint",
-        "-d",
-        "postgres",
-    ],
+    ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"],
+    env=psql_env(database),
     input=sql,
     text=True,
     capture_output=True,

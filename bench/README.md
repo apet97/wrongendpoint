@@ -4,18 +4,15 @@
 
 ## What it does
 
-1. It creates an empty database named `we_bench`.
+1. It checks the owner of the supplied empty database.
 2. It starts `bin/wrongendpoint-server serve` as a child process.
 3. It sends load to the server and records the latency of each request.
 4. It samples the resident memory and CPU time of the server process with `ps`.
-5. It writes `bench/results/RESULTS.md` and `bench/results/latest.json`.
+5. It writes `RESULTS.md` and `latest.json` in the supplied output directory.
 
 ## Run it
 
-```sh
-make db         # PostgreSQL on 127.0.0.1:55440
-make bench
-```
+Run `make bench` with an allocated database, owner, ports and output directory. [Fixture setup](../CONTRIBUTING.md#supplying-a-fixture)
 
 Options:
 
@@ -25,12 +22,16 @@ Options:
 | `-concurrency` | `32` | Concurrent senders |
 | `-search-only` | unset | Reuse the completed million-event benchmark database; measure `all`, `rare`, `mid`, or `common` without resetting it |
 | `-db-conns` | `20` | Server database pool size |
-| `-db` | dev database URL | PostgreSQL URL used to create `we_bench` |
-| `-out` | `bench/results` | Output directory |
+| `-db` | `WE_TEST_DATABASE_URL` | Allocated database URL |
+| `-out` | `WE_FIXTURE_OUTPUT_DIR` | Allocated output directory |
 | `-preload` | `0` | Extra 1 KiB events to store before the read scenarios |
 
-The run needs about 100 MB of free disk space with the default options. Drop the database
-afterwards: `DROP DATABASE we_bench`.
+The run needs about 100 MB of free disk space with the default options.
+The caller retires the database after all measurements, including search-only runs.
+Failover tests require an already streaming primary and standby. Supply the
+standby's URL in `WE_FIXTURE_REPLICA_URL` and its full labelled container ID
+in `WE_FIXTURE_REPLICA_CONTAINER_ID`. Both must carry the same run owner and
+database name. The test stops the primary and promotes the standby.
 
 ## Scenarios
 
@@ -48,7 +49,7 @@ afterwards: `DROP DATABASE we_bench`.
 
 ## Event encryption
 
-Run `go run ./bench/cmd/loadtest -sealed -out /tmp/we-sealed-results` after `make build`. This resets the local `we_bench` database. After the read scenarios, the driver sends the same 1 KiB payload 6,000 times with sealing off, then on, at concurrency 32. In [one local run](results/sealed-events.json) both completed with zero errors: clear 2,371 requests/s (p95 21.7 ms), sealed 2,812/s (p95 16.7 ms). The sealed rows have a smaller search index. This is a sequential workload measurement, not evidence that encryption itself improves throughput.
+Run `go run ./bench/cmd/loadtest -sealed` after `make build` with a fresh allocation. After the read scenarios, the driver sends the same 1 KiB payload 6,000 times with sealing off, then on, at concurrency 32. In [one local run](results/sealed-events.json) both completed with zero errors: clear 2,371 requests/s (p95 21.7 ms), sealed 2,812/s (p95 16.7 ms). The sealed rows have a smaller search index. This is a sequential workload measurement, not evidence that encryption itself improves throughput.
 
 ## How to read the results
 

@@ -11,7 +11,7 @@ The final regular and million-event fixtures both passed. The table gives the me
 
 The final query binds only the active filters and uses prepared statements. Migration 0006 limits the search index's GIN pending list to 128 KiB. A bounded, expiring hint remembers that an unfiltered first page was short. It stores neither results nor search strings. A repeat search then queries the full table directly. Even if the distribution changes, each request reads fresh data. Filtered and cursor requests always use the bounded/fallback statement.
 
-Check `python3 bench/search-gate.py --regular --results bench/results/search-regular.json` and `python3 bench/search-gate.py --results bench/results/search-final-million.json`. For repeats use `make bench BENCH_ARGS='-regular-search-fixture -search-only all -out <dir>'` after `make bench`. Omit `-regular-search-fixture` on the million-event fixture. When comparing against older binaries, copy migration 0006 into each reference worktree before building; otherwise the server correctly refuses the newer schema.
+Check `python3 bench/search-gate.py --regular --results bench/results/search-regular.json` and `python3 bench/search-gate.py --results bench/results/search-final-million.json`. For repeats use `make bench BENCH_ARGS='-regular-search-fixture -search-only all -out <dir>'` after `make bench`. Omit `-regular-search-fixture` on the million-event fixture. Each reference server must support migration 0006 and accept the benchmark’s inherited listener through `serve -listen-fd=3`. Include that startup support when building older references.
 
 ## First million-event experiment (`14bd85a`)
 
@@ -41,6 +41,6 @@ First run `python3 bench/search-gate.py --results bench/results/search-latest.js
 
 1. Build `./bench/cmd/loadtest` once. Build the candidate server and a server from a detached worktree at `22e0533`.
 2. For the index-only reference, use the same parent worktree. Remove only the `if order == "DESC"` probe from `ListEvents` and the unused `strconv` import. Build a separate binary. This leaves the parent full-search query and all HTTP code unchanged.
-3. On the development instance, run `loadtest -preload 1000000 -bin <parent-server> -out <seed-dir>`. **This resets `we_bench`.** Do not use a database that holds other work.
-4. Interleave `loadtest -search-only all -bin <parent-or-candidate> -out <run-dir>` and `loadtest -search-only rare -bin <index-server> -out <run-dir>`. Use a new directory and a fresh server for each run. The `-search-only` path does not reset or ingest into the fixture. Do not run two measurements concurrently.
-5. Run `python3 bench/search-gate.py --parent runs/parent-*/search.json --index runs/index-*/search.json --candidate runs/candidate-*/search.json --save comparison.json`. Use at least three runs per group. A failed gate exits nonzero.
+3. Supply an empty, marked database, both benchmark ports and a marked seed output directory. Run `loadtest -preload 1000000 -bin <parent-server>`. [Fixture setup](../../CONTRIBUTING.md#supplying-a-fixture)
+4. Interleave `loadtest -search-only all -bin <parent-or-candidate> -out <run-dir>` and `loadtest -search-only rare -bin <index-server> -out <run-dir>`. Set `WE_FIXTURE_OUTPUT_DIR` to the new marked run directory and start a fresh server for each run. The `-search-only` path does not reset or ingest into the fixture. Do not run two measurements concurrently.
+5. Run `python3 bench/search-gate.py --parent runs/parent-*/search.json --index runs/index-*/search.json --candidate runs/candidate-*/search.json --save "$WE_FIXTURE_OUTPUT_DIR/comparison.json"` with a marked comparison directory. Use at least three runs per group. The gate creates the file once, after all comparisons pass.

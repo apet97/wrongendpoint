@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -49,7 +50,7 @@ func main() {
 	var err error
 	switch cmd {
 	case "serve":
-		err = serve()
+		err = serve(args)
 	case "migrate":
 		err = migrate()
 	case "init":
@@ -80,10 +81,38 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-func serve() error {
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fd := fs.Int("listen-fd", -1, "serve the inherited TCP listener at WE_LISTEN_ADDR")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected serve argument")
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("invalid configuration:\n%w", err)
+	}
+	var listener net.Listener
+	if *fd != -1 {
+		if *fd < 3 || cfg.Role == "worker" {
+			return errors.New("invalid inherited API listener")
+		}
+		file := os.NewFile(uintptr(*fd), "API listener")
+		if file == nil {
+			return errors.New("missing inherited API listener")
+		}
+		listener, err = net.FileListener(file)
+		file.Close()
+		if err != nil {
+			return errors.New("invalid inherited API listener")
+		}
+		defer listener.Close()
+		if _, ok := listener.(*net.TCPListener); !ok || listener.Addr().String() != cfg.ListenAddr {
+			return errors.New("inherited API listener address mismatch")
+		}
 	}
 	log := app.NewLogger(cfg)
 	ctx, stop := signalContext()
@@ -93,6 +122,7 @@ func serve() error {
 		return err
 	}
 	defer a.Close()
+	a.Listener = listener
 	return a.Run(ctx)
 }
 

@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-ADMIN_URL="${WE_TEST_DATABASE_URL:-postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable}"
-DB="we_e2e"
-if command -v psql >/dev/null 2>&1; then
-  psql "$ADMIN_URL" -q -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
-else
-  docker exec wrongendpoint-dev-pg psql -U wrongendpoint -d postgres -q -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
-fi
-export WE_DATABASE_URL="${ADMIN_URL%/*}/$DB?sslmode=disable"
-export WE_LISTEN_ADDR="127.0.0.1:${WE_E2E_PORT:-8492}"
-export WE_BASE_URL="http://localhost:${WE_E2E_PORT:-8492}"
+: "${WE_TEST_DATABASE_URL:?supply the allocated fixture database URL}"
+: "${WE_FIXTURE_OUTPUT_DIR:?supply the allocated output directory}"
+: "${WE_E2E_PORT:?supply the allocated E2E port}"
+[[ "$WE_E2E_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( WE_E2E_PORT <= 65535 )) || exit 1
+# No administrative connection or Docker fallback. The database is provisioned
+# and marked by the caller, and the application requires a fresh public schema.
+export WE_DATABASE_URL="$WE_TEST_DATABASE_URL"
+export WE_LISTEN_ADDR="127.0.0.1:$WE_E2E_PORT"
+export WE_BASE_URL="http://127.0.0.1:$WE_E2E_PORT"
+export WE_INGEST_BASE_URL="$WE_BASE_URL"
+export WE_ROLE=all
 export WE_SECRET_KEY="ZTJlLW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE="
-export WE_SETUP_TOKEN="e2e-setup-token"
+export WE_SETUP_TOKEN="${WE_SETUP_TOKEN:?supply the fixture bootstrap credential}"
 export WE_OUTBOUND_MODE="trusted"
 export WE_REGISTRATION="invite"
 export WE_LOG_LEVEL="warn"
 export WE_WORKER_POLL_INTERVAL_MS="200"
-go build -o ./bin/we-e2e-with-issuer ./e2e/cmd/withissuer
-exec ./bin/we-e2e-with-issuer
+exec go run ./e2e/cmd/withissuer

@@ -27,19 +27,39 @@ with hot reload and sends API calls to the server on port 8480.
 | Command | What it runs | Needs |
 |---|---|---|
 | `make lint` | `gofmt`, `go vet`, TypeScript type check | |
-| `make test` | Go unit and integration tests | `make db` |
-| `make test-race` | The same with the race detector | `make db` |
+| `make test` | Go unit and integration tests | allocated fixture |
+| `make test-race` | The same with the race detector | allocated fixture |
 | `make test-js` | SDK and web unit tests | |
-| `make e2e` | Playwright end-to-end and accessibility tests | `make db` |
-| `make e2e-all` | The same in Chromium, Firefox and WebKit | `make db`, `playwright install firefox webkit` |
-| `make chaos` | Failure test. **Kills the development PostgreSQL container** | `make db` |
+| `make e2e` | Playwright end-to-end and accessibility tests | allocated fixture |
+| `make e2e-all` | The same in Chromium, Firefox and WebKit | allocated fixture and all three browsers |
+| `make chaos` | Process faults and optional PostgreSQL container restart | allocated fixture |
 | `make fuzz` | Each fuzz target for 20 s | |
 | `make tla` | TLC on the delivery model | Java |
-| `make bench` | Load test. Writes `bench/results` | `make db` |
-| `make verify` | Everything that CI runs | `make db` |
+| `make bench` | Load test in the allocated output directory | allocated fixture |
+| `make verify` | Everything that CI runs | allocated fixture |
 
-The integration tests create and drop their own databases. They do not touch the
-development database.
+### Supplying a fixture
+
+Provision a disposable loopback database with a unique name starting with
+`we_fixture_` or `we_wt_` and a fresh run owner (letters, digits, hyphens or
+underscores). Set its database comment to `we-fixture:<owner>` at creation.
+Export `WE_FIXTURE_OWNER`, `WE_FIXTURE_DATABASE` and `WE_TEST_DATABASE_URL`
+for that allocation. Use a single explicit `127.0.0.1` host and port,
+credentials, database name and `?sslmode=disable`. The shared development
+database is reserved for `make dev`. Go tests use private schemas, with
+`pg_trgm` shared in the allocated database.
+
+For E2E and benchmarks, supply an absolute `WE_FIXTURE_OUTPUT_DIR` containing
+only a regular file named `.we-fixture-owner` with the owner and a newline.
+Use a new directory per invocation. Set `WE_E2E_PORT` and a private
+`WE_SETUP_TOKEN` for Playwright. Supply distinct `WE_FIXTURE_API_PORT` and
+`WE_FIXTURE_SINK_PORT` for benchmarks. For PostgreSQL kill faults, supply
+`WE_FIXTURE_CONTAINER_ID` as the full ID of a dedicated container labelled
+`org.wrongendpoint.fixture-owner=<owner>` with its 5432/tcp port published
+only on the exact loopback port in the URL. The caller owns teardown.
+
+The [hosted CI fixture](.github/actions/test-fixture/action.yml) shows the
+provisioning steps. CI uploads validated summaries from the allocated directory.
 
 ## Rules for changes
 

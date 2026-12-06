@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -57,10 +58,11 @@ type report struct {
 	EventsTotal int64      `json:"events_stored"`
 }
 
+type fixtureFailure struct{ err error }
+
 func must(err error) {
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "loadtest:", err)
-		os.Exit(1)
+		panic(fixtureFailure{err})
 	}
 }
 
@@ -186,7 +188,7 @@ func (a *api) call(method, path string, body any, out any) error {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: %d %s", method, path, resp.StatusCode, raw)
+		return fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)
@@ -195,55 +197,80 @@ func (a *api) call(method, path string, body any, out any) error {
 }
 
 func main() {
-	out := flag.String("out", "bench/results", "directory for the report")
+	defer func() {
+		if v := recover(); v != nil {
+			if failure, ok := v.(fixtureFailure); ok {
+				fmt.Fprintln(os.Stderr, "loadtest:", failure.err)
+				os.Exit(1)
+			}
+			panic(v)
+		}
+	}()
+	run()
+}
+
+func run() {
+	out := flag.String("out", os.Getenv("WE_FIXTURE_OUTPUT_DIR"), "directory for the report")
 	bin := flag.String("bin", "bin/wrongendpoint-server", "server binary")
-	admin := flag.String("db", envOr("WE_TEST_DATABASE_URL", "postgres://wrongendpoint:devpassword@127.0.0.1:55440/wrongendpoint?sslmode=disable"), "PostgreSQL URL used to create the benchmark database")
+	database := flag.String("db", "", "allocated fixture database URL")
 	events := flag.Int("events", 6000, "requests per ingestion scenario")
 	conc := flag.Int("concurrency", 32, "concurrent senders")
 	dbConns := flag.Int("db-conns", 20, "server database pool size")
 	sealedBenchmark := flag.Bool("sealed", false, "compare clear and sealed 1 KiB event capture after the read scenarios")
 	preload := flag.Int("preload", 0, "extra 1 KiB events to store before the read scenarios, to measure reads on a large table")
 	regularSearch := flag.Bool("regular-search-fixture", false, "check the exact 21,520-event default benchmark fixture instead of requiring a million events")
-	searchOnly := flag.String("search-only", "", "reuse we_bench without resetting it; measure all, rare, mid, or common search")
+	searchOnly := flag.String("search-only", "", "reuse the allocated database; measure all, rare, mid, or common search")
 	flag.Parse()
+	if *database == "" {
+		*database = os.Getenv("WE_TEST_DATABASE_URL")
+	}
+
 	ctx := context.Background()
 
-	conn, err := pgx.Connect(ctx, *admin)
+	must(fixture.Output(*out))
+	uri, err := fixture.URL(*database)
 	must(err)
-	if *searchOnly == "" {
-		_, err = conn.Exec(ctx, "DROP DATABASE IF EXISTS we_bench WITH (FORCE)")
-		must(err)
-		_, err = conn.Exec(ctx, "CREATE DATABASE we_bench")
-		must(err)
+	*database = uri.String()
+	listener, addr, err := fixture.ListenerFile(os.Getenv("WE_FIXTURE_API_PORT"))
+	must(err)
+	defer listener.Close()
+	sinkAddr, err := fixture.Port(os.Getenv("WE_FIXTURE_SINK_PORT"))
+	must(err)
+	sinkListener, err := net.Listen("tcp", sinkAddr)
+	must(err)
+	defer sinkListener.Close()
+	if addr == sinkAddr {
+		must(fmt.Errorf("API and receiver require separate ports"))
 	}
-	var pgVersion string
-	_ = conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion)
-	conn.Close(ctx)
-	dbURL := (*admin)[:strings.LastIndex(*admin, "/")] + "/we_bench?sslmode=disable"
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	dbURL := *database
+	conn, err := fixture.Open(ctx, dbURL, *searchOnly == "")
 	must(err)
-	addr := ln.Addr().String()
-	ln.Close()
+	var pgVersion string
+	must(conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion))
+	conn.Close(ctx)
 	base := "http://" + addr
 
-	server := exec.Command(*bin, "serve")
-	server.Env = append(os.Environ(), "WE_DATABASE_URL="+dbURL, "WE_LISTEN_ADDR="+addr, "WE_BASE_URL="+base,
+	server := exec.Command(*bin, "serve", "-listen-fd=3")
+	server.ExtraFiles = []*os.File{listener}
+	server.Env = append(os.Environ(), "WE_DATABASE_URL="+dbURL, "WE_LISTEN_ADDR="+addr, "WE_BASE_URL="+base, "WE_INGEST_BASE_URL="+base,
 		"WE_SECRET_KEY=YmVuY2gtb25seS1rZXktbm90LWZvci1wcm9kLTAwMDE=", "WE_SETUP_TOKEN=bench", "WE_OUTBOUND_MODE=trusted", "WE_LOG_LEVEL=error",
 		"WE_DEFAULT_INGEST_RATE_PER_SEC=100000", "WE_DB_MAX_CONNS="+strconv.Itoa(*dbConns), "WE_WORKER_CONCURRENCY=64", "WE_WORKER_POLL_INTERVAL_MS=100",
 		"WE_DEFAULT_MAX_EVENTS=100000000", "WE_API_RATE_PER_SEC=100000", "GOMAXPROCS="+envOr("BENCH_GOMAXPROCS", "0"))
-	server.Stderr = os.Stderr
+
 	must(server.Start())
 	stopServer := sync.OnceFunc(func() {
 		server.Process.Signal(syscall.SIGTERM) //nolint:errcheck
 		server.Wait()                          //nolint:errcheck
 	})
 	defer stopServer()
+	readyClient := &http.Client{Timeout: 250 * time.Millisecond}
 	for i := 0; ; i++ {
-		resp, err := http.Get(base + "/readyz")
-		if err == nil && resp.StatusCode == 200 {
+		resp, err := readyClient.Get(base + "/readyz")
+		if err == nil {
 			resp.Body.Close()
-			break
+			if resp.StatusCode == 200 {
+				break
+			}
 		}
 		if i > 100 {
 			must(fmt.Errorf("server did not start"))
@@ -328,11 +355,12 @@ func main() {
 	run(drive("ingest 64 KiB", *events/4, *conc, pid, func(int) error { return post(plain, big, nil) }), len(big), "")
 
 	var delivered atomic.Int64
-	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	sink := &httptest.Server{Listener: sinkListener, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body) //nolint:errcheck
 		delivered.Add(1)
 		w.WriteHeader(200)
-	}))
+	})}}
+	sink.Start()
 	defer sink.Close()
 	routedID, routed := newEndpoint(map[string]any{"name": "routed"})
 	var dest struct{ ID string }
@@ -400,12 +428,11 @@ func main() {
 	conn.Close(ctx)
 	rep.DBSizeMiB = float64(size) / (1 << 20)
 
-	must(os.MkdirAll(*out, 0o755))
 	raw, _ := json.MarshalIndent(rep, "", "  ")
-	must(os.WriteFile(filepath.Join(*out, "latest.json"), append(raw, '\n'), 0o644))
+	must(fixture.WriteReport(*out, "latest.json", append(raw, '\n')))
 	var md strings.Builder
 	fmt.Fprintf(&md, "# Benchmark results\n\nGenerated by `make bench` (`bench/cmd/loadtest`) on %s. Every number below was measured in that run.\n\n", rep.Date)
-	fmt.Fprintf(&md, "- Machine: %s\n- Go: %s, PostgreSQL: %s (in Docker, 1 GiB memory limit, default settings: `shared_buffers=128MB`, `fsync=on`), server database pool: %d connections\n", rep.Machine, rep.GoVersion, rep.Postgres, rep.DBMaxConns)
+	fmt.Fprintf(&md, "- Machine: %s\n- Go: %s, PostgreSQL: %s, server database pool: %d connections\n", rep.Machine, rep.GoVersion, rep.Postgres, rep.DBMaxConns)
 	fmt.Fprintf(&md, "- Server resident memory when idle (after start and setup): **%.0f MiB**\n- Events stored at the end: %d; database size: %.0f MiB\n\n", rep.IdleRSSMiB, rep.EventsTotal, rep.DBSizeMiB)
 	md.WriteString("| Scenario | Requests | Concurrency | Throughput | p50 | p95 | p99 | Errors | Server peak RSS | Server CPU |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
 	for _, s := range rep.Scenarios {
@@ -423,7 +450,7 @@ func main() {
 	}
 	md.WriteString("- The load generator, the server and PostgreSQL run on the same machine and compete for CPU, so the figures describe this machine only. On macOS, PostgreSQL runs inside the Docker Desktop virtual machine, which adds I/O overhead. Run `make bench` on your own hardware.\n")
 	md.WriteString("- Ingestion is synchronous and durable: PostgreSQL runs with `synchronous_commit=on` and a request is acknowledged only after its transaction commits.\n")
-	must(os.WriteFile(filepath.Join(*out, "RESULTS.md"), []byte(md.String()), 0o644))
+	must(fixture.WriteReport(*out, "RESULTS.md", []byte(md.String())))
 	fmt.Println("wrote", filepath.Join(*out, "RESULTS.md"))
 }
 

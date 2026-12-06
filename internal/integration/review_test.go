@@ -85,7 +85,7 @@ func TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted(t *testing.T) {
 		t.Helper()
 		for _, s := range secrets {
 			if strings.Contains(string(body), s) {
-				t.Errorf("%s returns %s: %.400s", what, s, body)
+				t.Errorf("%s disclosed a protected value", what)
 			}
 		}
 	}
@@ -99,7 +99,7 @@ func TestDeliveryAttemptsPreviewsAndTestCasesAreRedacted(t *testing.T) {
 	got := viewer.Get("/test-cases/" + tc).Want(200).Raw
 	for _, s := range []string{"SEKRET-QUERY", "SEKRET-HEADER", "SEKRET-AUTH"} {
 		if strings.Contains(string(got), s) {
-			t.Errorf("test case created without include_sensitive_headers contains %s: %.400s", s, got)
+			t.Error("test case created without include_sensitive_headers disclosed a protected value")
 		}
 	}
 	dtc := owner.Post("/test-cases", map[string]any{"name": "to destination", "target": map[string]any{"type": "destination", "id": destID},
@@ -133,8 +133,10 @@ func TestRetentionDoesNotDeleteARetriedDelivery(t *testing.T) {
 	waitBlocked := func(prefix string) {
 		t.Helper()
 		testutil.Eventually(t, 5*time.Second, prefix+" to wait for a lock", func() bool {
-			var n int
-			pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1`, prefix+"%").Scan(&n) //nolint:errcheck
+			n, err := testutil.BlockedQueries(ctx, pool, hold, prefix+"%")
+			if err != nil {
+				t.Fatal(err)
+			}
 			return n > 0
 		})
 	}
@@ -204,14 +206,14 @@ func TestVerificationDoesNotUndoAConcurrentPause(t *testing.T) {
 	f.c.Patch("/destinations/"+id, map[string]any{"paused": true}).Want(200)
 	close(release)
 	if res := <-done; res["verified"] != true {
-		t.Fatalf("verification failed: %v", res)
+		t.Fatal("verification response must confirm the challenge")
 	}
 	d := f.c.Get("/destinations/" + id).Want(200).Map()
 	if d["paused"] != true {
 		t.Fatalf("the verification wrote back a stale copy: the destination is no longer paused")
 	}
 	if d["verified"] != true {
-		t.Fatalf("the destination is not verified: %v", d)
+		t.Fatal("the destination must retain the verification result")
 	}
 }
 
@@ -246,8 +248,10 @@ func TestCompleteAttemptAndCancelDoNotDeadlock(t *testing.T) {
 		completeErr <- err
 	}()
 	testutil.Eventually(t, 5*time.Second, "the completion to wait for a lock", func() bool {
-		var n int
-		pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n) //nolint:errcheck
+		n, err := testutil.BlockedQueries(ctx, pool, cancelTx, "%")
+		if err != nil {
+			t.Fatal(err)
+		}
 		return n > 0
 	})
 	_, err = cancelTx.Exec(ctx, `UPDATE delivery_attempts a SET status = 'lost', finished_at = now() WHERE a.status = 'running'
