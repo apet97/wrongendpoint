@@ -20,8 +20,11 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/httpapi"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -493,6 +496,95 @@ func TestDataPlaneCredentialBoundaryMaskedAuthorization(t *testing.T) {
 	checkAttempt()
 }
 
+func TestDataPlaneCredentialBoundaryHistoricalTransform(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	viewer := invite(t, f.env, f.c, "transform@example.invalid", "viewer")
+	ep, target := f.endpoint(nil)
+	sink := newSink(t)
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) {
+		if ref := r.Header.Get("X-Correlation"); ref != "" {
+			return 200, ref, 0
+		}
+		return 200, string(r.Body), 0
+	})
+	f.route(ep, []string{f.destination("receiver", sink.URL+"/safe", nil)}, nil)
+	_, id := send(t, target, "sample", nil)
+	d := f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+	ctx := t.Context()
+	row, err := f.env.App.Store.GetEvent(ctx, f.c.Workspace, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safe := []api.Header{{Name: "X-Producer", Value: "first"}, {Name: "X-Producer", Value: "last"}}
+	const privateURL = "https://app.invalid/invite/private-invitation"
+	const session = "opaque-session-without-platform-prefix"
+	for _, seal := range []bool{false, true} {
+		f.c.Patch("/workspace", map[string]bool{"encrypt_events": seal}).Want(200)
+		for _, protectedQuery := range []bool{false, true} {
+			row.ID, row.Query, row.Headers = ids.New(), "", slices.Clone(safe)
+			transform := rules.Transform{BodyExpression: "query.we_session"}
+			wantEcho := session
+			if protectedQuery {
+				row.Query = "we_session=" + session
+			} else {
+				row.Headers = append(row.Headers, api.Header{Name: "Referer", Value: privateURL},
+					api.Header{Name: "X-Alias", Value: "received " + privateURL})
+				transform = rules.Transform{Path: `{{ headers.referer != "" ? "private-derived-path" : "public" }}`,
+					SetHeaders: map[string]string{"X-Correlation": "{{ headers.referer }}",
+						"X-Decision": `{{ headers.referer != "" ? "private-derived-result" : "public" }}`}}
+				wantEcho = privateURL
+			}
+			// Reconstruct the historical worker's input before the capture
+			// boundary existed. Use the real transform and local echo receiver.
+			req, err := delivery.BuildRequest(ctx, row, &transform, nil, nil, sink.URL+"/safe")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if protectedQuery && req.URL != sink.URL+"/safe" {
+				t.Fatal("protected query reached the destination URL")
+			}
+			wire, fields, err := delivery.Finalize(req, delivery.DeliveryIdentity{EventID: row.ID, DeliveryID: d, Attempt: 1}, nil, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := f.env.App.Outbound.Do(ctx, outbound.Request{Method: req.Method, URL: req.URL, Headers: wire, Body: req.Body,
+				Timeout: time.Second, MaxResponseBytes: 4096})
+			if err != nil || resp.Status != 200 || !bytes.Contains(resp.Body, []byte(wantEcho)) {
+				t.Fatal("historical receiver failed to echo its input", err)
+			}
+			if err := f.env.App.Store.InsertEventWithDeliveries(ctx, row, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.env.App.Pool.Exec(ctx, "UPDATE deliveries SET event_id=$2,transform=$3 WHERE id=$1", d, row.ID, transform); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.env.App.Pool.Exec(ctx, `UPDATE delivery_attempts SET request_headers=$2, request_url=$3,
+				response_body=$4, response_headers=$5, error_message=$6 WHERE delivery_id=$1`, d, fields, req.URL,
+				resp.Body, []api.Header{{Name: "X-Echo", Value: wantEcho}}, "private receiver diagnostic"); err != nil {
+				t.Fatal(err)
+			}
+			r := viewer.Get("/deliveries/" + d).Want(200)
+			for _, value := range []string{session, privateURL, "private-derived", "private receiver diagnostic"} {
+				if bytes.Contains(r.Raw, []byte(value)) {
+					t.Fatalf("delivery exposed a derived value (sealed=%t query=%t)", seal, protectedQuery)
+				}
+			}
+			var detail api.DeliveryDetail
+			if err := json.Unmarshal(r.Raw, &detail); err != nil {
+				t.Fatal(err)
+			}
+			a := detail.Attempts[0]
+			if a.ResponseStatus == nil || *a.ResponseStatus != 200 || a.ResponseBody != nil || len(a.ResponseHeaders) != 0 ||
+				a.RequestURL != api.SensitiveValueMask || a.ErrorMessage != api.SensitiveValueMask {
+				t.Fatal("unexpected historical attempt projection")
+			}
+			if !slices.Equal(a.RequestHeaders, safe) {
+				t.Fatal("historical transform lost unrelated repeated producer fields")
+			}
+		}
+	}
+}
+
 func TestDataPlaneCredentialBoundaryGeneratedCorrelation(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	ep, target := f.endpoint(nil)
@@ -517,6 +609,59 @@ func TestDataPlaneCredentialBoundaryGeneratedCorrelation(t *testing.T) {
 	if !slices.Contains(a.RequestHeaders, correlation) || !slices.Contains(a.ResponseHeaders, correlation) ||
 		a.ResponseBody == nil || a.ResponseBody.Data != `{"ok":true}` {
 		t.Fatal("safe transformed request lost its receiver response")
+	}
+	// The previous API selects the JSON column directly into []api.Header.
+	// Read the completed worker snapshot through that exact pgx conversion.
+	var previous []api.Header
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT coalesce(request_headers,'[]'::jsonb)
+		FROM delivery_attempts WHERE workspace_id=$1 AND delivery_id=$2`, f.c.Workspace, d).Scan(&previous); err != nil {
+		t.Fatal("previous reader could not decode the current worker snapshot", err)
+	}
+	if !slices.Equal(previous, a.RequestHeaders) {
+		t.Fatal("previous reader saw different request headers")
+	}
+	// An intermediate worker used an object envelope. Retained attempts in
+	// that form still carry their original classification.
+	if _, err := f.env.App.Pool.Exec(t.Context(), `UPDATE delivery_attempts SET request_headers=
+		jsonb_build_object('headers',$2::jsonb,'policy','public-v1','protected',false) WHERE delivery_id=$1`, d, previous); err != nil {
+		t.Fatal(err)
+	}
+	var intermediate api.DeliveryDetail
+	if err := json.Unmarshal(f.c.Get("/deliveries/"+d).Want(200).Raw, &intermediate); err != nil || !reflect.DeepEqual(intermediate.Attempts, detail.Attempts) {
+		t.Fatal("object-format attempt changed after upgrade", err)
+	}
+
+}
+
+func TestDataPlaneCredentialBoundaryPreviousAttemptReader(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	ep, target := f.endpoint(nil)
+	const private = "https://app.invalid/invite/private-worker-reference"
+	f.route(ep, []string{f.destination("receiver", newSink(t).URL, nil)}, map[string]any{
+		"transform": map[string]any{"set_headers": map[string]string{"Referer": private, "X-Copy": private}},
+	})
+	_, id := send(t, target, "sample", nil)
+	d := f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+	// Earlier readers apply display masks but know nothing about the policy
+	// marker. Their direct pgx array projection must itself be safe to read.
+	var headers, response []api.Header
+	var targetURL string
+	var body []byte
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT coalesce(request_headers,'[]'::jsonb),request_url,
+		coalesce(response_headers,'[]'::jsonb),response_body FROM delivery_attempts
+		WHERE workspace_id=$1 AND delivery_id=$2`, f.c.Workspace, d).Scan(&headers, &targetURL, &response, &body); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(headers, []api.Header{{Name: "X-Wrongendpoint-Delivery-Id", Value: d}}) ||
+		targetURL != api.SensitiveValueMask || len(response) != 0 || len(body) != 0 {
+		t.Fatal("previous reader could open private dispatch data")
+	}
+	var current api.DeliveryDetail
+	if err := json.Unmarshal(f.c.Get("/deliveries/"+d).Want(200).Raw, &current); err != nil {
+		t.Fatal(err)
+	}
+	if a := current.Attempts[0]; a.ResponseBody != nil || a.ResponseStatus == nil || *a.ResponseStatus != 200 {
+		t.Fatal("current reader lost the dispatch classification")
 	}
 }
 
@@ -689,6 +834,60 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 		if err != nil || len(result.Items) != 0 {
 			t.Fatal("stale search policy exposed a protected path", err)
 		}
+	}
+}
+
+func TestDataPlaneCredentialBoundaryLateSearchWrite(t *testing.T) {
+	withToken := func(token string) func(*config.Config) {
+		return func(c *config.Config) { c.Role, c.MetricsToken = "api", token }
+	}
+	const protected = "operator-generation-two"
+	old := newFixture(t, testutil.Options{Config: withToken("previous-generation")})
+	_, target := old.endpoint(nil)
+	_, id := send(t, target, "sample", nil)
+	ctx := t.Context()
+	row, err := old.env.App.Store.GetEvent(ctx, old.c.Workspace, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := testutil.Options{DBURL: old.env.DBURL, Config: withToken(protected)}
+	current := testutil.Start(t, opts)
+	testutil.Eventually(t, 5*time.Second, "current generation to finish initial repair", func() bool {
+		var done bool
+		err := current.App.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM idempotency_keys
+			WHERE workspace_id=$1 AND actor='system:search-repair' AND status=200 AND request_hash=$2)`,
+			old.c.Workspace, ids.Hash(current.Cfg.PublicSearchVersion())).Scan(&done)
+		return err == nil && done
+	})
+	current.Stop()
+	// Commit a previous-generation row after completion while the current
+	// API is offline. It sorts behind the UUIDs seen by the initial rebuild.
+	row.ID = oldID(time.Hour, 17)
+	row.Headers = []api.Header{{Name: "X-Late", Value: "late-producer-parcels"}, {Name: "X-Operator", Value: protected}}
+	if err := old.env.App.Store.InsertEventWithDeliveries(ctx, row, nil); err != nil {
+		t.Fatal(err)
+	}
+	list := func(st *store.Store, term string) []api.Event {
+		t.Helper()
+		p, err := st.ListEvents(ctx, old.c.Workspace, store.EventFilter{Search: term}, store.PageParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Items
+	}
+	if len(list(old.env.App.Store, protected)) != 1 {
+		t.Fatal("previous writer did not persist its own search generation")
+	}
+	current = testutil.Start(t, opts)
+	testutil.Eventually(t, 15*time.Second, "late write to become searchable", func() bool {
+		if len(list(current.App.Store, protected)) != 0 {
+			t.Fatal("late old-generation write exposed protected search text")
+		}
+		items := list(current.App.Store, "late-producer-parcels")
+		return len(items) == 1 && items[0].ID == row.ID
+	})
+	if len(list(current.App.Store, protected)) != 0 {
+		t.Fatal("repair indexed a newly protected literal")
 	}
 }
 

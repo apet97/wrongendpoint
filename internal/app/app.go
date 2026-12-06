@@ -203,9 +203,14 @@ func (a *App) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			repair := a.Store.RebuildPublicSearch
 			for bg.Err() == nil {
-				err := a.Store.RebuildPublicSearch(bg)
-				if err == nil || bg.Err() != nil {
+				err := repair(bg)
+				if err == nil {
+					repair = a.Store.MonitorPublicSearch
+					continue
+				}
+				if bg.Err() != nil {
 					return
 				}
 				a.Log.Error("public search repair failed", "error", err)

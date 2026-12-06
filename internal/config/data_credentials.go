@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"iter"
 	"maps"
 	"net/http"
 	"net/url"
@@ -160,25 +161,42 @@ func (c DataCredentials) protectedURLValue(value string) bool {
 // A protected request target is refused as a whole. Rewriting it could cause
 // URL-bound verification to authenticate bytes other than those sent.
 func (c DataCredentials) ProtectedTarget(u *url.URL) bool {
-	if u.User != nil || u.Opaque != "" || c.platformToken(u.Host) || c.platformToken(u.Fragment) {
+	for range c.ProtectedTargetFields(u) {
 		return true
 	}
-	for part := range strings.SplitSeq(u.Path, "/") {
-		if c.protectedURLValue(part) {
-			return true
-		}
-	}
-	for pair := range strings.FieldsFuncSeq(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
-		key, value, _ := strings.Cut(pair, "=")
-		key, kerr := url.QueryUnescape(key)
-		value, verr := url.QueryUnescape(value)
-		if kerr != nil || verr != nil || c.protectedURLValue(key) ||
-			platformCookie(key) || strings.EqualFold(key, "setup_token") ||
-			c.protectedURLValue(value) || c.platformAuthorization(value, true) {
-			return true
-		}
-	}
 	return false
+}
+
+// ProtectedTargetFields yields the decoded carrier and value so historical
+// projections can also exclude aliases. A path segment has no carrier name.
+// An empty pair means individual components cannot be safely distinguished.
+func (c DataCredentials) ProtectedTargetFields(u *url.URL) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		if u.User != nil || u.Opaque != "" || c.platformToken(u.Host) || c.platformToken(u.Fragment) {
+			yield("", "")
+			return
+		}
+		for part := range strings.SplitSeq(u.Path, "/") {
+			if c.protectedURLValue(part) && !yield("", part) {
+				return
+			}
+		}
+		for pair := range strings.FieldsFuncSeq(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+			key, value, _ := strings.Cut(pair, "=")
+			key, kerr := url.QueryUnescape(key)
+			value, verr := url.QueryUnescape(value)
+			if kerr != nil || verr != nil {
+				yield("", "")
+				return
+			}
+			protected := c.protectedURLValue(key) ||
+				platformCookie(key) || strings.EqualFold(key, "setup_token") ||
+				c.protectedURLValue(value) || c.platformAuthorization(value, true)
+			if protected && !yield(key, value) {
+				return
+			}
+		}
+	}
 }
 
 // PublicHeader filters a single field without joining repeated values.

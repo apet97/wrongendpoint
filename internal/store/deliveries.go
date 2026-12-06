@@ -92,10 +92,12 @@ func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]Atte
 	return queryAll[AttemptRow](ctx, s.Pool, `SELECT id, attempt, status, worker_id, started_at, finished_at, duration_ms, request_method,
 		request_url, CASE WHEN jsonb_typeof(request_headers) = 'array' THEN request_headers
 			ELSE coalesce(request_headers->'headers','[]'::jsonb) END AS request_headers,
-		coalesce(request_headers->>'policy' = 'public-v1',false) AS filtered_request,
+		coalesce(request_headers->>'policy' = 'public-v1' OR
+			request_headers->0->>'projection' IN ('public-v1','protected-v1'),false) AS filtered_request,
 		CASE WHEN jsonb_typeof(request_headers) = 'object' THEN
 			(request_headers->>'policy' IS DISTINCT FROM 'public-v1' OR request_headers->'protected' IS DISTINCT FROM 'false'::jsonb)
-			ELSE false END AS protected_request, request_body_size, response_status,
+			ELSE coalesce(request_headers->0 ? 'projection' AND
+				request_headers->0->>'projection' IS DISTINCT FROM 'public-v1',false) END AS protected_request, request_body_size, response_status,
 		coalesce(response_headers, '[]'::jsonb) AS response_headers, response_body, response_truncated, remote_addr, error_kind,
 		error_message, will_retry
 		FROM delivery_attempts WHERE workspace_id = $1 AND delivery_id = $2 ORDER BY attempt`, ws, deliveryID)
@@ -393,17 +395,36 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 	if o.ResponseHeaders == nil {
 		o.ResponseHeaders = []api.Header{}
 	}
-	var snapshot any = o.RequestHeaders
-	if o.FilteredRequest {
-		snapshot = map[string]any{"policy": "public-v1", "protected": o.ProtectedRequest, "headers": o.RequestHeaders}
-	}
 	if o.ProtectedRequest {
+		// Older readers do not interpret the projection mark. Preserve the
+		// generated delivery identity and keep private wire bytes out of
+		// the snapshot those readers can open.
+		identity := o.RequestHeaders[:0]
+		for _, h := range o.RequestHeaders {
+			if http.CanonicalHeaderKey(h.Name) == "X-Wrongendpoint-Delivery-Id" && h.Value == c.ID {
+				identity = append(identity, h)
+			}
+		}
+		o.RequestHeaders = identity
+		o.RequestURL = api.SensitiveValueMask
+		o.RequestBodySize = 0
 		o.ResponseBody = nil
 		o.ResponseHeaders = []api.Header{}
 		o.Truncated = false
 		if o.ErrorMessage != "" {
 			o.ErrorMessage = api.SensitiveValueMask
 		}
+	}
+	// The previous API decodes this array directly into []api.Header. Keep
+	// policy as a private JSON member on a real header, separate from its
+	// name and value. Every finalized dispatch has delivery identity headers.
+	var projection *string
+	if o.FilteredRequest && len(o.RequestHeaders) > 0 {
+		mode := "public-v1"
+		if o.ProtectedRequest {
+			mode = "protected-v1"
+		}
+		projection = &mode
 	}
 	summary := summaryDiagnostic(o.ErrorMessage)
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
@@ -412,11 +433,12 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		}
 		willRetry := o.NextStatus == "pending"
 		if _, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status = $2, finished_at = now(), duration_ms = $3, request_method = $4,
-			request_url = $5, request_headers = $6, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,
+			request_url = $5, request_headers = CASE WHEN $16::text IS NULL THEN $6::jsonb
+				ELSE jsonb_set($6::jsonb,'{0,projection}',to_jsonb($16::text)) END, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,
 			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15
 			WHERE id = $1 AND status IN ('running', 'lost')`,
-			c.AttemptID, o.Status, int(o.Duration.Milliseconds()), o.RequestMethod, o.RequestURL, snapshot, o.RequestBodySize,
-			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry); err != nil {
+			c.AttemptID, o.Status, int(o.Duration.Milliseconds()), o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize,
+			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry, projection); err != nil {
 			return err
 		}
 		nextAt := o.NextAttemptAt

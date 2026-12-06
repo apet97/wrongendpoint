@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,25 +11,35 @@ import (
 )
 
 // This installation-owned idempotent operation stores only its next exclusive
-// UUID cursor and final status. HTTP actors cannot address the system namespace.
+// UUID cursor and initial rebuild status. HTTP actors cannot address the system namespace.
 // The completion record lives with the workspace across restarts and retention.
 const searchRepairActor = "system:search-repair"
 const searchRepairKey = "public-projection-v1"
 const searchRepairBatch = 32
 
+type searchRepairStep int
+
+const (
+	startRebuild searchRepairStep = iota
+	continueRebuild
+	checkLateWrites
+)
+
+// The initial upgrade drains unfinished work. Previously completed workspaces
+// are cheap to reopen, including when the events table is busy.
 func (s *Store) RebuildPublicSearch(ctx context.Context) error {
-	var previous string
+	var ws string
 	for {
-		var ws string
-		err := s.Pool.QueryRow(ctx, `SELECT id FROM workspaces WHERE id > coalesce($1::uuid,'00000000-0000-0000-0000-000000000000') ORDER BY id LIMIT 1`, nullable(previous)).Scan(&ws)
+		var err error
+		ws, err = s.nextRepairWorkspace(ctx, ws)
 		if err == pgx.ErrNoRows {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		for first := true; ; first = false {
-			done, err := s.repairSearchBatch(ctx, ws, first)
+		for step := startRebuild; ; step = continueRebuild {
+			done, err := s.repairSearchBatch(ctx, ws, step)
 			if err != nil {
 				return err
 			}
@@ -36,27 +47,63 @@ func (s *Store) RebuildPublicSearch(ctx context.Context) error {
 				break
 			}
 		}
+	}
+}
+
+func (s *Store) nextRepairWorkspace(ctx context.Context, after string) (string, error) {
+	var ws string
+	err := s.Pool.QueryRow(ctx, `SELECT id FROM workspaces WHERE id > coalesce($1::uuid,'00000000-0000-0000-0000-000000000000') ORDER BY id LIMIT 1`, nullable(after)).Scan(&ws)
+	return ws, err
+}
+
+// Older writers need not publish a notification or know the active policy.
+// Revisit one bounded page at a time even after the initial rebuild. The
+// exclusive cursor commits with the updates and wraps at the end, so a late
+// commit on either side of it is eventually seen. Polls never take ownership
+// back from a newer deployment.
+func (s *Store) MonitorPublicSearch(ctx context.Context) error {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var previous string
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+		ws, err := s.nextRepairWorkspace(ctx, previous)
+		if err == pgx.ErrNoRows {
+			previous = ""
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := s.repairSearchBatch(ctx, ws, checkLateWrites); err != nil {
+			return err
+		}
 		previous = ws
 	}
 }
 
-func (s *Store) repairSearchBatch(ctx context.Context, ws string, first bool) (done bool, err error) {
+func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRepairStep) (done bool, err error) {
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
 		// A different credential generation may supersede this job. Only
 		// start it once, so concurrent upgrades cannot reset each other's cursors.
-		if first {
+		if step != continueRebuild {
 			if _, err := tx.Exec(ctx, `INSERT INTO idempotency_keys (workspace_id, actor, key, request_hash)
 			SELECT id,$2,$3,$4 FROM workspaces WHERE id=$1 ON CONFLICT (workspace_id, actor, key) DO UPDATE
 			SET request_hash=excluded.request_hash,status=NULL,response=NULL
-			WHERE idempotency_keys.request_hash<>excluded.request_hash`, ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion)); err != nil {
+			WHERE $5 AND idempotency_keys.request_hash<>excluded.request_hash`, ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion), step == startRebuild); err != nil {
 				return err
 			}
 		}
 		var status *int
 		var cursor []byte
-		err := tx.QueryRow(ctx, `SELECT status,response FROM idempotency_keys
-			WHERE workspace_id=$1 AND actor=$2 AND key=$3 AND request_hash=$4 FOR UPDATE`, ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion)).Scan(&status, &cursor)
-		if err == pgx.ErrNoRows || (err == nil && status != nil) {
+		var recentlyChecked bool
+		err := tx.QueryRow(ctx, `SELECT status,response,created_at > clock_timestamp() - interval '1 second' FROM idempotency_keys
+			WHERE workspace_id=$1 AND actor=$2 AND key=$3 AND request_hash=$4 FOR UPDATE`, ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion)).Scan(&status, &cursor, &recentlyChecked)
+		if err == pgx.ErrNoRows || (err == nil && status != nil && (step != checkLateWrites || recentlyChecked)) {
 			done = true
 			return nil
 		}
@@ -89,29 +136,18 @@ func (s *Store) repairSearchBatch(ctx context.Context, ws string, first bool) (d
 		b := &pgx.Batch{}
 		for i := range pending {
 			row := &pending[i]
-			sealed := row.SealedMeta != nil
-			if sealed {
-				box, err := s.Box.EventWorkspace(ws)
-				if err != nil {
-					return err
-				}
-				if err := openEventMeta(box, ws, &row.Event, row.SealedMeta); err != nil {
-					return err
-				}
-				details, err := openEventDetails(box, ws, row.ID, row.SealedDetails)
-				if err != nil {
-					return err
-				}
-				row.Headers = details.Headers
+			box, err := s.openEventMetadata(ws, row)
+			if err != nil {
+				return err
 			}
-			b.Queue("UPDATE events SET search_text=$3 WHERE workspace_id=$1 AND id=$2", ws, row.ID, s.eventSearchText(row, sealed))
+			b.Queue("UPDATE events SET search_text=$3 WHERE workspace_id=$1 AND id=$2", ws, row.ID, s.eventSearchText(row, box != nil))
 		}
 		done = len(page) < searchRepairBatch
 		var next []byte
 		if !done {
 			next = []byte(page[len(page)-1])
 		}
-		b.Queue(`UPDATE idempotency_keys SET status=CASE WHEN $4 THEN 200 END,response=$5
+		b.Queue(`UPDATE idempotency_keys SET status=CASE WHEN $4 THEN 200 ELSE status END,response=$5,created_at=clock_timestamp()
 			WHERE workspace_id=$1 AND actor=$2 AND key=$3`, ws, searchRepairActor, searchRepairKey, done, next)
 		return tx.SendBatch(ctx, b).Close()
 	})

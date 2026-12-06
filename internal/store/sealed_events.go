@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -58,25 +60,87 @@ func (s *Store) originalHeaders(ws, id string, plain []api.Header, sealed []byte
 	return details.Headers, err
 }
 
-// Historical attempt snapshots contain display masks. Inspect the original
-// fields (including encrypted originals) before deciding whether a receiver
-// could have seen a protected field and echoed it into an arbitrary result.
-func (s *Store) HistoricalAttemptSource(ctx context.Context, ws, id string) (config.DataCredentials, bool, error) {
-	row, err := queryOne[EventRow](ctx, s.Pool, `SELECT headers,sealed_details FROM events WHERE workspace_id=$1 AND id=$2`, ws, id)
-	if err != nil {
-		return config.DataCredentials{}, false, err
+// The saved transform belongs to the delivery. A later route edit cannot
+// establish the provenance of any field in an earlier wire snapshot.
+type AttemptSource struct {
+	Credentials   config.DataCredentials
+	Protected     bool
+	forwarded     map[api.Header]bool
+	privateValues []string
+}
+
+// Forwarded fields keep their order and multiplicity. Values computed from a
+// protected input can encode it even when they share no text with the input.
+func (s AttemptSource) AllowsHeader(h api.Header) bool {
+	if !s.Protected {
+		return true
 	}
-	headers, err := s.originalHeaders(ws, id, row.Headers, row.SealedDetails)
-	if err != nil {
-		return config.DataCredentials{}, false, err
+	h.Name = http.CanonicalHeaderKey(h.Name)
+	if s.forwarded != nil && !s.forwarded[h] {
+		return false
 	}
-	credentials := s.dataCredentials.WithHeaderCookies(headers)
-	for _, h := range headers {
-		if v, ok := credentials.PublicHeader(h.Name, h.Value); !ok || v != h.Value {
-			return credentials, true, nil
+	for _, private := range s.privateValues {
+		if private != "" && (strings.Contains(h.Value, private) || strings.Contains(h.Name, private)) {
+			return false
 		}
 	}
-	return credentials, false, nil
+	return !s.Credentials.ContainsOutputCredential(h.Name) && !s.Credentials.ContainsOutputCredential(h.Value)
+}
+
+func (s *Store) HistoricalAttemptSource(ctx context.Context, ws, deliveryID string) (AttemptSource, error) {
+	type sourceRow struct {
+		EventRow
+		SetHeaders []string
+	}
+	row, err := queryOne[sourceRow](ctx, s.Pool, `SELECT ev.id, ev.origin, ev.path, ev.query, ev.headers, ev.sealed_meta, ev.sealed_details,
+		ARRAY(SELECT jsonb_object_keys(dl.transform->'set_headers')
+			UNION ALL SELECT h->>'name' FROM jsonb_array_elements(dl.request_override->'set_headers') h) AS set_headers
+		FROM deliveries dl JOIN events ev ON (ev.workspace_id,ev.id)=(dl.workspace_id,dl.event_id)
+		WHERE dl.workspace_id=$1 AND dl.id=$2`, ws, deliveryID)
+	if err != nil {
+		return AttemptSource{}, err
+	}
+	if _, err := s.openEventMetadata(ws, &row.EventRow); err != nil {
+		return AttemptSource{}, err
+	}
+	headers := row.Headers
+	src := AttemptSource{Credentials: s.dataCredentials.WithHeaderCookies(headers)}
+	for key, value := range protectedEventFields(&row.Event, src.Credentials) {
+		src.Protected = true
+		if key == "" && value == "" {
+			src.forwarded = map[api.Header]bool{}
+			return src, nil
+		}
+		src.privateValues = append(src.privateValues, key, value)
+	}
+	verifyForwarded := src.Protected
+	for _, h := range headers {
+		if v, ok := src.Credentials.PublicHeader(h.Name, h.Value); !ok || v != h.Value {
+			src.Protected = true
+			// Original platform cookie values are already bound to the
+			// credential filter, including when copied to another field.
+			if !strings.EqualFold(h.Name, "Cookie") || !src.Credentials.HasPlatformCookies() {
+				verifyForwarded = true
+			}
+			if h.Value != "" {
+				src.privateValues = append(src.privateValues, h.Value)
+			}
+		}
+	}
+	if src.Protected && (verifyForwarded || len(row.SetHeaders) > 0) {
+		derived := make(map[string]bool, len(row.SetHeaders))
+		for _, name := range row.SetHeaders {
+			derived[http.CanonicalHeaderKey(name)] = true
+		}
+		src.forwarded = make(map[api.Header]bool)
+		for _, h := range src.Credentials.PublicHeaders(headers) {
+			h.Name = http.CanonicalHeaderKey(h.Name)
+			if !derived[h.Name] {
+				src.forwarded[h] = true
+			}
+		}
+	}
+	return src, nil
 }
 
 func eventPart(ws, id, part string) string { return "event/v1/" + ws + "/" + id + "/" + part }
@@ -155,30 +219,52 @@ func filterPublicSummary(e *api.Event, credentials config.DataCredentials) bool 
 	}
 	e.UserAgent, _ = credentials.PublicHeader("User-Agent", e.UserAgent)
 	e.ContentType, _ = credentials.PublicHeader("Content-Type", e.ContentType)
-	path, err := url.PathUnescape(e.Path)
-	if err != nil || credentials.ProtectedTarget(&url.URL{Path: path, RawQuery: e.Query}) {
+	for range protectedEventFields(e, credentials) {
 		e.Path, e.Query = protectedPath, ""
 		return true
 	}
 	return false
 }
 
-func (s *Store) decryptEvent(e *EventRow) error {
+func protectedEventFields(e *api.Event, credentials config.DataCredentials) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		if e.Origin != "ingest" {
+			return
+		}
+		path, err := url.PathUnescape(e.Path)
+		if err != nil {
+			yield("", "")
+			return
+		}
+		credentials.ProtectedTargetFields(&url.URL{Path: path, RawQuery: e.Query})(yield)
+	}
+}
+
+// Open the authenticated source metadata without reading or opening the body.
+func (s *Store) openEventMetadata(ws string, e *EventRow) (*secrets.Box, error) {
 	if e.SealedMeta == nil {
-		return nil
+		return nil, nil
 	}
-	b, err := s.Box.EventWorkspace(e.WorkspaceID)
+	b, err := s.Box.EventWorkspace(ws)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err = openEventMeta(b, e.WorkspaceID, &e.Event, e.SealedMeta); err != nil {
-		return err
+	if err = openEventMeta(b, ws, &e.Event, e.SealedMeta); err != nil {
+		return nil, err
 	}
-	data, err := openEventDetails(b, e.WorkspaceID, e.ID, e.SealedDetails)
+	data, err := openEventDetails(b, ws, e.ID, e.SealedDetails)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	e.Headers, e.Verification, e.SchemaErrors = data.Headers, data.Verification, data.SchemaErrors
+	return b, nil
+}
+
+func (s *Store) decryptEvent(e *EventRow) error {
+	b, err := s.openEventMetadata(e.WorkspaceID, e)
+	if err != nil || b == nil {
+		return err
+	}
 	e.Body, err = b.Open(e.Body, eventPart(e.WorkspaceID, e.ID, "body"))
 	return err
 }
