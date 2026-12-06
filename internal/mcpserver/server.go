@@ -90,7 +90,7 @@ func New(c *client.Client, version string) *mcp.Server {
 	type createEndpointIn struct {
 		Confirmation
 		Name           string `json:"name" jsonschema:"display name"`
-		Provider       string `json:"provider,omitempty" jsonschema:"signature provider: none, github, stripe, shopify or standard_webhooks"`
+		Provider       string `json:"provider,omitempty" jsonschema:"signature provider: none, github, stripe, shopify, standard_webhooks, slack, twilio, paddle, square, discord or sendgrid"`
 		ResponseStatus int    `json:"response_status,omitempty" jsonschema:"HTTP status the endpoint answers with (default 200)"`
 		ResponseBody   string `json:"response_body,omitempty" jsonschema:"response body the endpoint answers with"`
 	}

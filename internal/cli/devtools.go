@@ -143,13 +143,13 @@ and stored secret; with --provider and --secret it is signed with a secret you s
 	f.StringVar(&path, "path", "", "path below the endpoint URL")
 	f.StringArrayVarP(&headers, "header", "H", nil, "request header 'Name: value' (repeatable)")
 	f.BoolVar(&sign, "sign", false, "sign with the endpoint's verification policy and stored secret")
-	f.StringVar(&provider, "provider", "", "sign as this provider: github, stripe, shopify, standard_webhooks")
+	f.StringVar(&provider, "provider", "", "sign as this provider: github, stripe, shopify, standard_webhooks, slack, twilio, paddle, square")
 	f.StringVar(&secret, "secret", "", "secret for --provider (or WRONGENDPOINT_SIGNING_SECRET)")
 	return cmd
 }
 
 func (a *app) signCmd() *cobra.Command {
-	var provider, secret, data, messageID string
+	var provider, secret, data, messageID, rawURL, contentType string
 	var timestamp int64
 	cmd := &cobra.Command{
 		Use:   "sign",
@@ -170,7 +170,12 @@ The computation happens on your machine; nothing is sent to the server.`,
 			if err != nil {
 				return err
 			}
-			in := signature.SignInput{Body: []byte(body), MessageID: messageID}
+			in := signature.SignInput{URL: rawURL, Header: func(name string) string {
+				if name == "Content-Type" {
+					return contentType
+				}
+				return ""
+			}, Body: []byte(body), MessageID: messageID}
 			if timestamp > 0 {
 				in.Timestamp = time.Unix(timestamp, 0)
 			}
@@ -193,7 +198,9 @@ The computation happens on your machine; nothing is sent to the server.`,
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&provider, "provider", "", "github, stripe, shopify or standard_webhooks")
+	f.StringVar(&provider, "provider", "", "github, stripe, shopify, standard_webhooks, slack, twilio, paddle or square")
+	f.StringVar(&rawURL, "notification-url", "", "exact public URL for Twilio or Square")
+	f.StringVar(&contentType, "content-type", "application/json", "body media type for Twilio")
 	f.StringVar(&secret, "secret", "", "signing secret (or WRONGENDPOINT_SIGNING_SECRET)")
 	f.StringVarP(&data, "data", "d", "-", "payload: text, @file, or - for standard input")
 	f.Int64Var(&timestamp, "timestamp", 0, "Unix timestamp to sign (default: now)")
@@ -627,7 +634,7 @@ func runLocal(ctx context.Context, c *client.Client, tc api.TestCase, target, se
 			if secret == "" {
 				return fail("this test signs its request: pass --secret or set WRONGENDPOINT_SIGNING_SECRET")
 			}
-			in := signature.SignInput{Body: body, MessageID: "msg_" + ids.Token(12), Header: req.Header.Get}
+			in := signature.SignInput{URL: req.URL.String(), Body: body, MessageID: "msg_" + ids.Token(12), Header: req.Header.Get}
 			if tc.Signing.Timestamp != nil {
 				in.Timestamp = *tc.Signing.Timestamp
 			}

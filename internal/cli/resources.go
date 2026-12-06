@@ -68,7 +68,7 @@ func (a *app) endpointsCmd() *cobra.Command {
 				fmt.Fprintf(w, "Created endpoint %s\nID:\t%s\nURL:\t%s\nVerification:\t%s\n", e.Name, e.ID, e.URL, e.Verification.Provider)
 			})
 		}}
-	create.Flags().StringVar(&provider, "provider", "", "signature provider: github, stripe, shopify, standard_webhooks")
+	create.Flags().StringVar(&provider, "provider", "", "signature provider: github, stripe, shopify, standard_webhooks, slack, twilio, paddle, square, discord, sendgrid")
 	create.Flags().StringVar(&secret, "secret", "", "signing secret for verification")
 	create.Flags().IntVar(&status, "status", 0, "response status (default 200)")
 	create.Flags().StringVar(&body, "body", "", "response body")

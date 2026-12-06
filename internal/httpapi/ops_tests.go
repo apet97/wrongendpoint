@@ -428,7 +428,12 @@ func (s *Server) registerTests() {
 					return nil, s.mapStoreErr(err, "The endpoint")
 				}
 			}
-			headers, err := s.resolveSigning(ctx, mustPrincipal(ctx).WorkspaceID, endpoint, &in.Body.Signing, body, func(string) string { return "" })
+			headers, err := s.resolveSigning(ctx, mustPrincipal(ctx).WorkspaceID, endpoint, &in.Body.Signing, body, func(name string) string {
+				if name == "Content-Type" {
+					return in.Body.ContentType
+				}
+				return ""
+			}, in.Body.URL)
 			if err != nil {
 				return nil, err
 			}

@@ -154,6 +154,7 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 }
 
 type Request struct {
+	WireURI    string
 	Method     string
 	Path       string
 	RawQuery   string
@@ -299,7 +300,18 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 
 	ev.VerificationStatus = signature.StatusNone
 	if c.Verification.Provider != "" && c.Verification.Provider != signature.None {
-		out := signature.Verify(c.Verification, c.secrets, signature.Request{Header: req.header, Body: req.Body}, now)
+		rawURL := ""
+		if signature.URLBound(c.Verification.Provider) {
+			uri := req.WireURI
+			if uri == "" {
+				uri = "/in/" + token + req.Path
+				if req.RawQuery != "" {
+					uri += "?" + req.RawQuery
+				}
+			}
+			rawURL = s.cfg.IngestBaseURL.String() + uri
+		}
+		out := signature.Verify(c.Verification, c.secrets, signature.Request{URL: rawURL, Header: req.header, Body: req.Body}, now)
 		ev.Verification, ev.VerificationStatus = &out, out.Status
 		if c.RejectInvalid && out.Status != signature.StatusValid {
 			res.Accepted = false

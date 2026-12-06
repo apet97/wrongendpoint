@@ -335,6 +335,14 @@ window), so this is safe.
 
 **Consequence.** Concurrent workers do not send the same reservation twice. A worker crash can leave an unknown outcome; do not resend that firing automatically. Alerts cannot recursively create more delivery failures. Keep the last 1,000 firings per workspace independently of rule deletion.
 
+## Phase 5: verify the provider's input, not a reserialized request
+
+**Context.** URL-bound HMACs depend on exact public URL bytes. Public-key schemes must not convert the endpoint into a signing service.
+
+**Decision.** Use the configured public ingest origin with the wire request URI for Square and Twilio. Bind Twilio JSON to its body digest, and reject ambiguous repeated form names. Store a digest for historical URL checks. For Discord and SendGrid accept only the documented public-key formats and do not sign. Use Node crypto fixtures independent of the Go implementation, including form and JSON Twilio examples.
+
+**Consequence.** An incorrectly configured public origin will fail verification. A rotated endpoint URL cannot silently stand in for a historical one. Timestamped schemes can expire; Square and Twilio need application-level duplicate handling. The samples do not certify a hosted provider account.
+
 ## Deferred product work
 
 **Context.** Event references use composite foreign keys. Attempts can retry and run concurrently. Identity provisioning has different requirements from interactive authentication.

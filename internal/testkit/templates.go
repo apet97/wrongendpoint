@@ -11,6 +11,12 @@ func h(pairs ...string) []api.Header {
 }
 
 var Templates = []api.Template{
+	{ID: "slack.event", Provider: "slack", Name: "Slack · event callback", Method: "POST", ContentType: "application/json", Headers: h("Content-Type", "application/json"), Body: `{"type":"event_callback","event":{"type":"message","text":"hello"}}`},
+	{ID: "twilio.message", Provider: "twilio", Name: "Twilio · incoming message", Method: "POST", ContentType: "application/x-www-form-urlencoded", Headers: h("Content-Type", "application/x-www-form-urlencoded"), Body: `MessageSid=SM00000000000000000000000000000001&Body=Hello+world`},
+	{ID: "paddle.transaction", Provider: "paddle", Name: "Paddle · transaction completed", Method: "POST", ContentType: "application/json", Headers: h("Content-Type", "application/json"), Body: `{"event_type":"transaction.completed","data":{"id":"txn_fixture"}}`},
+	{ID: "square.payment", Provider: "square", Name: "Square · payment updated", Method: "POST", ContentType: "application/json", Headers: h("Content-Type", "application/json"), Body: `{"type":"payment.updated","data":{"type":"payment","id":"payment_fixture"}}`},
+	{ID: "discord.interaction", Provider: "discord", Name: "Discord · interaction", Method: "POST", ContentType: "application/json", Headers: h("Content-Type", "application/json"), Body: `{"type":1,"application_id":"100000000000000001"}`},
+	{ID: "sendgrid.delivered", Provider: "sendgrid", Name: "SendGrid · delivered", Method: "POST", ContentType: "application/json", Headers: h("Content-Type", "application/json"), Body: `[{"email":"recipient@example.invalid","event":"delivered","timestamp":1700000000}]`},
 	{
 		ID: "github.push", Provider: "github", Name: "GitHub · push", Method: "POST", ContentType: "application/json",
 		Description: "A push of one commit to the default branch.",

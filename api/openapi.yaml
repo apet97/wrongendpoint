@@ -3883,12 +3883,19 @@ components:
             - utf8
             - base64
           type: string
+        content_type:
+          maxLength: 200
+          type: string
         endpoint_id:
           description: Endpoint whose policy or secret is used.
           format: uuid
           type: string
         signing:
           $ref: "#/components/schemas/SigningSpec"
+        url:
+          description: Exact public notification URL for Twilio or Square. Used only as signing data, not fetched.
+          maxLength: 8192
+          type: string
       required:
         - signing
         - body
@@ -3922,6 +3929,10 @@ components:
             - shopify
             - standard_webhooks
             - hmac
+            - slack
+            - twilio
+            - paddle
+            - square
           type: string
         secret:
           description: Secret to sign with. When empty and the target is an endpoint, its newest active secret is used.
@@ -4550,6 +4561,9 @@ components:
         tolerance_seconds:
           format: int64
           type: integer
+        url_digest:
+          description: SHA-256 of the exact public URL for URL-bound signature schemes.
+          type: string
       required:
         - status
         - provider
@@ -4569,9 +4583,15 @@ components:
             - shopify
             - standard_webhooks
             - hmac
+            - slack
+            - twilio
+            - paddle
+            - square
+            - discord
+            - sendgrid
           type: string
         tolerance_seconds:
-          description: Accepted timestamp age. 0 selects the provider default (300 s).
+          description: Accepted timestamp age. 0 selects the provider default (5 s for Paddle, 300 s otherwise).
           format: int64
           maximum: 86400
           minimum: 0

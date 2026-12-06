@@ -680,7 +680,7 @@ type Template struct {
 }
 
 type SigningSpec struct {
-	Provider          string                `json:"provider" enum:"none,github,stripe,shopify,standard_webhooks,hmac"`
+	Provider          string                `json:"provider" enum:"none,github,stripe,shopify,standard_webhooks,hmac,slack,twilio,paddle,square"`
 	Secret            string                `json:"secret,omitempty" maxLength:"1024" doc:"Secret to sign with. When empty and the target is an endpoint, its newest active secret is used."`
 	HMAC              *signature.HMACPolicy `json:"hmac,omitempty"`
 	Timestamp         *time.Time            `json:"timestamp,omitempty" doc:"Signed timestamp. Defaults to now. Set a past time to test expiry handling."`
@@ -689,6 +689,8 @@ type SigningSpec struct {
 }
 
 type SignatureInput struct {
+	URL          string      `json:"url,omitempty" maxLength:"8192" doc:"Exact public notification URL for Twilio or Square. Used only as signing data, not fetched."`
+	ContentType  string      `json:"content_type,omitempty" maxLength:"200"`
 	Signing      SigningSpec `json:"signing"`
 	EndpointID   string      `json:"endpoint_id,omitempty" format:"uuid" doc:"Endpoint whose policy or secret is used."`
 	Body         string      `json:"body"`

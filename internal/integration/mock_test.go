@@ -215,7 +215,7 @@ func TestTestingTools(t *testing.T) {
 			ping = tpl
 		}
 	}
-	for _, p := range []string{"github", "stripe", "shopify", "standard_webhooks", "generic"} {
+	for _, p := range []string{"github", "stripe", "shopify", "standard_webhooks", "generic", "slack", "twilio", "paddle", "square", "discord", "sendgrid"} {
 		if !providers[p] {
 			t.Errorf("no template for %s", p)
 		}

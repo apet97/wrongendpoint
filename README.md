@@ -17,7 +17,7 @@ One server binary. One PostgreSQL database. Apache-2.0.
 |---|---|
 | **Inbox** | Capture any HTTP request. Live stream. Search. Retention. Configurable response |
 | **Inspection** | Formatted and raw views, hex view, JSON path, structural diff of two events, cURL export, redaction of credentials |
-| **Signatures** | GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC. Secret rotation. Timestamp tolerance. An explanation when verification fails |
+| **Signatures** | GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC, [Slack, Twilio, Paddle, Square, Discord and SendGrid](docs/signature-providers.md). Key rotation. Timestamp tolerance. An explanation when verification fails |
 | **Routing** | Filters and transformations in CEL. Several destinations. Dry run on a captured event. Destination credentials and health |
 | **Delivery** | At-least-once delivery. Backoff with jitter. Dead letters. Leases and crash recovery. Concurrency and rate limits. Pause and cancel |
 | **Replay** | Original or edited. Bulk with confirmation. Preview. Provenance |

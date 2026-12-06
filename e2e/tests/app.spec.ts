@@ -652,6 +652,21 @@ test.describe('signed in', () => {
     await expect(page.getByRole('heading', { name: 'Order service' })).toBeVisible();
   });
 
+  test('six provider policies and their sample payloads are available', async ({ page }) => {
+    const me=await (await page.request.get('/api/v1/auth/me')).json();
+    const headers={'X-WrongEndpoint-Workspace':me.workspaces[0].id};
+    const templates=await (await page.request.get('/api/v1/templates',{headers})).json();
+    for (const provider of ['slack','twilio','paddle','square','discord','sendgrid']) {
+      await page.goto('/app/inbox');await page.getByRole('button',{name:'New endpoint'}).first().click();
+      const dialog=page.getByRole('dialog');const name=`Verification fixture ${provider}`;
+      await dialog.getByLabel('Name',{exact:true}).fill(name);await dialog.getByLabel('Signature verification').selectOption(provider);
+      await expect(dialog.getByLabel(['discord','sendgrid'].includes(provider)?'Verification public key':'Signing secret')).toBeVisible();
+      await dialog.getByRole('button',{name:'Create endpoint'}).click();await expect(page.getByRole('heading',{name,exact:true})).toBeVisible();
+      const id=page.url().split('/').pop();const ep=await (await page.request.get('/api/v1/endpoints/'+id,{headers})).json();
+      expect(ep.verification.provider).toBe(provider);expect(templates.some((t:{provider:string;body:string})=>t.provider===provider && t.body.length>0)).toBe(true);
+    }
+  });
+
   test('owner seals new events and sees the path-only search limit',async({page})=>{
     await page.goto('/app/settings/workspace');await page.getByRole('button',{name:'Seal new event payloads'}).click();await expect(page.getByRole('button',{name:'Stop sealing new events'})).toBeEnabled();
     try{const response=await page.request.post(state.endpointUrl+'/sealed-browser',{data:'unique-encrypted-browser-body'});expect(response.status()).toBe(200);const id=response.headers()['x-wrongendpoint-event-id'];expect(id).toBeTruthy();

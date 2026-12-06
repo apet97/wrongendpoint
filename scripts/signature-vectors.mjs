@@ -1,0 +1,22 @@
+import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+
+const live=process.argv[2]==='--stdout';
+const timestamp=live?String(Math.floor(Date.now()/1000)):'1700000000', secret='fixture-only-signing-string';
+const url=live?process.argv[3]:'https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one';
+const body='{ "event": "sample", "message": "café" }\n';
+const rows=[];
+const add=(provider, key, headers, payload=body, target=url, contentType='application/json')=>rows.push({provider,key,headers:{'Content-Type':contentType,...headers},body:payload,url:target});
+const hmac=(alg, value, encoding)=>createHmac(alg,secret).update(value).digest(encoding);
+add('slack',secret,{'X-Slack-Request-Timestamp':timestamp,'X-Slack-Signature':'v0='+hmac('sha256','v0:'+timestamp+':'+body,'hex')});
+add('paddle',secret,{'Paddle-Signature':'ts='+timestamp+';h1='+hmac('sha256',timestamp+':'+body,'hex')});
+add('square',secret,{'X-Square-Hmacsha256-Signature':hmac('sha256',url+body,'base64')});
+add('twilio',secret,{'X-Twilio-Signature':hmac('sha1',url+'From+1234MessageHi there','base64')},'Message=Hi+there&From=%2B1234',url,'application/x-www-form-urlencoded');
+const jsonURL=url+'&bodySHA256='+createHash('sha256').update(body).digest('hex');
+add('twilio',secret,{'X-Twilio-Signature':hmac('sha1',jsonURL,'base64')},body,jsonURL);
+const ed=generateKeyPairSync('ed25519'), ec=generateKeyPairSync('ec',{namedCurve:'P-256'});
+const message=Buffer.from(timestamp+body);
+add('discord',Buffer.from(ed.publicKey.export({format:'jwk'}).x,'base64url').toString('hex'),{'X-Signature-Ed25519':sign(null,message,ed.privateKey).toString('hex'),'X-Signature-Timestamp':timestamp});
+add('sendgrid',ec.publicKey.export({type:'spki',format:'der'}).toString('base64'),{'X-Twilio-Email-Event-Webhook-Timestamp':timestamp,'X-Twilio-Email-Event-Webhook-Signature':sign('sha256',message,ec.privateKey).toString('base64')});
+if(live) process.stdout.write(JSON.stringify(rows));
+else writeFileSync(new URL('../internal/signature/testdata/providers.json',import.meta.url),JSON.stringify(rows,null,2)+'\n');

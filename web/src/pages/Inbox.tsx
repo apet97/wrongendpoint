@@ -15,6 +15,8 @@ const PROVIDERS = [
   { value: 'stripe', label: 'Stripe' },
   { value: 'shopify', label: 'Shopify' },
   { value: 'standard_webhooks', label: 'Standard Webhooks' },
+  { value: 'slack', label: 'Slack' }, { value: 'twilio', label: 'Twilio' }, { value: 'paddle', label: 'Paddle' },
+  { value: 'square', label: 'Square' }, { value: 'discord', label: 'Discord' }, { value: 'sendgrid', label: 'SendGrid' },
 ] as const;
 
 export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
@@ -76,7 +78,7 @@ export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
           )}
         </Field>
         {provider !== 'none' && (
-          <Field label="Signing secret" hint="Stored encrypted. It is never shown again.">
+          <Field label={provider==='discord'||provider==='sendgrid'?'Verification public key':'Signing secret'} hint={provider==='discord'?'Enter the 32-byte hex application public key.':provider==='sendgrid'?'Enter the base64 PKIX P-256 public key.':'Stored encrypted. It is never shown again.'}>
             {(id) => <input id={id} className="input mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={provider === 'stripe' || provider === 'standard_webhooks' ? 'whsec_…' : ''} />}
           </Field>
         )}
@@ -98,13 +100,13 @@ function Onboarding({ endpoint }: { endpoint: Endpoint }) {
     setBusy(true);
     try {
       const provider = endpoint.verification.provider;
-      const template = provider === 'github' ? 'github.push' : provider === 'stripe' ? 'stripe.payment_intent.succeeded' : provider === 'shopify' ? 'shopify.orders.create' : provider === 'standard_webhooks' ? 'standard_webhooks.user.created' : 'generic.order.created';
+      const template = ({github:'github.push',stripe:'stripe.payment_intent.succeeded',shopify:'shopify.orders.create',standard_webhooks:'standard_webhooks.user.created',slack:'slack.event',twilio:'twilio.message',paddle:'paddle.transaction',square:'square.payment',discord:'discord.interaction',sendgrid:'sendgrid.delivered',none:'generic.order.created',hmac:'generic.order.created'})[provider];
       const templates = await call('get', '/templates');
       const t = templates?.find((x) => x.id === template);
       if (!t) return;
       await call('post', '/endpoints/{id}/send', {
         path: { id: endpoint.id },
-        body: { method: t.method, headers: t.headers ?? undefined, body: t.body, signing: provider !== 'none' && endpoint.secret_count > 0 ? { provider: 'none', use_endpoint_policy: true } : undefined },
+        body: { method: t.method, headers: t.headers ?? undefined, body: t.body, signing: !['none','discord','sendgrid'].includes(provider) && endpoint.secret_count > 0 ? { provider: 'none', use_endpoint_policy: true } : undefined },
       });
       invalidate('/events');
     } catch (err) {

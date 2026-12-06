@@ -3658,12 +3658,15 @@ export interface components {
             body: string;
             /** @enum {string} */
             body_encoding?: "utf8" | "base64";
+            content_type?: string;
             /**
              * Format: uuid
              * @description Endpoint whose policy or secret is used.
              */
             endpoint_id?: string;
             signing: components["schemas"]["SigningSpec"];
+            /** @description Exact public notification URL for Twilio or Square. Used only as signing data, not fetched. */
+            url?: string;
         };
         SignatureOutput: {
             /** @description Headers to attach to the request. */
@@ -3673,7 +3676,7 @@ export interface components {
             hmac?: components["schemas"]["HMACPolicy"];
             message_id?: string;
             /** @enum {string} */
-            provider: "none" | "github" | "stripe" | "shopify" | "standard_webhooks" | "hmac";
+            provider: "none" | "github" | "stripe" | "shopify" | "standard_webhooks" | "hmac" | "slack" | "twilio" | "paddle" | "square";
             /** @description Secret to sign with. When empty and the target is an endpoint, its newest active secret is used. */
             secret?: string;
             /**
@@ -3951,6 +3954,8 @@ export interface components {
             timestamp?: number;
             /** Format: int64 */
             tolerance_seconds?: number;
+            /** @description SHA-256 of the exact public URL for URL-bound signature schemes. */
+            url_digest?: string;
         };
         VerificationPolicy: {
             /** @description Settings for the generic HMAC scheme. */
@@ -3959,10 +3964,10 @@ export interface components {
              * @description Signature scheme.
              * @enum {string}
              */
-            provider: "none" | "github" | "stripe" | "shopify" | "standard_webhooks" | "hmac";
+            provider: "none" | "github" | "stripe" | "shopify" | "standard_webhooks" | "hmac" | "slack" | "twilio" | "paddle" | "square" | "discord" | "sendgrid";
             /**
              * Format: int64
-             * @description Accepted timestamp age. 0 selects the provider default (300 s).
+             * @description Accepted timestamp age. 0 selects the provider default (5 s for Paddle, 300 s otherwise).
              */
             tolerance_seconds?: number;
         };

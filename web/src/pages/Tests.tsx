@@ -539,7 +539,7 @@ function Compose({ canWrite }: { canWrite: boolean }) {
             {(id) => (
               <select id={id} className="select" value={signing} onChange={(e) => setSigning(e.target.value as typeof signing)}>
                 <option value="none">Do not sign</option>
-                <option value="endpoint" disabled={!endpoint || endpoint.verification.provider === 'none'}>
+                <option value="endpoint" disabled={!endpoint || ['none','discord','sendgrid'].includes(endpoint.verification.provider)}>
                   Sign with the endpoint's policy and secret
                 </option>
                 <option value="custom">Sign with a secret I enter</option>
@@ -555,6 +555,7 @@ function Compose({ canWrite }: { canWrite: boolean }) {
                     <option value="stripe">Stripe</option>
                     <option value="shopify">Shopify</option>
                     <option value="standard_webhooks">Standard Webhooks</option>
+                    {['Slack','Twilio','Paddle','Square'].map(name=><option key={name} value={name.toLowerCase()}>{name}</option>)}
                   </select>
                 )}
               </Field>
@@ -601,6 +602,8 @@ function Tools() {
   const [provider, setProvider] = useState('github');
   const [secret, setSecret] = useState('');
   const [payload, setPayload] = useState('{"hello":"world"}');
+  const [notificationURL, setNotificationURL]=useState('');
+  const [media, setMedia]=useState('application/x-www-form-urlencoded');
   const [sig, setSig] = useState<Array<{ name: string; value: string }> | null>(null);
   const [schema, setSchema] = useState('{\n  "type": "object",\n  "required": ["id"],\n  "properties": { "id": { "type": "string" } }\n}');
   const [doc, setDoc] = useState('{\n  "id": 42\n}');
@@ -609,7 +612,7 @@ function Tools() {
   const sign = async () => {
     setError('');
     try {
-      setSig((await call('post', '/signatures', { body: { signing: { provider: provider as 'github', secret }, body: payload } })).headers ?? []);
+      setSig((await call('post', '/signatures', { body: { signing: { provider: provider as 'github', secret }, body: payload,url:notificationURL,content_type:media } })).headers ?? []);
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -644,9 +647,12 @@ function Tools() {
                     <option value="stripe">Stripe</option>
                     <option value="shopify">Shopify</option>
                     <option value="standard_webhooks">Standard Webhooks</option>
+                    {['Slack','Twilio','Paddle','Square'].map(name=><option key={name} value={name.toLowerCase()}>{name}</option>)}
                   </select>
                 )}
               </Field>
+              {(provider==='square'||provider==='twilio')&&<Field label="Notification URL">{id=><input id={id} className="input" value={notificationURL} onChange={e=>setNotificationURL(e.target.value)}/>}</Field>}
+              {provider==='twilio'&&<Field label="Payload type">{id=><select id={id} className="select" value={media} onChange={e=>setMedia(e.target.value)}><option>application/x-www-form-urlencoded</option><option>application/json</option></select>}</Field>}
               <Field label="Secret">{(id) => <input id={id} className="input mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />}</Field>
             </div>
             <Field label="Payload (signed byte for byte)">{(id) => <textarea id={id} className="textarea mono" rows={4} spellCheck={false} value={payload} onChange={(e) => setPayload(e.target.value)} />}</Field>

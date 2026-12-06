@@ -150,6 +150,11 @@ func (s *Server) registerEndpoints() {
 			if b.Redaction != nil {
 				e.Redaction = *b.Redaction
 			}
+			if b.Secret != "" {
+				if err := signature.ValidateVerificationKey(e.Verification.Provider, b.Secret); err != nil {
+					return nil, errInvalid("secret", err.Error())
+				}
+			}
 			if err := validateEndpoint(e); err != nil {
 				return nil, err
 			}
@@ -355,6 +360,9 @@ func (s *Server) registerEndpoints() {
 			}
 			if e.SecretCount >= 5 && in.Body.ExpireOthersInHours == nil {
 				return nil, errLimit("An endpoint can have at most 5 active secrets. Remove one or rotate with expire_others_in_hours.")
+			}
+			if err := signature.ValidateVerificationKey(e.Verification.Provider, in.Body.Secret); err != nil {
+				return nil, errInvalid("secret", err.Error())
 			}
 			if e.Verification.Provider == signature.StandardWebhooks {
 				if _, err := signature.Sign(e.Verification, in.Body.Secret, signature.SignInput{MessageID: "probe"}); err != nil {

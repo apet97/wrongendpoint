@@ -92,7 +92,7 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		res := s.Capture(r.Context(), token, &Request{
-			Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: HeadersFromRequest(r), Body: body,
+			WireURI: r.URL.RequestURI(), Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: HeadersFromRequest(r), Body: body,
 			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: netutil.ForwardedTLS(r, s.cfg.TrustedProxies),
 			Origin: "ingest", RequestID: w.Header().Get("X-Request-Id"),
 		})

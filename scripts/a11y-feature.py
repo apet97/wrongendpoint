@@ -85,6 +85,18 @@ def alerts(b,base,ws,width,theme,sink):
     b.call('find','role','button','click','--name','Delete Walk notification');record('confirm','Delete rule');b.call('find','role','button','click','--name','Delete rule','--exact');b.call('wait','--fn',"!document.querySelector('[role=dialog]') && !document.querySelector('[aria-label=\"Edit Walk notification\"]')");record('deleted','Firing history');return rows
 
 
+def providers(b,base,ws,width,theme,sink):
+    ep=b.post('/endpoints',{'name':'Walk providers'},ws)
+    b.call('open',base+'/app/inbox/'+ep['id']+'/settings?tab=verification')
+    b.call('wait','--fn',"!!document.querySelector('select option[value=paddle]')?.parentElement.offsetParent")
+    rows=[]
+    for value,text in [('slack','v0, timestamp'),('twilio','exact public URL'),('paddle','5 seconds'),('square','notification URL'),('discord','hex public key'),('sendgrid','base64 PKIX')]:
+        selector=b.js("Array.from(document.querySelectorAll('label')).find(l=>l.textContent.trim()==='Provider')?.htmlFor")
+        if not selector: raise RuntimeError('provider selector not found')
+        b.call('select','[id='+json.dumps(selector)+']',value);b.wait(text);rows.append(b.record(value,width,theme))
+    return rows
+
+
 def walk(port,output,feature):
     base=f'http://localhost:{port}';rows=[];account=dict(email='owner@example.invalid',password=secrets.token_urlsafe(28))
     with ThreadingHTTPServer(('127.0.0.1',0),Failure) as sink, tempfile.TemporaryDirectory() as tmp:
@@ -103,4 +115,4 @@ def walk(port,output,feature):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,required=True);parser.add_argument('--out',type=Path,required=True);parser.add_argument('--feature',choices=['breaker','alerts'],default='breaker');args=parser.parse_args();walk(args.port,args.out,{'breaker':breaker,'alerts':alerts}[args.feature])
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--port',type=int,required=True);parser.add_argument('--out',type=Path,required=True);parser.add_argument('--feature',choices=['breaker','alerts','providers'],default='breaker');args=parser.parse_args();walk(args.port,args.out,{'breaker':breaker,'alerts':alerts,'providers':providers}[args.feature])

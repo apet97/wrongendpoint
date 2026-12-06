@@ -150,6 +150,7 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
     }
   };
   const docs: Record<string, string> = {
+    slack:'HMAC-SHA256 over v0, timestamp and raw body.', twilio:'HMAC-SHA1 over the exact public URL and form fields; JSON requires bodySHA256.', paddle:'HMAC-SHA256 over timestamp and body. Default tolerance: 5 seconds.', square:'HMAC-SHA256 over the exact notification URL and body.', discord:'Ed25519 over the timestamp and body. Enter the hex public key, never a private key.', sendgrid:'ECDSA P-256 over the timestamp and body. Enter the base64 PKIX public key.',
     github: 'X-Hub-Signature-256: HMAC-SHA256 of the body, hex encoded with the sha256= prefix.',
     stripe: 'Stripe-Signature: t=<timestamp>,v1=<HMAC-SHA256 of "<timestamp>.<body>">. Timestamps older than the tolerance are reported as expired.',
     shopify: 'X-Shopify-Hmac-Sha256: HMAC-SHA256 of the body, base64 encoded, keyed with the app client secret.',
@@ -170,12 +171,13 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
                 <option value="stripe">Stripe</option>
                 <option value="shopify">Shopify</option>
                 <option value="standard_webhooks">Standard Webhooks</option>
+                {['Slack','Twilio','Paddle','Square','Discord','SendGrid'].map(name=><option value={name.toLowerCase()} key={name}>{name}</option>)}
                 <option value="hmac">Custom HMAC</option>
               </select>
             )}
           </Field>
-          {(provider === 'stripe' || provider === 'standard_webhooks' || (provider === 'hmac' && hmac.timestamp_header)) && (
-            <Field label="Timestamp tolerance (seconds)" hint="0 uses the default of 300 seconds.">
+          {(['stripe','standard_webhooks','slack','paddle','discord','sendgrid'].includes(provider) || (provider === 'hmac' && hmac.timestamp_header)) && (
+            <Field label="Timestamp tolerance (seconds)" hint={provider==='paddle'?'0 uses the default of 5 seconds.':'0 uses the default of 300 seconds.'}>
               {(id) => <input id={id} className="input" type="number" min={0} max={86400} disabled={!canWrite} value={tolerance} onChange={(e) => setTolerance(Number(e.target.value))} />}
             </Field>
           )}
@@ -224,11 +226,11 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
       </div>
       {endpoint.verification.provider !== 'none' && (
         <div className="col">
-          <h3>Signing secrets</h3>
-          <p className="muted">A request is valid when its signature matches any active secret. To rotate, add the new secret and let the old ones expire after a grace period. Secrets are stored encrypted and are never shown.</p>
+          <h3>{provider==='discord'||provider==='sendgrid'?'Verification public keys':'Signing secrets'}</h3>
+          <p className="muted">A request is valid when its signature matches an active verification key. To rotate, add the new key and let older keys expire after a grace period. Keys are stored encrypted and are never shown. Discord and SendGrid require only the provider's public key.</p>
           <div className="panel">
             {(secrets.data ?? []).length === 0 ? (
-              <div className="pad muted">No secret yet. Every request is reported as not verifiable until you add one.</div>
+              <div className="pad muted">No verification key yet. Requests cannot be verified until you add one.</div>
             ) : (
               <table className="table">
                 <tbody>
@@ -255,7 +257,7 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
           </div>
           {canWrite && (
             <div className="row wrap">
-              <input className="input mono" style={{ maxWidth: 320 }} type="password" autoComplete="off" placeholder="New signing secret" aria-label="New signing secret" value={secret} onChange={(e) => setSecret(e.target.value)} />
+              <input className="input mono" style={{ maxWidth: 320 }} type="password" autoComplete="off" placeholder={['discord','sendgrid'].includes(provider)?'New public key':'New signing secret'} aria-label={['discord','sendgrid'].includes(provider)?'New public key':'New signing secret'} value={secret} onChange={(e) => setSecret(e.target.value)} />
               <button className="btn" disabled={!secret} onClick={() => void addSecret(false)}>
                 <Plus /> Add
               </button>

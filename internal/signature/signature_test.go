@@ -204,8 +204,14 @@ func FuzzVerifyNeverPanics(f *testing.F) {
 		h.Set("webhook-timestamp", stripe)
 		h.Set("X-Hub-Signature-256", gh)
 		h.Set("X-Shopify-Hmac-Sha256", std)
-		for _, p := range []string{GitHub, Stripe, Shopify, StandardWebhooks} {
-			out := Verify(Policy{Provider: p}, one("whsec_c2VjcmV0"), Request{Header: h.Get, Body: []byte(body)}, time.Now())
+		for _, s := range schemes {
+			h.Set(s.header, gh)
+			if s.clock != "" {
+				h.Set(s.clock, stripe)
+			}
+		}
+		for _, p := range []string{GitHub, Stripe, Shopify, StandardWebhooks, Slack, Twilio, Paddle, Square, Discord, SendGrid} {
+			out := Verify(Policy{Provider: p}, one("whsec_c2VjcmV0"), Request{URL: "https://fixture.invalid/hook", Header: h.Get, Body: []byte(body)}, time.Now())
 			if out.Status == StatusValid {
 				t.Fatalf("random input verified for %s", p)
 			}

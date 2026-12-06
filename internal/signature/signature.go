@@ -36,8 +36,8 @@ const (
 const DefaultTolerance = 300
 
 type Policy struct {
-	Provider         string      `json:"provider" enum:"none,github,stripe,shopify,standard_webhooks,hmac" doc:"Signature scheme."`
-	ToleranceSeconds int         `json:"tolerance_seconds,omitempty" minimum:"0" maximum:"86400" doc:"Accepted timestamp age. 0 selects the provider default (300 s)."`
+	Provider         string      `json:"provider" enum:"none,github,stripe,shopify,standard_webhooks,hmac,slack,twilio,paddle,square,discord,sendgrid" doc:"Signature scheme."`
+	ToleranceSeconds int         `json:"tolerance_seconds,omitempty" minimum:"0" maximum:"86400" doc:"Accepted timestamp age. 0 selects the provider default (5 s for Paddle, 300 s otherwise)."`
 	HMAC             *HMACPolicy `json:"hmac,omitempty" doc:"Settings for the generic HMAC scheme."`
 }
 
@@ -57,11 +57,13 @@ type Secret struct {
 }
 
 type Request struct {
+	URL    string
 	Header func(name string) string
 	Body   []byte
 }
 
 type Outcome struct {
+	URLDigest       string `json:"url_digest,omitempty" doc:"SHA-256 of the exact public URL for URL-bound signature schemes."`
 	Status          string `json:"status" enum:"none,valid,invalid,missing,expired,error"`
 	Provider        string `json:"provider"`
 	Reason          string `json:"reason,omitempty" doc:"Human-readable explanation of a non-valid outcome."`
@@ -76,7 +78,7 @@ type Outcome struct {
 
 func (c Policy) Validate() error {
 	switch c.Provider {
-	case None, "", GitHub, Stripe, Shopify, StandardWebhooks:
+	case None, "", GitHub, Stripe, Shopify, StandardWebhooks, Slack, Twilio, Paddle, Square, Discord, SendGrid:
 		return nil
 	case HMAC:
 		h := c.HMAC
@@ -111,6 +113,9 @@ func (c Policy) Validate() error {
 func (c Policy) tolerance() int {
 	if c.ToleranceSeconds > 0 {
 		return c.ToleranceSeconds
+	}
+	if c.Provider == Paddle {
+		return 5
 	}
 	return DefaultTolerance
 }
@@ -245,6 +250,9 @@ func Verify(cfg Policy, secrets []Secret, req Request, now time.Time) Outcome {
 	if cfg.Provider == "" || cfg.Provider == None {
 		res.Provider = None
 		return res
+	}
+	if s, ok := schemes[cfg.Provider]; ok {
+		return verifyProvider(cfg, secrets, req, now, s)
 	}
 	res.SecretsTried = len(secrets)
 	fail := func(status, reason string) Outcome {
@@ -452,6 +460,7 @@ func sorted(s []string) []string {
 }
 
 type SignInput struct {
+	URL       string
 	Body      []byte
 	Timestamp time.Time
 	MessageID string
@@ -463,6 +472,9 @@ func Sign(cfg Policy, secret string, in SignInput) (map[string]string, error) {
 		in.Timestamp = time.Now()
 	}
 	ts := strconv.FormatInt(in.Timestamp.Unix(), 10)
+	if s, ok := schemes[cfg.Provider]; ok {
+		return signProvider(cfg, secret, in, ts, s)
+	}
 	switch cfg.Provider {
 	case GitHub:
 		return map[string]string{"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac(sha256.New, []byte(secret), in.Body))}, nil

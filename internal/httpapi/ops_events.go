@@ -32,7 +32,7 @@ func storeEndpointFilter(projectID string, archived bool) store.EndpointFilter {
 
 var httpMethods = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true, "OPTIONS": true}
 
-func (s *Server) resolveSigning(ctx context.Context, ws string, endpoint *api.Endpoint, spec *api.SigningSpec, body []byte, header func(string) string) (map[string]string, error) {
+func (s *Server) resolveSigning(ctx context.Context, ws string, endpoint *api.Endpoint, spec *api.SigningSpec, body []byte, header func(string) string, rawURL string) (map[string]string, error) {
 	if spec == nil {
 		return nil, nil
 	}
@@ -63,7 +63,7 @@ func (s *Server) resolveSigning(ctx context.Context, ws string, endpoint *api.En
 		}
 		secret = secrets[0].Value
 	}
-	in := signature.SignInput{Body: body, MessageID: spec.MessageID, Header: header}
+	in := signature.SignInput{URL: rawURL, Body: body, MessageID: spec.MessageID, Header: header}
 	if spec.Timestamp != nil {
 		in.Timestamp = *spec.Timestamp
 	}
@@ -124,7 +124,14 @@ func (s *Server) buildSend(ctx context.Context, ws string, e *api.Endpoint, in a
 		}
 		return ""
 	}
-	signed, err := s.resolveSigning(ctx, ws, e, in.Signing, body, lookup)
+	rawURL := ""
+	if e != nil {
+		rawURL = s.cfg.IngestBaseURL.String() + "/in/" + e.Token + path
+		if q := strings.TrimPrefix(in.Query, "?"); q != "" {
+			rawURL += "?" + q
+		}
+	}
+	signed, err := s.resolveSigning(ctx, ws, e, in.Signing, body, lookup, rawURL)
 	if err != nil {
 		return nil, err
 	}
@@ -467,12 +474,14 @@ func (s *Server) registerEvents() {
 				return nil, s.mapStoreErr(err, "The event")
 			}
 			var policy signature.Policy
+			var endpointURL string
 			var secrets []signature.Secret
 			if ev.EndpointID != nil {
 				ep, err := s.store.GetEndpoint(ctx, p.WorkspaceID, *ev.EndpointID)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The endpoint")
 				}
+				endpointURL = s.cfg.IngestBaseURL.String() + "/in/" + ep.Token
 				policy = ep.Verification
 				if in.Body.Secret == "" {
 					if secrets, err = s.store.ActiveEndpointSecrets(ctx, p.WorkspaceID, ep.ID); err != nil {
@@ -494,7 +503,20 @@ func (s *Server) registerEvents() {
 				at = time.Now()
 			}
 			header := func(name string) string { v, _ := ev.Input().Header(name); return v }
-			res := signature.Verify(policy, secrets, signature.Request{Header: header, Body: ev.Body}, at)
+			rawURL := endpointURL + ev.Path
+			q := ""
+			if ev.Query != "" {
+				q = "?" + ev.Query
+			}
+			rawURL += q
+			if signature.URLBound(policy.Provider) && ev.Verification != nil && ev.Verification.URLDigest != "" && signature.URLDigest(rawURL) != ev.Verification.URLDigest {
+				if ev.Path == "/" && signature.URLDigest(endpointURL+q) == ev.Verification.URLDigest {
+					rawURL = endpointURL + q
+				} else {
+					return out(signature.Outcome{Status: signature.StatusError, Provider: policy.Provider, Reason: "The original signed URL is unavailable."}), nil
+				}
+			}
+			res := signature.Verify(policy, secrets, signature.Request{URL: rawURL, Header: header, Body: ev.Body}, at)
 			return out(res), nil
 		}, describe("Diagnostic operation: the stored event is not changed. Use it to test a different secret or policy against the original bytes."))
 

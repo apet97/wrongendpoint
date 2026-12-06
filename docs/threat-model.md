@@ -237,8 +237,7 @@ installation.
 
 ### T11. Forged webhooks
 
-Control: signature verification for GitHub, Stripe, Shopify, Standard Webhooks and
-generic HMAC. Comparison is constant-time. Timestamp tolerance limits replay of an old
+Control: signature verification for GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC and [six additional providers](signature-providers.md). MAC comparisons are constant-time. Discord and SendGrid use public-key verification. Timestamp tolerance limits replay of an old
 signed request. Secret rotation keeps the old secret valid for a set time.
 
 An endpoint without a verification policy accepts everything. The endpoint URL contains

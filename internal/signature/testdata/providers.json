@@ -1,0 +1,75 @@
+[
+  {
+    "provider": "slack",
+    "key": "fixture-only-signing-string",
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Slack-Request-Timestamp": "1700000000",
+      "X-Slack-Signature": "v0=dea782707d8500fa416b46b995ef9942bb6d84e9884cfe56aa136575b87bf259"
+    },
+    "body": "{ \"event\": \"sample\", \"message\": \"café\" }\n",
+    "url": "https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one"
+  },
+  {
+    "provider": "paddle",
+    "key": "fixture-only-signing-string",
+    "headers": {
+      "Content-Type": "application/json",
+      "Paddle-Signature": "ts=1700000000;h1=904e3a28bf80a7cb076cef85f7546667f15dd2ff835c783cfc334b8f3f4928e9"
+    },
+    "body": "{ \"event\": \"sample\", \"message\": \"café\" }\n",
+    "url": "https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one"
+  },
+  {
+    "provider": "square",
+    "key": "fixture-only-signing-string",
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Square-Hmacsha256-Signature": "dr+WhL9a63lSA+NYdxfYOw6Q1zV9ayxjtd1C/xD5VXo="
+    },
+    "body": "{ \"event\": \"sample\", \"message\": \"café\" }\n",
+    "url": "https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one"
+  },
+  {
+    "provider": "twilio",
+    "key": "fixture-only-signing-string",
+    "headers": {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "X-Twilio-Signature": "4HIiZ58BLeGB6bj9rabfhr/Zbl0="
+    },
+    "body": "Message=Hi+there&From=%2B1234",
+    "url": "https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one"
+  },
+  {
+    "provider": "twilio",
+    "key": "fixture-only-signing-string",
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Twilio-Signature": "iDI4fftza/vaCDs8lE4BZlpXTwo="
+    },
+    "body": "{ \"event\": \"sample\", \"message\": \"café\" }\n",
+    "url": "https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one&bodySHA256=8bac9200897b2b619ea2f3f192af88116bd7c511e1b2235237977cacd23d9c26"
+  },
+  {
+    "provider": "discord",
+    "key": "cdc6292fb48fa6cf3b17cbc0fe75a45f0e0d2e1d80443b812036fa0390726f8a",
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Signature-Ed25519": "b7d1fd1afa8ea9cb57e7fac2e531b4256e2a6abecee86f7d451058caeae9c01da0a923cc3897f4e72031bb291337ee6dde76b2e1727c44ccff9f0da932b3e706",
+      "X-Signature-Timestamp": "1700000000"
+    },
+    "body": "{ \"event\": \"sample\", \"message\": \"café\" }\n",
+    "url": "https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one"
+  },
+  {
+    "provider": "sendgrid",
+    "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsrn7EHpXjoY9R/TiY5uHuYgSFxktnvMtB4v04UiWkk6DvYAIuZoZZeMCJdbkjcj82Fffl06Fo+xrVre03y+Z+A==",
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Twilio-Email-Event-Webhook-Timestamp": "1700000000",
+      "X-Twilio-Email-Event-Webhook-Signature": "MEQCIG+NrAwaT3oEOrHH2oQkBL02wFhPnATYHxIOcLMfzipzAiATVhtC2bP2T/yDqp+TeDFfcbN2l+EAsoolFHvxk+PEqQ=="
+    },
+    "body": "{ \"event\": \"sample\", \"message\": \"café\" }\n",
+    "url": "https://fixture.invalid/in/example/path%2Fx?tag=two&tag=one"
+  }
+]

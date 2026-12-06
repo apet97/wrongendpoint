@@ -1,0 +1,194 @@
+[
+  {
+    "state": "slack",
+    "width": 390,
+    "theme": "light",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "twilio",
+    "width": 390,
+    "theme": "light",
+    "controls": 7,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "paddle",
+    "width": 390,
+    "theme": "light",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "square",
+    "width": 390,
+    "theme": "light",
+    "controls": 7,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "discord",
+    "width": 390,
+    "theme": "light",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "sendgrid",
+    "width": 390,
+    "theme": "light",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "slack",
+    "width": 390,
+    "theme": "dark",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "twilio",
+    "width": 390,
+    "theme": "dark",
+    "controls": 7,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "paddle",
+    "width": 390,
+    "theme": "dark",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "square",
+    "width": 390,
+    "theme": "dark",
+    "controls": 7,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "discord",
+    "width": 390,
+    "theme": "dark",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "sendgrid",
+    "width": 390,
+    "theme": "dark",
+    "controls": 8,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "slack",
+    "width": 1440,
+    "theme": "light",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "twilio",
+    "width": 1440,
+    "theme": "light",
+    "controls": 24,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "paddle",
+    "width": 1440,
+    "theme": "light",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "square",
+    "width": 1440,
+    "theme": "light",
+    "controls": 24,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "discord",
+    "width": 1440,
+    "theme": "light",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "sendgrid",
+    "width": 1440,
+    "theme": "light",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "slack",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "twilio",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "paddle",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "square",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 25,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "discord",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  },
+  {
+    "state": "sendgrid",
+    "width": 1440,
+    "theme": "dark",
+    "controls": 26,
+    "unnamed": 0,
+    "violations": []
+  }
+]
