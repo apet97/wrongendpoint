@@ -778,6 +778,51 @@ test.describe('signed in', () => {
     await expect(page).toHaveURL(/\/app\/inbox/);
   });
 
+  test('Inbox search follows palette, history and narrow bookmarks', async ({ page, request }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const response = await page.request.post('/api/v1/endpoints', {
+      headers: { 'X-WrongEndpoint-Workspace': me.workspaces[0].id }, data: { name: 'Inbox search fixture' },
+    });
+    expect(response.status()).toBe(201);
+    const endpoint = await response.json();
+    for (const word of ['violet', 'amber']) {
+      expect((await request.post(endpoint.url + '/' + word)).status()).toBe(200);
+    }
+    async function expectSearch(word: string) {
+      await expect(page.getByLabel('Search events', { exact: true })).toHaveValue(word);
+      await expect(events(page)).toHaveCount(1);
+      await expect(events(page).getByRole('button')).toContainText('/' + word);
+      await expect(events(page).getByRole('button')).toBeVisible();
+    }
+    await page.goto('/app/inbox?q=violet');
+    await expectSearch('violet');
+    await page.keyboard.press('ControlOrMeta+k');
+    const palette = page.getByRole('dialog', { name: 'Search and commands' });
+    await palette.getByRole('combobox').fill('amber');
+    await palette.getByRole('combobox').press('Enter');
+    await expect(page).toHaveURL(/\/app\/inbox\?q=amber$/);
+    await expectSearch('amber');
+    await page.goBack();
+    await expectSearch('violet');
+    await page.goForward();
+    await expectSearch('amber');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.reload();
+    await expectSearch('amber');
+    await events(page).getByRole('button').click();
+    await page.getByRole('button', { name: 'Back to events' }).click();
+    await expectSearch('amber');
+    await page.getByLabel('Search events', { exact: true }).fill('violet');
+    await expectSearch('violet');
+    await page.reload();
+    await expectSearch('violet');
+    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(page.getByLabel('Search events', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('Search events', { exact: true })).toHaveValue('');
+    await page.getByRole('link', { name: 'Back to endpoints' }).click();
+    await expect(page.getByRole('region', { name: 'Endpoints', exact: true })).toBeVisible();
+  });
+
   test('sign out ends the session', async ({ page }) => {
     await page.goto('/app/settings/account');
     await page.getByRole('button', { name: 'Sign out' }).last().click();

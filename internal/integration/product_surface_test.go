@@ -220,6 +220,25 @@ func TestProductSurfaceInventory(t *testing.T) {
 		}
 		checkInventory(t, registered, fields, "events.sealed_details")
 
+		bindings := observedCiphertextBindings(t, f, fields)
+		checkInventory(t, registeredCiphertextBindings(ciphertextOwners), bindings, "internal/store.BeginEnrollment user_mfa.secret")
+		t.Run("reclassified_MFA_secret", func(t *testing.T) {
+			// The same columns and writer names still exist after reclassification.
+			// Only the writer-to-column comparison can detect the lost ownership.
+			owners := maps.Clone(ciphertextOwners)
+			owners["internal/store.BeginEnrollment"] = nil
+			columns := append(slices.Clone(otherBinaryFields), "user_mfa.secret")
+			for _, owned := range owners {
+				columns = append(columns, owned...)
+			}
+			if err := compareCases(columns, fields); err != nil {
+				t.Fatal(err)
+			}
+			if compareCases(registeredCiphertextBindings(owners), bindings) == nil {
+				t.Fatal("accepted user_mfa.secret as ordinary binary data")
+			}
+		})
+
 		// Force a real audit insert failure inside this test's private schema.
 		_, err = pool.Exec(t.Context(), `ALTER TABLE audit_log ADD CONSTRAINT reject_new_workspace CHECK (action <> 'workspace.create') NOT VALID`)
 		if err != nil {

@@ -29,17 +29,18 @@ export interface EventListProps {
   mockId?: string;
   selectedId?: string;
   onSelect: (id: string) => void;
-  initialSearch?: string;
+  searchState?: readonly [string, (value: string) => void];
   onReplay?: (eventIds: string[]) => void;
   empty: ReactNode;
   canWrite: boolean;
 }
 
-export function EventList({ endpointId, mockId, selectedId, onSelect, initialSearch = '', onReplay, empty, canWrite }: EventListProps) {
+export function EventList({ endpointId, mockId, selectedId, onSelect, searchState, onReplay, empty, canWrite }: EventListProps) {
   const searchHint = useId();
   const qc = useQueryClient();
-  const [search, setSearch] = useState(initialSearch);
-  const [debounced, setDebounced] = useState(initialSearch);
+  const localSearch = useState('');
+  const [search, setSearch] = searchState ?? localSearch;
+  const [debounced, setDebounced] = useState(search.trim());
   const [method, setMethod] = useState('');
   const [verification, setVerification] = useState('');
   const [paused, setPaused] = useState(false);
@@ -81,7 +82,11 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
     queryFn: ({ pageParam, signal }) => api.call('get', '/events', { query: { ...filters, limit: 100, cursor: pageParam }, signal }) as Promise<EventsPage>,
     getNextPageParam: (last) => (last.has_more ? last.next_cursor : undefined),
   });
-  const events = useMemo(() => query.data?.pages.flatMap((p) => p.items ?? []) ?? [], [query.data]);
+  const waitingForSearch = debounced !== search.trim();
+  const events = useMemo(
+    () => waitingForSearch ? [] : query.data?.pages.flatMap((p) => p.items ?? []) ?? [],
+    [waitingForSearch, query.data],
+  );
 
   const live = useLiveStream({
     endpointId,
@@ -116,8 +121,8 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
   const items = virtual.getVirtualItems();
   const lastIndex = items[items.length - 1]?.index ?? 0;
   useEffect(() => {
-    if (lastIndex >= events.length - 10 && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
-  }, [lastIndex, events.length, query]);
+    if (!waitingForSearch && lastIndex >= events.length - 10 && query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
+  }, [lastIndex, events.length, query, waitingForSearch]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -229,7 +234,7 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, initialSea
         </div>
       )}
       <div ref={scrollRef} className="pane-scroll">
-        {query.isPending ? (
+        {waitingForSearch || query.isPending ? (
           <Loading />
         ) : query.isError ? (
           <ErrorState error={query.error} retry={() => void query.refetch()} />

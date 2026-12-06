@@ -163,7 +163,7 @@ function Onboarding({ endpoint }: { endpoint: Endpoint }) {
 export default function Inbox() {
   const { endpoint: endpointParam, event: eventParam } = useParams('/app/inbox/:endpoint?/:event?');
   const endpointId = endpointParam === 'all' ? undefined : endpointParam;
-  const { query } = useLocation();
+  const { path, query } = useLocation();
   const ws = useWorkspace();
   const canWrite = atLeast(ws, 'member');
   const endpoints = useGet('/endpoints', { query: { limit: 200, include_archived: true } });
@@ -175,12 +175,24 @@ export default function Inbox() {
   const selected = list.find((e) => e.id === endpointId);
   const settings = eventParam === 'settings';
   const eventId = settings ? undefined : eventParam;
-  const view = eventId || settings ? 'event' : endpointId ? 'events' : 'endpoints';
+  const search = query.get('q') ?? '';
+  const view = eventId || settings ? 'event' : endpointParam || search ? 'events' : 'endpoints';
+  const listPath = '/app/inbox/' + (endpointId ?? 'all');
+  const suffix = query.size ? '?' + query.toString() : '';
+  const backToEvents = () => navigate(listPath + suffix);
+  const changeSearch = (value: string) => {
+    const next = new URLSearchParams(query);
+    if (value) next.set('q', value);
+    else next.delete('q');
+    // Keep the list visible when clearing a global search on a narrow screen.
+    const target = !value && path === '/app/inbox' ? listPath : path;
+    navigate(target + (next.size ? '?' + next.toString() : ''), { replace: true });
+  };
 
   if (endpoints.isPending) return <Loading />;
   if (endpoints.isError) return <ErrorState error={endpoints.error} retry={() => void endpoints.refetch()} />;
 
-  if (list.length === 0) {
+  if (list.length === 0 && view === 'endpoints') {
     return (
       <div className="page">
         <h1 className="sr-only">Inbox</h1>
@@ -225,7 +237,7 @@ export default function Inbox() {
           )}
         </div>
         <div className="pane-scroll">
-          <Link to="/app/inbox" className="list-row endpoint-row" aria-current={!endpointId ? 'page' : undefined}>
+          <Link to="/app/inbox/all" className="list-row endpoint-row" aria-current={!endpointId ? 'page' : undefined}>
             <InboxIcon size={14} style={{ color: 'var(--text-3)', flex: 'none' }} />
             <span className="name grow">All endpoints</span>
           </Link>
@@ -271,8 +283,8 @@ export default function Inbox() {
               key={endpointId ?? 'all'}
               endpointId={endpointId}
               selectedId={eventId}
-              initialSearch={query.get('q') ?? ''}
-              onSelect={(id) => navigate(`/app/inbox/${endpointId ?? 'all'}/${id}`)}
+              searchState={[search, changeSearch]}
+              onSelect={(id) => navigate(listPath + '/' + id + suffix)}
               onReplay={setReplayIds}
               canWrite={canWrite}
               empty={
@@ -288,7 +300,7 @@ export default function Inbox() {
           </section>
           <section className="pane inspector" aria-label="Request inspector">
             {eventId ? (
-              <Inspector key={eventId} eventId={eventId} onClose={() => navigate(`/app/inbox/${endpointId ?? 'all'}`)} onDeleted={() => navigate(`/app/inbox/${endpointId ?? 'all'}`)} />
+              <Inspector key={eventId} eventId={eventId} onClose={backToEvents} onDeleted={backToEvents} />
             ) : (
               <Empty icon={<InboxIcon />} title="Select an event">
                 Choose an event from the list to inspect its payload, headers, signature check and deliveries. Use <span className="kbd">j</span> <span className="kbd">k</span> to move and <span className="kbd">/</span> to search.
