@@ -12,6 +12,9 @@ export WE_DATABASE_URL="$WE_TEST_DATABASE_URL"
 export WE_LISTEN_ADDR="127.0.0.1:$WE_E2E_PORT"
 export WE_BASE_URL="http://127.0.0.1:$WE_E2E_PORT"
 export WE_INGEST_BASE_URL="$WE_BASE_URL"
+if [[ "${WE_E2E_SEPARATE_INGEST:-0}" == 1 ]]; then
+  export WE_INGEST_BASE_URL="http://localhost:$WE_E2E_PORT"
+fi
 export WE_ROLE=all
 export WE_SECRET_KEY="ZTJlLW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE="
 export WE_SETUP_TOKEN="${WE_SETUP_TOKEN:?supply the fixture bootstrap credential}"

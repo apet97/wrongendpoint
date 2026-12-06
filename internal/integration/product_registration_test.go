@@ -6,7 +6,7 @@ package integration
 var rawRoutes = []string{
 	"apiMux GET /api/v1/stream", "apiMux /api/", "root /api/", "root /in/", "root /mock/",
 	"root GET /llms.txt", "root GET /healthz", "root GET /readyz", "root GET /metrics",
-	"root /demo/sink/", "root /",
+	"root /demo/sink/", "root /internal/", "root /", "RouteMux.Handle pattern",
 }
 
 var transactionalAudits = []string{

@@ -36,7 +36,7 @@ func maskHeaders(headers []api.Header, cfg api.Redaction) []api.Header {
 	out := make([]api.Header, len(headers))
 	for i, h := range headers {
 		out[i] = h
-		if h.Value == deliveryMask || strings.HasSuffix(h.Value, " "+deliveryMask) {
+		if h.Value == deliveryMask || h.Value == "Bearer "+deliveryMask || h.Value == "Basic "+deliveryMask {
 			continue
 		}
 		if delivery.IsSensitiveHeader(h.Name) || extra[http.CanonicalHeaderKey(h.Name)] {

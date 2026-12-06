@@ -21,7 +21,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/live"
 	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/netutil"
-	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -223,7 +222,6 @@ func (s *Service) serve(ctx context.Context, token string, req *ingest.Request) 
 	resp.EventID = ev.ID
 
 	if c.RecordRequests && s.usage.Allow(ctx, c.WorkspaceID, c.WsMaxEvents, c.WsMaxStorage, len(req.Body)) {
-		ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 		if err := s.store.InsertEventWithDeliveries(ctx, ev, nil); err != nil {
 			s.log.Error("record mock request", "error", err, "mock_id", c.ID)
 			resp.EventID = ""
@@ -335,11 +333,11 @@ func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule,
 
 const MaxFaultHold = 30 * time.Second
 
-func (s *Service) Handler() http.Handler {
+func (s *Service) Handler(transport func(context.Context) (string, bool)) http.Handler {
 	scanLimiter := netutil.NewKeyedLimiter(2, 20, 100_000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, rest := ingest.SplitTokenPath(r.URL.EscapedPath(), "/mock/")
-		ip := netutil.ClientIP(r, s.cfg.TrustedProxies)
+		ip, secure := transport(r.Context())
 		write := func(resp *Response) {
 			extra := map[string]string{}
 			if resp.EventID != "" {
@@ -375,7 +373,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		resp := s.Serve(r.Context(), token, &ingest.Request{
 			Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: ingest.HeadersFromRequest(r), Body: body,
-			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: netutil.ForwardedTLS(r, s.cfg.TrustedProxies),
+			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: secure,
 			Origin: "ingest", RequestID: w.Header().Get("X-Request-Id"),
 		})
 		if resp.Delay > 0 {

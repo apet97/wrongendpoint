@@ -275,19 +275,14 @@ func TestForwardingLoopProtection(t *testing.T) {
 	epID, epURL := f.endpoint(nil)
 	self := f.destination("self", epURL, nil)
 	f.route(epID, []string{self}, nil)
-	send(t, epURL, `{"loop":true}`, nil)
-	testutil.Eventually(t, 15*time.Second, "loop to be cut", func() bool {
-		events := f.c.Get("/events?limit=200").Want(200).Items()
-		for _, e := range events {
-			if e["response_status"] == float64(508) {
-				return true
-			}
-		}
-		return false
-	})
-	time.Sleep(500 * time.Millisecond)
+	_, first := send(t, epURL, `{"loop":true}`, nil)
+	d := f.waitDeliveries("&event_id="+first, "dead", 1, 15*time.Second)[0]
+	attempts := f.c.Get("/deliveries/" + d["id"].(string)).Want(200).Map()["attempts"].([]any)
+	if len(attempts) != 1 || attempts[0].(map[string]any)["response_status"] != float64(508) {
+		t.Fatal("the first legacy return must be refused without retry")
+	}
 	events := f.c.Get("/events?limit=200").Want(200).Items()
-	if len(events) != 6 {
-		t.Fatalf("the loop must stop after 5 hops (6 events), got %d", len(events))
+	if len(events) != 1 || events[0]["id"] != first || len(f.deliveries("")) != 1 {
+		t.Fatal("a refused return must create no capture or delivery")
 	}
 }

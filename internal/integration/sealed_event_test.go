@@ -49,7 +49,7 @@ func TestSealedEventsReadDeliverExportAndSearch(t *testing.T) {
 	if err := f.env.App.Pool.QueryRow(ctx, `select to_jsonb(e)::text,search_text,body,body_size from events e where id=$1`, id).Scan(&row, &search, &stored, &size); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(row, "private-") || bytes.Contains(stored, []byte("private-")) || search != "/searchable-path" || size != len(body) {
+	if strings.Contains(row, "private-") || bytes.Contains(stored, []byte("private-")) || search != f.env.Cfg.PublicSearchVersion()+"/searchable-path" || size != len(body) {
 		t.Fatal("clear data or incorrect size in sealed row")
 	}
 	if n := len(f.c.Get("/events?q=private-").Want(200).Items()); n != 0 {

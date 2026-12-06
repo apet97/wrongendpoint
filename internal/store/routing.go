@@ -40,7 +40,7 @@ func (r *DestinationRow) finish(requireVerified bool) *api.Destination {
 	d.Verified = !requireVerified || d.VerifiedAt != nil
 	h := api.DestinationHealth{
 		ConsecutiveFailures: r.ConsecutiveFailures, LastSuccessAt: r.LastSuccessAt, LastFailureAt: r.LastFailureAt,
-		CircuitState: r.CircuitState, OpenUntil: r.OpenUntil, LastError: r.LastError, Pending: r.Pending, Running: r.Running, Dead: r.Dead,
+		CircuitState: r.CircuitState, OpenUntil: r.OpenUntil, LastError: summaryDiagnostic(r.LastError), Pending: r.Pending, Running: r.Running, Dead: r.Dead,
 	}
 	switch {
 	case d.Paused:

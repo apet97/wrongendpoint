@@ -182,19 +182,19 @@ func (s *Server) Handler() http.Handler {
 		cop.Handler(apiMux).ServeHTTP(w, r)
 	})
 
-	root := http.NewServeMux()
-	root.HandleFunc("GET /llms.txt", func(w http.ResponseWriter, _ *http.Request) {
+	root := &RouteMux{}
+	root.Handle("GET /llms.txt", appPolicy("guide"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, guide)
-	})
-	root.Handle("/api/", apiHandler)
-	root.Handle("/in/", s.ingest.Handler())
-	root.Handle("/mock/", s.mocks.Handler())
-	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	}))
+	root.Handle("/api/", appPolicy("api"), apiHandler)
+	root.Handle("/in/", publicPolicy("capture"), s.ingest.Handler(requestTransport))
+	root.Handle("/mock/", publicPolicy("mock"), s.mocks.Handler(requestTransport))
+	root.Handle("GET /healthz", probePolicy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`)) //nolint:errcheck
-	})
-	root.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	root.Handle("GET /readyz", probePolicy, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		w.Header().Set("Content-Type", "application/json")
@@ -205,12 +205,15 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		w.Write([]byte(`{"status":"ready"}`)) //nolint:errcheck
-	})
-	root.Handle("GET /metrics", s.metricsHandler())
+	}))
+	root.Handle("GET /metrics", appPolicy("metrics"), s.metricsHandler())
+	sink := http.NotFoundHandler()
 	if s.cfg.Demo {
-		root.Handle("/demo/sink/", demoSink())
+		sink = demoSink()
 	}
-	root.Handle("/", s.spaHandler())
+	root.Handle("/demo/sink/", publicPolicy("demo-sink"), sink)
+	root.Handle("/internal/", closedPolicy, http.NotFoundHandler())
+	root.Handle("/", appPolicy("spa"), s.spaHandler())
 	return s.outer(root)
 }
 
@@ -252,10 +255,14 @@ func (s *Server) metricsHandler() http.Handler {
 
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	status  int
+	sandbox bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
+	if w.sandbox {
+		ingest.ProtectResponse(w.Header())
+	}
 	if w.status == 0 {
 		w.status = code
 	}
@@ -264,12 +271,15 @@ func (w *statusWriter) WriteHeader(code int) {
 
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
-		w.status = http.StatusOK
+		w.WriteHeader(http.StatusOK)
 	}
 	return w.ResponseWriter.Write(b)
 }
 
 func (w *statusWriter) Flush() {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -277,65 +287,73 @@ func (w *statusWriter) Flush() {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (s *Server) outer(next http.Handler) http.Handler {
-	ingestHost := strings.ToLower(s.cfg.IngestBaseURL.Host)
-	separate := s.cfg.SeparateIngestOrigin()
+func requestTransport(ctx context.Context) (ip string, secure bool) {
+	info := infoFrom(ctx)
+	return info.IP, info.Secure
+}
+
+func metricMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
+func (s *Server) outer(routes *RouteMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		reqID := r.Header.Get("X-Request-Id")
-		if len(reqID) < 8 || len(reqID) > 64 || strings.ContainsAny(reqID, " \r\n\"") {
-			reqID = "req_" + ids.Token(10)
-		}
+		route, pattern := routes.resolve(r)
+		reqID := "req_" + ids.Token(10)
 		w.Header().Set("X-Request-Id", reqID)
-		info := &requestInfo{ID: reqID, IP: netutil.ClientIP(r, s.cfg.TrustedProxies), UserAgent: r.UserAgent(), Secure: netutil.ForwardedTLS(r, s.cfg.TrustedProxies)}
-		r = r.WithContext(context.WithValue(r.Context(), infoKey, info))
-		sw := &statusWriter{ResponseWriter: w}
-
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		sw := &statusWriter{ResponseWriter: w, sandbox: true}
+		omitted := 0
 		defer func() {
 			if rec := recover(); rec != nil {
 				if rec == http.ErrAbortHandler {
 					panic(rec)
 				}
-				s.log.Error("panic in handler", "panic", fmt.Sprint(rec), "stack", string(debug.Stack()), "request_id", reqID)
+				s.log.Error("panic in handler", "stack", string(debug.Stack()), "request_id", reqID)
 				if sw.status == 0 {
 					writeError(sw, r, newError(http.StatusInternalServerError, "", "An internal error occurred."))
 				}
 			}
-			untrusted := strings.HasPrefix(r.URL.Path, "/in/") || strings.HasPrefix(r.URL.Path, "/mock/")
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				class := fmt.Sprintf("%dxx", sw.status/100)
-				metrics.HTTPRequests.WithLabelValues(r.Method, class).Inc()
+			level := slog.LevelDebug
+			if route != nil && route.policy.Action == "api" {
+				level = slog.LevelInfo
+				metrics.HTTPRequests.WithLabelValues(metricMethod(r.Method), fmt.Sprintf("%dxx", sw.status/100)).Inc()
 			}
-			if !untrusted || s.log.Enabled(r.Context(), slog.LevelDebug) {
-				lvl := slog.LevelInfo
-				if untrusted || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/metrics" || !strings.HasPrefix(r.URL.Path, "/api/") {
-					lvl = slog.LevelDebug
-				}
-				path := r.URL.Path
-				if untrusted {
-					path = path[:strings.Index(path[1:], "/")+2] + "…"
-				}
-				s.log.Log(r.Context(), lvl, "request", "method", r.Method, "path", path, "status", sw.status,
-					"duration_ms", time.Since(start).Milliseconds(), "request_id", reqID, "ip", info.IP)
-			}
+			// Only the registered pattern is loggable. Even trusted URLs can contain invitations.
+			s.log.Log(r.Context(), level, "request", "route", pattern, "status", sw.status,
+				"duration_ms", time.Since(start).Milliseconds(), "request_id", reqID, "omitted_fields", omitted)
 		}()
-
-		untrusted := strings.HasPrefix(r.URL.Path, "/in/") || strings.HasPrefix(r.URL.Path, "/mock/") || strings.HasPrefix(r.URL.Path, "/demo/sink/")
-		if separate {
-			onIngestHost := strings.EqualFold(r.Host, ingestHost)
-			probe := r.URL.Path == "/healthz" || r.URL.Path == "/readyz"
-			if onIngestHost != untrusted && !probe {
-				http.NotFound(sw, r)
+		if route == nil || !route.policy.allowsHost(s.cfg, r.Host) || route.policy.Caller == "internal-return" {
+			http.NotFound(sw, r)
+			return
+		}
+		info := &requestInfo{ID: reqID, IP: netutil.ClientIP(r, s.cfg.TrustedProxies), Secure: netutil.ForwardedTLS(r, s.cfg.TrustedProxies)}
+		p := route.policy
+		if p.Credentials == "strip" {
+			credentials := s.cfg.DataCredentials().WithCookies(r.Header.Values("Cookie"))
+			if credentials.ProtectedTarget(r.URL) {
+				http.Error(sw, "protected request target", http.StatusBadRequest)
 				return
 			}
+			if p.Action == "capture" && legacyReturn(r) {
+				http.Error(sw, "forwarded capture refused", http.StatusLoopDetected)
+				return
+			}
+			omitted = stripPlatformHeaders(credentials, r.Header)
 		}
-		if !untrusted {
+		sw.sandbox = p.Response == "sandbox"
+		info.UserAgent = r.UserAgent()
+		r = r.WithContext(context.WithValue(r.Context(), infoKey, info))
+		if !sw.sandbox {
 			h := sw.Header()
 			h.Set("X-Content-Type-Options", "nosniff")
-			h.Set("Referrer-Policy", "same-origin")
-			if r.URL.Path == "/oidc/callback" {
-				h.Set("Referrer-Policy", "no-referrer")
-			}
 			h.Set("X-Frame-Options", "DENY")
 			h.Set("Cross-Origin-Opener-Policy", "same-origin")
 			h.Set("Cross-Origin-Embedder-Policy", "require-corp")
@@ -346,7 +364,11 @@ func (s *Server) outer(next http.Handler) http.Handler {
 				h.Set("Strict-Transport-Security", "max-age=31536000")
 			}
 		}
-		next.ServeHTTP(sw, r)
+		// ServeMux supplies PathValue and Pattern to the selected handler.
+		routes.mux.ServeHTTP(sw, r)
+		if sw.status == 0 {
+			sw.WriteHeader(http.StatusOK)
+		}
 	})
 }
 
@@ -392,7 +414,7 @@ func (s *Server) spaHandler() http.Handler {
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Write(index) //nolint:errcheck
 	})
 }

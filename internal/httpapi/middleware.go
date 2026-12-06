@@ -15,12 +15,13 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 const (
-	sessionCookie = "we_session"
+	sessionCookie = config.SessionCookie
 	sessionTTL    = 30 * 24 * time.Hour
 )
 

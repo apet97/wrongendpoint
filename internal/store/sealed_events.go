@@ -3,8 +3,13 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"iter"
+	"net/http"
+	"net/url"
 	"strings"
 
+	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/secrets"
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -16,9 +21,126 @@ type eventDetails struct {
 	Verification *signature.Outcome
 	SchemaErrors []string
 }
+
+// Summary reads need only the original Cookie fields to recognize
+// aliases. For sealed events those fields live inside the authenticated details.
+const cookieCols = `jsonb_path_query_array(ev.headers, '$[*] ? (@.name like_regex "^cookie$" flag "i")') AS cookies, ev.sealed_details`
+const summaryCols = eventCols + ", " + cookieCols
+
+type cookieRow struct {
+	Cookies       []api.Header
+	SealedDetails []byte
+}
+
 type summaryRow struct {
 	api.Event
+	cookieRow
 	SealedMeta []byte
+}
+
+func openEventDetails(b *secrets.Box, ws, id string, cipher []byte) (eventDetails, error) {
+	var details eventDetails
+	raw, err := b.Open(cipher, eventPart(ws, id, "details"))
+	if err != nil {
+		return details, err
+	}
+	err = json.Unmarshal(raw, &details)
+	return details, err
+}
+
+func (s *Store) originalHeaders(ws, id string, plain []api.Header, sealed []byte) ([]api.Header, error) {
+	if sealed == nil {
+		return plain, nil
+	}
+	box, err := s.Box.EventWorkspace(ws)
+	if err != nil {
+		return nil, err
+	}
+	details, err := openEventDetails(box, ws, id, sealed)
+	return details.Headers, err
+}
+
+// The saved transform belongs to the delivery. A later route edit cannot
+// establish the provenance of any field in an earlier wire snapshot.
+type AttemptSource struct {
+	Credentials   config.DataCredentials
+	Protected     bool
+	forwarded     map[api.Header]bool
+	privateValues []string
+}
+
+// Forwarded fields keep their order and multiplicity. Values computed from a
+// protected input can encode it even when they share no text with the input.
+func (s AttemptSource) AllowsHeader(h api.Header) bool {
+	if !s.Protected {
+		return true
+	}
+	h.Name = http.CanonicalHeaderKey(h.Name)
+	if s.forwarded != nil && !s.forwarded[h] {
+		return false
+	}
+	for _, private := range s.privateValues {
+		if private != "" && (strings.Contains(h.Value, private) || strings.Contains(h.Name, private)) {
+			return false
+		}
+	}
+	return !s.Credentials.ContainsOutputCredential(h.Name) && !s.Credentials.ContainsOutputCredential(h.Value)
+}
+
+func (s *Store) HistoricalAttemptSource(ctx context.Context, ws, deliveryID string) (AttemptSource, error) {
+	type sourceRow struct {
+		EventRow
+		SetHeaders []string
+	}
+	row, err := queryOne[sourceRow](ctx, s.Pool, `SELECT ev.id, ev.origin, ev.path, ev.query, ev.headers, ev.sealed_meta, ev.sealed_details,
+		ARRAY(SELECT jsonb_object_keys(dl.transform->'set_headers')
+			UNION ALL SELECT h->>'name' FROM jsonb_array_elements(dl.request_override->'set_headers') h) AS set_headers
+		FROM deliveries dl JOIN events ev ON (ev.workspace_id,ev.id)=(dl.workspace_id,dl.event_id)
+		WHERE dl.workspace_id=$1 AND dl.id=$2`, ws, deliveryID)
+	if err != nil {
+		return AttemptSource{}, err
+	}
+	if _, err := s.openEventMetadata(ws, &row.EventRow); err != nil {
+		return AttemptSource{}, err
+	}
+	headers := row.Headers
+	src := AttemptSource{Credentials: s.dataCredentials.WithHeaderCookies(headers)}
+	for key, value := range protectedEventFields(&row.Event, src.Credentials) {
+		src.Protected = true
+		if key == "" && value == "" {
+			src.forwarded = map[api.Header]bool{}
+			return src, nil
+		}
+		src.privateValues = append(src.privateValues, key, value)
+	}
+	verifyForwarded := src.Protected
+	for _, h := range headers {
+		if v, ok := src.Credentials.PublicHeader(h.Name, h.Value); !ok || v != h.Value {
+			src.Protected = true
+			// Original platform cookie values are already bound to the
+			// credential filter, including when copied to another field.
+			if !strings.EqualFold(h.Name, "Cookie") || !src.Credentials.HasPlatformCookies() {
+				verifyForwarded = true
+			}
+			if h.Value != "" {
+				src.privateValues = append(src.privateValues, h.Value)
+			}
+		}
+	}
+	if src.Protected && (verifyForwarded || len(row.SetHeaders) > 0) {
+		derived := make(map[string]bool, len(row.SetHeaders))
+		for _, name := range row.SetHeaders {
+			derived[http.CanonicalHeaderKey(name)] = true
+		}
+		src.forwarded = make(map[api.Header]bool)
+		for _, h := range src.Credentials.PublicHeaders(headers) {
+			h.Name = http.CanonicalHeaderKey(h.Name)
+			if !derived[h.Name] {
+				src.forwarded[h] = true
+			}
+		}
+	}
+	return src, nil
 }
 
 func eventPart(ws, id, part string) string { return "event/v1/" + ws + "/" + id + "/" + part }
@@ -47,7 +169,6 @@ func (s *Store) sealEvent(e *EventRow) error {
 	e.Query, e.ContentType, e.Host, e.UserAgent, e.RemoteAddr, e.RequestID = "", "", "", "", "", ""
 	e.Verification = nil
 	e.SchemaErrors = nil
-	e.SearchText = strings.ToLower(e.Path)
 	return nil
 }
 func openEventMeta(b *secrets.Box, ws string, e *api.Event, cipher []byte) error {
@@ -63,26 +184,87 @@ func openEventMeta(b *secrets.Box, ws string, e *api.Event, cipher []byte) error
 	e.RemoteAddr, e.RequestID = m.RemoteAddr, m.RequestID
 	return nil
 }
+
+const protectedPath = "[protected]"
+
+var ErrProtectedCapture = errors.New("the capture contains a protected request target")
+
+// A legacy public event may contain platform fields in either storage format.
 func (s *Store) openEvent(e *EventRow) error {
-	if e.SealedMeta == nil {
+	if err := s.decryptEvent(e); err != nil {
+		return err
+	}
+	if e.Origin != "ingest" {
 		return nil
 	}
-	b, err := s.Box.EventWorkspace(e.WorkspaceID)
+	credentials := s.dataCredentials.WithHeaderCookies(e.Headers)
+	if filterPublicSummary(&e.Event, credentials) {
+		return ErrProtectedCapture
+	}
+	e.Headers = credentials.PublicHeaders(e.Headers)
+	return nil
+}
+
+// filterPublicSummary reports whether using the original target must be denied.
+func filterPublicSummary(e *api.Event, credentials config.DataCredentials) bool {
+	if e.Origin != "ingest" {
+		return false
+	}
+	// Old request IDs could be supplied verbatim by a browser, including
+	// opaque cookie values. Only expose IDs in the server-generated format.
+	_, safeID := credentials.PublicHeader("Id", e.RequestID)
+	if !safeID || len(e.RequestID) != 20 || !strings.HasPrefix(e.RequestID, "req_") ||
+		strings.Trim(e.RequestID[4:], "abcdefghijklmnopqrstuvwxyz234567") != "" {
+		e.RequestID = "req_" + e.ID
+	}
+	e.UserAgent, _ = credentials.PublicHeader("User-Agent", e.UserAgent)
+	e.ContentType, _ = credentials.PublicHeader("Content-Type", e.ContentType)
+	for range protectedEventFields(e, credentials) {
+		e.Path, e.Query = protectedPath, ""
+		return true
+	}
+	return false
+}
+
+func protectedEventFields(e *api.Event, credentials config.DataCredentials) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		if e.Origin != "ingest" {
+			return
+		}
+		path, err := url.PathUnescape(e.Path)
+		if err != nil {
+			yield("", "")
+			return
+		}
+		credentials.ProtectedTargetFields(&url.URL{Path: path, RawQuery: e.Query})(yield)
+	}
+}
+
+// Open the authenticated source metadata without reading or opening the body.
+func (s *Store) openEventMetadata(ws string, e *EventRow) (*secrets.Box, error) {
+	if e.SealedMeta == nil {
+		return nil, nil
+	}
+	b, err := s.Box.EventWorkspace(ws)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err = openEventMeta(b, e.WorkspaceID, &e.Event, e.SealedMeta); err != nil {
-		return err
+	if err = openEventMeta(b, ws, &e.Event, e.SealedMeta); err != nil {
+		return nil, err
 	}
-	raw, err := b.Open(e.SealedDetails, eventPart(e.WorkspaceID, e.ID, "details"))
+	data, err := openEventDetails(b, ws, e.ID, e.SealedDetails)
 	if err != nil {
-		return err
-	}
-	var data eventDetails
-	if err = json.Unmarshal(raw, &data); err != nil {
-		return err
+		return nil, err
 	}
 	e.Headers, e.Verification, e.SchemaErrors = data.Headers, data.Verification, data.SchemaErrors
+	return b, nil
+}
+
+func (s *Store) decryptEvent(e *EventRow) error {
+	b, err := s.openEventMetadata(e.WorkspaceID, e)
+	if err != nil || b == nil {
+		return err
+	}
 	e.Body, err = b.Open(e.Body, eventPart(e.WorkspaceID, e.ID, "body"))
 	return err
 }
@@ -95,17 +277,23 @@ func (s *Store) readSummaries(ctx context.Context, ws, query string, args ...any
 	var box *secrets.Box
 	for i, r := range rows {
 		result[i] = r.Event
-		if r.SealedMeta == nil {
-			continue
-		}
-		if box == nil {
-			box, err = s.Box.EventWorkspace(ws)
-			if err != nil {
+		if r.SealedMeta != nil {
+			if box == nil {
+				box, err = s.Box.EventWorkspace(ws)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if err = openEventMeta(box, ws, &result[i], r.SealedMeta); err != nil {
 				return nil, err
 			}
 		}
-		if err = openEventMeta(box, ws, &result[i], r.SealedMeta); err != nil {
-			return nil, err
+		if r.Origin == "ingest" {
+			fields, err := s.originalHeaders(ws, r.ID, r.Cookies, r.SealedDetails)
+			if err != nil {
+				return nil, err
+			}
+			filterPublicSummary(&result[i], s.dataCredentials.WithHeaderCookies(fields))
 		}
 	}
 	return result, nil

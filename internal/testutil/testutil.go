@@ -64,6 +64,7 @@ type Options struct {
 	Config func(*config.Config)
 	Engine delivery.Config
 	Quiet  bool
+	Log    *slog.Logger
 }
 
 func BaseConfig(dbURL string) *config.Config {
@@ -108,6 +109,9 @@ func Start(t testing.TB, o Options) *Env {
 		w = io.Discard
 	}
 	log := slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
+	if o.Log != nil {
+		log = o.Log
+	}
 	ec := o.Engine
 	if ec.ReapInterval == 0 {
 		ec.ReapInterval = 200 * time.Millisecond

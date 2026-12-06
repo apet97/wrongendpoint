@@ -119,6 +119,8 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return nil
 	case errors.Is(err, store.ErrNotFound):
 		return errNotFound(what)
+	case errors.Is(err, store.ErrProtectedCapture):
+		return errForbidden("The capture contains a protected request target.")
 	case errors.Is(err, store.ErrConflict):
 		return errConflict("conflict", what+" conflicts with an existing resource.")
 	case outbound.IsBlocked(err):

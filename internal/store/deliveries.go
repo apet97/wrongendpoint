@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
+	"net/url"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +15,22 @@ import (
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
+
+// Destination health has no stable link to the originating attempt and may
+// outlive its event. Only closed, server-generated messages belong in either
+// summary. The detail view evaluates free-form diagnostics with the attempt.
+var httpDiagnostic = regexp.MustCompile(`^the destination responded with HTTP [1-5][0-9]{2}( \(the (maximum number of attempts was reached|failure is not retryable under the retry policy|next retry would be after the maximum delivery age)\))?$`)
+
+func summaryDiagnostic(message string) string {
+	switch message {
+	case "", "cancelled by user", "the destination was archived", "the worker stopped before recording the outcome of the attempt":
+		return message
+	}
+	if httpDiagnostic.MatchString(message) {
+		return message
+	}
+	return api.SensitiveValueMask
+}
 
 const deliveryCols = `dl.id, dl.event_id, dl.destination_id, ds.name AS destination_name, dl.route_id, dl.replay_id, dl.source_delivery_id,
 	dl.trigger, dl.status, dl.attempt_count, dl.max_attempts, dl.next_attempt_at, dl.deadline_at, dl.last_status_code, dl.last_error,
@@ -44,11 +63,18 @@ func (s *Store) ListDeliveries(ctx context.Context, ws string, f DeliveryFilter,
 	if err != nil {
 		return api.Page[api.Delivery]{}, err
 	}
+	for i := range rows {
+		rows[i].LastError = summaryDiagnostic(rows[i].LastError)
+	}
 	return page(rows, limit, func(d api.Delivery) string { return d.ID }), nil
 }
 
 func (s *Store) GetDelivery(ctx context.Context, ws, id string) (*api.Delivery, error) {
-	return queryOne[api.Delivery](ctx, s.Pool, `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
+	d, err := queryOne[api.Delivery](ctx, s.Pool, `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
+	if err == nil {
+		d.LastError = summaryDiagnostic(d.LastError)
+	}
+	return d, err
 }
 
 func (s *Store) RecentAttemptEvidence(ctx context.Context, ws, id string, limit int) ([]api.AttemptEvidence, error) {
@@ -57,15 +83,33 @@ func (s *Store) RecentAttemptEvidence(ctx context.Context, ws, id string, limit 
 
 type AttemptRow struct {
 	api.Attempt
-	ResponseBodyRaw []byte `db:"response_body"`
+	FilteredRequest  bool
+	ProtectedRequest bool
+	ResponseBodyRaw  []byte `db:"response_body"`
 }
 
 func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]AttemptRow, error) {
-	return queryAll[AttemptRow](ctx, s.Pool, `SELECT id, attempt, status, worker_id, started_at, finished_at, duration_ms, request_method,
-		request_url, coalesce(request_headers, '[]'::jsonb) AS request_headers, request_body_size, response_status,
+	rows, err := queryAll[AttemptRow](ctx, s.Pool, `SELECT id, attempt, status, worker_id, started_at, finished_at, duration_ms, request_method,
+		request_url, CASE WHEN jsonb_typeof(request_headers) = 'array' THEN request_headers
+			ELSE coalesce(request_headers->'headers','[]'::jsonb) END AS request_headers,
+		coalesce(request_headers->>'policy' = 'public-v1' OR
+			request_headers->0->>'projection' IN ('public-v1','protected-v1'),false) AS filtered_request,
+		CASE WHEN jsonb_typeof(request_headers) = 'object' THEN
+			(request_headers->>'policy' IS DISTINCT FROM 'public-v1' OR request_headers->'protected' IS DISTINCT FROM 'false'::jsonb)
+			ELSE coalesce(request_headers->0 ? 'projection' AND
+				request_headers->0->>'projection' IS DISTINCT FROM 'public-v1',false) END AS protected_request, request_body_size, response_status,
 		coalesce(response_headers, '[]'::jsonb) AS response_headers, response_body, response_truncated, remote_addr, error_kind,
 		error_message, will_retry
 		FROM delivery_attempts WHERE workspace_id = $1 AND delivery_id = $2 ORDER BY attempt`, ws, deliveryID)
+	// Intermediate workers persisted the full wire request in a protected
+	// object. Apply its classification before passing request fields to readers.
+	for i := range rows {
+		a := &rows[i]
+		if a.ProtectedRequest {
+			a.RequestURL, a.RequestHeaders, a.RequestBodySize = protectedAttemptRequest(deliveryID, a.RequestHeaders)
+		}
+	}
+	return rows, err
 }
 
 type DeliverySnapshot struct {
@@ -306,22 +350,63 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 	return claimed, nil
 }
 
+// Classify the unmasked wire fields after transform and authentication.
+// Correlation and delivery identity headers are generated after ingress.
+func (s *Store) ProtectedDispatch(rawURL string, headers [][2]string) bool {
+	var cookies []string
+	for _, h := range headers {
+		if http.CanonicalHeaderKey(h[0]) == "Cookie" {
+			cookies = append(cookies, h[1])
+		}
+	}
+	credentials := s.dataCredentials.WithCookies(cookies)
+	target, err := url.Parse(rawURL)
+	if err != nil || credentials.ProtectedTarget(target) {
+		return true
+	}
+	for _, h := range headers {
+		name := http.CanonicalHeaderKey(h[0])
+		switch name {
+		case "X-Request-Id", "X-Wrongendpoint-Event-Id", "X-Wrongendpoint-Delivery-Id", "X-Wrongendpoint-Attempt", "X-Wrongendpoint-Hops":
+			name = "Value"
+		}
+		if v, ok := credentials.PublicHeader(name, h[1]); !ok || v != h[1] {
+			return true
+		}
+	}
+	return false
+}
+
 type AttemptOutcome struct {
-	Status          string
-	NextStatus      string
-	NextAttemptAt   time.Time
-	Duration        time.Duration
-	RequestMethod   string
-	RequestURL      string
-	RequestHeaders  []api.Header
-	RequestBodySize int
-	ResponseStatus  *int
-	ResponseHeaders []api.Header
-	ResponseBody    []byte
-	Truncated       bool
-	RemoteAddr      string
-	ErrorKind       string
-	ErrorMessage    string
+	FilteredRequest  bool
+	ProtectedRequest bool
+	Status           string
+	NextStatus       string
+	NextAttemptAt    time.Time
+	Duration         time.Duration
+	RequestMethod    string
+	RequestURL       string
+	RequestHeaders   []api.Header
+	RequestBodySize  int
+	ResponseStatus   *int
+	ResponseHeaders  []api.Header
+	ResponseBody     []byte
+	Truncated        bool
+	RemoteAddr       string
+	ErrorKind        string
+	ErrorMessage     string
+}
+
+// A protected request may contain derived values in ordinary fields. Keep
+// only the delivery identity that can be verified against the owning row.
+func protectedAttemptRequest(deliveryID string, headers []api.Header) (string, []api.Header, int) {
+	const name = "X-Wrongendpoint-Delivery-Id"
+	for _, h := range headers {
+		if http.CanonicalHeaderKey(h.Name) == name && h.Value == deliveryID {
+			return api.SensitiveValueMask, []api.Header{{Name: name, Value: deliveryID}}, 0
+		}
+	}
+	return api.SensitiveValueMask, []api.Header{}, 0
 }
 
 func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerID string, o AttemptOutcome) (applied bool, err error) {
@@ -331,17 +416,42 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 	if o.ResponseHeaders == nil {
 		o.ResponseHeaders = []api.Header{}
 	}
+	if o.ProtectedRequest {
+		// Older readers do not interpret the projection mark. Preserve the
+		// generated delivery identity and keep private wire bytes out of
+		// the snapshot those readers can open.
+		o.RequestURL, o.RequestHeaders, o.RequestBodySize = protectedAttemptRequest(c.ID, o.RequestHeaders)
+		o.ResponseBody = nil
+		o.ResponseHeaders = []api.Header{}
+		o.Truncated = false
+		if o.ErrorMessage != "" {
+			o.ErrorMessage = api.SensitiveValueMask
+		}
+	}
+	// The previous API decodes this array directly into []api.Header. Keep
+	// policy as a private JSON member on a real header, separate from its
+	// name and value. Every finalized dispatch has delivery identity headers.
+	var projection *string
+	if o.FilteredRequest && len(o.RequestHeaders) > 0 {
+		mode := "public-v1"
+		if o.ProtectedRequest {
+			mode = "protected-v1"
+		}
+		projection = &mode
+	}
+	summary := summaryDiagnostic(o.ErrorMessage)
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM deliveries WHERE id = $1 FOR NO KEY UPDATE`, c.ID); err != nil {
 			return err
 		}
 		willRetry := o.NextStatus == "pending"
 		if _, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status = $2, finished_at = now(), duration_ms = $3, request_method = $4,
-			request_url = $5, request_headers = $6, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,
+			request_url = $5, request_headers = CASE WHEN $16::text IS NULL THEN $6::jsonb
+				ELSE jsonb_set($6::jsonb,'{0,projection}',to_jsonb($16::text)) END, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,
 			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15
 			WHERE id = $1 AND status IN ('running', 'lost')`,
 			c.AttemptID, o.Status, int(o.Duration.Milliseconds()), o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize,
-			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry); err != nil {
+			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry, projection); err != nil {
 			return err
 		}
 		nextAt := o.NextAttemptAt
@@ -352,7 +462,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 			last_status_code = $6, last_error = $7, last_error_kind = $8, updated_at = now(),
 			completed_at = CASE WHEN $4 IN ('succeeded', 'dead') THEN now() END
 			WHERE id = $1 AND status = 'running' AND lease_owner = $2 AND attempt_count = $3`,
-			c.ID, workerID, c.Attempt, o.NextStatus, nextAt, o.ResponseStatus, o.ErrorMessage, o.ErrorKind)
+			c.ID, workerID, c.Attempt, o.NextStatus, nextAt, o.ResponseStatus, summary, o.ErrorKind)
 		if err != nil {
 			return err
 		}
@@ -375,11 +485,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		if o.Status == "succeeded" {
 			_, err = tx.Exec(ctx, `UPDATE destination_state SET consecutive_failures = 0, last_success_at = now(), last_error = '' WHERE destination_id = $1`, c.Dest.ID)
 		} else {
-			msg := o.ErrorMessage
-			if len(msg) > 500 {
-				msg = msg[:500]
-			}
-			_, err = tx.Exec(ctx, `UPDATE destination_state SET consecutive_failures = consecutive_failures + 1, last_failure_at = now(), last_error = $2 WHERE destination_id = $1`, c.Dest.ID, msg)
+			_, err = tx.Exec(ctx, `UPDATE destination_state SET consecutive_failures = consecutive_failures + 1, last_failure_at = now(), last_error = $2 WHERE destination_id = $1`, c.Dest.ID, summary)
 		}
 		return err
 	})
