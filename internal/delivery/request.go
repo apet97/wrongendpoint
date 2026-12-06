@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/store"
@@ -161,16 +161,4 @@ func Finalize(req *rules.OutRequest, id DeliveryIdentity, auth *api.DestinationA
 	return h, display, nil
 }
 
-var sensitiveHeaders = map[string]bool{
-	"Authorization": true, "Proxy-Authorization": true, "Cookie": true, "Set-Cookie": true, "X-Api-Key": true,
-	"X-Auth-Token": true, "X-Amz-Security-Token": true, "X-Csrf-Token": true, "Api-Key": true, "X-Access-Token": true,
-}
-
-func IsSensitiveHeader(name string) bool {
-	c := http.CanonicalHeaderKey(name)
-	if sensitiveHeaders[c] {
-		return true
-	}
-	l := strings.ToLower(name)
-	return strings.Contains(l, "secret") || strings.Contains(l, "password") || strings.HasSuffix(l, "-token") || strings.HasSuffix(l, "-api-key")
-}
+func IsSensitiveHeader(name string) bool { return redact.IsSensitiveHeader(name) }

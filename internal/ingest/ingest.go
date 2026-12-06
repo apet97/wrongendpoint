@@ -18,7 +18,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/live"
 	"github.com/apet97/wrongendpoint/internal/metrics"
-	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/signature"
@@ -403,7 +402,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	ev.RouteCount = len(deliveries)
 	res.Verification, res.SchemaStatus, res.RouteCount = ev.VerificationStatus, ev.SchemaStatus, len(deliveries)
 
-	ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 	if err := s.store.InsertEventWithDeliveries(ctx, ev, deliveries); err != nil {
 		if errors.Is(err, store.ErrIPDenied) {
 			return addressDenied()

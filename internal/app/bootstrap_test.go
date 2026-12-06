@@ -147,10 +147,11 @@ func TestProtectedBootstrap(t *testing.T) {
 	q := childURL.Query()
 	q.Set("application_name", childName)
 	childURL.RawQuery = q.Encode()
+	const authority = "bootstrap.example.invalid"
 	serve := func(ctx context.Context, role, setup string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, bin, "serve")
 		cmd.Env = []string{"WE_DATABASE_URL=" + childURL.String(), "WE_SECRET_KEY=" + values["WE_SECRET_KEY"],
-			"WE_REGISTRATION=open", "WE_LISTEN_ADDR=127.0.0.1:0", "WE_ROLE=" + role, "WE_SETUP_TOKEN=" + setup, "WE_LOG_LEVEL=debug"}
+			"WE_BASE_URL=http://" + authority, "WE_REGISTRATION=open", "WE_LISTEN_ADDR=127.0.0.1:0", "WE_ROLE=" + role, "WE_SETUP_TOKEN=" + setup, "WE_LOG_LEVEL=debug"}
 		return cmd
 	}
 	assertInitRequired := func(role string) {
@@ -219,13 +220,20 @@ func TestProtectedBootstrap(t *testing.T) {
 		err  error
 	}
 	send := func(base, path, body string) result {
-		var r result
-		if body == "" {
-			r.resp, r.err = client.Get(base + path)
-		} else {
-			r.resp, r.err = client.Post(base+path, "application/json", strings.NewReader(body))
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
 		}
-		return r
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		if err != nil {
+			return result{err: err}
+		}
+		req.Host = authority
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		return result{resp, err}
 	}
 	check := func(path string, r result, want int) []byte {
 		t.Helper()

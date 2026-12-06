@@ -112,6 +112,12 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			log.Info("encrypted credential headers of stored test cases", "test_cases", n)
 		}
 	}
+	if cfg.Role == "all" || cfg.Role == "api" {
+		if err := a.Store.RebuildPublicSearch(ctx); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("rebuild public event search: %w", err)
+		}
+	}
 	a.Outbound = outbound.NewClient(OutboundPolicy(cfg), "WrongEndpoint/"+config.Version+" (+"+cfg.BaseURL.String()+")")
 
 	hub := live.NewHub()

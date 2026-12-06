@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -52,11 +53,11 @@ func SplitTokenPath(escapedPath, prefix string) (token, rest string) {
 	return token, rest
 }
 
-func (s *Service) Handler() http.Handler {
+func (s *Service) Handler(transport func(context.Context) (string, bool)) http.Handler {
 	scanLimiter := netutil.NewKeyedLimiter(2, 20, 100_000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, rest := SplitTokenPath(r.URL.EscapedPath(), "/in/")
-		ip := netutil.ClientIP(r, s.cfg.TrustedProxies)
+		ip, secure := transport(r.Context())
 		write := func(res Result) {
 			extra := map[string]string{}
 			if res.EventID != "" {
@@ -97,7 +98,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		res := s.Capture(r.Context(), token, &Request{
 			WireURI: r.URL.RequestURI(), Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: HeadersFromRequest(r), Body: body,
-			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: netutil.ForwardedTLS(r, s.cfg.TrustedProxies),
+			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: secure,
 			Origin: "ingest", RequestID: w.Header().Get("X-Request-Id"),
 		})
 		if res.DelayMs > 0 && res.ErrorCode == "" {

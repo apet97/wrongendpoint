@@ -337,5 +337,16 @@ func (c *Config) SeparateIngestOrigin() bool {
 // MatchesAuthority checks the request's Host against a configured public URL.
 // Omitted and explicit default ports identify the same HTTP origin.
 func MatchesAuthority(u *url.URL, host string) bool {
-	return sameOrigin(u, &url.URL{Scheme: u.Scheme, Host: host})
+	if strings.EqualFold(u.Host, host) {
+		return true
+	}
+	defaultPort := ":80"
+	if u.Scheme == "https" {
+		defaultPort = ":443"
+	}
+	configured, explicit := strings.CutSuffix(u.Host, defaultPort)
+	if explicit {
+		return strings.EqualFold(configured, host)
+	}
+	return u.Port() == "" && strings.EqualFold(u.Host+defaultPort, host)
 }

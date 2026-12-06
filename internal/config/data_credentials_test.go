@@ -100,3 +100,16 @@ func TestProducerCredentialRecognition(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieAliasesAcrossFields(t *testing.T) {
+	const secret = "opaque-browser-value"
+	for _, line := range []string{"we_session=" + secret, "we_session  =" + secret, "we_oidc_browser=\"" + secret + "\""} {
+		c := DataCredentials{}.WithCookies([]string{"earlier=" + secret, line})
+		if _, ok := c.PublicHeader("X-Producer", "copy "+secret); ok {
+			t.Fatal("cookie alias survived in a header")
+		}
+		if got, ok := c.PublicHeader("Cookie", "keep=first; alias="+secret+"; keep=last"); !ok || got != "keep=first; keep=last" {
+			t.Fatal("cookie projection lost its field boundaries")
+		}
+	}
+}

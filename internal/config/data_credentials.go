@@ -1,11 +1,13 @@
 package config
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 const SessionCookie = "we_session"
@@ -13,7 +15,10 @@ const OIDCCookie = "we_oidc_browser"
 
 // DataCredentials identifies platform-owned credential carriers at ingress and
 // when opening older captures for disclosure or delivery.
-type DataCredentials struct{ metricsToken, setupToken string }
+type DataCredentials struct {
+	metricsToken, setupToken string
+	cookieValues             map[string]struct{}
+}
 
 func (c *Config) DataCredentials() DataCredentials {
 	return DataCredentials{metricsToken: c.MetricsToken, setupToken: c.SetupToken}
@@ -23,6 +28,52 @@ func platformCookie(name string) bool {
 	return strings.EqualFold(name, SessionCookie) || strings.EqualFold(name, OIDCCookie)
 }
 
+// WithCookies binds the platform's opaque values to this projection only.
+// Inspect all lines before filtering any field, independent of field order.
+func (c DataCredentials) WithCookies(lines []string) DataCredentials {
+	c.cookieValues = maps.Clone(c.cookieValues)
+	for _, line := range lines {
+		for pair := range strings.SplitSeq(line, ";") {
+			name, rawValue, ok := strings.Cut(strings.TrimSpace(pair), "=")
+			if !ok || !platformCookie(strings.TrimSpace(name)) {
+				continue
+			}
+			// Request.Cookie accepts whitespace before the equals sign.
+			cookies, err := http.ParseCookie(strings.TrimSpace(name) + "=" + rawValue)
+			if err == nil && len(cookies) == 1 && cookies[0].Value != "" {
+				if c.cookieValues == nil {
+					c.cookieValues = make(map[string]struct{})
+				}
+				c.cookieValues[cookies[0].Value] = struct{}{}
+			}
+		}
+	}
+	return c
+}
+
+func (c DataCredentials) HasPlatformCookies() bool { return len(c.cookieValues) > 0 }
+
+func (c DataCredentials) WithHeaderCookies(fields []api.Header) DataCredentials {
+	var lines []string
+	for _, h := range fields {
+		if strings.EqualFold(h.Name, "Cookie") {
+			lines = append(lines, h.Value)
+		}
+	}
+	return c.WithCookies(lines)
+}
+
+func (c DataCredentials) PublicHeaders(fields []api.Header) []api.Header {
+	kept := make([]api.Header, 0, len(fields))
+	for _, h := range fields {
+		if value, ok := c.PublicHeader(h.Name, h.Value); ok {
+			h.Value = value
+			kept = append(kept, h)
+		}
+	}
+	return kept
+}
+
 // Preserve unrelated cookie pairs and separate Cookie fields. Malformed pairs
 // cannot be safely distinguished from credentials by subsequent HTTP parsers.
 func (c DataCredentials) cleanCookie(line string) string {
@@ -30,7 +81,7 @@ func (c DataCredentials) cleanCookie(line string) string {
 	for pair := range strings.SplitSeq(line, ";") {
 		pair = strings.TrimSpace(pair)
 		cookies, err := http.ParseCookie(pair)
-		if err == nil && len(cookies) == 1 && !strings.Contains(pair, ",") && !platformCookie(cookies[0].Name) && !c.platformToken(cookies[0].Value) {
+		if err == nil && len(cookies) == 1 && !strings.Contains(pair, ",") && !platformCookie(cookies[0].Name) && !c.platformToken(cookies[0].Name) && !c.platformToken(cookies[0].Value) {
 			kept = append(kept, pair)
 		}
 	}
@@ -38,6 +89,11 @@ func (c DataCredentials) cleanCookie(line string) string {
 }
 
 func (c DataCredentials) platformToken(value string) bool {
+	for secret := range c.cookieValues {
+		if strings.Contains(value, secret) {
+			return true
+		}
+	}
 	return ids.ContainsAPIToken(value) ||
 		(value != "" && (value == c.metricsToken || value == c.setupToken))
 }
@@ -79,7 +135,7 @@ func (c DataCredentials) protectedURLValue(value string) bool {
 // A protected request target is refused as a whole. Rewriting it could cause
 // URL-bound verification to authenticate bytes other than those sent.
 func (c DataCredentials) ProtectedTarget(u *url.URL) bool {
-	if u.User != nil {
+	if u.User != nil || u.Opaque != "" || c.platformToken(u.Host) || c.platformToken(u.Fragment) {
 		return true
 	}
 	for part := range strings.SplitSeq(u.Path, "/") {
@@ -103,7 +159,7 @@ func (c DataCredentials) ProtectedTarget(u *url.URL) bool {
 // PublicHeader filters a single field without joining repeated values.
 func (c DataCredentials) PublicHeader(name, value string) (string, bool) {
 	canon := http.CanonicalHeaderKey(name)
-	if strings.HasPrefix(canon, "X-Wrongendpoint-") {
+	if strings.HasPrefix(canon, "X-Wrongendpoint-") || c.platformToken(name) {
 		return "", false
 	}
 	switch canon {

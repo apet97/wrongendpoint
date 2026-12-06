@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -24,7 +26,6 @@ type EventRow struct {
 	Body          []byte
 	Verification  *signature.Outcome
 	SchemaErrors  []string
-	SearchText    string
 	SealedMeta    []byte
 	SealedDetails []byte
 }
@@ -66,7 +67,7 @@ type RequestOverride struct {
 	HasBody       bool         `json:"has_body,omitempty"`
 }
 
-func queueEvent(b *pgx.Batch, e *EventRow) {
+func queueEvent(b *pgx.Batch, e *EventRow, searchText string) {
 	if e.Headers == nil {
 		e.Headers = []api.Header{}
 	}
@@ -78,7 +79,7 @@ func queueEvent(b *pgx.Batch, e *EventRow) {
 		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count,sealed_meta,sealed_details)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32)`,
 		e.ID, e.WorkspaceID, e.Source, e.EndpointID, e.MockID, e.MockRuleID, e.Origin, e.ReceivedAt, e.Method, e.Path, e.Query,
-		e.Headers, e.Body, e.BodySize, e.SearchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
+		e.Headers, e.Body, e.BodySize, searchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
 		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount, e.SealedMeta, e.SealedDetails)
 }
 
@@ -98,19 +99,76 @@ func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deli
 		}
 		row := *e
 		row.BodySize = len(row.Body)
+		searchText := s.eventSearchText(&row, enabled)
 		if enabled {
 			if err := s.sealEvent(&row); err != nil {
 				return err
 			}
 		}
 		b := &pgx.Batch{}
-		queueEvent(b, &row)
+		queueEvent(b, &row, searchText)
 		for _, d := range deliveries {
 			QueueDelivery(b, row.WorkspaceID, d)
 		}
 		e.PayloadSealed = enabled
 		return tx.SendBatch(ctx, b).Close()
 	})
+}
+
+// Legacy unsealed projections are entirely lowercase. An uppercase version
+// prefix therefore cannot be produced by any captured path, header or body.
+// Sealed rows retain their existing path-only index.
+const searchVersion = "PUBLIC"
+const searchableProjection = "(ev.origin <> 'ingest' OR ev.sealed_meta IS NOT NULL OR starts_with(ev.search_text, '" + searchVersion + "'))"
+
+func (s *Store) eventSearchText(row *EventRow, sealed bool) string {
+	if row.Origin == "ingest" {
+		credentials := s.dataCredentials.WithHeaderCookies(row.Headers)
+		summary := row.Event
+		if filterPublicSummary(&summary, credentials) {
+			if sealed {
+				return ""
+			}
+			return searchVersion
+		}
+		if !sealed {
+			return searchVersion + redact.SearchText(row.Path, row.Query, credentials.PublicHeaders(row.Headers), row.Body)
+		}
+	}
+	if sealed {
+		return strings.ToLower(row.Path)
+	}
+	return redact.SearchText(row.Path, row.Query, row.Headers, row.Body)
+}
+
+// RebuildPublicSearch commits a bounded keyset page at a time. The version
+// travels with the projection in the same update. Concurrent readers ignore
+// unfinished rows, and a restart can skip every committed update.
+func (s *Store) RebuildPublicSearch(ctx context.Context) error {
+	var cursor string
+	for {
+		var count int
+		err := s.Tx(ctx, func(tx pgx.Tx) error {
+			rows, err := queryAll[EventRow](ctx, tx, `SELECT id,path,query,origin,headers,substring(body from 1 for $2) AS body FROM events ev
+				WHERE ($1::uuid IS NULL OR ev.id > $1) AND ev.origin='ingest' AND ev.sealed_meta IS NULL
+				AND NOT coalesce(starts_with(ev.search_text,'`+searchVersion+`'),false)
+				ORDER BY ev.id LIMIT 32 FOR UPDATE`, nullable(cursor), redact.SearchBodyLimit+1)
+			if err != nil || len(rows) == 0 {
+				return err
+			}
+			b := &pgx.Batch{}
+			for i := range rows {
+				row := &rows[i]
+				b.Queue("UPDATE events SET search_text=$2 WHERE id=$1", row.ID, s.eventSearchText(row, false))
+			}
+			count = len(rows)
+			cursor = rows[count-1].ID
+			return tx.SendBatch(ctx, b).Close()
+		})
+		if err != nil || count == 0 {
+			return err
+		}
+	}
 }
 
 type EventFilter struct {
@@ -131,7 +189,36 @@ func likePattern(q string) string {
 	return "%" + r.Replace(q) + "%"
 }
 
+// Older sealed projections contain the path alone. A protected path must
+// not contribute a hit, page boundary or has_more bit to a search result.
 func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p PageParams) (api.Page[api.Event], error) {
+	limit := p.limit()
+	var visible []api.Event
+	for {
+		rows, err := s.listEventRows(ctx, ws, f, p)
+		if err != nil {
+			return api.Page[api.Event]{}, err
+		}
+		full := len(rows) > limit
+		if full {
+			last := rows[len(rows)-1].ID
+			if f.After != "" {
+				f.After = last
+			} else {
+				p.Cursor = last
+			}
+		}
+		if strings.TrimSpace(f.Search) != "" {
+			rows = slices.DeleteFunc(rows, func(e api.Event) bool { return e.Origin == "ingest" && e.Path == protectedPath })
+		}
+		visible = append(visible, rows...)
+		if !full || len(visible) > limit {
+			return page(visible, limit, func(e api.Event) string { return e.ID }), nil
+		}
+	}
+}
+
+func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p PageParams) ([]api.Event, error) {
 	limit := p.limit()
 	var search *string
 	if q := strings.TrimSpace(f.Search); q != "" {
@@ -145,6 +232,7 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 	filters := `ev.workspace_id = $1`
 	args := []any{ws, limit + 1}
 	if search != nil {
+		filters += " AND " + searchableProjection
 		args = append(args, *search, 2*(limit+1))
 	}
 	add := func(condition string, value any) {
@@ -182,41 +270,33 @@ func (s *Store) ListEvents(ctx context.Context, ws string, f EventFilter, p Page
 		add("accepted =", f.Accepted)
 	}
 	if search == nil {
-		rows, err := s.readSummaries(ctx, ws, `SELECT `+eventCols+` FROM events ev WHERE `+filters+`
+		return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE `+filters+`
 			ORDER BY ev.id `+order+` LIMIT $2`, args...)
-		if err != nil {
-			return api.Page[api.Event]{}, err
-		}
-		return page(rows, limit, func(e api.Event) string { return e.ID }), nil
 	}
 
 	unfiltered := f == (EventFilter{Search: f.Search}) && p.Cursor == ""
 	key := shortPageKey(ws, *search)
 	if unfiltered && s.shortSearch.recent(key, time.Now()) {
-		rows, err := s.readSummaries(ctx, ws, `SELECT `+eventCols+` FROM events ev WHERE ev.workspace_id=$1 AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1)
-		if err != nil {
-			return api.Page[api.Event]{}, err
-		}
-		return page(rows, limit, func(e api.Event) string { return e.ID }), nil
+		return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id=$1 AND `+searchableProjection+` AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1)
 	}
 	rows, err := s.readSummaries(ctx, ws, `WITH hits AS MATERIALIZED (
-		SELECT `+eventCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $4) ev
+		SELECT `+summaryCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $4) ev
 		WHERE ev.search_text LIKE $3 ORDER BY ev.id `+order+` LIMIT $2
 	), choice AS (SELECT count(*) = $2 AS ready FROM hits)
 	SELECT * FROM hits WHERE (SELECT ready FROM choice)
-	UNION ALL (SELECT `+eventCols+` FROM events ev WHERE NOT (SELECT ready FROM choice) AND `+filters+`
+	UNION ALL (SELECT `+summaryCols+` FROM events ev WHERE NOT (SELECT ready FROM choice) AND `+filters+`
 		AND ev.search_text LIKE $3 ORDER BY ev.id `+order+` LIMIT $2) ORDER BY id `+order, args...)
 	if err != nil {
-		return api.Page[api.Event]{}, err
+		return nil, err
 	}
 	if unfiltered && len(rows) <= limit {
 		s.shortSearch.record(key, time.Now())
 	}
-	return page(rows, limit, func(e api.Event) string { return e.ID }), nil
+	return rows, nil
 }
 
 func (s *Store) EventSummaries(ctx context.Context, ws string, eventIDs []string) ([]api.Event, error) {
-	return s.readSummaries(ctx, ws, `SELECT `+eventCols+` FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
+	return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
 }
 
 func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) {

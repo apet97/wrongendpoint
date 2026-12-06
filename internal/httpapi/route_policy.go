@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/apet97/wrongendpoint/internal/config"
@@ -53,13 +54,28 @@ func (m *RouteMux) Handle(pattern string, p RoutePolicy, h http.Handler) {
 	if !p.valid() || h == nil || (p.Origin == "data" && !strings.HasPrefix(pattern, "/")) {
 		panic("missing or unsupported HTTP route policy for " + pattern)
 	}
+	// A ServeMux pattern may have a method and host before its path.
+	if i := strings.IndexByte(pattern, '/'); i >= 0 {
+		path, _ := url.PathUnescape(pattern[i:])
+		if internalPath(path) && p != closedPolicy {
+			panic("reserved internal route: " + pattern)
+		}
+	}
+	if p == probePolicy && pattern != "GET /healthz" && pattern != "GET /readyz" {
+		panic("unknown probe route: " + pattern)
+	}
 	m.mux.Handle(pattern, &registeredRoute{h, p})
+}
+
+func internalPath(path string) bool {
+	return path == "/internal" || strings.HasPrefix(path, "/internal/")
 }
 
 func (m *RouteMux) resolve(r *http.Request) (*registeredRoute, string) {
 	h, pattern := m.mux.Handler(r)
 	route, ok := h.(*registeredRoute)
-	if !ok {
+	if !ok || (internalPath(r.URL.Path) && route.policy != closedPolicy) {
+		// A wildcard or host-specific extension must never reopen the reserved namespace.
 		// Mux-generated canonicalization redirects can echo capability paths and queries.
 		return nil, ""
 	}
@@ -78,7 +94,7 @@ func (m *RouteMux) resolve(r *http.Request) (*registeredRoute, string) {
 
 func (p RoutePolicy) allowsHost(cfg *config.Config, host string) bool {
 	// Container health checks use the local listener independently of the external names.
-	if p.Origin == "any" || !cfg.SeparateIngestOrigin() {
+	if p.Origin == "any" {
 		return true
 	}
 	return (p.Origin != "data" && config.MatchesAuthority(cfg.BaseURL, host)) ||

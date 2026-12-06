@@ -8,9 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,10 +91,11 @@ func TestDataPlaneCredentialBoundary(t *testing.T) {
 				}
 				req, _ := http.NewRequest("GET", f.env.BaseURL+u.RequestURI(), nil)
 				req.Host = u.Host
-				req.Header["Cookie"] = []string{"we_session=" + session + "; trace=a", "team=we_design-v2", "trace=b; we_oidc_browser=oidc-private-marker"}
+				req.Header["Cookie"] = []string{"alias=" + session, "we_session=" + session + "; trace=a", "team=we_design-v2", "trace=b; we_oidc_browser=oidc-private-marker"}
 				req.Header["Authorization"] = []string{"bEaReR\t" + token, "Bearer producer"}
 				req.Header["X-Shipping-Note"] = shippingNotes
 				req.Header.Add("X-Shipping-Note", token)
+				req.Header.Add("X-Shipping-Note", "copy "+session)
 				req.Header.Add("Cookie", "alias="+token)
 				req.Header["X-Repeat"] = []string{"first", "second"}
 				req.Header.Set("Referer", f.env.BaseURL+"/invite/invitation-private-marker")
@@ -300,7 +303,8 @@ func TestDataPlaneCredentialBoundaryLegacy(t *testing.T) {
 		legacy := *source
 		legacy.ID = ids.New()
 		legacy.RequestID = secret
-		legacy.Headers = []api.Header{{Name: "Cookie", Value: "trace=keep; we_session=" + secret}, {Name: "Referer", Value: "/invite/" + secret}}
+		legacy.UserAgent = "agent " + secret
+		legacy.Headers = []api.Header{{Name: "Cookie", Value: "alias=" + secret}, {Name: "X-Copy", Value: secret}, {Name: "Cookie", Value: "trace=keep; we_session=" + secret}, {Name: "Referer", Value: "/invite/" + secret}}
 		if err := f.env.App.Store.InsertEventWithDeliveries(t.Context(), &legacy, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -332,5 +336,226 @@ func TestDataPlaneCredentialBoundaryLegacy(t *testing.T) {
 			t.Fatal("worker did not terminally refuse a protected target")
 		}
 
+	}
+}
+
+func TestDataPlaneCredentialBoundaryProxy(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) {
+		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+		c.MetricsToken = "https"
+	}})
+	ep, target := f.endpoint(nil)
+	f.c.Patch("/endpoints/"+ep, map[string]any{"ip_allowlist": []string{"127.0.0.0/8"}}).Want(200)
+	headers := map[string]string{"X-Forwarded-For": ids.APIToken() + ", 192.0.2.10", "X-Forwarded-Proto": "https"}
+	resp, _ := raw(t, "POST", target, nil, headers)
+	if resp.StatusCode != 403 || len(f.c.Get("/events").Want(200).Items()) != 0 {
+		t.Fatal("filtered forwarding header changed allowlist admission")
+	}
+	f.c.Patch("/endpoints/"+ep, map[string]any{"ip_allowlist": []string{"192.0.2.10/32"}}).Want(200)
+	resp, _ = raw(t, "POST", target, nil, headers)
+	if resp.StatusCode != 200 {
+		t.Fatalf("allowed sender returned %d", resp.StatusCode)
+	}
+	entries := f.c.Get("/events").Want(200).Items()
+	if len(entries) != 1 || entries[0]["remote_addr"] != "192.0.2.10" || entries[0]["tls"] != true {
+		t.Fatal("capture lost the resolved transport identity")
+	}
+	mock := f.c.Post("/mocks", map[string]string{"name": "proxied"}).Want(201)
+	f.c.Post("/mocks/"+mock.Str("id")+"/rules", map[string]any{"name": "ok", "path": "/check", "responses": []map[string]any{{"status": 200}}}).Want(201)
+	resp, _ = raw(t, "GET", mock.Str("url")+"/check", nil, headers)
+	if resp.StatusCode != 200 {
+		t.Fatalf("mock returned %d", resp.StatusCode)
+	}
+	event, err := f.env.App.Store.GetEvent(t.Context(), f.c.Workspace, resp.Header.Get("X-Wrongendpoint-Event-Id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.RemoteAddr != "192.0.2.10" || !event.TLS {
+		t.Fatal("mock lost the resolved transport identity")
+	}
+	for _, h := range event.Headers {
+		if strings.HasPrefix(strings.ToLower(h.Name), "x-forwarded-") {
+			t.Fatal("mock stored a protected forwarding field")
+		}
+	}
+
+}
+
+func TestDataPlaneCredentialBoundaryHistoricalAttempt(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	viewer := invite(t, f.env, f.c, "history@example.invalid", "viewer")
+	ep, target := f.endpoint(nil)
+	f.route(ep, []string{f.destination("receiver", newSink(t).URL, nil)}, nil)
+	_, id := send(t, target, "sample", nil)
+	d := f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+	token := f.c.Post("/tokens", map[string]any{"name": "history", "scopes": []string{"events:read"}}).Want(201).Str("secret")
+	session := f.c.HTTP.Jar.Cookies(f.env.Cfg.BaseURL)[0].Value
+	_, err := f.env.App.Pool.Exec(t.Context(), "UPDATE events SET headers=$2 WHERE id=$1", id, []api.Header{{Name: "Cookie", Value: "we_session=" + session}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := []api.Header{
+		{Name: "X-Note", Value: "first"},
+		{Name: "Referer", Value: "https://app.invalid/invite/private-referrer"},
+		{Name: "X-Note", Value: token},
+		{Name: "Authorization", Value: "Bearer ••••••••"},
+		{Name: "X-Note", Value: "last"},
+		{Name: "X-Note", Value: session},
+		{Name: "Cookie", Value: "••••••••"},
+	}
+	for _, target := range []string{"https://receiver.invalid/" + token, "https://receiver.invalid/?trace=" + token} {
+		_, err := f.env.App.Pool.Exec(t.Context(), "UPDATE delivery_attempts SET request_headers=$2,request_url=$3,response_body=$4 WHERE delivery_id=$1", d, fields, target, []byte("echo private-referrer"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		detail := viewer.Get("/deliveries/" + d).Want(200)
+		if bytes.Contains(detail.Raw, []byte(token)) || bytes.Contains(detail.Raw, []byte(session)) || bytes.Contains(detail.Raw, []byte("private-referrer")) {
+			t.Fatal("viewer received protected attempt data")
+		}
+		var out api.DeliveryDetail
+		if err := json.Unmarshal(detail.Raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Attempts) != 1 || !slices.Equal(out.Attempts[0].RequestHeaders, []api.Header{fields[0], fields[3], fields[4], fields[6]}) {
+			t.Fatal("safe attempt fields or destination mask changed")
+		}
+	}
+}
+
+func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	viewer := invite(t, f.env, f.c, "search@example.invalid", "viewer")
+	_, target := f.endpoint(nil)
+	_, id := send(t, target, "sample", nil)
+	row, err := f.env.App.Store.GetEvent(t.Context(), f.c.Workspace, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Leave more old projections than one repair transaction can process.
+	const originalCount = 35
+	for i := 1; i < originalCount; i++ {
+		row.ID = ids.New()
+		if err := f.env.App.Store.InsertEventWithDeliveries(t.Context(), row, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fields := []api.Header{{Name: "Referer", Value: "/invite/private-referrer"}, {Name: "X-Note", Value: "producer-parcels"}}
+	_, err = f.env.App.Pool.Exec(t.Context(), "UPDATE events SET headers=$2,search_text=$3 WHERE endpoint_id=$1", row.EndpointID, fields, "/invite/private-referrer producer-parcels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sealed legacy projections contained only the path. A protected path
+	// must not count towards search pagination, even if it sorts first.
+	f.c.Patch("/workspace", map[string]bool{"encrypt_events": true}).Want(200)
+	row.ID = ids.New()
+	row.Path = "/producer-parcels/private-sealed-marker"
+	row.Headers = []api.Header{{Name: "Cookie", Value: "we_session=private-sealed-marker"}}
+	if err := f.env.App.Store.InsertEventWithDeliveries(t.Context(), row, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.env.App.Pool.Exec(t.Context(), "UPDATE events SET search_text=lower(path) WHERE id=$1", row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(viewer.Get("/events?q=private-sealed-marker").Want(200).Items()) != 0 {
+		t.Fatal("sealed path disclosed its protected marker")
+	}
+	if len(viewer.Get("/events?q=private-referrer").Want(200).Items()) != 0 {
+		t.Error("legacy search disclosed private marker before repair")
+	}
+	dbURL := f.env.DBURL
+	f.env.Stop()
+	env := testutil.Start(t, testutil.Options{DBURL: dbURL})
+	v := env.NewClient()
+	v.Post("/auth/login", map[string]string{"email": "search@example.invalid", "password": "another long password"}).Want(200)
+	v.Workspace = viewer.Workspace
+	if len(v.Get("/events?q=private-referrer").Want(200).Items()) != 0 {
+		t.Error("rebuilt search disclosed private marker")
+	}
+	items := v.Get("/events?q=producer-parcels").Want(200).Items()
+	if len(items) != originalCount || items[len(items)-1]["id"] != id {
+		t.Error("rebuilt search did not preserve all producer matches")
+	}
+	pg := v.Get("/events?q=producer-parcels&limit=1").Want(200)
+	if len(pg.Items()) != 1 || pg.Items()[0]["id"] == row.ID || pg.Map()["has_more"] != true {
+		t.Error("protected path changed the visible search page")
+	}
+}
+
+func TestDataRoutePolicyReservedRegistration(t *testing.T) {
+	p := httpapi.RoutePolicy{Origin: "data", Credentials: "strip", Caller: "public", Action: "capture", Cache: "no-store", Response: "sandbox", Log: "route-only"}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("reserved child registered")
+		}
+	}()
+	new(httpapi.RouteMux).Handle("/internal/return/child", p, http.NotFoundHandler())
+}
+
+func TestDataRoutePolicyAuthoritiesAndMethodSeries(t *testing.T) {
+	for _, separate := range []bool{false, true} {
+		f := newFixture(t, testutil.Options{Config: func(c *config.Config) {
+			if separate {
+				u := *c.BaseURL
+				u.Host = "ingest.localhost:" + u.Port()
+				c.IngestBaseURL = &u
+			}
+		}})
+		_, target := f.endpoint(nil)
+		u, _ := url.Parse(target)
+		request := func(method, path, host string) (int, string) {
+			req, _ := http.NewRequest(method, f.env.BaseURL+path, nil)
+			req.Host = host
+			resp, err := f.c.HTTP.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return resp.StatusCode, string(b)
+		}
+		for _, path := range []string{"/api/v1/instance", "/", u.Path, "/metrics"} {
+			if status, _ := request("GET", path, "unknown.invalid"); status != 404 {
+				t.Errorf("unknown authority reached %s", path)
+			}
+		}
+		if status, _ := request("GET", "/healthz", "unknown.invalid"); status != 200 {
+			t.Error("local probe refused")
+		}
+		for _, host := range []string{f.env.Cfg.BaseURL.Host, u.Host} {
+			if status, _ := request("GET", "/internal/return/child", host); status != 404 {
+				t.Error("reserved route accepted")
+			}
+		}
+		otherCount := func() float64 {
+			status, scrape := request("GET", "/metrics", f.env.Cfg.BaseURL.Host)
+			if status != 200 || strings.Contains(scrape, "UNREGISTERED") {
+				t.Fatal("unbounded method counter")
+			}
+			for line := range strings.SplitSeq(scrape, "\n") {
+				if value, ok := strings.CutPrefix(line, `wrongendpoint_api_requests_total{class="4xx",method="OTHER"} `); ok {
+					n, err := strconv.ParseFloat(value, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return n
+				}
+			}
+			return 0
+		}
+		before := otherCount()
+		for _, method := range []string{"UNREGISTEREDONE", "UNREGISTEREDTWO", "UNREGISTEREDTHREE"} {
+			if status, _ := request(method, "/api/v1/instance", "unknown.invalid"); status != 404 {
+				t.Error("denied method reached API")
+			}
+		}
+		if otherCount()-before != 3 {
+			t.Error("denied unsupported methods did not increment one series three times")
+		}
+		if len(f.c.Get("/events").Want(200).Items()) != 0 {
+			t.Error("unknown authority created event")
+		}
 	}
 }

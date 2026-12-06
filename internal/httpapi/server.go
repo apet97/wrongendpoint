@@ -188,8 +188,8 @@ func (s *Server) Handler() http.Handler {
 		_, _ = io.WriteString(w, guide)
 	}))
 	root.Handle("/api/", appPolicy("api"), apiHandler)
-	root.Handle("/in/", publicPolicy("capture"), s.ingest.Handler())
-	root.Handle("/mock/", publicPolicy("mock"), s.mocks.Handler())
+	root.Handle("/in/", publicPolicy("capture"), s.ingest.Handler(requestTransport))
+	root.Handle("/mock/", publicPolicy("mock"), s.mocks.Handler(requestTransport))
 	root.Handle("GET /healthz", probePolicy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`)) //nolint:errcheck
@@ -287,6 +287,20 @@ func (w *statusWriter) Flush() {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+func requestTransport(ctx context.Context) (ip string, secure bool) {
+	info := infoFrom(ctx)
+	return info.IP, info.Secure
+}
+
+func metricMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 func (s *Server) outer(routes *RouteMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -310,7 +324,7 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 			level := slog.LevelDebug
 			if route != nil && route.policy.Action == "api" {
 				level = slog.LevelInfo
-				metrics.HTTPRequests.WithLabelValues(r.Method, fmt.Sprintf("%dxx", sw.status/100)).Inc()
+				metrics.HTTPRequests.WithLabelValues(metricMethod(r.Method), fmt.Sprintf("%dxx", sw.status/100)).Inc()
 			}
 			// Only the registered pattern is loggable. Even trusted URLs can contain invitations.
 			s.log.Log(r.Context(), level, "request", "route", pattern, "status", sw.status,
@@ -320,9 +334,10 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 			http.NotFound(sw, r)
 			return
 		}
+		info := &requestInfo{ID: reqID, IP: netutil.ClientIP(r, s.cfg.TrustedProxies), Secure: netutil.ForwardedTLS(r, s.cfg.TrustedProxies)}
 		p := route.policy
 		if p.Credentials == "strip" {
-			credentials := s.cfg.DataCredentials()
+			credentials := s.cfg.DataCredentials().WithCookies(r.Header.Values("Cookie"))
 			if credentials.ProtectedTarget(r.URL) {
 				http.Error(sw, "protected request target", http.StatusBadRequest)
 				return
@@ -334,7 +349,7 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 			omitted = stripPlatformHeaders(credentials, r.Header)
 		}
 		sw.sandbox = p.Response == "sandbox"
-		info := &requestInfo{ID: reqID, IP: netutil.ClientIP(r, s.cfg.TrustedProxies), UserAgent: r.UserAgent(), Secure: netutil.ForwardedTLS(r, s.cfg.TrustedProxies)}
+		info.UserAgent = r.UserAgent()
 		r = r.WithContext(context.WithValue(r.Context(), infoKey, info))
 		if !sw.sandbox {
 			h := sw.Header()
