@@ -5,9 +5,11 @@ This document maps each requirement to the check that proves it. It also lists w
 
 ## Verification results
 
+All eight jobs passed on the [final product checkpoint `1ac7dce`](https://github.com/apet97/wrongendpoint/actions/runs/47588726377). See the [phase report](phase-report.md) for the benchmark, parent failures, security review scope and failed two-hour recovery.
+
 Continuous integration runs on GitHub for every push:
 <https://github.com/apet97/wrongendpoint/actions>. The table describes the jobs. The run
-for a commit is linked from the commit on GitHub. The last verified push is
+for a commit is linked from the commit on GitHub. The table retains the Phase 3 checkpoint:
 [`fe59471`, Phase 3 verification](https://github.com/apet97/wrongendpoint/actions/runs/47566874021). All eight jobs passed. The [Scale timeout checkpoint `978eb46`](https://github.com/apet97/wrongendpoint/actions/runs/47557873445) was also green. All eight jobs also passed on [Phase 2, `7cc07e9`](https://github.com/apet97/wrongendpoint/actions/runs/47556971514).
 
 | CI job (GitHub-hosted runners) | What it runs | Result |
@@ -45,6 +47,8 @@ The integration tests use a real PostgreSQL server. They do not mock the databas
 
 ## Acceptance matrix
 
+Final product inventory (`1ac7dce`, darwin/arm64): `go test -list '^(Test|Fuzz)' ./...` listed 157 top-level Go tests and three fuzz targets. `make test-js` ran 16 SDK tests and 18 web tests; the three SDK live-server tests run through Go integration instead. Playwright ran 31 tests in each of Chromium, Firefox and WebKit. `TestPostgresTextRejectsNULAndInvalidUTF8` and `TestTruncateToValidUTF8` cover the Phase 0 search-text helpers. See the [phase and parent-failure report](phase-report.md).
+
 ### Credential regression checks
 
 `TestCLILocalTestAlwaysRequiresReveal` verifies that a token without `events:reveal` never sends a local test request. `TestTestCaseSensitiveHeaderBackfill` checks built-in and custom endpoint headers. `TestDestinationURLChangeRequiresAuthForNewOrigin` checks explicit `auth` even when the old destination had none. All three failed on `7d61f2c`. The destination edit browser test failed there on the required basic-auth inputs; it also checks header and signing-secret inputs.
@@ -59,7 +63,7 @@ One [pre-guard local run](../bench/results/chaos-before-send-fence.json) reached
 
 ### Conditional edits
 
-`TestEditableResources` checks strong GET/PATCH/DELETE ETags, weak and stale tags, 412 with the current tag, and deletion for all eight editable resource paths. `TestConcurrentEditsMergeOrReject` holds the endpoint row lock until two HTTP writers wait on it. Without `If-Match`, both disjoint edits survive. With the same `If-Match`, only one succeeds. Both cases failed on `14bd85a`. The Playwright test “two editors cannot overwrite a destination changed after the form opened” failed on that parent at the missing request header. It checks conflict recovery and draft retention on the fixed UI.
+`TestEditableResources` checks strong GET/PATCH/DELETE ETags, weak and stale tags, 412 with the current tag, and deletion for the eight Phase 2 editable resource paths. `TestConcurrentEditsMergeOrReject` holds the endpoint row lock until two HTTP writers wait on it. Without `If-Match`, both disjoint edits survive. With the same `If-Match`, only one succeeds. Both cases failed on `14bd85a`. The Playwright test “two editors cannot overwrite a destination changed after the form opened” failed on that parent at the missing request header. It checks conflict recovery and draft retention on the fixed UI.
 
 ### Product areas
 
@@ -101,7 +105,7 @@ One [pre-guard local run](../bench/results/chaos-before-send-fence.json) reached
 | 11 | OpenAPI document is current and well-formed | `TestOpenAPIDocumentIsCurrent`, `TestOpenAPIDocumentShape` |
 | 11 | Every response matches the contract | The integration test client validates each API response against the OpenAPI schema |
 | 11 | Idempotency keys, scoped to (workspace, actor) | `TestIdempotencyKeys` (two users) |
-| 11 | TypeScript SDK | 15 unit tests, `TestTypeScriptSDK` (3 tests against a real server), README examples are type-checked |
+| 11 | TypeScript SDK | 16 unit/example tests, `TestTypeScriptSDK` (3 tests against a real server), README examples are type-checked |
 | 12 | MCP server | `TestMCPServer` (an MCP client session over an in-memory transport, including scopes and the confirmation flow). The earlier manual stdio check listed 18 tools. The Phase 4 in-memory test checks 28 tools, output schemas and resource templates |
 | 13 | Metrics, health endpoints | `TestOperationalEndpointsAndHostSeparation`, e2e "operations dashboard" |
 | 14 | Retention, safe for active deliveries | `TestRetentionCleanup`, `TestRetentionDoesNotDeleteARetriedDelivery`, TLA+ `NoOpenDeliveryDeleted` |
@@ -149,7 +153,7 @@ One [pre-guard local run](../bench/results/chaos-before-send-fence.json) reached
 | Technique | What it checks |
 |---|---|
 | TLA+ (`spec/tla`) | Fence uniqueness, budget, real success, finality, deletion of events, liveness. See [the model README](../spec/tla/README.md) |
-| Property test (`rapid`) | Sign then verify succeeds for every provider and payload |
+| Property test (`rapid`) | `TestSignVerifyRoundTrip`: generated payloads for GitHub, Stripe, Shopify, Standard Webhooks and two generic HMAC configurations. Six additional providers have independent vectors below. |
 | `TestDecideInvariants` | The retry decision never exceeds the budget or the deadline |
 | Fuzz: `FuzzVerifyNeverPanics` | Signature verification never panics on arbitrary headers and bodies |
 | Fuzz: `FuzzParsePath` | The JSON path parser never panics and is bounded |
@@ -237,14 +241,13 @@ Read this section before you depend on the project.
   menus, focus return and live regions. A screen-reader test is explicitly out of scope and was not done. An
   automated test cannot replace it.
 - **Larger and longer.** The largest database in any test had 3,021,520 events. The
-  longest run under faults was two hours; its recovery gate failed. Nothing was run for days.
+  longest runs under faults were two hours; both recovery gates failed. Nothing was run for days.
 - **No external security audit.** One independent code review was made (see above). It
   did not cover every area; its report lists what it did not review.
 
 ### Not built
 
-- Multi-factor authentication, single sign-on, password reset by email. The server sends
-  no email. Invitations are links that an administrator passes on.
+- WebAuthn, SCIM and password reset by email. TOTP MFA, generic OIDC and administrator-issued reset links are implemented. The server sends no email. Invitations and reset links require private out-of-band delivery.
 - Retroactive encryption of old event rows.
 - Partitioning of the `events` table. Retention deletes rows in batches.
 - Published packages. The SDK is not on npm. There are no hosted binaries.
@@ -260,8 +263,7 @@ Read this section before you depend on the project.
   cancel or a late success does not free the slot early (invariant I16, TLA+
   `MCConcurrency.cfg`, `TestCancelDuringFlightDoesNotFreeTheConcurrencySlot`).
 - Configured header redaction is a display filter too. Search matches the values of
-  headers that an endpoint redacts by configuration (built-in credential headers are not
-  indexed).
+  headers that an endpoint redacts by configuration in unsealed rows (built-in credential values are not indexed). Sealed rows index only the path.
 - A test case stores credential headers and endpoint-redacted headers encrypted; every
   response masks them (`"sensitive": true`). The body is shown with the endpoint's body
   redaction applied; `reveal=true` (member role, `events:reveal` scope, audited) returns
@@ -278,7 +280,7 @@ Read this section before you depend on the project.
 - [Directed failover](failure-testing.md#streaming-replica-and-promotion) preserved 48/48 synchronous acknowledgements. With the async receiver disconnected, 32/48 were lost. Both modes accepted a new write after promotion without restarting the API. No external failover manager was tested.
 - The project has not been used in production.
 
-## Phase 5 identity checks
+## Phase 5 feature checks
 
 | Requirement | Evidence |
 |---|---|

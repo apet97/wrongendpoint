@@ -36,7 +36,7 @@ destination is lost, the delivery is sent again. Destinations must deduplicate o
 cancellation, operator retry and deletion of the event. Tasks of the same worker process
 share one lease owner, so the fence is also checked between two goroutines of one process.
 
-TLC explores the complete state graph: **3,747,198 distinct states**, no error.
+TLC checks five positive configurations separately: 1,165,786 distinct core states, 226,158 retention states, 2,940,592 concurrency states, 5,336 competing-destination states and 25 circuit-gate states. These are separate state spaces; do not add them as if they were unique states of one model. The sixth configuration must produce an at-least-once duplicate. See [model results](../spec/tla/README.md).
 
 | Property | Guarantee |
 |---|---|
@@ -124,8 +124,7 @@ destination received.
 
 ### Result
 
-The last run is in [bench/results/CHAOS.md](../bench/results/CHAOS.md). Run of 2026-12-05,
-on the code of the independent review:
+The [current short-run report](../bench/results/CHAOS.md) and the [long-run reports](../bench/results/SOAK.md) are separate. The following five-minute results are historical, from the independent review:
 
 - 5 minutes at 120 events per second: 35,982 requests.
 - 108 faults: 45 worker kills, 37 worker freezes, 18 API kills, 8 PostgreSQL kills.
@@ -240,6 +239,8 @@ The API process starts once. Its pgx connection string lists both hosts and port
 |---|---:|---:|---:|---:|
 | [Synchronous](../bench/results/failover-sync.json) | 48 | 48 | 0 | 1.066 s |
 | [Asynchronous](../bench/results/failover-async.json) | 48 | 16 | 32 | 0.923 s |
+| [Final synchronous repeat](../bench/results/failover-final-sync.json) | 48 | 48 | 0 | 1.099 s |
+| [Final asynchronous repeat](../bench/results/failover-final-async.json) | 48 | 16 | 32 | 0.824 s |
 
 The async test deliberately disconnected the WAL receiver after 16 replayed commits, then acknowledged 32 writes on the primary. Loss here is evidence of the durability boundary, not a prediction of typical loss. These runs test one host with two PostgreSQL processes. They do not test automated leader election, split brain or production recovery times.
 
@@ -251,7 +252,7 @@ The async test deliberately disconnected the WAL receiver after 16 replayed comm
   not tested. The design relies on PostgreSQL for durability (`fsync` and
   `synchronous_commit` are on).
 - The replication test covers a directed primary loss and manual promotion. An asynchronous replica can lose acknowledged events.
-- The longest fault run was [two hours](../bench/results/SOAK.md). It retained every acknowledged event but still had 358,581 pending deliveries after the four-minute drain. Do not infer sustained recovery at that load from a passing 90-second run.
+- Both [two-hour fault runs](../bench/results/SOAK.md) retained every acknowledged event but failed recovery. The repeat measured 239,416 open deliveries at the four-minute deadline. Do not infer sustained recovery at that load from a passing 90-second run.
 - The lifecycle model covers one delivery. The capacity model checks three deliveries across two destinations. Neither covers rate limits, pause or ordering.
 - The current I16 checks every arrival at all three sink paths, with limits 32, 4 and 1. `bench/check-chaos-coverage.py` reconciles the per-path totals with all requests received. The separate directed one-slot check remains. Earlier reports checked only the one-slot destination. These measurements do not bound processing that continues on a remote system past the request timeout.
 - Pause, rate limits, cancellation by archiving, and retention are not part of the fault

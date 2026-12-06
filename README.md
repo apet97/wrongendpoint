@@ -172,9 +172,9 @@ CI runs on every push: <https://github.com/apet97/wrongendpoint/actions>.
 
 Measured results:
 
-- [Accessibility](docs/verification.md#design-and-accessibility): 318 signed-in and 24 public states. No axe violations; no screen-reader test.
+- [Accessibility](docs/verification.md#design-and-accessibility): 318 signed-in and 24 public states in Phase 3, plus 172 feature states in Phase 5. These are 514 recorded observations across revisions, not 514 distinct pages. No axe violations in the walks; no screen-reader test.
 - [Replica promotion](docs/failure-testing.md#streaming-replica-and-promotion): synchronous replication preserved 48/48 acknowledgements. The disconnected asynchronous standby lost 32/48.
-- [bench/results/RESULTS.md](bench/results/RESULTS.md): load benchmark on a laptop.
+- [Final local benchmark](bench/results/final-regular.json): clear 1 KiB capture 2,124/s, end-to-end delivery 709/s, zero errors. The [search gate](bench/results/SEARCH.md) and hosted Scale tests used separate fixtures.
 - [bench/results/SCALE.md](bench/results/SCALE.md): 3,021,520 events on a GitHub runner; zero load errors.
 - [bench/results/SOAK.md](bench/results/SOAK.md): both two-hour runs retained all acknowledged events but failed recovery. The repeat had 239,416 deliveries still open at the drain deadline and delivered 0/25 recovery probes. The separate large-database benchmark passed.
 
@@ -185,6 +185,8 @@ checks it, with the measured results and the known gaps.
 
 | Document | Content |
 |---|---|
+| [Phase report](docs/phase-report.md) | Changes, parent failures, decisions, measurements and limits |
+| [Agent API](docs/agent-api.md) · [authentication](docs/authentication.md) · [signature providers](docs/signature-providers.md) | API discovery, sign-in and request verification |
 | [docs/architecture.md](docs/architecture.md) | Design, data flow, delivery engine, tradeoffs |
 | [docs/threat-model.md](docs/threat-model.md) | Threats, controls, residual risks, limitations |
 | [docs/operations.md](docs/operations.md) | Install, TLS, backup, restore, upgrade, monitoring |

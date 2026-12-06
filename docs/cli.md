@@ -41,7 +41,7 @@ Use `--profile` to keep several installations or workspaces.
 | `events` | List, show, compare and delete events. Export as cURL. Save as a test |
 | `listen` | Watch events live. Optionally forward them to a local service |
 | `send` | Send a payload to an endpoint, optionally signed |
-| `sign` | Compute signature headers on your machine |
+| `sign` | Compute HMAC signature headers on your machine. Square and Twilio use `--notification-url`; Twilio also accepts `--content-type`. Discord and SendGrid are verification only. See [provider formats](signature-providers.md). |
 | `templates` | Show sample payloads |
 | `destinations`, `routes` | Manage forwarding |
 | `deliveries` | List, show, retry and cancel deliveries |

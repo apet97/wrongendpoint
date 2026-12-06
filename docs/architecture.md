@@ -36,7 +36,7 @@ the delivery engine, the ingest path or the outbound HTTP client.
 | `internal/signature` | Signature verification and signing |
 | `internal/rules` | CEL filters, transformations, templates, JSON path |
 | `internal/mock` | Mock endpoints and OpenAPI import |
-| `internal/store` | All SQL. Every method takes a workspace identifier |
+| `internal/store` | Database operations. Tenant-facing resource queries check workspace scope; instance identity and cross-workspace worker tasks have separate authority |
 | `internal/db` | Connection pool and embedded migrations |
 | `internal/lifecycle` | Janitor: retention, housekeeping, queue metrics |
 | `internal/live` | Fan-out of PostgreSQL notifications to server-sent events |
@@ -48,9 +48,7 @@ the delivery engine, the ingest path or the outbound HTTP client.
 
 ## Data model
 
-Every tenant table has a `workspace_id` column. A reference between two tenant tables is a
-composite foreign key that includes `workspace_id`. The database therefore rejects a row
-that points at a row of another workspace, even if application code has a defect.
+Tenant resources carry `workspace_id`. Composite foreign keys reject cross-workspace references between resources such as routes and destinations. Some dependent state has exactly one owning resource: for example, a circuit breaker is keyed by its destination's primary key. Instance identity state is separate from workspace membership.
 
 Main tables:
 
@@ -67,7 +65,7 @@ time-ordered lists and cursor pagination.
 ## Ingest path
 
 1. The request arrives at `/in/{token}`. The token identifies the endpoint.
-2. The server applies limits: body size, rate per endpoint, workspace quota.
+2. The server checks the trusted-proxy client address against the endpoint's CIDRs, then applies the body size, rate and quota limits. It rechecks the address at insertion and uses the workspace encryption setting for the new row.
 3. The server reads the exact body bytes. It does not parse or change them.
 4. The server verifies the signature, if the endpoint has a verification policy.
 5. The server evaluates the routes of the endpoint: CEL filter, then transformation.

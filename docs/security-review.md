@@ -1,6 +1,6 @@
 # Security review
 
-**External audit: not done.** These are local tool results, not a penetration test or a guarantee that no vulnerability exists. The application and all data used for testing were local synthetic fixtures. No package, image or release was published.
+**External audit: not done.** The table and finding ledger below describe the Phase 3 review (`fe59471`), not a scan of later identity and agent features. A separate `govulncheck ./...` on the final product tree (`1ac7dce`) reported `No vulnerabilities found.` Gosec, Semgrep, Trivy and ZAP were not repeated on that tree. These are local tool results, not a penetration test or a guarantee that no vulnerability exists. The application and all data used for testing were local synthetic fixtures. No package, image or release was published.
 
 | Tool | Scope | Result |
 |---|---|---|

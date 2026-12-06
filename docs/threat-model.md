@@ -240,7 +240,7 @@ installation.
 Control: signature verification for GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC and [six additional providers](signature-providers.md). MAC comparisons are constant-time. Discord and SendGrid use public-key verification. Timestamp tolerance limits replay of an old
 signed request. Secret rotation keeps the old secret valid for a set time.
 
-An endpoint without a verification policy accepts everything. The endpoint URL contains
+Without signature verification, a request that passes the endpoint's other controls does not need proof of sender identity. The endpoint URL contains
 an unguessable token, but a URL is not a secret: it appears in logs and provider
 dashboards.
 
@@ -253,7 +253,9 @@ by the TLA+ model and by `TestStaleWorkerCannotOverwriteDelivery`.
 
 Control: `X-Forwarded-For` is used only when the direct peer is in `WE_TRUSTED_PROXIES`.
 
-Test: `TestClientAddressAndProxyTrust`.
+That resolved address is also used by the [endpoint sender allowlist](operations.md#endpoint-sender-ip-allowlist). A misconfigured trusted proxy can cause the wrong address to be accepted; CIDRs do not prove a sender's identity. A denied capture creates no event or delivery.
+
+Tests: `TestClientAddressAndProxyTrust`, `TestEndpointIPAllowlistUsesTrustedClientAndStoresNothingOnDenial`, `TestAllowlistChangeDuringBodyReadIsAppliedBeforeInsert`.
 
 ### T14. Public demo abuse
 
