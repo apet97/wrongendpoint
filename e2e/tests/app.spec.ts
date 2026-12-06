@@ -161,6 +161,70 @@ test.describe('signed in', () => {
     await expect(opener).toBeFocused();
   });
 
+  test('product navigation opens registered pages by section and retains a filtered bookmark', async ({ page }) => {
+    await page.goto('/app/deliveries?status=dead');
+    const nav = page.getByRole('navigation', { name: 'Main' });
+    for (const [section, label] of [
+      ['Develop', 'Mocks'], ['Automate', 'Routes'], ['Verify', 'Tests'], ['Operate', 'Deliveries'], ['Manage', 'Settings'],
+    ]) {
+      const link = nav.getByRole('group', { name: section }).getByRole('link', { name: label, exact: true });
+      await link.focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('heading', { level: 1, name: label, exact: true })).toBeVisible();
+      await expect(link).toHaveAttribute('aria-current', 'page');
+    }
+
+    await page.keyboard.press('ControlOrMeta+k');
+    const box = page.getByRole('combobox', { name: 'Go to a page, endpoint or mock' });
+    await box.fill('dead letters');
+    await box.press('Enter');
+    await page.reload();
+    await expect(page).toHaveURL(/\/app\/deliveries\?status=dead$/);
+    await expect(page.getByRole('tab', { name: /Dead letters/ })).toHaveAttribute('aria-selected', 'true');
+
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Navigation' });
+    await expectAccessible(page, 'narrow product navigation');
+    expect(await drawer.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true);
+    await drawer.getByRole('group', { name: 'Manage' }).getByRole('link', { name: 'Settings' }).click();
+    await expect(drawer).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: 'Workspace', exact: true })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('viewer bookmarks survive sign-in and privileged settings stay out of the palette', async ({ page, browser }) => {
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+    const email = 'navigation-viewer@example.com';
+    const password = 'viewer browser password';
+    const invitation = await page.request.post('/api/v1/workspace/invitations', { headers, data: { email, role: 'viewer' } });
+    expect(invitation.status()).toBe(201);
+    const context = await browser.newContext();
+    try {
+      const viewer = await context.newPage();
+      const registration = await viewer.request.post('/api/v1/auth/register', {
+        data: { email, name: 'Navigation viewer', password, invitation_token: (await invitation.json()).token },
+      });
+      expect(registration.status()).toBe(200);
+      await context.clearCookies();
+      await viewer.goto('/app/deliveries?status=dead');
+      await viewer.getByLabel('Email').fill(email);
+      await viewer.getByLabel('Password').fill(password);
+      await viewer.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await expect(viewer).toHaveURL(/\/app\/deliveries\?status=dead$/);
+      await expect(viewer.getByRole('heading', { name: 'Deliveries', exact: true })).toBeVisible();
+      await viewer.keyboard.press('ControlOrMeta+k');
+      const palette = viewer.getByRole('dialog', { name: 'Search and commands' });
+      await expect(palette.getByRole('option', { name: /Workspace settings/ })).toBeVisible();
+      await expect(palette.getByRole('option', { name: /Audit log|Alerts/ })).toHaveCount(0);
+      await viewer.goto('/app/settings/audit');
+      await expect(viewer.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+      expect((await viewer.request.get('/api/v1/audit-log', { headers })).status()).toBe(403);
+    } finally {
+      await context.close();
+    }
+  });
+
   test('the event permalink has a page heading', async ({ page }) => {
     await page.goto(`/app/events/${state.firstEvent}`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Event details');

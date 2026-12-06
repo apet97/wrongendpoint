@@ -45,7 +45,11 @@ export function matchPath(pattern: string, path: string): Record<string, string>
         if (optional) continue;
         return null;
       }
-      params[name] = decodeURIComponent(value);
+      try {
+        params[name] = decodeURIComponent(value);
+      } catch {
+        return null;
+      }
     } else if (have[i] !== seg) return null;
   }
   return have.length > want.length ? null : params;

@@ -381,6 +381,12 @@ mark { background: color-mix(in srgb, var(--amber) 35%, transparent); color: inh
   dialog.mobile-navigation .rail { height: 100%; }
   dialog.mobile-navigation::backdrop { background: rgb(0 0 0 / 35%); }
   .mobile-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); }
+  .split {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-auto-rows: minmax(min(22rem, 65dvh), 1fr);
+    overflow-y: auto;
+  }
+  .split > .pane { border-right: 0; }
   .inbox { grid-template-columns: minmax(0, 1fr); }
   .inbox > .pane { display: none; border-right: 0; }
   .inbox[data-view="endpoints"] > .pane.endpoints, .inbox[data-view="events"] > .pane.events, .inbox[data-view="event"] > .pane.inspector { display: flex; }
