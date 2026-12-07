@@ -569,6 +569,24 @@ test.describe('signed in', () => {
     await expect(page.getByRole('status').filter({ hasText: 'Not valid' })).toContainText('/id');
   });
 
+  test('original capture history requires an explicit audited read', async ({ page }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    const created = await page.request.post(`/api/v1/events/${state.firstEvent}/test-case`, {
+      headers, data: { name: 'Original capture history', include_sensitive_headers: true },
+    });
+    expect(created.status()).toBe(201);
+    const { id } = await created.json();
+    expect((await page.request.post(`/api/v1/test-cases/${id}/run`, { headers, data: {} })).status()).toBe(200);
+    await page.goto(`/app/tests/cases/${id}`);
+    const reveal = page.getByRole('button', { name: 'Reveal run history (audited)' });
+    await expect(reveal).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Passed' })).toHaveCount(0);
+    await reveal.click();
+    await expect(page.getByRole('heading', { name: 'Passed' })).toBeVisible();
+    await expectAccessible(page, 'protected capture history');
+  });
+
   test('operations dashboard, API reference and settings', async ({ page }) => {
     await page.goto('/app/operations');
     await expect(page.getByText('Events received')).toBeVisible();

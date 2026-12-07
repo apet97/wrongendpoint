@@ -76,12 +76,23 @@ func toOverride(m *api.ReplayModifications) (*store.RequestOverride, []byte, err
 }
 
 func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) (*replayPlan, error) {
-	p := mustPrincipal(ctx)
-	if !p.HasScope("events:read") || !p.HasScope("destinations:read") || (len(in.DeliveryIDs) > 0 && !p.HasScope("deliveries:read")) || (len(in.EventIDs) > 0 && in.Target != "destination" && in.DestinationID == "" && !p.HasScope("routes:read")) {
-		return nil, errForbidden("Replay requires read access to each source and target.")
-	}
 	if (len(in.EventIDs) == 0) == (len(in.DeliveryIDs) == 0) {
 		return nil, errInvalid("", "Provide either event_ids or delivery_ids.")
+	}
+	target := in.Target
+	switch {
+	case len(in.DeliveryIDs) > 0:
+		target = "original"
+	case target == "" && in.DestinationID != "":
+		target = "destination"
+	case target == "":
+		target = "routes"
+	}
+	p := mustPrincipal(ctx)
+	if !p.HasScope("events:read") || !p.HasScope("destinations:read") ||
+		(target == "original" && !p.HasScope("deliveries:read")) ||
+		(target == "routes" && !p.HasScope("routes:read")) {
+		return nil, errForbidden("Replay requires read access to each source and target.")
 	}
 	sources := len(in.EventIDs) + len(in.DeliveryIDs)
 	ov, bodyOv, err := toOverride(in.Modifications)
@@ -98,7 +109,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 		}
 		seen[id] = true
 	}
-	plan := &replayPlan{items: []api.ReplayPlanItem{}}
+	plan := &replayPlan{target: target, items: []api.ReplayPlanItem{}}
 	now := time.Now()
 	addItem := func(it api.ReplayPlanItem) {
 		if len(plan.items) < replayPreviewItems {
@@ -146,19 +157,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 		if len(events) != len(in.EventIDs) {
 			return nil, errNotFound("One of the events")
 		}
-		for i := range events {
-			if err := s.projectEvent(ctx, &events[i]); err != nil {
-				return nil, err
-			}
-		}
 		plan.eventCount = len(events)
-		plan.target = in.Target
-		if plan.target == "" {
-			plan.target = "routes"
-			if in.DestinationID != "" {
-				plan.target = "destination"
-			}
-		}
 		switch plan.target {
 		case "destination":
 			if !ids.Valid(in.DestinationID) {
@@ -173,6 +172,9 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 			}
 			plan.destID = d.ID
 			for i := range events {
+				if err := s.projectEvent(ctx, &events[i]); err != nil {
+					return nil, err
+				}
 				schedule(&events[i], d, nil, nil, ov, bodyOv, nil)
 			}
 		case "routes":
@@ -203,10 +205,17 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 					}
 					cache[*ev.EndpointID] = er
 				}
+				verification := ev.VerificationStatus
+				if ov != nil {
+					verification = ""
+				}
+				if err := s.projectEvent(ctx, ev); err != nil {
+					return nil, err
+				}
 				input := delivery.ApplyOverride(ev, ov, bodyOv)
 				matched := false
 				for ri, r := range er.routes {
-					if er.filter[ri] == nil || !er.filter[ri].Match(ctx, input, nil) {
+					if er.filter[ri] == nil || !er.filter[ri].MatchSavedRoute(ctx, input, verification) {
 						continue
 					}
 					for _, rd := range r.Destinations {
@@ -239,7 +248,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 			return nil, errInvalid("target", "target must be routes or destination.")
 		}
 	} else {
-		plan.kind, plan.target = "deliveries", "original"
+		plan.kind = "deliveries"
 		snaps, err := s.store.DeliverySnapshots(ctx, ws, in.DeliveryIDs)
 		if err != nil {
 			return nil, s.mapStoreErr(err, "deliveries")

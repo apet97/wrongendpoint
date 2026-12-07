@@ -80,16 +80,16 @@ func (s *Service) Invalidate(key string) {
 
 var errUnknownEndpoint = errors.New("unknown endpoint")
 
-func (s *Service) config(ctx context.Context, token string) (*endpointConfig, error) {
+func (s *Service) config(ctx context.Context, token string, fresh bool) (*endpointConfig, error) {
 	now := time.Now()
 	s.mu.RLock()
 	c := s.byToken[token]
 	missUntil, missed := s.misses[token]
 	s.mu.RUnlock()
-	if c != nil && now.Sub(c.loadedAt) < configTTL {
+	if !fresh && c != nil && now.Sub(c.loadedAt) < configTTL {
 		return c, nil
 	}
-	if missed && now.Before(missUntil) {
+	if !fresh && missed && now.Before(missUntil) {
 		return nil, errUnknownEndpoint
 	}
 	c, err := s.load(ctx, token)
@@ -219,7 +219,7 @@ func (s *Service) checkAddress(ctx context.Context, c *endpointConfig, token, ip
 }
 
 func (s *Service) Lookup(ctx context.Context, token, ip string) (maxBody int, refusal *Result) {
-	c, err := s.config(ctx, token)
+	c, err := s.config(ctx, token, false)
 	if errors.Is(err, errUnknownEndpoint) {
 		r := refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
 		return 0, &r
@@ -244,8 +244,21 @@ func sanitize(s string) string {
 }
 
 func (s *Service) Capture(ctx context.Context, token string, req *Request) Result {
+	res, _ := s.CaptureAuthorized(ctx, token, req, nil)
+	return res
+}
+
+// CaptureAuthorized loads a fresh configuration before the final approval
+// check. The capture uses that same configuration after authorization.
+func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Request, authorize func() error) (Result, error) {
 	start := time.Now()
-	res := s.capture(ctx, token, req, start)
+	c, loadErr := s.config(ctx, token, authorize != nil)
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return Result{}, err
+		}
+	}
+	res := s.capture(ctx, token, req, start, c, loadErr)
 	result := "accepted"
 	switch {
 	case res.ErrorCode != "":
@@ -258,11 +271,10 @@ func (s *Service) Capture(ctx context.Context, token string, req *Request) Resul
 		metrics.IngestDuration.Observe(time.Since(start).Seconds())
 		metrics.IngestBytes.Add(float64(len(req.Body)))
 	}
-	return res
+	return res, nil
 }
 
-func (s *Service) capture(ctx context.Context, token string, req *Request, now time.Time) Result {
-	c, err := s.config(ctx, token)
+func (s *Service) capture(ctx context.Context, token string, req *Request, now time.Time, c *endpointConfig, err error) Result {
 	if errors.Is(err, errUnknownEndpoint) {
 		return refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
 	}

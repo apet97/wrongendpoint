@@ -758,6 +758,7 @@ type Assertion struct {
 }
 
 type TestCase struct {
+	CaptureInput  string       `json:"capture_input,omitempty" db:"capture_input" enum:"projected,original,unknown" doc:"Representation copied from the source event. Runs using original or unknown input require audited diagnostic access. Assertions from unknown input are protected."`
 	ID            string       `json:"id" format:"uuid"`
 	ProjectID     *string      `json:"project_id,omitempty" format:"uuid"`
 	Name          string       `json:"name"`

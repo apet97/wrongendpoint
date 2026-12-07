@@ -341,3 +341,215 @@ func TestPrincipalRevokedDuringEventWait(t *testing.T) {
 		t.Fatal("revoked token received a subsequent event")
 	}
 }
+
+func TestPrincipalReplayResolvedRoute(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	ep, _ := f.endpoint(map[string]any{"verification": map[string]string{"provider": "stripe"}, "secret": "fixture-key"})
+	sink := newSink(t)
+	dest := f.destination("receiver", sink.URL, nil)
+	f.route(ep, []string{dest}, map[string]any{"filter": map[string]string{"verification": "valid"}})
+	event := f.c.Post("/endpoints/"+ep+"/send", map[string]any{"body": "{}", "signing": map[string]string{"provider": "stripe"}}).Want(200).Str("event_id")
+	f.waitDeliveries("&event_id="+event, "succeeded", 1, 10*time.Second)
+	// A saved signature gate can use the trusted verdict. A CEL expression
+	// still receives the projected event, even on an otherwise identical route.
+	f.route(ep, []string{dest}, map[string]any{"filter": map[string]string{"expression": "event.verification == 'valid'"}})
+	actor := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "direct replay", "scopes": []string{"replays:write", "events:read", "destinations:read"}}).Want(201).Str("secret"))
+	body := api.ReplayInput{EventIDs: []string{event}, DestinationID: dest, Target: "routes"}
+	actor.Post("/replays/preview", body).Want(403)
+	actor.Post("/replays", body).Want(403)
+	if sink.Count() != 1 || countRows(f, "SELECT count(*) FROM replays") != 0 {
+		t.Fatal("route replay was dispatched without route access")
+	}
+	if n := f.c.Post("/replays/preview", body).Want(200).Map()["delivery_count"]; n != float64(1) {
+		t.Fatalf("verified route planned %v deliveries", n)
+	}
+	f.c.Post("/replays", body).Want(201)
+	f.waitDeliveries("&event_id="+event, "succeeded", 2, 10*time.Second)
+	replacement := "{}"
+	body.Modifications = &api.ReplayModifications{Body: &replacement}
+	if n := f.c.Post("/replays/preview", body).Want(200).Map()["delivery_count"]; n != float64(0) {
+		t.Fatal("modified input inherited the capture signature verdict")
+	}
+	body.Modifications = nil
+	body.Target = ""
+	if n := actor.Post("/replays/preview", body).Want(200).Map()["delivery_count"]; n != float64(1) {
+		t.Fatalf("implicit direct target planned %v", n)
+	}
+	body.EventIDs = []string{f.c.Post("/endpoints/"+ep+"/send", map[string]string{"body": "{}"}).Want(200).Str("event_id")}
+	body.Target = "routes"
+	if n := f.c.Post("/replays/preview", body).Want(200).Map()["delivery_count"]; n != float64(0) {
+		t.Fatalf("unsigned event planned %v deliveries", n)
+	}
+}
+
+func TestBoundApprovalSuiteDispatchRevision(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	admin := invite(t, f.env, f.c, "suite-reviewer@example.org", "admin")
+	token := f.c.Post("/tokens", map[string]any{"name": "suite runner", "approval_required": true, "scopes": []string{"tests:write"}}).Want(201)
+	actor := f.c.WithToken(token.Str("secret"))
+	first, reviewed, replacement := newSink(t), newSink(t), newSink(t)
+	makeCase := func(dest string) string {
+		return f.c.Post("/test-cases", map[string]any{"name": "probe", "target": map[string]string{"type": "destination", "id": dest}, "request": map[string]string{"method": "POST"}, "assertions": []map[string]string{{"type": "status", "value": "2xx"}}}).Want(201).Str("id")
+	}
+	dest := f.destination("reviewed", reviewed.URL, nil)
+	body := api.TestSuiteInput{TestCaseIDs: []string{makeCase(f.destination("first", first.URL, nil)), makeCase(dest)}}
+	actor.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, admin, "token", token.Str("id"), "run-test-suite", "/test-runs", body, 2)}
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	first.setHandler(func(_ int, _ received) (int, string, time.Duration) {
+		close(entered)
+		select {
+		case <-release:
+		case <-t.Context().Done():
+		}
+		return 200, "ok", 0
+	})
+	done := make(chan *testutil.Resp, 1)
+	go func() { done <- actor.Post("/test-runs", body) }()
+	select {
+	case <-entered:
+	case r := <-done:
+		t.Fatalf("suite returned %d before first dispatch", r.Status)
+	case <-time.After(8 * time.Second):
+		t.Fatal("first case did not reach receiver")
+	}
+	f.c.Patch("/destinations/"+dest, map[string]any{"url": replacement.URL, "auth": map[string]string{"type": "bearer", "token": "changed-fixture-token"}}).Want(200)
+	release <- struct{}{}
+	(<-done).Want(403)
+	if reviewed.Count() != 0 || replacement.Count() != 0 || countRows(f, "SELECT count(*) FROM test_runs") != 1 {
+		t.Fatal("the stale suite dispatched or recorded the second case")
+	}
+	actor.Post("/test-runs", body).Want(403)
+}
+
+func TestProtectedComputationSavedAssertions(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	_, url := f.endpoint(map[string]any{"redaction": map[string]any{"json_fields": []string{"secret"}}, "request_schema": map[string]any{"properties": map[string]any{"secret": map[string]string{"const": "yes"}}}})
+	reader := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "test reader", "scopes": []string{"tests:read"}}).Want(201).Str("secret"))
+	var prior any
+	for _, value := range []string{"yes", "no"} {
+		_, ev := send(t, url, `{"secret":"`+value+`"}`, nil)
+		reader.Get("/events/" + ev).Want(403)
+		source := f.c.Get("/events/" + ev + "?reveal=true").Want(200).Str("schema_status")
+		if (source == "valid") != (value == "yes") {
+			t.Fatalf("fixture schema result %q", source)
+		}
+		id := f.c.Post("/events/"+ev+"/test-case", map[string]any{"include_sensitive_headers": true}).Want(201).Str("id")
+		assertions := reader.Get("/test-cases/" + id).Want(200).Map()["assertions"]
+		if prior != nil && !reflect.DeepEqual(prior, assertions) {
+			t.Fatal("original schema outcome changed saved assertions")
+		}
+		prior = assertions
+	}
+	for _, tc := range reader.Get("/test-cases").Want(200).Items() {
+		if !reflect.DeepEqual(tc["assertions"], prior) {
+			t.Fatal("original schema outcome visible in list")
+		}
+	}
+}
+
+func TestProtectedComputationHistoricalCase(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	_, url := f.endpoint(nil)
+	_, ev := send(t, url, "{}", nil)
+	id := f.c.Post("/events/"+ev+"/test-case", map[string]bool{"include_sensitive_headers": true}).Want(201).Str("id")
+	casePath := "/test-cases/" + id
+	// Old writers persisted capture-derived assertions without representation metadata.
+	sqlExec(f, `UPDATE test_cases SET capture_input=NULL, assertions='[{"type":"status","op":"equals","value":"418"}]' WHERE id=$1`, id)
+	history := "/test-runs?test_case_id=" + id
+	reader := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "history reader", "scopes": []string{"tests:read", "tests:write", "events:read", "events:reveal"}}).Want(201).Str("secret"))
+	reader.Post(casePath+"/run", map[string]any{}).Want(403)
+	sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT block_original_test CHECK(action<>'event.diagnose') NOT VALID`)
+	f.c.Post(casePath+"/run", map[string]any{}).Want(503)
+	if countRows(f, `SELECT count(*) FROM test_runs`) != 0 || countRows(f, `SELECT count(*) FROM events`) != 1 {
+		t.Fatal("protected run proceeded without durable disclosure audit")
+	}
+	sqlExec(f, `ALTER TABLE audit_log DROP CONSTRAINT block_original_test`)
+	run := f.c.Post(casePath+"/run", map[string]any{}).Want(200).Str("id")
+	for _, r := range []*testutil.Resp{reader.Get(casePath), reader.Get("/test-cases")} {
+		r.Want(200)
+		if bytes.Contains(r.Raw, []byte(`"value":"418"`)) || bytes.Contains(r.Raw, []byte(`"last_run"`)) {
+			t.Fatal("legacy diagnostic escaped on a case view")
+		}
+	}
+	if len(reader.Get(history+"&status=failed").Want(200).Items()) != 0 {
+		t.Fatal("filtered history disclosed a protected outcome")
+	}
+	reader.Get(casePath + "?reveal=true").Want(403)
+	reader.Get("/test-runs/" + run).Want(403)
+	reader.Get(history + "&reveal=true").Want(403)
+	if rows := f.c.Get(history + "&reveal=true").Want(200).Items(); len(rows) != 1 || rows[0]["id"] != run {
+		t.Fatal("authorized history missing")
+	}
+	f.c.Get("/test-runs/" + run).Want(200)
+	if !bytes.Contains(f.c.Get(casePath+"?reveal=true").Want(200).Raw, []byte(`"value":"418"`)) {
+		t.Fatal("audited legacy assertion lost")
+	}
+}
+
+func TestBoundApprovalFreshLocalTargets(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	admin := invite(t, f.env, f.c, "local-reviewer@example.org", "admin")
+	token := f.c.Post("/tokens", map[string]any{"name": "suite runner", "approval_required": true, "scopes": []string{"tests:write"}}).Want(201)
+	ep, _ := f.endpoint(nil)
+	mock := f.c.Post("/mocks", map[string]string{"name": "reviewed mock"}).Want(201).Str("id")
+	rule := f.c.Post("/mocks/"+mock+"/rules", map[string]any{"method": "POST", "path": "/", "responses": []map[string]any{{"status": 200}}}).Want(201).Str("id")
+	body := api.TestSuiteInput{}
+	for _, target := range []api.TestTarget{{Type: "endpoint", ID: ep}, {Type: "mock", ID: mock}} {
+		tc := f.c.Post("/test-cases", map[string]any{"name": "check status", "target": target, "request": map[string]string{"method": "POST"}, "assertions": []api.Assertion{{Type: "status", Value: "202"}}}).Want(201)
+		body.TestCaseIDs = append(body.TestCaseIDs, tc.Str("id"))
+	}
+	if f.c.Post("/test-runs", body).Want(200).Map()["failed"] != float64(2) {
+		t.Fatal("failed to warm both configuration caches")
+	}
+	// Simulate commits on a second replica before its invalidation arrives.
+	sqlExec(f, `UPDATE endpoints SET response_status=202 WHERE id=$1`, ep)
+	sqlExec(f, `UPDATE mock_rules SET responses='[{"status":202}]',updated_at=now() WHERE id=$1`, rule)
+	actor := f.c.WithToken(token.Str("secret"))
+	actor.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, admin, "token", token.Str("id"), "run-test-suite", "/test-runs", body, 2)}
+	if actor.Post("/test-runs", body).Want(200).Map()["passed"] != float64(2) {
+		t.Fatal("approved local dispatch used a stale configuration")
+	}
+}
+
+func TestBoundApprovalDuringDestinationRead(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	admin := invite(t, f.env, f.c, "dispatch-reviewer@example.org", "admin")
+	token := f.c.Post("/tokens", map[string]any{"name": "approved runner", "approval_required": true, "scopes": []string{"tests:write"}}).Want(201)
+	receiver := newSink(t)
+	dest := f.destination("approved", receiver.URL, map[string]any{"auth": map[string]string{"type": "bearer", "token": "approved-fixture-token"}})
+	tc := f.c.Post("/test-cases", map[string]any{"name": "check target", "target": api.TestTarget{Type: "destination", ID: dest}, "request": map[string]string{"method": "POST"}, "assertions": []api.Assertion{{Type: "status", Value: "2xx"}}}).Want(201)
+	body := api.TestSuiteInput{TestCaseIDs: []string{tc.Str("id")}}
+	actor := f.c.WithToken(token.Str("secret"))
+	actor.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, admin, "token", token.Str("id"), "run-test-suite", "/test-runs", body, 1)}
+	ctx := t.Context()
+	tx, err := f.env.App.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	// Hold one of the relations read when preparing the outbound request.
+	// A waiting reader proves the current case has passed its entry check.
+	if _, err = tx.Exec(ctx, "LOCK TABLE destination_state IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *testutil.Resp, 1)
+	go func() { done <- actor.Post("/test-runs", body) }()
+	deadline := time.Now().Add(8 * time.Second)
+	for countRows(f, `SELECT count(*) FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND relation='destination_state'::regclass AND mode='AccessShareLock' AND NOT granted`) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("approved dispatch did not reach its destination read")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE destinations SET auth_type='none', auth_hint='', auth_ciphertext=NULL WHERE id=$1`, dest); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	(<-done).Want(403)
+	if receiver.Count() != 0 || countRows(f, "SELECT count(*) FROM test_runs") != 0 {
+		t.Fatal("a credential change during request preparation escaped the dispatch check")
+	}
+}

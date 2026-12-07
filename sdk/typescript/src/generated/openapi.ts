@@ -936,7 +936,7 @@ export interface paths {
         put?: never;
         /**
          * Create a reproducible test case from a captured event
-         * @description Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked.
+         * @description Saves a test request from the visible event. With include_sensitive_headers, the request uses the original capture. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked. Generated assertions describe the target endpoint policy. Running a case saved with original input requires audited source and original diagnostic access.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -4015,6 +4015,11 @@ export interface components {
             assertions: components["schemas"]["Assertion"][] | null;
             /** @description True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original. */
             body_redacted?: boolean;
+            /**
+             * @description Representation copied from the source event. Runs using original or unknown input require audited diagnostic access. Assertions from unknown input are protected.
+             * @enum {string}
+             */
+            capture_input?: "projected" | "original" | "unknown";
             /** Format: date-time */
             created_at: string;
             description: string;
@@ -8442,6 +8447,11 @@ export interface operations {
                             assertions?: components["schemas"]["Assertion"][] | null;
                             /** @description True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original. */
                             body_redacted?: boolean;
+                            /**
+                             * @description Representation copied from the source event. Runs using original or unknown input require audited diagnostic access. Assertions from unknown input are protected.
+                             * @enum {string}
+                             */
+                            capture_input?: "projected" | "original" | "unknown";
                             /** Format: date-time */
                             created_at?: string;
                             description?: string;
@@ -8516,7 +8526,7 @@ export interface operations {
     "get-test-case": {
         parameters: {
             query?: {
-                /** @description Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited. */
+                /** @description Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs also require diagnostics:original. Audited. */
                 reveal?: boolean;
             };
             header?: never;
@@ -8684,6 +8694,8 @@ export interface operations {
     "list-test-runs": {
         parameters: {
             query?: {
+                /** @description Include original-capture diagnostics for a specific test_case_id. Requires audited source and original diagnostic access. */
+                reveal?: boolean;
                 /** @description Cursor returned as next_cursor by the previous page. */
                 cursor?: string;
                 /** @description Maximum number of items. */

@@ -125,7 +125,7 @@ func (s *Store) MigrateTestCaseSensitiveHeaders(ctx context.Context, isSensitive
 	}
 }
 
-const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, created_at, updated_at`
+const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, coalesce(capture_input, CASE WHEN source_event_id IS NOT NULL THEN 'unknown' ELSE '' END) AS capture_input, created_at, updated_at`
 
 func (s *Store) ListTestCases(ctx context.Context, ws, projectID string, p PageParams) (api.Page[api.TestCase], error) {
 	limit := p.limit()
@@ -157,9 +157,9 @@ func (s *Store) CreateTestCase(ctx context.Context, ws string, t *api.TestCase, 
 	if err != nil {
 		return nil, err
 	}
-	return queryOne[api.TestCase](ctx, s.DB(ctx), `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id, sensitive_ciphertext)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING `+testCaseCols,
-		id, ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID, ct)
+	return queryOne[api.TestCase](ctx, s.DB(ctx), `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id, sensitive_ciphertext, capture_input)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+testCaseCols,
+		id, ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID, ct, nullable(t.CaptureInput))
 }
 
 func (s *Store) UpdateTestCase(ctx context.Context, ws string, t *api.TestCase, sensitive []api.Header, b api.TestCasePatch) (*api.TestCase, error) {
@@ -198,11 +198,13 @@ func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun) (*
 		ids.New(), ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel)
 }
 
-func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams) (api.Page[api.TestRun], error) {
+func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams, includeProtected bool) (api.Page[api.TestRun], error) {
 	limit := p.limit()
 	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM test_runs
 		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR test_case_id = $3) AND ($4 = '' OR status = $4)
-		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1)
+		  AND ($6 OR NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_id=test_runs.workspace_id
+			AND c.id=test_runs.test_case_id AND c.source_event_id IS NOT NULL AND c.capture_input IS DISTINCT FROM 'projected'))
+		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1, includeProtected)
 	if err != nil {
 		return api.Page[api.TestRun]{}, err
 	}

@@ -143,13 +143,13 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		}
 		ctx = huma.WithValue(ctx, approvalKey{}, use)
 	}
-	if r.URL.Query().Get("wait") != "" {
+	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-test-suite" {
 		recheck := func() error {
 			live, err := s.authenticate(r, !perm.Account, false)
 			if err != nil {
 				return err
 			}
-			if !live.Allows(perm) {
+			if live.WorkspaceID != p.WorkspaceID || live.ActorID() != p.ActorID() || !live.Allows(perm) {
 				return errForbidden("Access to this resource has changed.")
 			}
 			return nil

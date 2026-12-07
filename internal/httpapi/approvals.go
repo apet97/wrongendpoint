@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
@@ -23,6 +24,9 @@ type approvalKey struct{}
 type approvalUse struct {
 	nonce, operation, path, bodyHash string
 	budget                           int
+	revision                         int64
+	expiresAt                        time.Time
+	approverID                       string
 }
 
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -164,18 +168,17 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 	if err := db.QueryRow(ctx, `SELECT approval_revision FROM workspaces WHERE id=$1 FOR UPDATE`, p.WorkspaceID).Scan(&rev); err != nil {
 		return err
 	}
-	var approver string
 	err := db.QueryRow(ctx, `DELETE FROM action_approvals a USING memberships m,users u
  WHERE a.nonce_hash=$1 AND a.workspace_id=$2 AND a.actor_kind=$3 AND a.actor_id=$4 AND a.operation=$5 AND a.path=$6 AND a.body_hash=$7 AND a.revision=$8
  AND a.expires_at>clock_timestamp() AND m.workspace_id=a.workspace_id AND m.user_id=a.approver_id AND m.role IN ('admin','owner') AND u.id=m.user_id AND u.disabled_at IS NULL
- RETURNING a.budget,a.approver_id`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev).Scan(&a.budget, &approver)
+ RETURNING a.budget,a.approver_id,a.revision,a.expires_at`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev).Scan(&a.budget, &a.approverID, &a.revision, &a.expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errForbidden("The approval is absent, expired, used, or does not match this request and revision.")
 	}
 	if err != nil {
 		return err
 	}
-	if err := s.store.InsertAudit(ctx, db, store.AuditRecord{WorkspaceID: p.WorkspaceID, ActorID: p.ActorID(), ActorType: string(p.Kind), Action: "approval.use", TargetType: "operation", TargetID: a.operation, RequestID: infoFrom(ctx).ID, Detail: map[string]any{"approver_id": approver, "budget": a.budget, "revision": rev}}); err != nil {
+	if err := s.store.InsertAudit(ctx, db, store.AuditRecord{WorkspaceID: p.WorkspaceID, ActorID: p.ActorID(), ActorType: string(p.Kind), Action: "approval.use", TargetType: "operation", TargetID: a.operation, RequestID: infoFrom(ctx).ID, Detail: map[string]any{"approver_id": a.approverID, "budget": a.budget, "revision": rev}}); err != nil {
 		return newError(503, "audit_unavailable", "The required approval audit could not be saved.")
 	}
 	return nil
@@ -186,4 +189,29 @@ func approvalBudget(ctx context.Context) (int, bool) {
 		return 0, false
 	}
 	return a.budget, true
+}
+
+// The suite has consumed its nonce, but each dispatch still belongs to the
+// reviewed revision. The last check follows all configuration and credential
+// reads, so only a request prepared at that revision can be dispatched.
+func (s *Server) checkSuiteDispatch(ctx context.Context) error {
+	a, _ := ctx.Value(approvalKey{}).(*approvalUse)
+	if a == nil {
+		return nil
+	}
+	if recheck, ok := ctx.Value(recheckKey).(func() error); ok {
+		if err := recheck(); err != nil {
+			return err
+		}
+	}
+	var current int
+	err := s.store.DB(ctx).QueryRow(ctx, `SELECT 1 FROM workspaces w
+		JOIN memberships m ON m.workspace_id=w.id JOIN users u ON u.id=m.user_id
+		WHERE w.id=$1 AND w.approval_revision=$2 AND clock_timestamp()<$3
+		AND u.id=$4 AND u.disabled_at IS NULL AND m.role IN ('admin','owner') FOR SHARE OF w,u,m`,
+		mustPrincipal(ctx).WorkspaceID, a.revision, a.expiresAt, a.approverID).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errForbidden("The test suite approval expired or its reviewed configuration changed.")
+	}
+	return s.mapStoreErr(err, "approval")
 }

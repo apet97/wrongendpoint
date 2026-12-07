@@ -68,16 +68,16 @@ func (s *Service) Invalidate(key string) {
 
 var errUnknownMock = errors.New("unknown mock")
 
-func (s *Service) config(ctx context.Context, token string) (*mockConfig, error) {
+func (s *Service) config(ctx context.Context, token string, fresh bool) (*mockConfig, error) {
 	now := time.Now()
 	s.mu.RLock()
 	c := s.byToken[token]
 	missUntil, missed := s.misses[token]
 	s.mu.RUnlock()
-	if c != nil && now.Sub(c.loadedAt) < configTTL {
+	if !fresh && c != nil && now.Sub(c.loadedAt) < configTTL {
 		return c, nil
 	}
-	if missed && now.Before(missUntil) {
+	if !fresh && missed && now.Before(missUntil) {
 		return nil, errUnknownMock
 	}
 	m, ruleRows, err := s.store.ServeMockByToken(ctx, token)
@@ -127,7 +127,7 @@ func jsonError(status int, code, message string) *Response {
 }
 
 func (s *Service) MaxBody(ctx context.Context, token string) (int, *Response) {
-	c, err := s.config(ctx, token)
+	c, err := s.config(ctx, token, false)
 	if errors.Is(err, errUnknownMock) {
 		return 0, jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL.")
 	}
@@ -139,7 +139,20 @@ func (s *Service) MaxBody(ctx context.Context, token string) (int, *Response) {
 }
 
 func (s *Service) Serve(ctx context.Context, token string, req *ingest.Request) *Response {
-	resp := s.serve(ctx, token, req)
+	resp, _ := s.ServeAuthorized(ctx, token, req, nil)
+	return resp
+}
+
+// ServeAuthorized loads the mock and its rules before the final approval
+// check, then uses those rules for this request.
+func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest.Request, authorize func() error) (*Response, error) {
+	c, loadErr := s.config(ctx, token, authorize != nil)
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return nil, err
+		}
+	}
+	resp := s.serve(ctx, req, c, loadErr)
 	result := "matched"
 	switch {
 	case resp.Status == http.StatusTooManyRequests && !resp.Matched:
@@ -148,11 +161,10 @@ func (s *Service) Serve(ctx context.Context, token string, req *ingest.Request) 
 		result = "unmatched"
 	}
 	metrics.MockRequests.WithLabelValues(result).Inc()
-	return resp
+	return resp, nil
 }
 
-func (s *Service) serve(ctx context.Context, token string, req *ingest.Request) *Response {
-	c, err := s.config(ctx, token)
+func (s *Service) serve(ctx context.Context, req *ingest.Request, c *mockConfig, err error) *Response {
 	if errors.Is(err, errUnknownMock) {
 		return jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL.")
 	}
