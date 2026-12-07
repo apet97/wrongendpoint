@@ -16,6 +16,7 @@ import (
 const searchRepairActor = "system:search-repair"
 const searchRepairKey = "public-projection-v1"
 const searchRepairBatch = 32
+const searchRepairInterval = time.Second
 
 type searchRepairStep int
 
@@ -23,6 +24,15 @@ const (
 	startRebuild searchRepairStep = iota
 	continueRebuild
 	checkLateWrites
+)
+
+type searchPageResult int
+
+const (
+	searchFinished searchPageResult = iota
+	searchCleanPage
+	searchRepairedPage
+	searchBusyPage
 )
 
 // The initial upgrade drains unfinished work. Previously completed workspaces
@@ -39,12 +49,21 @@ func (s *Store) RebuildPublicSearch(ctx context.Context) error {
 			return err
 		}
 		for step := startRebuild; ; step = continueRebuild {
-			done, err := s.repairSearchBatch(ctx, ws, step, 0)
+			page, err := s.repairSearchBatch(ctx, ws, step, 0)
 			if err != nil {
 				return err
 			}
-			if done {
+			if page == searchFinished {
 				break
+			}
+			if page == searchBusyPage {
+				// The transaction committed the unlocked rows. Retry the same
+				// page without holding the checkpoint or spinning on a row lock.
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(searchRepairInterval):
+				}
 			}
 		}
 	}
@@ -62,38 +81,50 @@ func (s *Store) nextRepairWorkspace(ctx context.Context, after string) (string, 
 // commit on either side of it is eventually seen. A completed page renews
 // the workspace owner's lease, including when no rows need to change.
 func (s *Store) MonitorPublicSearch(ctx context.Context) error {
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(searchRepairInterval)
 	defer tick.Stop()
 	var previous string
-	var reclaimAfter time.Duration
+	var reclaimAfter, idleSweep time.Duration
 	sweepStart := time.Now()
+	waitForTick := true
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-tick.C:
+		if waitForTick {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			}
 		}
 		ws, err := s.nextRepairWorkspace(ctx, previous)
 		if err == pgx.ErrNoRows {
 			// Measure a whole pass before reclaiming. On installations with
 			// many workspaces, a healthy owner visits each less frequently.
-			reclaimAfter = max(10*time.Second, 3*time.Since(sweepStart))
+			// A catch-up pass can be faster than the next idle pass.
+			reclaimAfter = max(10*time.Second, 3*max(time.Since(sweepStart), idleSweep))
+			idleSweep = 0
 			sweepStart = time.Now()
+			// Wrapping the cursor does no repair work. Only an empty installation needs to wait here.
+			waitForTick = previous == ""
 			previous = ""
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := s.repairSearchBatch(ctx, ws, checkLateWrites, reclaimAfter); err != nil {
+		page, err := s.repairSearchBatch(ctx, ws, checkLateWrites, reclaimAfter)
+		if err != nil {
 			return err
 		}
+		// Continue a known backlog in bounded transactions, still visiting workspaces in turn.
+		idleSweep += searchRepairInterval
+		waitForTick = page != searchRepairedPage
 		previous = ws
 	}
 }
 
-func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRepairStep, reclaimAfter time.Duration) (done bool, err error) {
-	err = s.Tx(ctx, func(tx pgx.Tx) error {
+func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRepairStep, reclaimAfter time.Duration) (searchPageResult, error) {
+	result := searchFinished
+	err := s.Tx(ctx, func(tx pgx.Tx) error {
 		// Startup may supersede the previous credential policy. A monitor
 		// may reclaim a foreign cursor only after its progress lease expires.
 		// The row lock fences every page and its checkpoint in this transaction.
@@ -113,7 +144,6 @@ func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRep
 		err := tx.QueryRow(ctx, `SELECT status,response,created_at > clock_timestamp() - interval '1 second' FROM idempotency_keys
 			WHERE workspace_id=$1 AND actor=$2 AND key=$3 AND request_hash=$4 FOR UPDATE`, ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion)).Scan(&status, &cursor, &recentlyChecked)
 		if err == pgx.ErrNoRows || (err == nil && status != nil && (step != checkLateWrites || recentlyChecked)) {
-			done = true
 			return nil
 		}
 		if err != nil {
@@ -121,26 +151,36 @@ func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRep
 		}
 		// Bound examined rows as well as writes. Walk backwards so fresh
 		// captures cannot keep an upgrade running indefinitely.
-		rows, err := tx.Query(ctx, `SELECT id FROM events WHERE workspace_id=$1
-			AND id < coalesce($2::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff') ORDER BY id DESC LIMIT $3`, ws, nullable(string(cursor)), searchRepairBatch)
-		if err != nil {
-			return err
+		type candidate struct {
+			ID    string
+			Stale bool
 		}
-		page, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		page, err := queryAll[candidate](ctx, tx, `SELECT id, NOT coalesce(`+searchableProjection("$4")+`,false) AS stale
+			FROM events ev WHERE workspace_id=$1 AND id < coalesce($2::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff')
+			ORDER BY id DESC LIMIT $3`, ws, nullable(string(cursor)), searchRepairBatch, s.searchVersion)
 		if err != nil {
 			return err
 		}
 		// An empty workspace has no retained history or progress to remember.
 		if len(page) == 0 && len(cursor) == 0 {
-			done = true
 			_, err := tx.Exec(ctx, `DELETE FROM idempotency_keys WHERE workspace_id=$1 AND actor=$2 AND key=$3`, ws, searchRepairActor, searchRepairKey)
 			return err
 		}
-		pending, err := queryAll[EventRow](ctx, tx, `SELECT id,origin,path,query,headers,sealed_meta,sealed_details,
-			CASE WHEN sealed_meta IS NULL THEN substring(body from 1 for $3) END AS body FROM events ev
-			WHERE workspace_id=$1 AND id=ANY($2::uuid[]) AND NOT coalesce(`+searchableProjection("$4")+`,false) ORDER BY id FOR UPDATE`, ws, page, redact.SearchBodyLimit+1, s.searchVersion)
-		if err != nil {
-			return err
+		var stale []string
+		for _, row := range page {
+			if row.Stale {
+				stale = append(stale, row.ID)
+			}
+		}
+		var pending []EventRow
+		if len(stale) != 0 {
+			pending, err = queryAll[EventRow](ctx, tx, `SELECT id,origin,path,query,headers,sealed_meta,sealed_details,
+				CASE WHEN sealed_meta IS NULL THEN substring(body from 1 for $3) END AS body FROM events ev
+				WHERE workspace_id=$1 AND id=ANY($2::uuid[]) AND NOT coalesce(`+searchableProjection("$4")+`,false)
+				ORDER BY id FOR UPDATE SKIP LOCKED`, ws, stale, redact.SearchBodyLimit+1, s.searchVersion)
+			if err != nil {
+				return err
+			}
 		}
 		b := &pgx.Batch{}
 		for i := range pending {
@@ -151,14 +191,23 @@ func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRep
 			}
 			b.Queue("UPDATE events SET search_text=$3 WHERE workspace_id=$1 AND id=$2", ws, row.ID, s.eventSearchText(row, box != nil))
 		}
-		done = len(page) < searchRepairBatch
 		var next []byte
-		if !done {
-			next = []byte(page[len(page)-1])
+		switch {
+		case len(pending) < len(stale):
+			// A candidate was locked, deleted, or updated since the page read.
+			// Revisit this page before advancing over any unresolved event.
+			result, next = searchBusyPage, cursor
+		case len(page) == searchRepairBatch:
+			next = []byte(page[len(page)-1].ID)
+			result = searchCleanPage
+			if len(pending) != 0 {
+				result = searchRepairedPage
+			}
 		}
-		b.Queue(`UPDATE idempotency_keys SET status=CASE WHEN $4 THEN 200 ELSE status END,response=$5,created_at=clock_timestamp()
-			WHERE workspace_id=$1 AND actor=$2 AND key=$3`, ws, searchRepairActor, searchRepairKey, done, next)
+		b.Queue(`UPDATE idempotency_keys SET status=CASE WHEN $4 THEN 200 WHEN $5 THEN NULL ELSE status END,
+			response=$6,created_at=clock_timestamp() WHERE workspace_id=$1 AND actor=$2 AND key=$3`,
+			ws, searchRepairActor, searchRepairKey, result == searchFinished, len(stale) != 0, next)
 		return tx.SendBatch(ctx, b).Close()
 	})
-	return done, err
+	return result, err
 }

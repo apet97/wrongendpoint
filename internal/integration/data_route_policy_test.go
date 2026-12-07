@@ -719,6 +719,27 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	ctx := t.Context()
+	pool, err := db.Connect(ctx, f.env.DBURL, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// Pin a real monitor checkpoint while the old writer changes rows above
+	// and below its cursor. The writer's shutdown leaves that cursor durable.
+	checkpoint, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkpoint.Rollback(context.Background()) //nolint:errcheck
+	testutil.Eventually(t, 10*time.Second, "monitor to checkpoint its first page", func() bool {
+		var pinned bool
+		if err := checkpoint.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM idempotency_keys
+			WHERE workspace_id=$1 AND actor='system:search-repair' AND response IS NOT NULL FOR UPDATE)`, f.c.Workspace).Scan(&pinned); err != nil {
+			t.Fatal(err)
+		}
+		return pinned
+	})
 	fields := []api.Header{{Name: "Referer", Value: "/invite/private-referrer"}, {Name: "X-Note", Value: "producer-parcels"}}
 	_, err = f.env.App.Pool.Exec(t.Context(), "UPDATE events SET headers=$2,search_text=$3 WHERE endpoint_id=$1", row.EndpointID, fields, "/invite/private-referrer producer-parcels")
 	if err != nil {
@@ -727,7 +748,6 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	// Sealed legacy projections contained only the path. A protected path
 	// must not count towards search pagination, even if it sorts first.
 	f.c.Patch("/workspace", map[string]bool{"encrypt_events": true}).Want(200)
-	ctx := t.Context()
 	row.Path = "/safe-sealed-path"
 	row.ID = ids.New()
 	if err := f.env.App.Store.InsertEventWithDeliveries(ctx, row, nil); err != nil {
@@ -752,11 +772,6 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	}
 	// Use a dedicated pool to count the actual SQL reads, independent of
 	// background activity. A per-candidate decrypt/filter loop needs 35+.
-	pool, err := db.Connect(ctx, f.env.DBURL, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
 	reader := store.New(pool, f.env.App.Store.Box, f.env.Cfg)
 	checkSingleRead := func() {
 		t.Helper()
@@ -775,6 +790,9 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	}
 	dbURL := f.env.DBURL
 	f.env.Stop()
+	if err := checkpoint.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 	// Hold one old row across startup. Other batches can commit and the API
 	// must serve while this batch waits. Stop the process mid-repair.
 	lock, err := pool.Begin(ctx)
@@ -812,13 +830,17 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := testutil.Start(t, testutil.Options{DBURL: dbURL})
-	deadline = time.Now().Add(5 * time.Second)
-	for countRepaired() != totalRows && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if countRepaired() != totalRows {
-		t.Fatal("repair did not resume after restart")
-	}
+	testutil.Eventually(t, 5*time.Second, "restart to finish historical repair and commit its checkpoint", func() bool {
+		if countRepaired() != totalRows {
+			return false
+		}
+		var complete bool
+		if err := pool.QueryRow(ctx, `SELECT status IS NOT DISTINCT FROM 200 FROM idempotency_keys
+			WHERE workspace_id=$1 AND actor='system:search-repair' AND request_hash=$2`, viewer.Workspace, ids.Hash(env.Cfg.PublicSearchVersion())).Scan(&complete); err != nil {
+			t.Fatal(err)
+		}
+		return complete
+	})
 	checkSingleRead()
 	v := env.NewClient()
 	v.Post("/auth/login", map[string]string{"email": "search@example.invalid", "password": "another long password"}).Want(200)
@@ -872,6 +894,57 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 			t.Fatal("stale search policy exposed a protected path", err)
 		}
 	}
+}
+
+func TestDataPlaneCredentialBoundaryHistoricalSearchLockedPage(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	_, target := f.endpoint(nil)
+	_, lockedID := send(t, target, "first", nil)
+	_, availableID := send(t, target, "second", nil)
+	ctx := t.Context()
+	pool, err := db.Connect(ctx, f.env.DBURL, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	dbURL := f.env.DBURL
+	f.env.Stop()
+
+	// A different credential policy forces an initial scan, even when the
+	// outgoing API finished its own scan before it stopped.
+	policy := func(c *config.Config) { c.Role, c.MetricsToken = "api", "new-search-policy" }
+	cfg := *f.env.Cfg
+	policy(&cfg)
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx) //nolint:errcheck
+	if _, err := lock.Exec(ctx, "SELECT id FROM events WHERE id=$1 FOR UPDATE", lockedID); err != nil {
+		t.Fatal(err)
+	}
+	partial := testutil.Start(t, testutil.Options{DBURL: dbURL, Config: policy})
+	current := func(id string) bool {
+		t.Helper()
+		var indexed bool
+		if err := pool.QueryRow(ctx, "SELECT starts_with(search_text,$2) FROM events WHERE id=$1", id, cfg.PublicSearchVersion()).Scan(&indexed); err != nil {
+			t.Fatal(err)
+		}
+		return indexed
+	}
+	testutil.Eventually(t, 5*time.Second, "available event in the locked page to be repaired", func() bool { return current(availableID) })
+	var incomplete bool
+	if err := pool.QueryRow(ctx, `SELECT status IS NULL AND response IS NULL FROM idempotency_keys
+		WHERE workspace_id=$1 AND actor='system:search-repair' AND request_hash=$2`,
+		f.c.Workspace, ids.Hash(cfg.PublicSearchVersion())).Scan(&incomplete); err != nil || !incomplete || current(lockedID) {
+		t.Fatal("repair advanced past a busy event", err)
+	}
+	partial.Stop()
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Start(t, testutil.Options{DBURL: dbURL, Config: policy})
+	testutil.Eventually(t, 5*time.Second, "restart to repair the deferred event", func() bool { return current(lockedID) })
 }
 
 func TestDataPlaneCredentialBoundaryLateSearchWrite(t *testing.T) {
