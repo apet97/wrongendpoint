@@ -407,9 +407,10 @@ func run() {
 		must(c.Run())
 		return
 	}
+	ctx := context.Background()
 	if *pgContainer != "" {
-		must(fixture.Container(*pgContainer, *database))
-		must(fixture.DedicatedCluster(context.Background(), *database))
+		must(fixture.Container(ctx, *pgContainer, *database))
+		must(fixture.DedicatedCluster(ctx, *database))
 	}
 	must(fixture.Output(*out))
 	listener, apiAddr, err := fixture.ListenerFile(os.Getenv("WE_FIXTURE_API_PORT"))
@@ -428,7 +429,6 @@ func run() {
 		seed = uint64(time.Now().UnixNano())
 	}
 	rnd := rand.New(rand.NewPCG(seed, 42))
-	ctx := context.Background()
 	dbURL := *database
 	scopedURL, cleanup, err := fixture.Schema(ctx, dbURL)
 	must(err)
@@ -652,7 +652,7 @@ faults:
 			// a legitimate dedicated cluster briefly ineligible. Recheck
 			// every guard together before allowing the destructive fault.
 			for tries := 0; ; tries++ {
-				must(fixture.Container(*pgContainer, dbURL))
+				must(fixture.Container(ctx, *pgContainer, dbURL))
 				err := fixture.DedicatedCluster(ctx, dbURL)
 				if err == nil {
 					break

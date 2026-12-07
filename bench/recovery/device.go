@@ -25,12 +25,17 @@ var deviceNumber = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 // device separately since block devices may be stacked. No host-wide fallback.
 func readDeviceIO(ctx context.Context) map[string]deviceIO {
 	id := os.Getenv("WE_FIXTURE_CONTAINER_ID")
-	if id == "" || fixture.Container(id, os.Getenv("WE_TEST_DATABASE_URL")) != nil {
+	if id == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	data, err := exec.CommandContext(ctx, "docker", "exec", id, "cat", "/sys/fs/cgroup/io.stat").Output()
+	if fixture.Container(ctx, id, os.Getenv("WE_TEST_DATABASE_URL")) != nil {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "docker", "exec", id, "cat", "/sys/fs/cgroup/io.stat")
+	cmd.WaitDelay = 100 * time.Millisecond
+	data, err := cmd.Output()
 	if err != nil {
 		return nil
 	}

@@ -9,12 +9,77 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/bench/recovery"
 	pgfixture "github.com/apet97/wrongendpoint/internal/testutil/fixture"
 )
+
+func TestDirectedStalledDockerDiagnostic(t *testing.T) {
+	raw := os.Getenv("WE_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("requires PostgreSQL fixture")
+	}
+	fixtureURL, err := pgfixture.URL(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("a", 64)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("DOCKER_HOST", "")
+	t.Setenv("WE_FIXTURE_CONTAINER_ID", id)
+	t.Setenv("WE_TEST_DOCKER_INSPECT", fmt.Sprintf(`[%q,%q,[{"HostIP":"127.0.0.1","HostPort":%q}]]`,
+		id, os.Getenv("WE_FIXTURE_OWNER"), fixtureURL.Port()))
+	const docker = `#!/bin/sh
+if [ "$1" = "$WE_TEST_DOCKER_STALL" ]; then
+    : > "$WE_TEST_DOCKER_MARKER"
+    exec /bin/sleep 6
+fi
+case "$1" in
+context) printf 'unix:///fixture.sock\n';;
+inspect) printf '%s\n' "$WE_TEST_DOCKER_INSPECT";;
+*) exit 77;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(docker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []string{"context", "inspect", "exec"} {
+		t.Run(stage, func(t *testing.T) {
+			conn, err := pgfixture.Open(t.Context(), raw, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(t.Context())
+			marker := filepath.Join(t.TempDir(), "docker-started")
+			t.Setenv("WE_TEST_DOCKER_STALL", stage)
+			t.Setenv("WE_TEST_DOCKER_MARKER", marker)
+
+			started := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			sample, err := recovery.Observe(ctx, conn)
+			elapsed := time.Since(started)
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatal("diagnostic did not reach the stalled Docker command")
+			}
+			// Require the caller's deadline to take effect before the longer device budget.
+			if elapsed > 1750*time.Millisecond {
+				t.Fatalf("diagnostic delayed teardown for %s", elapsed)
+			}
+			if err != nil || sample.At.IsZero() || sample.Bytes <= 0 || len(sample.DeviceIO) != 0 ||
+				!slices.Contains(sample.Missing, "device_disk_io") {
+				t.Fatalf("diagnostic lost the database observation or misreported device I/O: %+v, %v", sample, err)
+			}
+		})
+	}
+}
 
 func TestDirectedBlockedReadDeadline(t *testing.T) {
 	raw := os.Getenv("WE_TEST_DATABASE_URL")
