@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
-
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +24,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/apet97/wrongendpoint/bench/recovery"
+	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
 	"github.com/jackc/pgx/v5"
 )
@@ -38,14 +39,16 @@ func must(err error) {
 }
 
 type proc struct {
-	name     string
-	bin      string
-	env      []string
-	listener *os.File
+	name      string
+	bin       string
+	env       []string
+	listener  *os.File
+	apiSocket *recovery.APIListener
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
 	stopping bool
+	cost     recovery.ProcessCost
 	starts   atomic.Int64
 }
 
@@ -57,31 +60,38 @@ func (p *proc) run() {
 			return
 		}
 		cmd := exec.Command(p.bin, "serve")
-		if p.listener != nil {
+		cmd.Env = append([]string{}, p.env...)
+		if p.apiSocket != nil {
+			p.apiSocket.Configure(cmd)
+		} else if p.listener != nil {
 			cmd.Args = append(cmd.Args, "-listen-fd=3")
 			cmd.ExtraFiles = []*os.File{p.listener}
 		}
-		cmd.Env = p.env
 
 		if err := cmd.Start(); err != nil {
 			p.mu.Unlock()
 			time.Sleep(300 * time.Millisecond)
 			continue
 		}
+		if p.apiSocket != nil {
+			p.apiSocket.Started(cmd.Process)
+		}
 		p.cmd = cmd
 		p.starts.Add(1)
 		p.mu.Unlock()
 		cmd.Wait() //nolint:errcheck
+		p.cost.Add(cmd.ProcessState)
 		time.Sleep(200 * time.Millisecond)
 	}
 }
 
-func (p *proc) signal(sig syscall.Signal) {
+func (p *proc) signal(sig syscall.Signal) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cmd != nil && p.cmd.Process != nil {
-		p.cmd.Process.Signal(sig) //nolint:errcheck
+		return p.cmd.Process.Signal(sig) == nil
 	}
+	return false
 }
 
 func (p *proc) stop() {
@@ -103,27 +113,44 @@ type seen struct {
 	Done     time.Time
 }
 
+const maxAttempts = 6
+
 type sink struct {
-	mu       sync.Mutex
-	byID     map[string][]seen
-	c1       []seen
-	meters   map[string]*flightMeter
-	healthy  atomic.Bool
-	timeout  time.Duration
-	rnd      *rand.Rand
-	rndMu    sync.Mutex
-	faults   map[string]int
-	requests atomic.Int64
-	stage    chan int
+	handlers    sync.WaitGroup
+	mu          sync.Mutex
+	byID        map[string][]seen
+	c1          []seen
+	meters      map[string]*flightMeter
+	faultsEnded time.Time
+	timeout     time.Duration
+	rnd         *rand.Rand
+	rndMu       sync.Mutex
+	draws       int
+	faults      map[string]int
+	requests    atomic.Int64
+	stage       chan int
 }
 
-func (s *sink) pick() string {
-	if s.healthy.Load() {
+// Compare the same arrival stamp used by the receiver ledger. A handler
+// that is delayed reading the body keeps the behaviour in force on arrival.
+func (s *sink) pick(arrived time.Time) string {
+	s.rndMu.Lock()
+	defer s.rndMu.Unlock()
+	if !s.faultsEnded.IsZero() && !arrived.Before(s.faultsEnded) {
 		return "ok"
 	}
+	s.draws++
+	return sinkBehaviour(s.rnd.Float64())
+}
+
+func (s *sink) endFaults() time.Time {
 	s.rndMu.Lock()
-	x := s.rnd.Float64()
-	s.rndMu.Unlock()
+	defer s.rndMu.Unlock()
+	s.faultsEnded = time.Now()
+	return s.faultsEnded
+}
+
+func sinkBehaviour(x float64) string {
 	switch {
 	case x < 0.48:
 		return "ok"
@@ -149,13 +176,15 @@ func (s *sink) record(id string, r seen) {
 }
 
 func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handlers.Add(1)
+	defer s.handlers.Done()
 	arrived := time.Now()
+	s.requests.Add(1)
 	if meter := s.meters[r.URL.Path]; meter != nil {
 		leave := meter.enter(arrived)
 		defer leave()
 	}
 	body, _ := io.ReadAll(r.Body)
-	s.requests.Add(1)
 	id := r.Header.Get("X-Wrongendpoint-Delivery-Id")
 	attempt, _ := strconv.Atoi(r.Header.Get("X-Wrongendpoint-Attempt"))
 	if bytes.Contains(body, []byte(`"staleok"`)) {
@@ -220,7 +249,7 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	switch fault := s.pick(); fault {
+	switch fault := s.pick(arrived); fault {
 	case "ok":
 		w.WriteHeader(http.StatusOK)
 		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
@@ -285,6 +314,7 @@ type check struct {
 }
 
 type report struct {
+	Accounting  *accounting                  `json:"recovery_accounting"`
 	Date        string                       `json:"date"`
 	Seed        uint64                       `json:"seed"`
 	Duration    string                       `json:"load_duration"`
@@ -338,7 +368,25 @@ func run() {
 	seedFlag := flag.Uint64("seed", 0, "seed of the fault schedule (0: from the clock)")
 	staleRoundsFlag := flag.Int("stale-rounds", 3, "rounds of the directed stale-worker scenario")
 	failover := flag.String("failover", "", "run the isolated primary/standby test instead: sync or async")
+	controls := flag.String("check-admission-controls", "", "comma-separated independent controls to validate before a candidate run")
+	compare := flag.String("compare-admission", "", "comma-separated control reports followed by the candidate")
 	flag.Parse()
+	if *controls != "" {
+		if *compare != "" {
+			must(fmt.Errorf("choose either control validation or candidate comparison"))
+		}
+		must(checkControlFiles(*controls))
+		fmt.Println("validated repeated controls")
+		return
+	}
+	if *compare != "" {
+		must(compareFiles(*compare))
+		fmt.Println("matched admitted work")
+		return
+	}
+	if *workers < 2 || *rate <= 0 || *duration <= 0 {
+		must(fmt.Errorf("positive rate and duration and at least two workers required"))
+	}
 	if *database == "" {
 		*database = os.Getenv("WE_TEST_DATABASE_URL")
 	}
@@ -359,9 +407,10 @@ func run() {
 		must(c.Run())
 		return
 	}
+	ctx := context.Background()
 	if *pgContainer != "" {
-		must(fixture.Container(*pgContainer, *database))
-		must(fixture.DedicatedCluster(context.Background(), *database))
+		must(fixture.Container(ctx, *pgContainer, *database))
+		must(fixture.DedicatedCluster(ctx, *database))
 	}
 	must(fixture.Output(*out))
 	listener, apiAddr, err := fixture.ListenerFile(os.Getenv("WE_FIXTURE_API_PORT"))
@@ -380,13 +429,30 @@ func run() {
 		seed = uint64(time.Now().UnixNano())
 	}
 	rnd := rand.New(rand.NewPCG(seed, 42))
-	ctx := context.Background()
 	dbURL := *database
-	conn, err := fixture.Open(ctx, dbURL, true)
+	scopedURL, cleanup, err := fixture.Schema(ctx, dbURL)
+	must(err)
+	defer func() { must(cleanup(ctx)) }()
+	scopedURL, err = fixture.ApplicationURL(ctx, scopedURL)
+	must(err)
+	conn, err := pgx.Connect(ctx, scopedURL)
 	must(err)
 	var pgVersion string
 	must(conn.QueryRow(ctx, "SHOW server_version").Scan(&pgVersion))
+	*bin, err = exec.LookPath(*bin)
+	must(err)
+	*bin, err = filepath.Abs(*bin)
+	must(err)
+	apiSocket, err := recovery.NewAPIListener(*bin, listener, apiAddr)
+	must(err)
+	defer apiSocket.Close()
+	account, err := newAccounting(ctx, conn, *bin)
+	if err == nil {
+		account.APITransport = apiSocket.Mode()
+		printDatabaseSample(ctx, conn, "before_load")
+	}
 	conn.Close(ctx)
+	must(err)
 
 	const loadSlots, lateSlots, cancelSlots = 32, 4, 1
 	const destTimeout = time.Second
@@ -395,22 +461,22 @@ func run() {
 	const timeoutThatOutlastsAFrozenWorker = 30 * time.Second
 
 	base := "http://" + apiAddr
-	common := append(os.Environ(), "WE_DATABASE_URL="+dbURL, "WE_BASE_URL="+base, "WE_INGEST_BASE_URL="+base,
-		"WE_SECRET_KEY=Y2hhb3Mtb25seS1rZXktbm90LWZvci1wcm9kLTAwMDE=", "WE_SETUP_TOKEN=chaos", "WE_OUTBOUND_MODE=trusted", "WE_LOG_LEVEL=warn",
-		"WE_DEFAULT_INGEST_RATE_PER_SEC=100000", "WE_API_RATE_PER_SEC=100000", "WE_DB_MAX_CONNS=10", "WE_WORKER_CONCURRENCY=32",
-		"WE_WORKER_POLL_INTERVAL_MS=200", "WE_LEASE_MARGIN_SECONDS=1", "WE_SHUTDOWN_GRACE_SECONDS=2")
-	procs := []*proc{{name: "api", bin: *bin, listener: listener, env: append(append([]string{}, common...), "WE_ROLE=api", "WE_LISTEN_ADDR="+apiAddr)}}
+	setupToken := ids.Token(24)
+	common := recovery.ServerEnv(scopedURL, base, os.Getenv("WE_FIXTURE_SINK_PORT"), setupToken)
+	procs := []*proc{{name: "api", bin: *bin, apiSocket: apiSocket, env: append(append([]string{}, common...), "WE_ROLE=api", "WE_LISTEN_ADDR="+apiAddr)}}
 	for i := 0; i < *workers; i++ {
 		procs = append(procs, &proc{name: fmt.Sprintf("worker-%d", i+1), bin: *bin,
 			env: append(append([]string{}, common...), "WE_ROLE=worker", "WE_LISTEN_ADDR=127.0.0.1:0")})
 	}
-	go procs[0].run()
-	defer func() {
+	var supervisors sync.WaitGroup
+	supervisors.Go(procs[0].run)
+	stopRoles := sync.OnceFunc(func() {
 		for _, p := range procs {
 			p.stop()
 		}
-		time.Sleep(2500 * time.Millisecond)
-	}()
+		supervisors.Wait()
+	})
+	defer stopRoles()
 	readyClient := &http.Client{Timeout: 250 * time.Millisecond}
 	waitReady := func(d time.Duration) bool {
 		deadline := time.Now().Add(d)
@@ -430,7 +496,7 @@ func run() {
 		must(fmt.Errorf("the API process did not become ready"))
 	}
 	for _, p := range procs[1:] {
-		go p.run()
+		supervisors.Go(p.run)
 	}
 
 	sk := &sink{byID: map[string][]seen{}, timeout: destTimeout, rnd: rand.New(rand.NewPCG(seed, 7)), faults: map[string]int{}, stage: make(chan int, 16)}
@@ -445,13 +511,12 @@ func run() {
 	var me struct {
 		Workspaces []struct{ ID string } `json:"workspaces"`
 	}
-	must(a.call("POST", "/auth/setup", map[string]any{"setup_token": "chaos", "email": "chaos@example.com", "name": "Chaos", "password": "chaos test password"}, &me))
+	must(a.call("POST", "/auth/setup", map[string]any{"setup_token": setupToken, "email": "chaos@example.com", "name": "Chaos", "password": "chaos test password"}, &me))
 	a.ws = me.Workspaces[0].ID
 	must(a.call("PATCH", "/workspace", map[string]any{"ingest_rate_per_sec": 100000}, nil))
 	var ep struct{ ID, URL string }
 	must(a.call("POST", "/endpoints", map[string]any{"name": "chaos"}, &ep))
 	var dest struct{ ID string }
-	const maxAttempts = 6
 	must(a.call("POST", "/destinations", map[string]any{"name": "sink", "url": "http://" + ln.Addr().String() + "/hook", "timeout_ms": int(destTimeout.Milliseconds()),
 		"max_concurrency": loadSlots, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &dest))
@@ -471,7 +536,7 @@ func run() {
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &c1Dest))
 	must(a.call("POST", "/routes", map[string]any{"endpoint_id": c1Ep.ID, "name": "all", "destination_ids": []string{c1Dest.ID}}, nil))
 
-	rep := report{Date: time.Now().UTC().Format(time.RFC3339), Seed: seed, Duration: duration.String(), Rate: *rate, Workers: *workers, Postgres: pgVersion,
+	rep := report{Accounting: account, Date: time.Now().UTC().Format(time.RFC3339), Seed: seed, Duration: duration.String(), Rate: *rate, Workers: *workers, Postgres: pgVersion,
 		Faults: map[string]int{}, Deliveries: map[string]int{}, Attempts: map[string]int{}, Restarts: map[string]int{}}
 	fmt.Printf("seed %d, %s of load at %d events/s, %d worker processes, lease %s\n", seed, *duration, *rate, *workers, leaseDuration)
 
@@ -481,11 +546,23 @@ func run() {
 		sent  atomic.Int64
 	)
 	sender := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 64}}
+	probeConfig, err := pgx.ParseConfig(scopedURL)
+	must(err)
+	account.Refusals = []timedRefusal{}
+	account.Probes = []timedProbe{}
+	account.Crashes = []timedCrash{}
+	account.RefusalDetails = []refusalDetail{}
+	var probeMu sync.Mutex
+	var probeRuns [][]timedProbe
+	loadStarted := time.Now()
+	var faultIntake, healthyIntake intake
 	loadCtx, stopLoad := context.WithTimeout(ctx, *duration)
 	defer stopLoad()
-	var wg sync.WaitGroup
+	var offers, observations sync.WaitGroup
 	tick := time.NewTicker(time.Second / time.Duration(*rate))
+	offeringDone := make(chan struct{})
 	go func() {
+		defer close(offeringDone)
 		defer tick.Stop()
 		for n := 0; ; n++ {
 			select {
@@ -494,22 +571,32 @@ func run() {
 			case <-tick.C:
 			}
 			sent.Add(1)
-			wg.Add(1)
+			offers.Add(1)
 			go func(n int) {
-				defer wg.Done()
+				defer offers.Done()
 				req, _ := http.NewRequest("POST", ep.URL, strings.NewReader(fmt.Sprintf(`{"n":%d,"seed":%d}`, n, seed)))
 				req.Header.Set("Content-Type", "application/json")
+				offeredAt := time.Since(loadStarted).Nanoseconds()
 				resp, err := sender.Do(req)
-				if err != nil {
-					return
+				// Do returns final response headers. Reading the bounded reason can
+				// finish later without moving the observed HTTP status across recovery.
+				repliedAt := time.Since(loadStarted).Nanoseconds()
+				status, reason, stage := 0, "", int64(refusalStageUnknown)
+				if err == nil {
+					status = resp.StatusCode
+					reason, stage = observeResponseDetail(resp)
 				}
-				io.Copy(io.Discard, resp.Body) //nolint:errcheck
-				resp.Body.Close()
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					ackMu.Lock()
+				bodyAt := time.Since(loadStarted).Nanoseconds()
+				ackMu.Lock()
+				faultIntake.record(status, reason)
+				if status >= 200 && status < 300 {
 					acked[n] = resp.Header.Get("X-Wrongendpoint-Event-Id")
-					ackMu.Unlock()
 				}
+				if status == http.StatusServiceUnavailable && reason == "unavailable" {
+					account.Refusals = append(account.Refusals, timedRefusal{int64(n), offeredAt, repliedAt})
+					account.RefusalDetails = append(account.RefusalDetails, refusalDetail{bodyAt, stage})
+				}
+				ackMu.Unlock()
 			}(n)
 		}
 	}()
@@ -543,43 +630,82 @@ faults:
 		faultNo++
 		switch {
 		case x < 0.40:
-			inject("SIGKILL " + w.name)
-			w.signal(syscall.SIGKILL)
+			if w.signal(syscall.SIGKILL) {
+				inject("SIGKILL " + w.name)
+			}
 		case x < 0.70:
+			if !w.signal(syscall.SIGSTOP) {
+				continue
+			}
 			inject(fmt.Sprintf("SIGSTOP %s for %s (longer than the lease)", w.name, frozenWorkerPause))
-			w.signal(syscall.SIGSTOP)
 			pauses.Add(1)
 			go func() { defer pauses.Done(); time.Sleep(frozenWorkerPause); w.signal(syscall.SIGCONT) }()
 		case x < 0.85:
-			inject("SIGKILL api")
-			procs[0].signal(syscall.SIGKILL)
+			if procs[0].signal(syscall.SIGKILL) {
+				inject("SIGKILL api")
+			}
 		default:
 			if *pgContainer == "" || time.Since(lastPG) < 20*time.Second {
 				continue
 			}
-			inject("SIGKILL postgres")
-			must(fixture.Container(*pgContainer, dbURL))
-			must(fixture.DedicatedCluster(ctx, dbURL))
+			// A maintenance connection (including autovacuum) can make
+			// a legitimate dedicated cluster briefly ineligible. Recheck
+			// every guard together before allowing the destructive fault.
+			for tries := 0; ; tries++ {
+				must(fixture.Container(ctx, *pgContainer, dbURL))
+				err := fixture.DedicatedCluster(ctx, dbURL)
+				if err == nil {
+					break
+				}
+				if tries == 8 {
+					must(err)
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			epoch := int64(faultNo)
+			observations.Go(func() {
+				observationCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				probes := observeOutage(observationCtx, probeConfig, loadStarted, epoch)
+				probeMu.Lock()
+				probeRuns = append(probeRuns, probes)
+				probeMu.Unlock()
+			})
+			crash := timedCrash{0: epoch, 1: time.Since(loadStarted).Nanoseconds()}
 			if err := docker("kill", "-s", "KILL", *pgContainer); err != nil {
 				must(fmt.Errorf("docker kill %s: %w", *pgContainer, err))
 			}
+			crash[2] = time.Since(loadStarted).Nanoseconds()
+			inject("SIGKILL postgres")
+			stopped := make(chan int64, 1)
+			go func() { stopped <- observeStoppedContainer(ctx, *pgContainer, loadStarted) }()
 			time.Sleep(time.Duration(500+rnd.IntN(2000)) * time.Millisecond)
+			crash[4] = time.Since(loadStarted).Nanoseconds()
 			must(docker("start", *pgContainer))
 			lastPG = time.Now()
+			crash[5] = lastPG.Sub(loadStarted).Nanoseconds()
+			if observed := <-stopped; observed < crash[4] {
+				crash[3] = observed
+			}
+			account.Crashes = append(account.Crashes, crash)
 		}
 	}
-	wg.Wait()
+	<-offeringDone
+	offers.Wait()
 	pauses.Wait()
 
 	faultsStopped := time.Now()
 	for _, p := range procs {
 		p.signal(syscall.SIGCONT)
 	}
-	sk.healthy.Store(true)
+	sinkCut := sk.endFaults()
 	fmt.Println("faults stopped; waiting for the system to settle")
 	var db *pgx.Conn
 	for i := 0; ; i++ {
-		if db, err = fixture.Open(ctx, dbURL, false); err == nil {
+		if _, err = fixture.ApplicationURL(ctx, scopedURL); err == nil {
+			db, err = pgx.Connect(ctx, scopedURL)
+		}
+		if err == nil {
 			break
 		}
 		if i > 300 {
@@ -588,16 +714,25 @@ faults:
 		time.Sleep(200 * time.Millisecond)
 	}
 	defer db.Close(ctx)
-	countOpen := func() int {
-		var n int
-		must(db.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending', 'running')`).Scan(&n))
-		return n
-	}
 	isDrained := func() bool {
 		var drained bool
 		return db.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM deliveries WHERE status='pending') AND NOT EXISTS(SELECT 1 FROM deliveries WHERE status='running')`).Scan(&drained) == nil && drained
 	}
-	rep.DrainStart = countOpen()
+	firstSnapshot, read := observeBoundary(ctx, db)
+	snapshotAt := time.Now()
+	account.Timing = &boundaryTiming{
+		DrainOriginNS: faultsStopped.Sub(loadStarted).Nanoseconds(), SinkSwitchNS: sinkCut.Sub(loadStarted).Nanoseconds(),
+		FirstSnapshotNS: snapshotAt.Sub(loadStarted).Nanoseconds(),
+	}
+	ids := make([]string, 0, len(acked))
+	for _, id := range acked {
+		ids = append(ids, id)
+	}
+	admission := tally{eventTally: firstSnapshot.eventTally}
+	account.finish("fault", sinkCut.Sub(loadStarted), 0, faultIntake, repeatedIDs(ids), tally{}, admission)
+	account.finish("transition", snapshotAt.Sub(sinkCut), read, intake{}, 0, admission, firstSnapshot)
+	printDatabaseSample(ctx, db, "drain_start")
+	rep.DrainStart = firstSnapshot.Due + firstSnapshot.Delayed + firstSnapshot.Running
 	settled := false
 	for time.Since(faultsStopped) < 4*time.Minute {
 		if isDrained() {
@@ -609,22 +744,30 @@ faults:
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	rep.SettleSecs = time.Since(faultsStopped).Seconds()
-	rep.DrainEnd = countOpen()
+	settleTime := time.Since(faultsStopped)
+	rep.SettleSecs = settleTime.Seconds()
+	settled = settled && settleTime <= 4*time.Minute
+	atDrain, read := observeBoundary(ctx, db)
+	drainCut := time.Now()
+	rep.DrainEnd = atDrain.Due + atDrain.Delayed + atDrain.Running
+	account.finish("drain", drainCut.Sub(snapshotAt), read, intake{}, 0, firstSnapshot, atDrain)
+	printDatabaseSample(ctx, db, "drain_end")
 	fmt.Printf("drain: %d open at start, %d open at end, %.3f seconds\n", rep.DrainStart, rep.DrainEnd, rep.SettleSecs)
 	time.Sleep(destTimeout + 2*time.Second)
 
 	probeOK := 0
 	const probes = 25
+	probeIDs := []string{}
 	if waitReady(30 * time.Second) {
-		probeIDs := []string{}
 		for i := 0; i < probes; i++ {
 			req, _ := http.NewRequest("POST", ep.URL, strings.NewReader(fmt.Sprintf(`{"probe":%d,"seed":%d}`, i, seed)))
 			if resp, err := sender.Do(req); err == nil {
-				resp.Body.Close()
+				healthyIntake.record(resp.StatusCode, observeResponse(resp))
 				if resp.StatusCode == 200 {
 					probeIDs = append(probeIDs, resp.Header.Get("X-Wrongendpoint-Event-Id"))
 				}
+			} else {
+				healthyIntake.record(0, "")
 			}
 		}
 		deadline := time.Now().Add(30 * time.Second)
@@ -635,6 +778,23 @@ faults:
 	}
 	rep.Recovery = fmt.Sprintf("%d of %d events sent after the faults were accepted and delivered", probeOK, probes)
 	time.Sleep(time.Second)
+
+	atHealthy, read := observeBoundary(ctx, db)
+	healthyCut := time.Now()
+	account.finish("healthy", healthyCut.Sub(drainCut), read, healthyIntake, repeatedIDs(probeIDs), atDrain, atHealthy)
+
+	// Probe completion cannot move the fault cutoff, extend sink faults or
+	// postpone the live drain deadline. Join after the last measured interval.
+	observations.Wait()
+	sort.Slice(probeRuns, func(i, j int) bool { return probeRuns[i][0][0] < probeRuns[j][0][0] })
+	for _, probes := range probeRuns {
+		account.Probes = append(account.Probes, probes...)
+	}
+	windows, err := corroboratedWindows(account.Probes, account.Crashes)
+	must(err)
+	confirmed := witnessedRefusals(account.Refusals, windows)
+	account.OutageRefusals = &confirmed
+	fmt.Printf("503/unavailable: %d observed, %d witnessed against PostgreSQL\n", faultIntake.Refused["503/unavailable"], confirmed)
 
 	type staleRound struct{ eventID, note string }
 	var staleRounds []staleRound
@@ -791,13 +951,30 @@ faults:
 		cancelRounds = append(cancelRounds, cancelInFlight(round))
 	}
 
+	// Freeze writers before taking the history snapshot. Graceful settlement
+	// here can change history but cannot change the recorded live deadline.
+	stopRoles()
+	for _, p := range procs {
+		raw, err := json.Marshal(p.cost)
+		must(err)
+		fmt.Printf("process_cost %s %s\n", p.name, raw)
+	}
+	shutdown, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	must(sinkServer.Shutdown(shutdown))
+	sk.handlers.Wait()
+	afterIntervals := account.accountReceiver(sk.byID, destTimeout, []time.Time{loadStarted, sinkCut, snapshotAt, drainCut, healthyCut})
+	account.AfterIntervals = &afterIntervals
+	history, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	must(err)
+	defer history.Rollback(ctx) //nolint:errcheck
 	type delivery struct {
 		id, eventID, status string
 		attempts, max       int
 	}
 	stored := map[int][]string{}
 	eventN := map[string]int{}
-	rows, err := db.Query(ctx, `SELECT id::text, (convert_from(body, 'UTF8')::jsonb->>'n')::int FROM events WHERE convert_from(body, 'UTF8')::jsonb ? 'n'`)
+	rows, err := history.Query(ctx, `SELECT id::text, (convert_from(body, 'UTF8')::jsonb->>'n')::int FROM events WHERE convert_from(body, 'UTF8')::jsonb ? 'n'`)
 	must(err)
 	for rows.Next() {
 		var id string
@@ -809,7 +986,7 @@ faults:
 	must(rows.Err())
 	deliveries := map[string]*delivery{}
 	perEvent := map[string]int{}
-	rows, err = db.Query(ctx, `SELECT d.id::text, d.event_id::text, d.status, d.attempt_count, d.max_attempts FROM deliveries d
+	rows, err = history.Query(ctx, `SELECT d.id::text, d.event_id::text, d.status, d.attempt_count, d.max_attempts FROM deliveries d
 		JOIN events e ON e.id = d.event_id WHERE convert_from(e.body, 'UTF8')::jsonb ? 'n'`)
 	must(err)
 	for rows.Next() {
@@ -821,7 +998,7 @@ faults:
 	}
 	must(rows.Err())
 	attemptRows := map[string]map[int]string{}
-	rows, err = db.Query(ctx, `SELECT delivery_id::text, attempt, status FROM delivery_attempts`)
+	rows, err = history.Query(ctx, `SELECT delivery_id::text, attempt, status FROM delivery_attempts`)
 	must(err)
 	for rows.Next() {
 		var id, status string
@@ -840,6 +1017,7 @@ faults:
 
 	total := int(sent.Load())
 	rep.Sent, rep.Acked, rep.NotAcked, rep.Stored = total, len(acked), total-len(acked), len(eventN)
+	account.SinkDraws = &sk.draws
 	rep.SinkReqs, rep.SinkFaults = sk.requests.Load(), sk.faults
 	for _, p := range procs {
 		rep.Restarts[p.name] = int(p.starts.Load())
@@ -882,6 +1060,7 @@ faults:
 			bad = append(bad, fmt.Sprintf("event %s (n=%d) has %d deliveries", id, n, perEvent[id]))
 		}
 	}
+
 	add("I3", "Every stored event has exactly one delivery for the one matching route. An event without its delivery does not exist, also when the process died right after the commit.", len(eventN), bad)
 
 	bad = nil
@@ -1042,7 +1221,7 @@ faults:
 		var id, status string
 		var attempts int
 		var rowsStatus []string
-		if err := db.QueryRow(ctx, `SELECT d.id::text, d.status, d.attempt_count,
+		if err := history.QueryRow(ctx, `SELECT d.id::text, d.status, d.attempt_count,
 			ARRAY(SELECT a.status FROM delivery_attempts a WHERE a.delivery_id = d.id ORDER BY a.attempt)
 			FROM deliveries d WHERE d.event_id = $1`, sr.eventID).Scan(&id, &status, &attempts, &rowsStatus); err != nil {
 			bad = append(bad, fmt.Sprintf("round %d: %v", i+1, err))
@@ -1072,7 +1251,7 @@ faults:
 		var id, status string
 		var attempts int
 		var rowsStatus []string
-		if err := db.QueryRow(ctx, `SELECT d.id::text, d.status, d.attempt_count,
+		if err := history.QueryRow(ctx, `SELECT d.id::text, d.status, d.attempt_count,
 			ARRAY(SELECT a.status FROM delivery_attempts a WHERE a.delivery_id = d.id ORDER BY a.attempt)
 			FROM deliveries d WHERE d.event_id = $1`, sr.eventID).Scan(&id, &status, &attempts, &rowsStatus); err != nil {
 			bad = append(bad, fmt.Sprintf("late-success round %d: %v", i+1, err))
@@ -1134,6 +1313,10 @@ faults:
 
 	rep.Checks = checks
 	rep.Pass = true
+	if err := account.checkAdmission(); err != nil {
+		rep.Pass = false
+		fmt.Println("FAIL admission:", err)
+	}
 	for _, c := range checks {
 		if c.Violations > 0 {
 			rep.Pass = false
