@@ -15,6 +15,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -26,7 +27,7 @@ type approvalUse struct {
 	budget                           int
 	revision                         int64
 	expiresAt                        time.Time
-	approverID                       string
+	approverID, replaySet            string
 }
 
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -77,6 +78,7 @@ func (s *Server) registerApprovals() {
 	type input struct {
 		Body struct {
 			Revision    int64  `json:"revision" minimum:"1" doc:"Workspace configuration revision reviewed by the approver."`
+			ReplaySet   string `json:"replay_set,omitempty" pattern:"^[a-f0-9]{64}$" doc:"Complete set digest from the reviewed replay preview. Required for event replays through routes."`
 			ActorKind   string `json:"actor_kind" enum:"user,token"`
 			ActorID     string `json:"actor_id" format:"uuid"`
 			Operation   string `json:"operation" maxLength:"80"`
@@ -108,6 +110,11 @@ func (s *Server) registerApprovals() {
 		if err != nil {
 			return nil, errInvalid("request_body", "Provide a JSON request.")
 		}
+		actorID, parseErr := uuid.Parse(b.ActorID)
+		if parseErr != nil {
+			return nil, errInvalid("actor_id", "Provide a valid principal ID.")
+		}
+		b.ActorID = actorID.String()
 		target := b.ActorID
 		if b.ActorKind == "token" {
 			t, err := s.store.GetToken(ctx, p.WorkspaceID, target)
@@ -122,9 +129,18 @@ func (s *Server) registerApprovals() {
 		if _, err = s.store.WorkspaceForUser(ctx, p.WorkspaceID, target); err != nil {
 			return nil, s.mapStoreErr(err, "The member")
 		}
+		if b.Operation == "create-replay" {
+			var replay api.ReplayInput
+			if json.Unmarshal([]byte(b.RequestBody), &replay) != nil {
+				return nil, errInvalid("request_body", "Provide the reviewed replay request.")
+			}
+			if len(replay.EventIDs) > 0 && (replay.Target == "routes" || (replay.Target == "" && replay.DestinationID == "")) && b.ReplaySet == "" {
+				return nil, errInvalid("replay_set", "Supply the set digest from the routed replay preview.")
+			}
+		}
 		nonce := ids.Token(32)
-		tag, err := s.store.DB(ctx).Exec(ctx, `INSERT INTO action_approvals(nonce_hash,workspace_id,approver_id,actor_kind,actor_id,operation,path,body_hash,revision,budget,expires_at)
- SELECT $1,id,$3,$4,$5,$6,$7,$8,approval_revision,$9,clock_timestamp()+interval '5 minutes' FROM workspaces WHERE id=$2 AND approval_revision=$10 FOR SHARE`, digest([]byte(nonce)), p.WorkspaceID, p.UserID, b.ActorKind, b.ActorID, b.Operation, b.Path, hash, b.Budget, b.Revision)
+		tag, err := s.store.DB(ctx).Exec(ctx, `INSERT INTO action_approvals(nonce_hash,workspace_id,approver_id,actor_kind,actor_id,operation,path,body_hash,revision,budget,expires_at,replay_set)
+ SELECT $1,id,$3,$4,$5,$6,$7,$8,approval_revision,$9,clock_timestamp()+interval '5 minutes',$11 FROM workspaces WHERE id=$2 AND approval_revision=$10 FOR SHARE`, digest([]byte(nonce)), p.WorkspaceID, p.UserID, b.ActorKind, b.ActorID, b.Operation, b.Path, hash, b.Budget, b.Revision, b.ReplaySet)
 		if err != nil {
 			return nil, s.mapStoreErr(err, "approval")
 		}
@@ -170,8 +186,8 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 	}
 	err := db.QueryRow(ctx, `DELETE FROM action_approvals a USING memberships m,users u
  WHERE a.nonce_hash=$1 AND a.workspace_id=$2 AND a.actor_kind=$3 AND a.actor_id=$4 AND a.operation=$5 AND a.path=$6 AND a.body_hash=$7 AND a.revision=$8
- AND a.expires_at>clock_timestamp() AND m.workspace_id=a.workspace_id AND m.user_id=a.approver_id AND m.role IN ('admin','owner') AND u.id=m.user_id AND u.disabled_at IS NULL
- RETURNING a.budget,a.approver_id,a.revision,a.expires_at`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev).Scan(&a.budget, &a.approverID, &a.revision, &a.expiresAt)
+ AND a.approver_id<>$9::uuid AND a.expires_at>clock_timestamp() AND m.workspace_id=a.workspace_id AND m.user_id=a.approver_id AND m.role IN ('admin','owner') AND u.id=m.user_id AND u.disabled_at IS NULL
+ RETURNING a.budget,a.approver_id,a.revision,a.expires_at,a.replay_set`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev, p.UserID).Scan(&a.budget, &a.approverID, &a.revision, &a.expiresAt, &a.replaySet)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errForbidden("The approval is absent, expired, used, or does not match this request and revision.")
 	}
@@ -191,18 +207,19 @@ func approvalBudget(ctx context.Context) (int, bool) {
 	return a.budget, true
 }
 
-// The suite has consumed its nonce, but each dispatch still belongs to the
+// After nonce consumption, each approved dispatch still belongs to the
 // reviewed revision. The last check follows all configuration and credential
 // reads, so only a request prepared at that revision can be dispatched.
-func (s *Server) checkSuiteDispatch(ctx context.Context) error {
+func (s *Server) checkDispatchAuthority(ctx context.Context) error {
 	a, _ := ctx.Value(approvalKey{}).(*approvalUse)
-	if a == nil {
-		return nil
-	}
+
 	if recheck, ok := ctx.Value(recheckKey).(func() error); ok {
 		if err := recheck(); err != nil {
 			return err
 		}
+	}
+	if a == nil {
+		return nil
 	}
 	var current int
 	err := s.store.DB(ctx).QueryRow(ctx, `SELECT 1 FROM workspaces w
@@ -211,7 +228,7 @@ func (s *Server) checkSuiteDispatch(ctx context.Context) error {
 		AND u.id=$4 AND u.disabled_at IS NULL AND m.role IN ('admin','owner') FOR SHARE OF w,u,m`,
 		mustPrincipal(ctx).WorkspaceID, a.revision, a.expiresAt, a.approverID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errForbidden("The test suite approval expired or its reviewed configuration changed.")
+		return errForbidden("The approval expired or its reviewed configuration changed.")
 	}
 	return s.mapStoreErr(err, "approval")
 }

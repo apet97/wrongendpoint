@@ -157,9 +157,8 @@ func Infer(data []byte) (map[string]any, error) {
 				}
 				if i == 0 {
 					items = shape
-				} else if !reflect.DeepEqual(items, shape) {
+				} else if items != nil && !reflect.DeepEqual(items, shape) {
 					items = nil
-					break
 				}
 			}
 			if items != nil {

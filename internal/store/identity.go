@@ -336,9 +336,18 @@ func (s *Store) ListAudit(ctx context.Context, ws string, action string, p PageP
 }
 
 func (s *Store) ListProjects(ctx context.Context, ws string) ([]api.Project, error) {
-	return queryAll[api.Project](ctx, s.Pool, `SELECT id, name, description, created_at FROM projects WHERE workspace_id = $1 ORDER BY name LIMIT 500`, ws)
+	return queryAll[api.Project](ctx, s.DB(ctx), `SELECT id, name, description, created_at FROM projects WHERE workspace_id = $1 ORDER BY name LIMIT 500`, ws)
 }
 
+func (s *Store) CountProjectsForCreate(ctx context.Context, ws string) (int, error) {
+	db := s.DB(ctx)
+	if _, err := db.Exec(ctx, `SELECT 1 FROM workspaces WHERE id=$1 FOR UPDATE`, ws); err != nil {
+		return 0, err
+	}
+	var n int
+	err := db.QueryRow(ctx, `SELECT count(*) FROM projects WHERE workspace_id=$1`, ws).Scan(&n)
+	return n, err
+}
 func (s *Store) CreateProject(ctx context.Context, ws, name, description string) (*api.Project, error) {
 	return queryOne[api.Project](ctx, s.DB(ctx), `INSERT INTO projects (id, workspace_id, name, description) VALUES ($1, $2, $3, $4)
 		RETURNING id, name, description, created_at`, ids.New(), ws, name, description)

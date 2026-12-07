@@ -63,20 +63,39 @@ func auditOperations(file *ast.File, stack []ast.Node, info *types.Info) []strin
 		return []string{op}
 	}
 	for _, n := range slices.Backward(stack) {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-			continue
+		var owner *ast.Ident
+		switch decl := n.(type) {
+		case *ast.AssignStmt:
+			if len(decl.Lhs) == 1 && len(decl.Rhs) == 1 {
+				if _, ok := decl.Rhs[0].(*ast.FuncLit); ok {
+					owner, _ = decl.Lhs[0].(*ast.Ident)
+				}
+			}
+		case *ast.FuncDecl:
+			owner = decl.Name
 		}
-		name, ok := assign.Lhs[0].(*ast.Ident)
-		if _, closure := assign.Rhs[0].(*ast.FuncLit); !ok || !closure {
+		if owner == nil {
 			continue
 		}
 		var ops []string
 		ast.PreorderStack(file, nil, func(n ast.Node, parents []ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if id, ok := call.Fun.(*ast.Ident); ok && info.Uses[id] == info.Defs[name] {
-					ops = append(ops, registeredOperation(parents))
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var id *ast.Ident
+			switch f := call.Fun.(type) {
+			case *ast.Ident:
+				id = f
+			case *ast.SelectorExpr:
+				id = f.Sel
+			}
+			if id != nil && info.Uses[id] == info.Defs[owner] {
+				callers := auditOperations(file, parents, info)
+				if len(callers) == 0 {
+					callers = []string{""}
 				}
+				ops = append(ops, callers...)
 			}
 			return true
 		})

@@ -227,7 +227,11 @@ func TestCLI(t *testing.T) {
 	if code != 0 || suite["status"] != "passed" || localHits != 1 {
 		t.Fatalf("local run: exit %d, %s %s", code, out, errOut)
 	}
-	if runs := f.c.Get("/test-runs?test_case_id=" + tc["id"].(string)).Want(200).Items(); len(runs) != 2 || runs[0]["runner"] != "cli" {
+	history := "/test-runs?test_case_id=" + tc["id"].(string)
+	if shared := f.c.Get(history).Want(200).Items(); len(shared) != 1 || shared[0]["runner"] != "server" {
+		t.Fatal("an unclassified local result entered shared capture history")
+	}
+	if runs := f.c.Get(history + "&reveal=true").Want(200).Items(); len(runs) != 2 || runs[0]["runner"] != "cli" {
 		t.Fatalf("the local run must be reported to the server: %v", runs)
 	}
 	code, out, _ = r.run("test", "run", "--all", "--target-url", local.URL, "--secret", "wrong", "--format", "junit", "--no-report")

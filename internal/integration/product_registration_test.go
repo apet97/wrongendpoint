@@ -53,7 +53,7 @@ var handlerAudits = []string{
 	"revoke-token token.revoke",
 	"rotate-endpoint-url endpoint.rotate_url",
 	"rotate-token token.rotate",
-	"test-destination destination.test",
+	"test-destination destination.test", "run-test-case destination.test", "run-test-suite destination.test",
 	"update-destination destination.update",
 	"update-endpoint endpoint.update",
 	"update-mock mock.update",

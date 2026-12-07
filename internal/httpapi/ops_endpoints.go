@@ -445,12 +445,17 @@ func (s *Server) registerEndpoints() {
 			if err != nil {
 				return nil, err
 			}
+			var check func() error
 			if _, bound := approvalBudget(ctx); bound {
+				check = func() error { return s.checkDispatchAuthority(ctx) }
 				if err := s.store.Atomic(ctx, s.consumeApproval); err != nil {
 					return nil, s.mapStoreErr(err, "approval")
 				}
 			}
-			res := s.ingest.Capture(ctx, e.Token, req)
+			res, err := s.ingest.CaptureAuthorized(ctx, e.Token, req, check)
+			if err != nil {
+				return nil, err
+			}
 			if res.ErrorCode != "" {
 				return nil, newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
 			}

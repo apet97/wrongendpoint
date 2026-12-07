@@ -189,21 +189,33 @@ func (s *Store) DeleteTestCase(ctx context.Context, ws, id string) error {
 
 const testRunCols = `id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label, created_at`
 
-func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun) (*api.TestRun, error) {
+func (s *Store) CaptureRunPolicy(ctx context.Context, ws string, tc *api.TestCase) (json.RawMessage, error) {
+	var policy json.RawMessage
+	err := s.DB(ctx).QueryRow(ctx, `SELECT test_capture_policy(c) FROM test_cases c WHERE workspace_id=$1 AND id=$2 AND updated_at=$3`, ws, tc.ID, tc.UpdatedAt).Scan(&policy)
+	if err == nil && len(policy) == 0 {
+		err = ErrNotFound
+	}
+	return policy, err
+}
+
+const sharedTestRun = `NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_id=test_runs.workspace_id
+    AND c.id=test_runs.test_case_id AND c.source_event_id IS NOT NULL AND (c.capture_input IS DISTINCT FROM 'projected'
+    OR test_runs.capture_policy IS NULL OR test_runs.capture_policy IS DISTINCT FROM test_capture_policy(c)))`
+
+func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun, policy json.RawMessage) (*api.TestRun, error) {
 	if r.Results == nil {
 		r.Results = []api.AssertionResult{}
 	}
-	return queryOne[api.TestRun](ctx, s.Pool, `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+testRunCols,
-		ids.New(), ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel)
+	return queryOne[api.TestRun](ctx, s.Pool, `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label,capture_policy)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,$13) RETURNING `+testRunCols,
+		ids.New(), ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel, policy)
 }
 
 func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams, includeProtected bool) (api.Page[api.TestRun], error) {
 	limit := p.limit()
 	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM test_runs
 		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR test_case_id = $3) AND ($4 = '' OR status = $4)
-		  AND ($6 OR NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_id=test_runs.workspace_id
-			AND c.id=test_runs.test_case_id AND c.source_event_id IS NOT NULL AND c.capture_input IS DISTINCT FROM 'projected'))
+		  AND ($6 OR `+sharedTestRun+`)
 		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1, includeProtected)
 	if err != nil {
 		return api.Page[api.TestRun]{}, err
@@ -211,13 +223,18 @@ func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string,
 	return page(rows, limit, func(r api.TestRun) string { return r.ID }), nil
 }
 
-func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*api.TestRun, error) {
-	return queryOne[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM test_runs WHERE workspace_id = $1 AND id = $2`, ws, id)
+type TestRunRecord struct {
+	api.TestRun
+	Shared bool
 }
 
-func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string) (map[string]*api.TestRun, error) {
+func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*TestRunRecord, error) {
+	return queryOne[TestRunRecord](ctx, s.DB(ctx), `SELECT `+testRunCols+`, `+sharedTestRun+` AS shared FROM test_runs WHERE workspace_id=$1 AND id=$2`, ws, id)
+}
+
+func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string, includeProtected bool) (map[string]*api.TestRun, error) {
 	rows, err := queryAll[api.TestRun](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+` FROM test_runs
-		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) ORDER BY test_case_id, id DESC`, ws, testCaseIDs)
+		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) AND ($3 OR `+sharedTestRun+`) ORDER BY test_case_id, id DESC`, ws, testCaseIDs, includeProtected)
 	if err != nil {
 		return nil, err
 	}

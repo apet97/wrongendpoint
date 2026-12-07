@@ -258,7 +258,7 @@ func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Requ
 			return Result{}, err
 		}
 	}
-	res := s.capture(ctx, token, req, start, c, loadErr)
+	res := s.capture(ctx, token, req, start, c, loadErr, authorize != nil)
 	result := "accepted"
 	switch {
 	case res.ErrorCode != "":
@@ -274,7 +274,7 @@ func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Requ
 	return res, nil
 }
 
-func (s *Service) capture(ctx context.Context, token string, req *Request, now time.Time, c *endpointConfig, err error) Result {
+func (s *Service) capture(ctx context.Context, token string, req *Request, now time.Time, c *endpointConfig, err error, pinDestinations bool) Result {
 	if errors.Is(err, errUnknownEndpoint) {
 		return refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
 	}
@@ -396,6 +396,9 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 					ID: ids.New(), EventID: ev.ID, DestinationID: d.ID, RouteID: &r.ID, Trigger: "route",
 					MaxAttempts: d.RetryPolicy.MaxAttempts,
 					DeadlineAt:  now.Add(time.Duration(d.RetryPolicy.MaxAgeSeconds) * time.Second),
+				}
+				if pinDestinations {
+					nd.DestinationVersion = &d.DispatchVersion
 				}
 				if nd.MaxAttempts < 1 {
 					nd.MaxAttempts = 1

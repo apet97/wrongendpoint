@@ -317,7 +317,7 @@ func TestDataPlaneCredentialBoundaryLegacy(t *testing.T) {
 		if bytes.Contains(detail.Raw, []byte(secret)) || !bytes.Contains(detail.Raw, []byte("trace=keep")) || detail.Map()["payload_sealed"] != seal {
 			t.Fatal("legacy reveal projection mismatch")
 		}
-		f.c.Post("/replays", map[string]any{"event_ids": []string{legacy.ID}, "target": "destination", "destination_id": dest}).Want(201)
+		f.c.Post("/replays", map[string]any{"event_ids": []string{legacy.ID}, "target": "destination", "release_original": true, "destination_id": dest}).Want(201)
 		f.waitDeliveries("&event_id="+legacy.ID, "succeeded", 1, 10*time.Second)
 		reqs := sink.Requests()
 		wire := reqs[len(reqs)-1].Header

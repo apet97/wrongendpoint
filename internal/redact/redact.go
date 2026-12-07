@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -350,4 +351,19 @@ func IsSensitiveHeader(name string) bool {
 	}
 	l := strings.ToLower(name)
 	return strings.Contains(l, "secret") || strings.Contains(l, "password") || strings.HasSuffix(l, "-token") || strings.HasSuffix(l, "-api-key")
+}
+
+// MergePolicies preserves all masks when a projected delivery is replayed under
+// a different policy. Deduplication bounds repeated replays of the same policy.
+func MergePolicies(a, b api.Redaction) api.Redaction {
+	union := func(x, y []string) []string {
+		out := slices.Clone(x)
+		for _, v := range y {
+			if !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	return api.Redaction{Headers: union(a.Headers, b.Headers), Patterns: union(a.Patterns, b.Patterns), JSONFields: union(a.JSONFields, b.JSONFields)}
 }

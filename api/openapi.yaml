@@ -699,6 +699,9 @@ components:
         next_attempt_at:
           format: date-time
           type: string
+        release_original:
+          description: This replay was authorized to release the original capture to its reviewed destination.
+          type: boolean
         replay_id:
           format: uuid
           type: string
@@ -795,6 +798,9 @@ components:
         next_attempt_at:
           format: date-time
           type: string
+        release_original:
+          description: This replay was authorized to release the original capture to its reviewed destination.
+          type: boolean
         replay_id:
           format: uuid
           type: string
@@ -2176,6 +2182,10 @@ components:
           description: Exact workspace API path, without /api/v1.
           maxLength: 256
           type: string
+        replay_set:
+          description: Complete set digest from the reviewed replay preview. Required for event replays through routes.
+          pattern: ^[a-f0-9]{64}$
+          type: string
         request_body:
           description: Exact JSON request, preserving field order. Whitespace between JSON tokens is ignored. Omit for an empty body.
           maxLength: 1048576
@@ -3347,6 +3357,9 @@ components:
         note:
           maxLength: 500
           type: string
+        release_original:
+          description: Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited.
+          type: boolean
         target:
           description: "For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id."
           enum:
@@ -3427,9 +3440,13 @@ components:
             - "null"
         items_truncated:
           type: boolean
+        replay_set:
+          description: Digest of all resolved event, route and destination tuples, including items beyond the preview page.
+          type: string
         requires_confirmation:
           type: boolean
       required:
+        - replay_set
         - event_count
         - delivery_count
         - requires_confirmation
@@ -5893,6 +5910,9 @@ paths:
                         next_attempt_at:
                           format: date-time
                           type: string
+                        release_original:
+                          description: This replay was authorized to release the original capture to its reviewed destination.
+                          type: boolean
                         replay_id:
                           format: uuid
                           type: string
@@ -9238,7 +9258,7 @@ paths:
       x-required-scope: deliveries:read
     post:
       description: |-
-        A replay creates new deliveries (new identifiers) that reference the original, unmodified event. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require an independent approval.
+        A replay creates new deliveries (new identifiers) using the projected source request. The reviewed destination and credential version apply to every attempt. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require an independent approval.
 
         Requires workspace role `member` or higher. API tokens need the `replays:write` scope.
       operationId: create-replay
@@ -10278,7 +10298,7 @@ paths:
   /test-runs/report:
     post:
       description: |-
-        Used by `wrongendpoint test run` to store the result of a test that it executed against a service on the developer's machine.
+        Used by `wrongendpoint test run` to store local results. For capture-derived cases, the server cannot verify the local input policy. Read these results through audited history with test_case_id and reveal=true.
 
         Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: report-test-run

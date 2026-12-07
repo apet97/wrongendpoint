@@ -50,10 +50,8 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
   const ready = !isEvents || target === 'routes' || destinationId !== '';
   useEffect(() => {
     setNonce('');
-    if (!ready) {
-      setPreview(null);
-      return;
-    }
+    setPreview(null);
+    if (!ready) return;
     let stale = false;
     const t = setTimeout(async () => {
       try {
@@ -229,6 +227,8 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
           <details>
             <summary>Request for the approving administrator</summary>
             <pre className="mono">{JSON.stringify(input(), null, 2)}</pre>
+            <p>Include this replay set digest in the approval.</p>
+            <code style={{ overflowWrap: 'anywhere' }}>{preview.replay_set}</code>
           </details>
           <Field label="Independent approval" hint={`Ask another workspace administrator to approve these ${count} deliveries. Enter the single-use nonce.`}>
           {id => <input id={id} className="input" type="password" autoComplete="off" value={nonce} onChange={e => setNonce(e.target.value.trim())} />}

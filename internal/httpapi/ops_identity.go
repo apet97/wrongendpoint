@@ -881,11 +881,11 @@ func (s *Server) registerIdentity() {
 	regAtomic(s, http.MethodPost, "/projects", "create-project", tagProjects, "Create a project", perm(api.RoleMember, "workspace:admin"),
 		func(ctx context.Context, in *projectIn) (*Out[api.Project], error) {
 			p := mustPrincipal(ctx)
-			list, err := s.store.ListProjects(ctx, p.WorkspaceID)
+			count, err := s.store.CountProjectsForCreate(ctx, p.WorkspaceID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "projects")
 			}
-			if len(list) >= 200 {
+			if count >= 200 {
 				return nil, errLimit("The workspace has the maximum number of projects (200).")
 			}
 			pr, err := s.store.CreateProject(ctx, p.WorkspaceID, strings.TrimSpace(in.Body.Name), in.Body.Description)

@@ -163,12 +163,13 @@ type IngestRoute struct {
 }
 
 type IngestDestination struct {
-	RouteID     string
-	ID          string
-	Name        string
-	URL         string
-	RetryPolicy api.RetryPolicy
-	Usable      bool
+	DispatchVersion int64
+	RouteID         string
+	ID              string
+	Name            string
+	URL             string
+	RetryPolicy     api.RetryPolicy
+	Usable          bool
 }
 
 func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, requireVerified bool) ([]IngestRoute, error) {
@@ -177,7 +178,7 @@ func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, require
 	if err != nil || len(routes) == 0 {
 		return routes, err
 	}
-	dests, err := queryAll[IngestDestination](ctx, s.DB(ctx), `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy,
+	dests, err := queryAll[IngestDestination](ctx, s.DB(ctx), `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy, d.dispatch_version,
 		(d.archived_at IS NULL AND (NOT $3 OR d.verified_at IS NOT NULL)) AS usable
 		FROM route_destinations rd
 		JOIN routes r ON r.id = rd.route_id AND r.workspace_id = rd.workspace_id

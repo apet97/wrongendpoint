@@ -112,6 +112,8 @@ test.describe('signed in', () => {
     await page.getByRole('button', { name: 'New token' }).click();
     await page.getByLabel('Name', { exact: true }).fill('Audited agent');
     await page.getByLabel('Require independent approval for writes').check();
+    await page.getByRole('button', { name: 'Read only', exact: true }).click();
+    await expect(page.getByLabel('replays:release-original', { exact: true })).not.toBeChecked();
     await page.getByRole('button', { name: 'Create token' }).click();
     await page.getByRole('button', { name: 'Done' }).click();
     await page.reload();

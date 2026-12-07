@@ -605,8 +605,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apiErr)
 		return
 	}
-	if !p.Allows(perm(api.RoleViewer, "events:read")) {
-		writeError(w, r, newError(http.StatusForbidden, "insufficient_scope", "The live stream requires the events:read scope."))
+	eventsRead := perm(api.RoleViewer, "events:read")
+	deliveriesRead := perm(api.RoleViewer, "deliveries:read")
+	if !p.Allows(eventsRead) && !p.Allows(deliveriesRead) {
+		writeError(w, r, newError(http.StatusForbidden, "insufficient_scope", "The live stream requires events:read or deliveries:read."))
 		return
 	}
 	q := r.URL.Query()
@@ -615,10 +617,15 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, newError(http.StatusBadRequest, "", "endpoint_id and mock_id must be identifiers."))
 		return
 	}
-	if types := q.Get("types"); types != "" {
-		f.Types = map[string]bool{}
-		for _, t := range strings.Split(types, ",") {
-			f.Types[strings.TrimSpace(t)] = true
+	requested := strings.Split(q.Get("types"), ",")
+	f.Types = map[string]bool{"resync": true}
+	for _, kind := range requested {
+		kind = strings.TrimSpace(kind)
+		if (kind == "" || kind == "event") && p.Allows(eventsRead) {
+			f.Types["event"] = true
+		}
+		if (kind == "" || kind == "delivery") && p.Allows(deliveriesRead) {
+			f.Types["delivery"] = true
 		}
 	}
 	if s.hub.Count(p.WorkspaceID) >= 200 {
@@ -663,8 +670,21 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			}
 		case m := <-sub.C:
 			current, e := s.authenticate(r, true, false)
-			if e != nil || current.ActorID() != p.ActorID() || current.WorkspaceID != p.WorkspaceID || !current.Allows(perm(api.RoleViewer, "events:read")) {
+			if e != nil || current.ActorID() != p.ActorID() || current.WorkspaceID != p.WorkspaceID || (!current.Allows(eventsRead) && !current.Allows(deliveriesRead)) {
 				return
+			}
+			switch m.Type {
+			case "resync":
+			case "event":
+				if !current.Allows(eventsRead) {
+					continue
+				}
+			case "delivery":
+				if !current.Allows(deliveriesRead) {
+					continue
+				}
+			default:
+				continue
 			}
 			var sb strings.Builder
 			if sub.Lagged() {

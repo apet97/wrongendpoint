@@ -137,7 +137,7 @@ func (s *Server) editView(ctx context.Context, table, ws, id, parent string) (an
 		if err != nil {
 			return nil, err
 		}
-		if err := s.lastTestRun(ctx, ws, t); err != nil {
+		if err := s.lastTestRun(ctx, ws, t, false); err != nil {
 			return nil, err
 		}
 		s.displayTestCase(ctx, ws, t)

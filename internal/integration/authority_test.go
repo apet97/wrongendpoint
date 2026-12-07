@@ -41,7 +41,11 @@ func authorizeAction(t testing.TB, c *testutil.Client, kind, actor, op, path str
 		request = string(b)
 	}
 	rev := c.Get("/agent-approvals/revision").Want(200).Map()["revision"]
-	return c.Post("/agent-approvals", map[string]any{"revision": rev, "actor_kind": kind, "actor_id": actor, "operation": op, "path": path, "request_body": request, "budget": budget}).Want(200).Str("nonce")
+	issue := map[string]any{"revision": rev, "actor_kind": kind, "actor_id": actor, "operation": op, "path": path, "request_body": request, "budget": budget}
+	if op == "create-replay" {
+		issue["replay_set"] = c.Post("/replays/preview", body).Want(200).Str("replay_set")
+	}
+	return c.Post("/agent-approvals", issue).Want(200).Str("nonce")
 }
 
 func TestPrincipalMembershipInventory(t *testing.T) {

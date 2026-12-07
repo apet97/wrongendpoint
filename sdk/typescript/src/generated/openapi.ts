@@ -1550,7 +1550,7 @@ export interface paths {
         put?: never;
         /**
          * Replay events or deliveries
-         * @description A replay creates new deliveries (new identifiers) that reference the original, unmodified event. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require an independent approval.
+         * @description A replay creates new deliveries (new identifiers) using the projected source request. The reviewed destination and credential version apply to every attempt. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require an independent approval.
          *
          *     Requires workspace role `member` or higher. API tokens need the `replays:write` scope.
          */
@@ -1884,7 +1884,7 @@ export interface paths {
         put?: never;
         /**
          * Record a test run executed by the CLI
-         * @description Used by `wrongendpoint test run` to store the result of a test that it executed against a service on the developer's machine.
+         * @description Used by `wrongendpoint test run` to store local results. For capture-derived cases, the server cannot verify the local input policy. Read these results through audited history with test_case_id and reveal=true.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -2479,6 +2479,8 @@ export interface components {
             modified: boolean;
             /** Format: date-time */
             next_attempt_at: string;
+            /** @description This replay was authorized to release the original capture to its reviewed destination. */
+            release_original?: boolean;
             /** Format: uuid */
             replay_id?: string;
             /** Format: uuid */
@@ -2527,6 +2529,8 @@ export interface components {
             modified: boolean;
             /** Format: date-time */
             next_attempt_at: string;
+            /** @description This replay was authorized to release the original capture to its reviewed destination. */
+            release_original?: boolean;
             /** Format: uuid */
             replay_id?: string;
             /** Format: uuid */
@@ -3167,6 +3171,8 @@ export interface components {
             operation: string;
             /** @description Exact workspace API path, without /api/v1. */
             path: string;
+            /** @description Complete set digest from the reviewed replay preview. Required for event replays through routes. */
+            replay_set?: string;
             /** @description Exact JSON request, preserving field order. Whitespace between JSON tokens is ignored. Omit for an empty body. */
             request_body?: string;
             /**
@@ -3642,6 +3648,8 @@ export interface components {
             /** @description Edits to apply. Allowed only for a single event or delivery. */
             modifications?: components["schemas"]["ReplayModifications"];
             note?: string;
+            /** @description Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited. */
+            release_original?: boolean;
             /**
              * @description For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id.
              * @enum {string}
@@ -3681,6 +3689,8 @@ export interface components {
             event_count: number;
             items: components["schemas"]["ReplayPlanItem"][] | null;
             items_truncated: boolean;
+            /** @description Digest of all resolved event, route and destination tuples, including items beyond the preview page. */
+            replay_set: string;
             requires_confirmation: boolean;
         };
         RequestPreview: {
@@ -5250,6 +5260,8 @@ export interface operations {
                             modified?: boolean;
                             /** Format: date-time */
                             next_attempt_at?: string;
+                            /** @description This replay was authorized to release the original capture to its reviewed destination. */
+                            release_original?: boolean;
                             /** Format: uuid */
                             replay_id?: string;
                             /** Format: uuid */

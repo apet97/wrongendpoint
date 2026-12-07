@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"sort"
@@ -192,8 +194,8 @@ func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.Tes
 	return nil
 }
 
-func (s *Server) lastTestRun(ctx context.Context, ws string, t *api.TestCase) error {
-	last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID})
+func (s *Server) lastTestRun(ctx context.Context, ws string, t *api.TestCase, includeProtected bool) error {
+	last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID}, includeProtected)
 	if err == nil {
 		t.LastRun = last[t.ID]
 	}
@@ -272,10 +274,35 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
-	if err := s.openTestCaseHeaders(ctx, ws, tc); err != nil {
+	var policy json.RawMessage
+	if tc.CaptureInput == "projected" {
+		var err error
+		policy, err = s.store.CaptureRunPolicy(ctx, ws, tc)
+		if err != nil {
+			return nil, s.mapStoreErr(err, "The source policy")
+		}
+		body, err := decodeBody(tc.Request.Body, tc.Request.BodyEncoding)
+		if err != nil {
+			return nil, err
+		}
+		tc.Request.Query = redact.RawQuery(tc.Request.Query)
+		var masks []api.Redaction
+		if err := json.Unmarshal(policy, &masks); err != nil || len(masks) != 2 {
+			return nil, newError(503, "policy_unavailable", "The source policy could not be loaded.")
+		}
+		for _, cfg := range masks {
+			tc.Request.Headers, _ = redact.Headers(tc.Request.Headers, cfg.Headers)
+			body, _, _ = redact.Body(body, cfg)
+		}
+		if tc.Request.BodyEncoding == "base64" {
+			tc.Request.Body = base64.StdEncoding.EncodeToString(body)
+		} else {
+			tc.Request.Body = string(body)
+		}
+	} else if err := s.openTestCaseHeaders(ctx, ws, tc); err != nil {
 		run.Status, run.Error = "error", "the stored credential headers could not be read"
 		run.DurationMs = int(time.Since(start).Milliseconds())
-		saved, ierr := s.store.InsertTestRun(ctx, ws, run)
+		saved, ierr := s.store.InsertTestRun(ctx, ws, run, policy)
 		if ierr != nil {
 			return nil, s.mapStoreErr(ierr, "test run")
 		}
@@ -295,8 +322,22 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		Body: tc.Request.Body, BodyEncoding: tc.Request.BodyEncoding, Signing: signing}
 
 	var authorizeDispatch func() error
-	if _, bound := approvalBudget(ctx); bound {
-		authorizeDispatch = func() error { return s.checkSuiteDispatch(ctx) }
+	if _, bound := approvalBudget(ctx); bound || ctx.Value(recheckKey) != nil || policy != nil {
+		authorizeDispatch = func() error {
+			if err := s.checkDispatchAuthority(ctx); err != nil {
+				return err
+			}
+			if policy != nil {
+				live, err := s.store.CaptureRunPolicy(ctx, ws, tc)
+				if err != nil {
+					return s.mapStoreErr(err, "The capture policy")
+				}
+				if !bytes.Equal(policy, live) {
+					return errConflict("precondition_failed", "The capture policy changed before dispatch.")
+				}
+			}
+			return nil
+		}
 	}
 
 	switch tc.Target.Type {
@@ -345,7 +386,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		obs.DurationMs = int(time.Since(start).Milliseconds()) + int(resp.Delay.Milliseconds())
 		eventID = resp.EventID
 	case "destination":
-		d, err := s.store.GetDestination(ctx, ws, tc.Target.ID, s.requireVerified())
+		d, destAuth, err := s.store.DestinationForDispatch(ctx, ws, tc.Target.ID, s.requireVerified())
 		if err != nil {
 			fail("the target destination no longer exists")
 			break
@@ -359,11 +400,6 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		req, err := s.buildSend(ctx, ws, nil, send, "test")
 		if err != nil {
 			fail(err.Error())
-			break
-		}
-		destAuth, err := s.store.DestinationAuth(ctx, ws, d.ID)
-		if err != nil {
-			fail("the destination credentials could not be read")
 			break
 		}
 		target, _ := url.Parse(d.URL)
@@ -383,7 +419,12 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			break
 		}
 		// All URL, credential and request bytes are now pinned in memory.
-		if err := s.checkSuiteDispatch(ctx); err != nil {
+		if authorizeDispatch != nil {
+			if err := authorizeDispatch(); err != nil {
+				return nil, err
+			}
+		}
+		if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"test_case_id": tc.ID, "dispatch_version": d.DispatchVersion}); err != nil {
 			return nil, err
 		}
 		resp, err := s.outbound.Do(ctx, outbound.Request{Method: outReq.Method, URL: outReq.URL, Headers: sendHeaders, Body: outReq.Body,
@@ -421,9 +462,18 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		run.Response = &api.TestResponse{Status: obs.Status, Headers: maskHeaders(obs.Headers, api.Redaction{}), Body: view, DurationMs: obs.DurationMs, EventID: eventID}
 	}
 	run.DurationMs = int(time.Since(start).Milliseconds())
-	saved, err := s.store.InsertTestRun(ctx, ws, run)
+	saved, err := s.store.InsertTestRun(ctx, ws, run, policy)
 	if err != nil {
 		return nil, s.mapStoreErr(err, "test run")
+	}
+	if policy != nil {
+		latest, err := s.store.GetTestRun(ctx, ws, saved.ID)
+		if err != nil {
+			return nil, s.mapStoreErr(err, "The test run")
+		}
+		if !latest.Shared {
+			return nil, errForbidden("The source policy changed. This result requires an audited history read.")
+		}
 	}
 	return saved, nil
 }
@@ -437,14 +487,21 @@ func (s *Server) registerTests() {
 	const tag = "Testing"
 	read, write := perm(api.RoleViewer, "tests:read"), perm(api.RoleMember, "tests:write")
 
-	authorizeCaptureRun := func(ctx context.Context, tc *api.TestCase) error {
-		if !protectedTestInput(tc) {
+	authorizeCaptureHistory := func(ctx context.Context, tc *api.TestCase) error {
+		if tc.SourceEventID == nil {
 			return nil
 		}
 		if _, err := s.computationEvent(ctx, *tc.SourceEventID, true); err != nil {
 			return err
 		}
 		return s.audit(ctx, "event.diagnose", "event", *tc.SourceEventID, map[string]any{"test_case_id": tc.ID})
+	}
+
+	authorizeCaptureRun := func(ctx context.Context, tc *api.TestCase) error {
+		if protectedTestInput(tc) {
+			return authorizeCaptureHistory(ctx, tc)
+		}
+		return nil
 	}
 
 	reg(s, http.MethodGet, "/templates", "list-templates", tag, "List sample webhook payloads", read,
@@ -547,7 +604,7 @@ func (s *Server) registerTests() {
 			for i, t := range pg.Items {
 				caseIDs[i] = t.ID
 			}
-			last, err := s.store.LastTestRuns(ctx, ws, caseIDs)
+			last, err := s.store.LastTestRuns(ctx, ws, caseIDs, false)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test runs")
 			}
@@ -604,7 +661,7 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			if err := s.lastTestRun(ctx, ws, t); err != nil {
+			if err := s.lastTestRun(ctx, ws, t, in.Reveal && p.HasScope("diagnostics:original")); err != nil {
 				return nil, s.mapStoreErr(err, "The last test run")
 			}
 			if in.Reveal {
@@ -697,7 +754,7 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			if err := s.lastTestRun(ctx, ws, updated); err != nil {
+			if err := s.lastTestRun(ctx, ws, updated, false); err != nil {
 				return nil, s.mapStoreErr(err, "The last test run")
 			}
 			s.displayTestCase(ctx, ws, updated)
@@ -929,7 +986,7 @@ func (s *Server) registerTests() {
 				if ctx.Err() != nil {
 					break
 				}
-				if err := s.checkSuiteDispatch(ctx); err != nil {
+				if err := s.checkDispatchAuthority(ctx); err != nil {
 					return nil, err
 				}
 				if err := authorizeCaptureRun(ctx, &cases[i]); err != nil {
@@ -973,7 +1030,7 @@ func (s *Server) registerTests() {
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The test case")
 				}
-				if err := authorizeCaptureRun(ctx, tc); err != nil {
+				if err := authorizeCaptureHistory(ctx, tc); err != nil {
 					return nil, err
 				}
 			}
@@ -990,16 +1047,16 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test run")
 			}
-			if r.TestCaseID != nil {
+			if !r.Shared && r.TestCaseID != nil {
 				tc, err := s.store.GetTestCase(ctx, mustPrincipal(ctx).WorkspaceID, *r.TestCaseID)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The test case")
 				}
-				if err := authorizeCaptureRun(ctx, tc); err != nil {
+				if err := authorizeCaptureHistory(ctx, tc); err != nil {
 					return nil, err
 				}
 			}
-			return out(*r), nil
+			return out(r.TestRun), nil
 		})
 
 	type reportIn struct {
@@ -1017,10 +1074,10 @@ func (s *Server) registerTests() {
 				b.Response.Body.Data, b.Response.Body.Truncated = b.Response.Body.Data[:128<<10], true
 			}
 			run, err := s.store.InsertTestRun(ctx, p.WorkspaceID, &api.TestRun{TestCaseID: &t.ID, TestName: t.Name, Status: b.Status, Runner: "cli",
-				TargetLabel: b.TargetLabel, DurationMs: b.DurationMs, Results: b.Results, Response: b.Response, Error: b.Error, ActorLabel: p.Label()})
+				TargetLabel: b.TargetLabel, DurationMs: b.DurationMs, Results: b.Results, Response: b.Response, Error: b.Error, ActorLabel: p.Label()}, nil)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test run")
 			}
 			return out(*run), nil
-		}, status(http.StatusCreated), maxBody(2<<20), describe("Used by `wrongendpoint test run` to store the result of a test that it executed against a service on the developer's machine."))
+		}, status(http.StatusCreated), maxBody(2<<20), describe("Used by `wrongendpoint test run` to store local results. For capture-derived cases, the server cannot verify the local input policy. Read these results through audited history with test_case_id and reveal=true."))
 }

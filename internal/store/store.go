@@ -25,6 +25,7 @@ type DBTX interface {
 }
 
 type Store struct {
+	requireVerified bool
 	Pool            *pgxpool.Pool
 	Box             *secrets.Box
 	shortSearch     shortPageHints
@@ -33,7 +34,7 @@ type Store struct {
 }
 
 func New(pool *pgxpool.Pool, box *secrets.Box, cfg *config.Config) *Store {
-	return &Store{Pool: pool, Box: box, dataCredentials: cfg.DataCredentials(), searchVersion: cfg.PublicSearchVersion()}
+	return &Store{requireVerified: cfg.DestinationVerification == "required", Pool: pool, Box: box, dataCredentials: cfg.DataCredentials(), searchVersion: cfg.PublicSearchVersion()}
 }
 
 func (s *Store) Tx(ctx context.Context, fn func(tx pgx.Tx) error) error {

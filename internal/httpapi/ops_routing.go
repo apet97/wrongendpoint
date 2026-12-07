@@ -115,17 +115,12 @@ func (s *Server) renderPreview(ctx context.Context, ws string, ev *store.EventRo
 	if err != nil {
 		return nil, err
 	}
+	return renderProjectedPreview(ctx, ev, t, ov, bodyOv, dest, cfg)
+}
+
+func renderProjectedPreview(ctx context.Context, ev *store.EventRow, t *rules.Transform, ov *store.RequestOverride, bodyOv []byte, dest *api.Destination, cfg api.Redaction) (*api.RequestPreview, error) {
 	if ov != nil {
-		// Stored replay overrides can contain protected values of their own.
-		input := delivery.ApplyOverride(ev, ov, bodyOv)
-		projected := *ev
-		projected.Method, projected.ContentType, projected.Body = input.Method, input.ContentType, input.Body
-		projected.Headers = make([]api.Header, len(input.Headers))
-		for i, h := range input.Headers {
-			projected.Headers[i] = api.Header{Name: h[0], Value: h[1]}
-		}
-		projected.Project(cfg)
-		ev = &projected
+		ev = delivery.ProjectRequest(ev, ov, bodyOv, cfg)
 	}
 	req, err := delivery.BuildRequest(ctx, ev, t, nil, nil, dest.URL)
 	if err != nil {
@@ -445,7 +440,7 @@ func (s *Server) registerRouting() {
 	reg(s, http.MethodPost, "/destinations/{id}/test", "test-destination", tag, "Send a test request to a destination", write,
 		func(ctx context.Context, in *IDIn) (*Out[testOut], error) {
 			p := mustPrincipal(ctx)
-			d, err := s.store.GetDestination(ctx, p.WorkspaceID, in.ID, s.requireVerified())
+			d, auth, err := s.store.DestinationForDispatch(ctx, p.WorkspaceID, in.ID, s.requireVerified())
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
 			}
@@ -455,17 +450,13 @@ func (s *Server) registerRouting() {
 			if d.ArchivedAt != nil {
 				return nil, errConflict("destination_archived", "The destination is archived.")
 			}
-			auth, err := s.store.DestinationAuth(ctx, p.WorkspaceID, d.ID)
-			if err != nil {
-				return nil, s.mapStoreErr(err, "The destination")
-			}
 			body := []byte(`{"type":"wrongendpoint.test","message":"Test request from WrongEndpoint"}`)
 			req := &rules.OutRequest{Method: http.MethodPost, URL: d.URL, Body: body, Headers: [][2]string{{"Content-Type", "application/json"}}}
 			send, _, err := delivery.Finalize(req, delivery.DeliveryIdentity{}, auth, time.Now())
 			if err != nil {
 				return nil, errInvalid("auth", err.Error())
 			}
-			if err := s.audit(ctx, "destination.test", "destination", d.ID, nil); err != nil {
+			if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"dispatch_version": d.DispatchVersion}); err != nil {
 				return nil, err
 			}
 			start := time.Now()

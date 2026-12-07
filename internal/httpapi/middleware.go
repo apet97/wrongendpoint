@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,13 +144,13 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		}
 		ctx = huma.WithValue(ctx, approvalKey{}, use)
 	}
-	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-test-suite" {
+	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-test-suite" || ctx.Operation().OperationID == "send-to-endpoint" || ctx.Operation().OperationID == "create-replay" {
 		recheck := func() error {
 			live, err := s.authenticate(r, !perm.Account, false)
 			if err != nil {
 				return err
 			}
-			if live.WorkspaceID != p.WorkspaceID || live.ActorID() != p.ActorID() || !live.Allows(perm) {
+			if live.WorkspaceID != p.WorkspaceID || live.Kind != p.Kind || live.ActorID() != p.ActorID() || live.Role != p.Role || !slices.Equal(live.Scopes, p.Scopes) || live.ApprovalRequired != p.ApprovalRequired || !live.Allows(perm) {
 				return errForbidden("Access to this resource has changed.")
 			}
 			return nil

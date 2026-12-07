@@ -351,6 +351,7 @@ type DestinationHealth struct {
 }
 
 type Destination struct {
+	DispatchVersion    int64             `json:"-"`
 	CircuitBreaker     *CircuitBreaker   `json:"circuit_breaker,omitempty"`
 	ID                 string            `json:"id" format:"uuid"`
 	ProjectID          *string           `json:"project_id,omitempty" format:"uuid"`
@@ -475,6 +476,7 @@ type RoutePreview struct {
 }
 
 type Delivery struct {
+	ReleaseOriginal  bool       `json:"release_original,omitempty" doc:"This replay was authorized to release the original capture to its reviewed destination."`
 	ID               string     `json:"id" format:"uuid"`
 	EventID          string     `json:"event_id" format:"uuid"`
 	DestinationID    string     `json:"destination_id" format:"uuid"`
@@ -534,13 +536,14 @@ type ReplayModifications struct {
 }
 
 type ReplayInput struct {
-	EventIDs      []string             `json:"event_ids,omitempty" maxItems:"1000" doc:"Events to replay. Mutually exclusive with delivery_ids."`
-	DeliveryIDs   []string             `json:"delivery_ids,omitempty" maxItems:"1000" doc:"Deliveries to replay as new deliveries to the same destination."`
-	Target        string               `json:"target,omitempty" enum:"routes,destination" doc:"For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id."`
-	DestinationID string               `json:"destination_id,omitempty" format:"uuid"`
-	Modifications *ReplayModifications `json:"modifications,omitempty" doc:"Edits to apply. Allowed only for a single event or delivery."`
-	Note          string               `json:"note,omitempty" maxLength:"500"`
-	Confirm       bool                 `json:"confirm,omitempty" doc:"Legacy client acknowledgement. Bulk replay requires an independent approval."`
+	ReleaseOriginal bool                 `json:"release_original,omitempty" doc:"Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited."`
+	EventIDs        []string             `json:"event_ids,omitempty" maxItems:"1000" doc:"Events to replay. Mutually exclusive with delivery_ids."`
+	DeliveryIDs     []string             `json:"delivery_ids,omitempty" maxItems:"1000" doc:"Deliveries to replay as new deliveries to the same destination."`
+	Target          string               `json:"target,omitempty" enum:"routes,destination" doc:"For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id."`
+	DestinationID   string               `json:"destination_id,omitempty" format:"uuid"`
+	Modifications   *ReplayModifications `json:"modifications,omitempty" doc:"Edits to apply. Allowed only for a single event or delivery."`
+	Note            string               `json:"note,omitempty" maxLength:"500"`
+	Confirm         bool                 `json:"confirm,omitempty" doc:"Legacy client acknowledgement. Bulk replay requires an independent approval."`
 }
 
 type ReplayPlanItem struct {
@@ -553,6 +556,7 @@ type ReplayPlanItem struct {
 }
 
 type ReplayPreview struct {
+	ReplaySet            string           `json:"replay_set" doc:"Digest of all resolved event, route and destination tuples, including items beyond the preview page."`
 	EventCount           int              `json:"event_count"`
 	DeliveryCount        int              `json:"delivery_count" doc:"Number of deliveries the replay would create."`
 	RequiresConfirmation bool             `json:"requires_confirmation"`

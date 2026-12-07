@@ -12,7 +12,7 @@ var AllScopes = []string{
 	"destinations:read", "destinations:write",
 	"routes:read", "routes:write",
 	"deliveries:read", "deliveries:write",
-	"replays:write",
+	"replays:write", "replays:release-original",
 	"mocks:read", "mocks:write",
 	"tests:read", "tests:write",
 	"workspace:read", "workspace:admin",
