@@ -194,6 +194,39 @@ def validate_markdown(path, mode, data):
         raise ValueError("unrecognized benchmark Markdown")
 
 
+def validate_accounting(account):
+    reject_extra_fields(account, {"binary_sha256", "harness_sha256", "allocation_sha256", "machine", "durability", "intervals", "api_transport"})
+    if account.get("api_transport", "inherited") not in ("inherited", "peer-checked"):
+        raise ValueError("unexpected API transport")
+    for key in ("binary_sha256", "harness_sha256", "allocation_sha256"):
+        require_match(r"[0-9a-f]{64}", account[key])
+    require_match(MACHINE, account["machine"])
+    if account["durability"] != ["on", "on", "on"] or len(account["intervals"]) != 3:
+        raise ValueError("invalid control configuration")
+    fields = {
+        "seconds", "boundary_read_seconds", "admitted_per_second", "terminals_per_second",
+        "offered", "acknowledged",
+        "unknown_transport", "committed", "accepted", "admitted_deliveries",
+        "terminals", "due_at_end", "delayed_at_end", "running_at_end",
+        "receiver_arrivals", "completed_receiver_service_ns", "repeated_ack_ids",
+    }
+    for name, row in zip(("fault", "drain", "healthy"), account["intervals"]):
+        reject_extra_fields(row, fields | {"name", "refused", "occupied_sink_slot_ns"})
+        if "occupied_sink_slot_ns" in row:
+            measurements(row, ("occupied_sink_slot_ns",))
+        measurements(row, fields)
+        if row["name"] != name:
+            raise ValueError("unexpected control interval")
+        if row["refused"] is not None:
+            for key in row["refused"]:
+                require_match(
+                    r"[1-5][0-9]{2}/(?:unavailable|rate_limited|quota_exceeded|endpoint_paused|"
+                    r"workspace_expired|endpoint_archived|endpoint_not_found|ip_not_allowed|"
+                    r"payload_too_large|bad_request|other)", key,
+                )
+            measurements(row["refused"], row["refused"])
+
+
 def main(mode):
     root = Path(os.environ["WE_FIXTURE_OUTPUT_DIR"])
     report, markdown, fields = {
@@ -268,10 +301,13 @@ def main(mode):
                 "recovery_probe",
                 "process_starts",
                 "destination_concurrency",
+                "recovery_accounting",
                 "invariants",
                 "pass",
             },
         )
+        if "recovery_accounting" in data:
+            validate_accounting(data["recovery_accounting"])
         result["invariants"] = {}
         for row in data["invariants"]:
             reject_extra_fields(row, ("id", "statement", "checked", "violations"))

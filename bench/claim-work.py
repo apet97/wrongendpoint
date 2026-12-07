@@ -1,5 +1,6 @@
 """Measure the real slot-count query against expired history in temporary PostgreSQL tables."""
 
+import argparse
 import json
 import os
 import re
@@ -7,6 +8,10 @@ import subprocess
 from pathlib import Path
 
 from fixture_pg import check_fixture, psql_env
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--plan", action="store_true", help="include the executed slot-count plan and buffers")
+args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
 code = (root / "internal/store/deliveries.go").read_text()
@@ -72,6 +77,7 @@ print(
             "expired": 50000,
             "buffer_visits": buffers,
             "execution_ms": plan["Execution Time"],
+            **({"plan": plan} if args.plan else {}),
         }
     )
 )

@@ -195,6 +195,93 @@ Supply a dedicated cluster with unused maintenance databases for that fault.
 Use `-pg-container=` to exercise application process faults alone.
 The caller owns teardown. A seed repeats the fault schedule. Process timing can vary.
 
+### Comparing recovery on matched admitted work
+
+Keep four measurements in separate records. A fast slot query answers a question about one SQL statement. Only the process tests observe the receiver and settlement.
+
+| Measurement | Workload and observation |
+|---|---|
+| Slot-count SQL | `python3 bench/claim-work.py --plan` executes the store query against 50,000 expired attempts plus live and legacy leases. It emits the actual PostgreSQL plan, buffer visits, elapsed SQL time and occupied slots. |
+| Directed drain | `go test -v ./internal/integration -run '^TestDirectedDrain$' -count=1` admits a backlog before starting any worker. Its default 4,202 rows and seed 1796514538448922000 match the size and seed of the archived short run. |
+| Short chaos | Use `-duration 90s -rate 120 -workers 3` and collect the live four-minute drain, the 25-event recovery probe and the final invariant checks. |
+| Sustained chaos | Repeat with `-duration 20m` on a fresh allocation. Compare against controls of the same duration. |
+
+For a directed comparison, set `WE_CONTROL_SERVER` to the absolute path of the selected executable. The test runs that executable as the API and all three workers in a private fixture schema. Without a selected executable it builds the checkout. Set `WE_DIRECTED_BACKLOG` to the baseline's open count and `WE_SOAK_SEED` to its seed for both sides of a comparison. The archived two-hour repeat starts its drain at 307,158 and uses seed 1796507376275341841. Allow sufficient Go test time for admission, for example `-timeout 1h` at that size. The drain deadline stays at 240 seconds. Each directed input has a unique sequence number and one route to a healthy loopback receiver. Two additional idle destinations preserve the chaos inventory seen by the discovery query. This fixture isolates service of due work. Reproducing the age distribution, prior attempts and expired history of a faulted queue requires the chaos control.
+
+Current API binaries inherit the reserved listener. For a reference binary that predates listener inheritance, the parent retains the reserved listener and forwards each stream only after the kernel identifies the accepted peer socket as belonging to the selected API process. This mode requires `lsof`. Set `WE_BENCH_API_TRANSPORT=peer-checked` on both sides when comparing old and new binaries. Worker-to-receiver traffic goes directly to the allocated sink.
+
+Retain the native test output. A directed result requires a `directed_drain` observation, positive and equal offered, acknowledged and initially due counts, and a native `PASS` for the named test. The test rejects an empty backlog, a missing worker, a missed deadline, an outstanding delivery, a duplicate receiver request or a mismatch between the acknowledged event, the receiver delivery ID and its successful first attempt. The elapsed clock includes worker startup. Preparation, the database observations and final reconciliation have separate boundaries.
+
+#### Control protocol
+
+Reserve the same hardware and PostgreSQL resource limits for both controls and the candidate. Record the source revision, command, seed, server and observer hashes, CPU and memory limits, storage device and PostgreSQL version/settings. Run one measurement at a time. Use a dedicated, owner-labelled crash container with one allocated application database. Each invocation creates a new owner-marked private schema and validates it after reconnecting. Point both `WE_FIXTURE_OUTPUT_DIR` and `-out` at the same fresh, marked external directory. Preserve the original JSON, native output and exit status of failures as well as passes.
+
+Keep admission at 120 offers/s and one delivery per accepted event. Each role has a pool of 10 connections. Each of three workers has concurrency 32, polls every 200 ms and uses a one-second lease margin. The load receiver has 32 slots and a one-second timeout. The scripted receivers retain 4 and 1 slots. Keep the seeded sink behavior, six-attempt policy, backoff with 0.2 jitter, 24-hour retry deadline, crash and pause schedule, directed rounds, recovery probe and drain deadline fixed. The runner checks `fsync`, `synchronous_commit` and `full_page_writes`. Receiver routes are restricted to the fixture host and port.
+
+Collect at least two independent controls at each duration before selecting a repair. For each duration, freeze the minimum and maximum observed offers, admissions, acknowledgements, refusals and unknowns **per interval**, and the observed counts of each injected fault. Compare the candidate against those inclusive bounds with the same observer executable. The only allowed HTTP refusal in this profile is the temporary 503 `unavailable` response. Rate limiting, quota refusal, unexpected deduplication, changed fan-out and missing fault classes invalidate the comparison. Keep the raw receiver behavior distribution, slot peaks and counts for review alongside the matched exposure. The seed controls the fault generator and sink draws. Concurrent arrival order and the worker's retry jitter still vary between executions. For example, pass three full report paths in run order.
+
+```sh
+go run ./bench/cmd/chaos -compare-admission "$CONTROL_ONE,$CONTROL_TWO,$CANDIDATE"
+```
+
+The command checks comparability. Read the candidate's own invariant verdict and live deadline separately. Out-of-band work or missing observations leave the comparison unresolved. Keep a failed baseline available even when all safety invariants pass and only the drain misses its deadline. Repeat the directed test against the integrated binary after changes to claiming, reaping, budgets, transmission behavior, admission, audit or handoff, or measurement cost.
+
+#### Reading the intervals
+
+The `fault` interval covers load with the seeded sink faults enabled. At load end the sender joins every offer and every scheduled resume. The drain clock starts when faults stop, including the time to reconnect to PostgreSQL. The first available database snapshot records the starting backlog. The `drain` interval runs between that snapshot and the live end sample, with no new offers. The `healthy` interval then covers the recovery probe. Scripted fencing checks follow these three intervals. Use the reported interval durations for arrival and terminal rates. Divide occupied sink slot nanoseconds by interval nanoseconds for mean occupied slots. Occupancy ends at handler completion or destination timeout, whichever comes first. Keep the end-sample timestamp and query duration when interpreting a deadline near a boundary.
+
+The sender classifies observed HTTP refusals by bounded product reason. A transport error has an unknown commit outcome. PostgreSQL separately counts committed events, accepted events, admitted deliveries, terminal transitions and the due, delayed and running work still outstanding. Repeated acknowledgement IDs expose deduplication of this unique-input workload. Receiver arrivals count physical requests observed at the sink. Transmissions that fail before arrival are unobserved. The database and receiver boundaries can differ by the recorded read time. At the history cutoff the runner stops and joins all roles, waits for receiver handlers, then reads events, deliveries and attempts in one read-only repeatable-read transaction.
+
+The native output includes cumulative database size, buffer reads/hits, temporary bytes, cluster WAL position, I/O timing when enabled, and instantaneous lock waiters. With `pg_stat_statements` preloaded and installed in the assigned database, native output reports calls, execution time, shared buffers and WAL for destination discovery, claiming, completion, reaping and destination-state updates. Compare deltas on the same database and check for resets. Treat cluster WAL as attributable only on an exclusive cluster. Worker CPU covers process lifetime and RSS is the largest observed single-process high-water mark. On a cgroup v2 database container, the sample includes per-device read/write bytes and operations. Compare the same device across the same postmaster lifetime. The separate `go test -v ./internal/integration -run '^TestDirectedPoolWait$' -count=1` probe uses the checkout's worker role to read actual pgxpool acquire and wait counters at shutdown. Keep this result separate from the selected-binary drain. A zero lock-waiter sample only describes that instant.
+
+The candidate explanations are separable. Growth in claim or reap cost should increase statement time or buffers per call at a larger backlog. Destination serialization should appear as increased wait time while due work accumulates. A slow receiver should increase service time per observed arrival and sustained occupancy as the terminal rate falls. Change one factor per repeat and require a matched backlog and invariant evidence before selecting a repair.
+
+#### Observations from the isolated database
+
+The assigned PostgreSQL 18.6 container ran on a Darwin/arm64 host. Docker reported eight CPUs and 8,319,770,624 bytes of memory, with no additional container CPU or memory cap. PostgreSQL had 128 MiB of shared buffers, 100 maximum connections, I/O timing enabled and all three durability settings on. The database device reported cgroup counters under `254:0`. The supplied reference executable was labelled `33e252fcea` and had SHA-256 `21fa6a0533fd739c91fc53d35350b4235da0bcec554a12cc8630235d1835f237`. The allocated seed was 20261206.
+
+| Measurement | Result |
+|---|---|
+| Slot-count SQL | Three occupied slots among 50,000 expired attempts and 25 buffer visits on both allocated databases. The two executions took 0.032 ms and 0.025 ms. |
+| Directed drain, reference executable | All 4,202 admitted rows were due at startup. All 4,202 succeeded on their first attempt in 8.164 s. The receiver recorded 4,202 requests, peak occupancy three and 0.046 s of cumulative handler service. The quiescent history also contained exactly 4,202 successes. |
+| 90-second controls | Both drained to zero, in 5.886 s and 6.296 s respectively. Each passed all 16 invariants and delivered 25/25 probes. |
+| 20-minute controls | Both delivered 25/25 probes. The first cleared 46,920 open deliveries in 97.458 s and **failed I16**. One arrival reached 33 occupied slots against the limit of 32. The repeat cleared 49,134 in 107.451 s and passed all 16 invariants, with a peak of 32. |
+
+Fault-interval counts for the frozen reference follow. Each admitted event created one delivery. All counted refusals were HTTP 503 `unavailable`, and repeated acknowledgement IDs were zero.
+
+| Load | Offered | Committed / admitted | Acknowledged | Refused | Unknown | Receiver arrivals | Terminals | Due / delayed / running at cut |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 90 s, first | 10,792 | 9,743 | 9,743 | 1,044 | 5 | 10,879 | 6,240 | 3,470 / 2 / 31 |
+| 90 s, repeat | 10,796 | 9,521 | 9,521 | 1,271 | 4 | 10,555 | 6,052 | 3,435 / 6 / 28 |
+| 90 s, held out | 10,793 | 9,609 | 9,609 | 1,181 | 3 | 13,020 | 7,461 | 2,110 / 7 / 31 |
+| 20 min, first | 143,828 | 133,991 | 133,979 | 9,748 | 101 | 151,867 | 87,071 | 46,854 / 12 / 54 |
+| 20 min, repeat | 143,839 | 133,364 | 133,352 | 10,366 | 121 | 147,046 | 84,230 | 49,115 / 0 / 19 |
+
+The held-out 90-second run also used the reference executable. Its native invariants passed and its live drain took 4.475 s. It had three unknown transport outcomes, outside the range of four to five from the first two controls. All three runs counted the same injected faults. The predeclared rule excludes this result from a matched recovery claim. The sustained controls likewise shared fault counts and executable hashes. The first control's slot violation remains a failed safety observation.
+
+During the first 20-minute control's drain the claim update accumulated 6.35 s over 5,539 calls, the completion update 5.53 s over 46,781 calls, and the reaper 3.87 ms over 58 calls. Discovery accumulated 117.83 s and 30.45 million shared-buffer hits. The destination success-state update accumulated 1,314.08 s across concurrent sessions. At one live sample all ten lock waiters were executing that update. Device `254:0` recorded 612,679,680 read bytes and 1,291,567,104 written bytes between drain samples. These include database writeback. The cluster WAL position advanced by 348,388,328 bytes. The receiver averaged 21.62 occupied slots in the fault interval and 0.043 during drain.
+
+In the 4,202-row directed run the three workers used 5.371 s of CPU and the largest single-worker RSS was 61,833,216 bytes. The completion statement ran 4,202 times in 581.3 ms of summed PostgreSQL execution time. The destination success-state update also ran 4,202 times and accumulated 128.64 s across concurrent sessions. All 20 lock waiters sampled while 3,739 deliveries remained due were executing that update. The separate pool probe observed 7,896 waits over 11,777 acquisitions, 40.675 s of summed wait and zero canceled acquisitions.
+
+A read-only repeatable-read comparison during the first sustained control held 68,642 deliveries, of which 22,773 were due. With the worker's production limit of 500, the current discovery query and an ordered per-destination index lookup returned the same destination set. In original / variant / variant / original order, execution took 10.790 / 2.700 / 0.872 / 12.000 ms. The original visited 1,962 shared buffers and the variant visited 359. Neither read a block from disk. This isolates the SQL cost on a queue with one active destination and two idle destinations.
+
+The process comparison used the first sustained control's exact opening backlog of 46,920 and seed 20261206. Both binaries were built from `2a58c923e0d0` with the same build options. The variant changed only the discovery predicate to select the first due row ordered by `next_attempt_at, id` from the existing partial index. Both runs used the same peer-checked API transport, three workers and three destinations. Every offer was acknowledged before startup. Both receivers saw 46,920 first attempts, both live queues reached zero, and both quiescent histories reconciled all identities.
+
+| Matched directed result | Original | Ordered lookup |
+|---|---:|---:|
+| Elapsed drain | 78.944 s | 82.219 s |
+| Successful deliveries/s | 594.35 | 570.67 |
+| Discovery calls / summed SQL time | 16,836 / 25.79 s | 18,600 / 6.00 s |
+| Discovery shared-buffer hits | 9,960,135 | 4,360,743 |
+| Destination success-state update, summed SQL time | 1,261.73 s | 1,281.38 s |
+| Worker CPU, all three processes | 49.28 s | 40.79 s |
+
+Discovery became cheaper. This pair showed no elapsed recovery gain. In each run all 12 sampled lock waiters were updating destination state. Claim settlement, durable writes and connection-pool waits remain candidates for a separate one-factor trial. A separate sparse-queue plan check also weighed against this change. With 50,000 terminal rows, one due row and 100 destinations, the existing query visited three local buffers and the variant visited 102. At the supported 100,000-destination limit they returned the same IDs. The original visited six local buffers (0.037–0.046 ms), while the variant visited 100,638 (49.600–53.842 ms). These PostgreSQL temporary-table plans isolate the cost of polling idle destinations. The experiment supports retaining the existing discovery query.
+
+The original two-hour failure JSON files have SHA-256 `670f14e107914a1dc654b4159c240e0d9c0cc99a78172a733c23edcd380217f6` (978eb46) and `cfc48662990af07e6db87c57b81961feaac12639c05b69b42eaa384ba5676b23` (3102c33). In the second run, clearing 307,158 in 240 seconds required about 1,280 net terminals/s. The live samples showed about 282/s. That gap establishes the missed deadline. The selected reference executable also exercised the archived backlog size and seed on the dedicated fixture. All 307,158 events were acknowledged and all deliveries were initially due. The live sample at 240.046 s found 106,256 successes, 200,874 due and 28 running. The receiver had seen 106,305 requests and its peak occupancy was eight. Graceful shutdown advanced the separate quiescent history to 106,465 successes and 200,693 due. The native test failed its four-minute deadline.
+
+This physical configuration sustained 442.65 terminals/s in that directed run. Clearing the queue required 1,279.83/s. The three workers used 121.25 s of CPU. The sampled database grew from 561,985,215 to 702,641,855 bytes. The smallest host free-space sample during this case was 1,264,390,144 bytes. Discovery accumulated 443.84 s of SQL execution and 46.17 million shared-buffer hits. The success-state update accumulated 2,738.36 s across concurrent sessions. These measurements establish the capacity shortfall with a healthy receiver, fresh first attempts and zero new offers. The cost of durable settlement under destination-row contention, pool waits and the retry history of the two-hour faulted queue remain distinct explanations. No end-to-end repair has qualified on these controls.
+
 ## 3. Deterministic tests
 
 Each test uses a real PostgreSQL server. All are in `internal/integration`.
