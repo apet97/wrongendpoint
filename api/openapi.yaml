@@ -1528,7 +1528,7 @@ components:
             not_acceptable: Request a documented response media type.
             not_cancellable: Read the current delivery status.
             not_found: Check the resource ID and selected workspace.
-            not_retryable: Create a replay to send a completed event again.
+            not_retryable: Check the current delivery status.
             nothing_to_replay: Change the selection and preview the replay again.
             oidc_account_unavailable: Ask the operator to review account linking and signup policy.
             oidc_unavailable: Ask the operator to check issuer discovery and the configured endpoints.

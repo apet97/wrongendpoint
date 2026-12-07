@@ -124,7 +124,7 @@ func (s *Store) RotateEndpointSecret(ctx context.Context, tx pgx.Tx, ws, endpoin
 			FROM (SELECT statement_timestamp()+make_interval(hours => $3) AS at) deadline
 			WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > deadline.at`, ws, endpointID, *hours)
 		if err != nil {
-			return nil, err
+			return nil, mapErr(err)
 		}
 	}
 	return s.AddEndpointSecret(ctx, tx, ws, endpointID, label, value, nil)

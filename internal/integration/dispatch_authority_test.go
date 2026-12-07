@@ -87,7 +87,30 @@ func TestBoundApprovalQueuedVersions(t *testing.T) {
 	f.waitDeliveries("&event_id="+id, "cancelled", 2, 6*time.Second)
 	cancelled := f.waitDeliveries("&event_id="+direct, "cancelled", 1, 6*time.Second)[0]
 	limited := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "retry", "scopes": []string{"deliveries:write"}}).Want(201).Str("secret"))
-	limited.Post("/deliveries/"+cancelled["id"].(string)+"/retry", nil).Want(409)
+	if r := limited.Post("/deliveries/"+cancelled["id"].(string)+"/retry", nil).Want(409); r.Code() != "reviewed_replay_required" {
+		t.Fatal("missing remediation for stale destination binding")
+	}
+	// Execute the retry UPDATE used by the previous (1edf527d) API.
+	deliveryID := cancelled["id"].(string)
+	pinned := countRows(f, `SELECT destination_version FROM deliveries WHERE id=$1`, deliveryID)
+	live := countRows(f, `SELECT dispatch_version FROM destinations WHERE id=$1`, d)
+	if pinned == live {
+		t.Fatal("fixture requires a replaced destination")
+	}
+	tag, err := f.env.App.Pool.Exec(t.Context(), `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
+		max_attempts = dl.attempt_count + greatest(1, coalesce((ds.retry_policy->>'max_attempts')::int, 1)),
+		deadline_at = now() + make_interval(secs => coalesce((ds.retry_policy->>'max_age_seconds')::int, 86400)),
+		destination_version=ds.dispatch_version, manual_retries = dl.manual_retries + 1, updated_at = now()
+		FROM destinations ds
+		WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND ($3::bigint=0 OR ds.dispatch_version=$3)
+		AND (dl.trigger<>'replay' OR dl.replay_projection IS NOT NULL OR ($4 AND dl.release_original AND dl.destination_version=ds.dispatch_version))
+		AND dl.status IN ('dead', 'cancelled')`, f.c.Workspace, deliveryID, live, false)
+	if err != nil || tag.RowsAffected() != 0 || countRows(f, `SELECT destination_version FROM deliveries WHERE id=$1`, deliveryID) != pinned {
+		t.Fatalf("previous API changed a pinned retry: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	if claims, err := f.env.App.Store.ClaimForDestination(t.Context(), d, "current-worker", 10, time.Second); err != nil || len(claims) != 0 {
+		t.Fatalf("current worker acquired a stale retry: count=%d err=%v", len(claims), err)
+	}
 	if countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1 AND status='cancelled'`, direct) != 1 {
 		t.Fatal("retry replaced the reviewed audience")
 	}
@@ -443,11 +466,25 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 		      ($5,$2,$3,$4,'replay','pending',1,now(),now()+interval '1 day')`, dead, ws, event, dest, pending)
 	// Older writers recorded receiver bytes and assertions without credential provenance.
 	oldReceiver := ids.New()
-	exec(`INSERT INTO test_runs(id,workspace_id,test_case_id,status,target_label,results,response,error)
-		VALUES($1,$2,$3,'passed','destination legacy','[{"actual":"historical-echo"}]','{"status":209}','historical-echo')`, oldReceiver, ws, plain)
+	exec(`INSERT INTO test_runs(id,workspace_id,test_case_id,status,target_label,duration_ms,results,response,error)
+		VALUES($1,$2,$3,'passed','destination legacy',87,'[{"actual":"historical-echo"}]','{"status":209,"body":{"data":"historical-echo"}}','historical-echo')`, oldReceiver, ws, plain)
+	// Keep a reader connection (and its cached statement) across the upgrade.
+	reader, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Release()
+	const readResponse = `SELECT response IS NULL FROM test_runs WHERE workspace_id=$1 AND id=$2`
+	var hidden bool
+	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || hidden {
+		t.Fatalf("missing receiver fixture: %v", err)
+	}
 	applied, err := db.Migrate(ctx, pool)
-	if err != nil || len(applied) != len(migrations)-15 || len(applied) < 3 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" {
+	if err != nil || len(applied) != len(migrations)-15 || len(applied) < 4 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" || applied[3] != "0019_api_compatibility" {
 		t.Fatalf("upgrade applied %v: %v", applied, err)
+	}
+	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || !hidden {
+		t.Fatalf("cached previous reader did not protect the response: %v", err)
 	}
 	st := &store.Store{Pool: pool}
 	captured, err := st.GetTestCase(ctx, ws, tc)
@@ -495,6 +532,37 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 			t.Fatal("historical receiver result was not protected")
 		}
 	}
+	// The 1edf527d reader selects these fields directly from test_runs.
+	const previousColumns = `id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label, created_at`
+	const shared = `NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_id=test_runs.workspace_id
+		AND c.id=test_runs.test_case_id AND c.source_event_id IS NOT NULL AND (c.capture_input IS DISTINCT FROM 'projected'
+		OR test_runs.capture_policy IS NULL OR test_runs.capture_policy IS DISTINCT FROM test_capture_policy(c)))`
+	for _, q := range []struct{ name, query, id string }{
+		{"detail", `SELECT ` + previousColumns + `, ` + shared + ` AS shared FROM test_runs WHERE workspace_id=$1 AND id=$2`, oldReceiver},
+		{"history", `SELECT ` + previousColumns + ` FROM test_runs WHERE workspace_id=$1 AND test_case_id=$2 AND ` + shared + ` ORDER BY id DESC`, plain},
+		{"latest", `SELECT DISTINCT ON (test_case_id) ` + previousColumns + ` FROM test_runs WHERE workspace_id=$1 AND test_case_id=$2 AND ` + shared + ` ORDER BY test_case_id,id DESC`, plain},
+	} {
+		var safe bool
+		err := reader.QueryRow(ctx, `SELECT id=$3 AND status='error' AND duration_ms=0 AND results='[]' AND response IS NULL
+			AND error LIKE 'Historical receiver credentials are unknown.%' FROM (`+q.query+`) previous_reader`, ws, q.id, oldReceiver).Scan(&safe)
+		if err != nil || !safe {
+			t.Errorf("previous %s reader did not return the protected history: %v", q.name, err)
+		}
+	}
+	// A writer still using the old INSERT must receive the same projection
+	// immediately. Retention must remove the underlying row as well.
+	late := ids.New()
+	err = reader.QueryRow(ctx, `INSERT INTO test_runs(id,workspace_id,test_case_id,status,target_label,results,response,error,created_at)
+		VALUES ($1,$2,$3,'passed','destination legacy','[{"actual":"fixture-echo"}]','{"status":209}','fixture-echo',now()-interval '60 days')
+		RETURNING response_protected AND status='error' AND duration_ms=0 AND results='[]' AND response IS NULL
+			AND error LIKE 'Historical receiver credentials are unknown.%'`, late, ws, plain).Scan(&hidden)
+	if err != nil || !hidden {
+		t.Fatalf("previous writer received raw output: %v", err)
+	}
+	tag, err := reader.Exec(ctx, `DELETE FROM test_runs WHERE created_at < now()-interval '59 days'`)
+	if err != nil || tag.RowsAffected() != 1 || countRows(f, `SELECT count(*) FROM stored_test_runs WHERE id=$1`, late) != 0 {
+		t.Fatalf("retention failed to remove the expired result: %v", err)
+	}
 	if len(f.c.Get("/test-runs?test_case_id="+plain+"&status=passed").Want(200).Items()) != 0 {
 		t.Fatal("historical status influenced the visible filter")
 	}
@@ -504,7 +572,16 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	if status, id := send(t, f.env.BaseURL+"/in/legacy-token", "{}", nil); status != 503 || id != "" {
 		t.Fatal("over-limit source admitted a capture")
 	}
-	f.c.Post("/endpoints/"+ep+"/secrets", map[string]any{"secret": "new-key", "expire_others_in_hours": 0}).Want(201)
+	secretPath := "/endpoints/" + ep + "/secrets"
+	before := f.c.Get(secretPath).Want(200).Raw
+	overlap := f.c.Post(secretPath, map[string]any{"secret": "overlap", "expire_others_in_hours": 1}).Want(422)
+	if overlap.Code() != "limit_exceeded" || !strings.Contains(overlap.Str("detail"), "zero hours of overlap") {
+		t.Fatal("missing positive-overlap remediation")
+	}
+	if !bytes.Equal(before, f.c.Get(secretPath).Want(200).Raw) {
+		t.Fatal("failed rotation changed the historical keys")
+	}
+	f.c.Post(secretPath, map[string]any{"secret": "new-key", "expire_others_in_hours": 0}).Want(201)
 	keys, err := f.env.App.Store.ActiveEndpointSecrets(ctx, ws, ep)
 	if err != nil || len(keys) != 1 || keys[0].Value != "new-key" {
 		t.Fatal("immediate rotation did not restore bounded verification")

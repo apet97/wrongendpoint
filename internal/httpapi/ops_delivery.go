@@ -583,7 +583,7 @@ func (s *Server) registerDeliveries() {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
 			if d.Status != "dead" && d.Status != "cancelled" {
-				return nil, errConflict("not_retryable", "Only dead or cancelled deliveries can be retried. To send a delivered event again, create a replay.")
+				return nil, s.mapStoreErr(store.ErrNotRetryable, "The delivery")
 			}
 			dest, err := s.store.GetDestination(ctx, ws, d.DestinationID, s.requireVerified())
 			if err != nil {

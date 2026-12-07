@@ -178,3 +178,52 @@ func TestPrincipalSigningKeyBudget(t *testing.T) {
 		t.Fatal("immediate rotation did not retire active keys")
 	}
 }
+
+func TestBoundApprovalConcurrentRetry(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	sink := newSink(t)
+	ep, url := f.endpoint(nil)
+	f.route(ep, []string{f.destination("target", sink.URL, nil)}, nil)
+	_, event := send(t, url, "{}", nil)
+	id := f.deliveries("&event_id=" + event)[0]["id"].(string)
+	f.c.Post("/deliveries/"+id+"/cancel", nil).Want(200)
+
+	// Hold the event until both requests have passed the initial HTTP status
+	// check and reached the retry transaction.
+	ctx := t.Context()
+	tx, err := f.env.App.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT id FROM events WHERE id=$1 FOR UPDATE`, event); err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan *testutil.Resp, 2)
+	for range 2 {
+		go func() { out <- f.c.Post("/deliveries/"+id+"/retry", nil) }()
+	}
+	testutil.Eventually(t, 5*time.Second, "both retry transactions", func() bool {
+		n, err := testutil.BlockedQueries(ctx, f.env.App.Pool, tx, "%FOR KEY SHARE OF ev%")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n == 2
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	queued := 0
+	for range 2 {
+		r := <-out
+		if r.Status == 200 {
+			queued++
+		} else if r.Want(409).Code() != "not_retryable" || bytes.Contains(r.Raw, []byte("replay")) {
+			t.Errorf("unexpected retry conflict: %s", r.Raw)
+		}
+	}
+	if queued != 1 || countRows(f, `SELECT manual_retries FROM deliveries WHERE id=$1 AND status='pending'`, id) != 1 ||
+		countRows(f, `SELECT count(*) FROM audit_log WHERE action='delivery.retry' AND target_id=$1`, id) != 1 {
+		t.Fatal("expected one queued and audited retry")
+	}
+}

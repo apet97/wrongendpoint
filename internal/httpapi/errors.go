@@ -121,6 +121,8 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return errNotFound(what)
 	case errors.Is(err, store.ErrProtectedCapture):
 		return errForbidden("The capture contains a protected request target.")
+	case errors.Is(err, store.ErrNotRetryable):
+		return errConflict("not_retryable", "Only dead or cancelled deliveries can be retried.")
 	case errors.Is(err, store.ErrRetryRequiresReplay):
 		return errConflict("reviewed_replay_required", "This delivery cannot be retried with its recorded authority. Create a newly reviewed replay.")
 	case errors.Is(err, store.ErrActiveSecretLimit):

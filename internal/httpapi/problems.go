@@ -55,7 +55,7 @@ var problemHints = map[string]string{
 	"not_acceptable":               "Request a documented response media type.",
 	"not_cancellable":              "Read the current delivery status.",
 	"not_found":                    "Check the resource ID and selected workspace.",
-	"not_retryable":                "Create a replay to send a completed event again.",
+	"not_retryable":                "Check the current delivery status.",
 	"nothing_to_replay":            "Change the selection and preview the replay again.",
 	"payload_too_large":            "Reduce the request size.",
 	"precondition_failed":          "Reload the resource and review your changes.",

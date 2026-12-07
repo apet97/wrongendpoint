@@ -140,6 +140,7 @@ func (s *Store) InsertDeliveries(ctx context.Context, tx pgx.Tx, ws string, deli
 	return mapErr(tx.SendBatch(ctx, b).Close())
 }
 
+var ErrNotRetryable = errors.New("delivery is no longer dead or cancelled")
 var ErrRetryRequiresReplay = errors.New("delivery requires a newly reviewed replay")
 
 func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
@@ -148,14 +149,21 @@ func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
 
 func (s *Store) RetryReviewedDelivery(ctx context.Context, ws, id string, version int64, allowOriginal bool) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
-		var one int
-		err := tx.QueryRow(ctx, `SELECT 1 FROM deliveries dl JOIN events ev ON ev.id = dl.event_id
-			WHERE dl.workspace_id = $1 AND dl.id = $2 FOR KEY SHARE OF ev`, ws, id).Scan(&one)
+		// Acquire the event lock before locking its delivery, in the same
+		// order as retention. Recheck status after concurrent retries settle.
+		var status string
+		err := tx.QueryRow(ctx, `SELECT dl.status, set_config('wrongendpoint.reviewed_retry','1',true)
+			FROM deliveries dl WHERE dl.workspace_id=$1 AND dl.id=$2
+			  AND EXISTS (SELECT 1 FROM events ev WHERE ev.id=dl.event_id FOR KEY SHARE OF ev)
+			FOR NO KEY UPDATE OF dl`, ws, id).Scan(&status, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if status != "dead" && status != "cancelled" {
+			return ErrNotRetryable
 		}
 		tag, err := tx.Exec(ctx, `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
 			max_attempts = dl.attempt_count + greatest(1, coalesce((ds.retry_policy->>'max_attempts')::int, 1)),
@@ -163,9 +171,8 @@ func (s *Store) RetryReviewedDelivery(ctx context.Context, ws, id string, versio
 			destination_version=coalesce(dl.destination_version,ds.dispatch_version), manual_retries = dl.manual_retries + 1, updated_at = now()
 			FROM destinations ds
 			WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND ($3::bigint=0 OR ds.dispatch_version=$3)
-            AND (dl.destination_version IS NULL OR dl.destination_version=ds.dispatch_version)
-            AND (dl.trigger<>'replay' OR dl.replay_projection IS NOT NULL OR ($4 AND dl.release_original AND dl.destination_version=ds.dispatch_version))
-            AND dl.status IN ('dead', 'cancelled')`, ws, id, version, allowOriginal)
+			AND (dl.destination_version IS NULL OR dl.destination_version=ds.dispatch_version)
+			AND (dl.trigger<>'replay' OR dl.replay_projection IS NOT NULL OR ($4 AND dl.release_original AND dl.destination_version=ds.dispatch_version))`, ws, id, version, allowOriginal)
 		if err == nil && tag.RowsAffected() == 0 {
 			return ErrRetryRequiresReplay
 		}
