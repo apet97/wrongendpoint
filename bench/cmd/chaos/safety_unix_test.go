@@ -20,7 +20,7 @@ import (
 )
 
 func TestContainerGuardRefusesNonlocalDatabaseBeforePortLookup(t *testing.T) {
-	err := fixture.Container(strings.Repeat("a", 64), "postgres://user@database.invalid:55440/we_fixture_test?sslmode=disable")
+	err := fixture.Container(t.Context(), strings.Repeat("a", 64), "postgres://user@database.invalid:55440/we_fixture_test?sslmode=disable")
 	if err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("unexpected guard: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestContainerGuardIdentityLabelAndPort(t *testing.T) {
 		{id, "one", "127.0.0.1", "55441", false}, {id, "one", "0.0.0.0", "55440", false},
 	} {
 		t.Setenv("INSPECT", fmt.Sprintf(`[%q,%q,[{"HostIP":%q,"HostPort":%q}]]`, tc.actual, tc.label, tc.host, tc.port))
-		if err := fixture.Container(id, raw); (err == nil) != tc.ok {
+		if err := fixture.Container(t.Context(), id, raw); (err == nil) != tc.ok {
 			t.Errorf("container guard decision %v, expected %t", err, tc.ok)
 		}
 	}

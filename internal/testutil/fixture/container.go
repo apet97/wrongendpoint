@@ -1,19 +1,22 @@
 package fixture
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var fullID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 // Container checks the immutable ID, provisioning label and the complete
 // published PostgreSQL binding. Names, short IDs and wildcard binds are refused.
-func Container(id, raw string) error {
+// Both Docker lookups share the caller's context.
+func Container(ctx context.Context, id, raw string) error {
 	u, err := URL(raw)
 	if err != nil {
 		return err
@@ -29,11 +32,17 @@ func Container(id, raw string) error {
 	if host := os.Getenv("DOCKER_HOST"); host != "" && !strings.HasPrefix(host, "unix:///") {
 		return errors.New("fixture requires a local Docker socket")
 	}
-	endpoint, err := exec.Command("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+	inspect := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		// Bound pipe cleanup if a subprocess inherits the command's output.
+		cmd.WaitDelay = 100 * time.Millisecond
+		return cmd.Output()
+	}
+	endpoint, err := inspect("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(endpoint)), "unix:///") {
 		return errors.New("fixture requires a local Docker context")
 	}
-	data, err := exec.Command("docker", "inspect", "--type", "container", "--format", `[{{json .Id}},{{json (index .Config.Labels "org.wrongendpoint.fixture-owner")}},{{json (index .NetworkSettings.Ports "5432/tcp")}}]`, id).Output()
+	data, err := inspect("inspect", "--type", "container", "--format", `[{{json .Id}},{{json (index .Config.Labels "org.wrongendpoint.fixture-owner")}},{{json (index .NetworkSettings.Ports "5432/tcp")}}]`, id)
 	if err != nil {
 		return errors.New("cannot inspect fixture container")
 	}

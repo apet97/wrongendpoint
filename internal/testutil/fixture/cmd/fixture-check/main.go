@@ -47,7 +47,7 @@ func check() error {
 	}
 	switch os.Args[1] {
 	case "container":
-		if err := fixture.Container(os.Getenv("WE_FIXTURE_CONTAINER_ID"), raw); err != nil {
+		if err := fixture.Container(ctx, os.Getenv("WE_FIXTURE_CONTAINER_ID"), raw); err != nil {
 			return err
 		}
 		return fixture.DedicatedCluster(ctx, raw)
