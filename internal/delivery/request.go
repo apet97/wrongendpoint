@@ -71,6 +71,19 @@ func ApplyOverride(ev *store.EventRow, ov *store.RequestOverride, bodyOverride [
 	return in
 }
 
+// ProjectRequest applies edits before masking, including historical overrides.
+func ProjectRequest(ev *store.EventRow, ov *store.RequestOverride, body []byte, policy api.Redaction) *store.EventRow {
+	input := ApplyOverride(ev, ov, body)
+	projected := *ev
+	projected.Method, projected.ContentType, projected.Body = input.Method, input.ContentType, input.Body
+	projected.Headers = make([]api.Header, len(input.Headers))
+	for i, h := range input.Headers {
+		projected.Headers[i] = api.Header{Name: h[0], Value: h[1]}
+	}
+	projected.Project(policy)
+	return &projected
+}
+
 func BuildRequest(ctx context.Context, ev *store.EventRow, transform *rules.Transform, ov *store.RequestOverride, bodyOverride []byte, destURL string) (*rules.OutRequest, error) {
 	in := ApplyOverride(ev, ov, bodyOverride)
 	var t rules.Transform

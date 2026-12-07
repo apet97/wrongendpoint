@@ -95,7 +95,7 @@ Controls:
   deliveries. This is the default when registration is open. Demo mode turns it off,
   because demo forwarding reaches only the built-in sink.
 - Per-destination rate limit and concurrency limit.
-- Bulk replays above 25 deliveries need an explicit confirmation.
+- Bulk replays above 25 deliveries require a single-use approval from another workspace administrator.
 - Demo mode restricts forwarding to the built-in sink of the same installation.
 
 Residual risk: with verification `off`, a member can send requests to any public URL.
@@ -283,9 +283,9 @@ An AI agent that uses the MCP server acts with the permissions of its API token.
 Controls:
 
 - The MCP server uses the public API only. It has no extra privileges.
-- Tools that send requests to other systems (replay, retry, test event to a routed
-  endpoint) need `confirm=true`. Without it they return a description of what would
-  happen.
+- MCP tools that write or send require `confirm=true` and a single-use nonce issued by
+  a different workspace administrator. The server checks the principal, workspace
+  revision, action, exact request, expiry and start budget before execution.
 - Give the agent a token with the smallest set of scopes.
 
 Residual risk: captured payloads are attacker-controlled text. An agent that reads them

@@ -207,6 +207,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
   if (q.isPending) return <Loading />;
   if (q.isError) return <ErrorState error={q.error} />;
   const d = q.data;
+  const protectedResponse = test?.error_kind === 'protected_response';
   const act = async (label: string, fn: () => Promise<unknown>, done?: string) => {
     setBusy(label);
     try {
@@ -321,10 +322,10 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
             <div className="panel">
               <div className="panel-head">
                 <h2 className="grow">Test request</h2>
-                {test.error ? <span className="badge red">{test.error_kind}</span> : <HttpStatus code={test.status} />}
-                <span className="muted num">{ms(test.duration_ms)}</span>
+                {protectedResponse ? <span className="badge">Protected response</span> : test.error ? <span className="badge red">{test.error_kind}</span> : <HttpStatus code={test.status} />}
+                {!protectedResponse && <span className="muted num">{ms(test.duration_ms)}</span>}
               </div>
-              {test.error ? <div className="pad" style={{ color: 'var(--red)' }}>{test.error}</div> : <div style={{ maxHeight: 200, display: 'flex', flexDirection: 'column' }}><BodyView compact body={test.body} /></div>}
+              {test.error ? <div className="pad" style={{ color: protectedResponse ? undefined : 'var(--red)' }}>{test.error}</div> : <div style={{ maxHeight: 200, display: 'flex', flexDirection: 'column' }}><BodyView compact body={test.body} /></div>}
             </div>
           )}
           <div className="stats">

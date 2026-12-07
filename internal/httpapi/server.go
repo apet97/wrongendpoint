@@ -54,10 +54,33 @@ type Server struct {
 }
 
 type OperationInfo struct {
-	ID     string
-	Method string
-	Path   string
-	Perm   auth.Permission
+	preview bool
+	ID      string
+	Method  string
+	Path    string
+	Perm    auth.Permission
+}
+
+func readOnlyComputation(op *huma.Operation) bool {
+	if offline, _ := op.Metadata["offline"].(bool); offline {
+		return true
+	}
+	switch op.OperationID {
+	case "preview-route", "infer-event-schema", "verify-mock-requests", "validate-schema", "preview-replay", "preview-delivery-request":
+		return true
+	}
+	return false
+}
+
+func approvalWrite(method string, preview bool) bool {
+	return method != http.MethodGet && method != http.MethodHead && !preview
+}
+
+func (op OperationInfo) allows(p *auth.Principal) bool {
+	if p == nil || !p.Allows(op.Perm) {
+		return false
+	}
+	return !p.ApprovalRequired || !approvalWrite(op.Method, op.preview) || approvable(op.ID)
 }
 
 type Deps struct {
@@ -431,6 +454,10 @@ var (
 	permAccount = auth.Permission{Account: true}
 )
 
+func sessionPerm(role, scope string) auth.Permission {
+	return auth.Permission{Role: role, Scope: scope, Principal: auth.UserPrincipal}
+}
+
 func perm(role, scope string) auth.Permission { return auth.Permission{Role: role, Scope: scope} }
 
 func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Permission, h func(context.Context, *I) (*O, error), opts ...opOption) {
@@ -455,6 +482,10 @@ func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Perm
 		if p.Scope == "" {
 			permText = fmt.Sprintf("Requires workspace role `%s` or higher. Any API token of the workspace can call it.", p.Role)
 		}
+		if p.Principal == auth.UserPrincipal {
+			op.Security = []map[string][]string{{"sessionCookie": {}}}
+			permText = fmt.Sprintf("Requires a signed-in user with workspace role `%s` or higher.", p.Role)
+		}
 		op.Extensions["x-required-role"] = p.Role
 		op.Extensions["x-required-scope"] = p.Scope
 	}
@@ -471,7 +502,10 @@ func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Perm
 		op.Parameters = append(op.Parameters, &huma.Param{Name: "Idempotency-Key", In: "header",
 			Description: "Makes the request safe to retry. See the Idempotency section.", Schema: &huma.Schema{Type: "string", MaxLength: ptr(200)}})
 	}
-	s.ops = append(s.ops, OperationInfo{ID: id, Method: method, Path: path, Perm: p})
+	if approvable(id) {
+		op.Parameters = append(op.Parameters, &huma.Param{Name: approvalHeader, In: "header", Description: "Single-use independent approval for this exact request. Required for agent writes and bulk replay.", Schema: &huma.Schema{Type: "string"}})
+	}
+	s.ops = append(s.ops, OperationInfo{ID: id, Method: method, Path: path, Perm: p, preview: readOnlyComputation(&op)})
 	huma.Register(s.api, op, h)
 }
 

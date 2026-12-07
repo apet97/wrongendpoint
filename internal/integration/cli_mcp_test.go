@@ -24,6 +24,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/mcpserver"
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
@@ -226,7 +227,11 @@ func TestCLI(t *testing.T) {
 	if code != 0 || suite["status"] != "passed" || localHits != 1 {
 		t.Fatalf("local run: exit %d, %s %s", code, out, errOut)
 	}
-	if runs := f.c.Get("/test-runs?test_case_id=" + tc["id"].(string)).Want(200).Items(); len(runs) != 2 || runs[0]["runner"] != "cli" {
+	history := "/test-runs?test_case_id=" + tc["id"].(string)
+	if shared := f.c.Get(history).Want(200).Items(); len(shared) != 1 || shared[0]["runner"] != "server" {
+		t.Fatal("an unclassified local result entered shared capture history")
+	}
+	if runs := f.c.Get(history + "&reveal=true").Want(200).Items(); len(runs) != 2 || runs[0]["runner"] != "cli" {
 		t.Fatalf("the local run must be reported to the server: %v", runs)
 	}
 	code, out, _ = r.run("test", "run", "--all", "--target-url", local.URL, "--secret", "wrong", "--format", "junit", "--no-report")
@@ -424,7 +429,12 @@ func mcpSession(t testing.TB, baseURL, token string) *mcp.ClientSession {
 func TestMCPServer(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
-	full := f.c.Post("/tokens", map[string]any{"name": "mcp", "scopes": []string{"*"}}).Want(201).Str("secret")
+	approver := invite(t, f.env, f.c, "mcp-approver@example.org", "admin")
+	token := f.c.Post("/tokens", map[string]any{"name": "mcp", "scopes": []string{"*"}}).Want(201)
+	full := token.Str("secret")
+	approve := func(op, path string, body any) string {
+		return authorizeAction(t, approver, "token", token.Str("id"), op, path, body, 1)
+	}
 	readonly := f.c.Post("/tokens", map[string]any{"name": "mcp-ro", "scopes": []string{"events:read", "endpoints:read", "deliveries:read", "routes:read", "mocks:read", "tests:read", "workspace:read", "destinations:read"}}).Want(201).Str("secret")
 	epID, epURL := f.endpoint(map[string]any{"name": "orders", "redaction": map[string]any{"json_fields": []string{"card_number"}}})
 	dest := f.destination("warehouse", sink.URL, nil)
@@ -515,7 +525,7 @@ func TestMCPServer(t *testing.T) {
 	if sink.Count() != before || len(f.c.Get("/replays").Want(200).Items()) != 0 {
 		t.Fatal("unconfirmed tools must not send or record anything")
 	}
-	out, _, _ = callTool(t, cs, "replay", map[string]any{"event_ids": []string{eventID}, "confirm": true, "note": "approved by user"})
+	out, _, _ = callTool(t, cs, "replay", map[string]any{"event_ids": []string{eventID}, "confirm": true, "note": "approved by user", "approval_nonce": approve("create-replay", "/replays", api.ReplayInput{EventIDs: []string{eventID}, Confirm: true, Note: "approved by user"})})
 	if out["executed"] != true {
 		t.Fatalf("confirmed replay: %v", out)
 	}
@@ -524,19 +534,19 @@ func TestMCPServer(t *testing.T) {
 	if preview, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "not written"}); preview["confirmation_required"] != true {
 		t.Fatal("mock creation did not require approval")
 	}
-	mock, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "from assistant", "confirm": true})
-	if _, _, isErr := callTool(t, cs, "add_mock_rule", map[string]any{"confirm": true, "mock_id": mock["id"], "method": "GET", "path": "/items/{id}", "json": map[string]any{"id": "{{ params.id }}"}}); isErr {
+	mock, _, _ := callTool(t, cs, "create_mock", map[string]any{"name": "from assistant", "confirm": true, "approval_nonce": approve("create-mock", "/mocks", api.MockInput{Name: "from assistant"})})
+	if _, _, isErr := callTool(t, cs, "add_mock_rule", map[string]any{"confirm": true, "approval_nonce": approve("create-mock-rule", "/mocks/"+mock["id"].(string)+"/rules", api.MockRuleInput{Method: "GET", Path: "/items/{id}", Responses: []api.MockResponse{{Status: 200, JSON: map[string]any{"id": "{{ params.id }}"}, Template: true}}}), "mock_id": mock["id"], "method": "GET", "path": "/items/{id}", "json": map[string]any{"id": "{{ params.id }}"}}); isErr {
 		t.Fatal("add_mock_rule failed")
 	}
 	if resp, body := raw(t, "GET", mock["url"].(string)+"/items/7", nil, nil); resp.StatusCode != 200 || string(body) != `{"id":"7"}` {
 		t.Fatalf("mock created through MCP: %d %s", resp.StatusCode, body)
 	}
-	f.c.Post("/test-cases", map[string]any{"name": "mock item", "target": map[string]any{"type": "mock", "id": mock["id"]},
+	testCase := f.c.Post("/test-cases", map[string]any{"name": "mock item", "target": map[string]any{"type": "mock", "id": mock["id"]},
 		"request": map[string]any{"method": "GET", "path": "/items/9"}, "assertions": []map[string]any{{"type": "body_json", "name": "id", "value": "9"}}}).Want(201)
 	if preview, _, _ := callTool(t, cs, "run_tests", nil); preview["confirmation_required"] != true {
 		t.Fatal("unconfirmed run wrote test history")
 	}
-	run, _, _ := callTool(t, cs, "run_tests", map[string]any{"confirm": true})
+	run, _, _ := callTool(t, cs, "run_tests", map[string]any{"confirm": true, "test_case_ids": []string{testCase.Str("id")}, "approval_nonce": approve("run-test-suite", "/test-runs", api.TestSuiteInput{TestCaseIDs: []string{testCase.Str("id")}})})
 	if run["executed"] != true || run["suite"].(map[string]any)["status"] != "passed" {
 		t.Fatalf("confirmed run_tests against a mock: %v", run)
 	}
@@ -546,6 +556,30 @@ func TestMCPServer(t *testing.T) {
 		if p, text, bad := callTool(t, cs, name, args); bad || p["confirmation_required"] != true {
 			t.Fatalf("%s failed to request approval: %s", name, text)
 		}
+		var typed any
+		path := ""
+		switch name {
+		case "create_destination":
+			typed = &api.DestinationInput{}
+			path = "/destinations"
+		case "update_destination":
+			typed = &api.DestinationPatch{}
+			path = "/destinations/" + args["id"].(string)
+		case "create_route":
+			typed = &api.RouteInput{}
+			path = "/routes"
+		case "update_route":
+			typed = &api.RoutePatch{}
+			path = "/routes/" + args["id"].(string)
+		case "create_test_case":
+			typed = &api.TestCaseInput{}
+			path = "/test-cases"
+		}
+		raw, _ := json.Marshal(args["body"])
+		if err := json.Unmarshal(raw, typed); err != nil {
+			t.Fatal(err)
+		}
+		args["approval_nonce"] = approve(strings.ReplaceAll(name, "_", "-"), path, typed)
 		args["confirm"] = true
 		out, text, bad := callTool(t, cs, name, args)
 		if bad || out["id"] == nil {
@@ -667,7 +701,9 @@ func TestCLIListenWithoutRevealScopeOmitsMaskedValues(t *testing.T) {
 
 func TestCLIExportVerifiesTheEndLine(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
-	token := f.c.Post("/tokens", map[string]any{"name": "export", "scopes": []string{"workspace:admin"}}).Want(201).Str("secret")
+	narrow := f.c.Post("/tokens", map[string]any{"name": "narrow", "scopes": []string{"workspace:admin"}}).Want(201).Str("secret")
+	f.c.WithToken(narrow).Get("/export?type=events").Want(403)
+	token := f.c.Post("/tokens", map[string]any{"name": "export", "scopes": []string{"workspace:admin", "events:read", "events:reveal"}}).Want(201).Str("secret")
 	_, epURL := f.endpoint(nil)
 	for i := 0; i < 10; i++ {
 		send(t, epURL, `{"n":1}`, nil)

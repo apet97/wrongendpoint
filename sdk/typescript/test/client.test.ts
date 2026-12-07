@@ -28,6 +28,22 @@ describe('requests', () => {
     expect(init.redirect).toBe('error');
   });
 
+  it('refuses offline preview on a server that only advertises the legacy mutation', async () => {
+    const { we, calls } = client(() => json({
+      paths: { '/mocks': { post: { parameters: [{ name: 'dry_run', in: 'query' }] } } },
+    }));
+    await expect(we.dryRun('mocks', { create: { name: 'preview' } })).rejects.toThrow(/no mutation sent/);
+    expect(calls.map(({ init }) => init.method)).toEqual(['GET']);
+  });
+
+  it('uses approval-bound credentials when sending an independently approved write', async () => {
+    const { we, calls } = client(() => json({ id: 'replay' }, 201));
+    await we.replays.create({ event_ids: ['e'] }, { approvalNonce: 'single-use' });
+    const headers = new Headers(calls[0]!.init.headers);
+    expect(headers.get('Authorization')).toBe('WE-Approved we_token');
+    expect(headers.get('X-WrongEndpoint-Approval')).toBe('single-use');
+  });
+
   it('refuses to build a URL with a missing path parameter', async () => {
     const { we } = client(() => json({}));
     await expect(we.endpoints.get('')).rejects.toThrow(/missing path parameter/);

@@ -34,7 +34,7 @@ func summaryDiagnostic(message string) string {
 
 const deliveryCols = `dl.id, dl.event_id, dl.destination_id, ds.name AS destination_name, dl.route_id, dl.replay_id, dl.source_delivery_id,
 	dl.trigger, dl.status, dl.attempt_count, dl.max_attempts, dl.next_attempt_at, dl.deadline_at, dl.last_status_code, dl.last_error,
-	dl.last_error_kind, dl.manual_retries, (dl.request_override IS NOT NULL) AS modified, dl.created_at, dl.updated_at, dl.completed_at`
+	dl.last_error_kind, dl.manual_retries,dl.release_original, (dl.request_override IS NOT NULL) AS modified, dl.created_at, dl.updated_at, dl.completed_at`
 
 const deliveryFrom = ` FROM deliveries dl JOIN destinations ds ON ds.id = dl.destination_id `
 
@@ -70,7 +70,7 @@ func (s *Store) ListDeliveries(ctx context.Context, ws string, f DeliveryFilter,
 }
 
 func (s *Store) GetDelivery(ctx context.Context, ws, id string) (*api.Delivery, error) {
-	d, err := queryOne[api.Delivery](ctx, s.Pool, `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
+	d, err := queryOne[api.Delivery](ctx, s.DB(ctx), `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
 	if err == nil {
 		d.LastError = summaryDiagnostic(d.LastError)
 	}
@@ -113,18 +113,19 @@ func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]Atte
 }
 
 type DeliverySnapshot struct {
-	ID            string
-	EventID       string
-	DestinationID string
-	RouteID       *string
-	Status        string
-	Transform     *rules.Transform
-	Override      *RequestOverride `db:"request_override"`
-	BodyOverride  []byte
+	ReplayProjection *api.Redaction
+	ID               string
+	EventID          string
+	DestinationID    string
+	RouteID          *string
+	Status           string
+	Transform        *rules.Transform
+	Override         *RequestOverride `db:"request_override"`
+	BodyOverride     []byte
 }
 
 func (s *Store) DeliverySnapshots(ctx context.Context, ws string, deliveryIDs []string) ([]DeliverySnapshot, error) {
-	return queryAll[DeliverySnapshot](ctx, s.Pool, `SELECT id, event_id, destination_id, route_id, status, transform, request_override, body_override
+	return queryAll[DeliverySnapshot](ctx, s.DB(ctx), `SELECT id, event_id, destination_id, route_id, status, transform, request_override, body_override,replay_projection
 		FROM deliveries WHERE workspace_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`, ws, deliveryIDs)
 }
 
@@ -139,23 +140,43 @@ func (s *Store) InsertDeliveries(ctx context.Context, tx pgx.Tx, ws string, deli
 	return mapErr(tx.SendBatch(ctx, b).Close())
 }
 
+var ErrNotRetryable = errors.New("delivery is no longer dead or cancelled")
+var ErrRetryRequiresReplay = errors.New("delivery requires a newly reviewed replay")
+
 func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
+	return s.RetryReviewedDelivery(ctx, ws, id, 0, false)
+}
+
+func (s *Store) RetryReviewedDelivery(ctx context.Context, ws, id string, version int64, allowOriginal bool) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
-		var one int
-		err := tx.QueryRow(ctx, `SELECT 1 FROM deliveries dl JOIN events ev ON ev.id = dl.event_id
-			WHERE dl.workspace_id = $1 AND dl.id = $2 FOR KEY SHARE OF ev`, ws, id).Scan(&one)
+		// Acquire the event lock before locking its delivery, in the same
+		// order as retention. Recheck status after concurrent retries settle.
+		var status string
+		err := tx.QueryRow(ctx, `SELECT dl.status, set_config('wrongendpoint.reviewed_retry','1',true)
+			FROM deliveries dl WHERE dl.workspace_id=$1 AND dl.id=$2
+			  AND EXISTS (SELECT 1 FROM events ev WHERE ev.id=dl.event_id FOR KEY SHARE OF ev)
+			FOR NO KEY UPDATE OF dl`, ws, id).Scan(&status, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		return affected(tx.Exec(ctx, `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
+		if status != "dead" && status != "cancelled" {
+			return ErrNotRetryable
+		}
+		tag, err := tx.Exec(ctx, `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
 			max_attempts = dl.attempt_count + greatest(1, coalesce((ds.retry_policy->>'max_attempts')::int, 1)),
 			deadline_at = now() + make_interval(secs => coalesce((ds.retry_policy->>'max_age_seconds')::int, 86400)),
-			manual_retries = dl.manual_retries + 1, updated_at = now()
+			destination_version=coalesce(dl.destination_version,ds.dispatch_version), manual_retries = dl.manual_retries + 1, updated_at = now()
 			FROM destinations ds
-			WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND dl.status IN ('dead', 'cancelled')`, ws, id))
+			WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND ($3::bigint=0 OR ds.dispatch_version=$3)
+			AND (dl.destination_version IS NULL OR dl.destination_version=ds.dispatch_version)
+			AND (dl.trigger<>'replay' OR dl.replay_projection IS NOT NULL OR ($4 AND dl.release_original AND dl.destination_version=ds.dispatch_version))`, ws, id, version, allowOriginal)
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrRetryRequiresReplay
+		}
+		return err
 	})
 }
 
@@ -200,23 +221,27 @@ func (s *Store) CancelPendingForDestination(ctx context.Context, ws, destination
 const claimLockClass = 0x5745
 
 type ClaimedDelivery struct {
-	ID           string
-	WorkspaceID  string
-	EventID      string
-	Attempt      int `db:"attempt_count"`
-	MaxAttempts  int
-	DeadlineAt   time.Time
-	CreatedAt    time.Time
-	Transform    *rules.Transform
-	Override     *RequestOverride `db:"request_override"`
-	BodyOverride []byte
-	AttemptID    string               `db:"-"`
-	SendBy       time.Time            `db:"-"`
-	Dest         *ClaimDestination    `db:"-"`
-	Auth         *api.DestinationAuth `db:"-"`
+	OriginalReplay   bool
+	ReplayProjection *api.Redaction
+	ID               string
+	WorkspaceID      string
+	EventID          string
+	Attempt          int `db:"attempt_count"`
+	MaxAttempts      int
+	DeadlineAt       time.Time
+	CreatedAt        time.Time
+	Transform        *rules.Transform
+	Override         *RequestOverride `db:"request_override"`
+	BodyOverride     []byte
+	AttemptID        string               `db:"-"`
+	SendBy           time.Time            `db:"-"`
+	Dest             *ClaimDestination    `db:"-"`
+	Auth             *api.DestinationAuth `db:"-"`
 }
 
 type ClaimDestination struct {
+	DispatchVersion int64
+	Verified        bool
 	HasBreaker      bool
 	gate            *breakerGate
 	ID              string
@@ -267,15 +292,15 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 	var claimed []ClaimedDelivery
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
 		var locked bool
-		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, hashtext($2))`, claimLockClass, destinationID).Scan(&locked); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, hashtext($2)), set_config('wrongendpoint.reviewed_claim','1',true)`, claimLockClass, destinationID).Scan(&locked, nil); err != nil {
 			return err
 		}
 		if !locked {
 			return nil
 		}
 		dest, err := queryOne[ClaimDestination](ctx, tx, `SELECT d.id, d.workspace_id, d.url, d.auth_type, d.auth_ciphertext, d.timeout_ms,
-			d.max_concurrency, d.rate_limit_per_sec, d.retry_policy, d.paused, (d.archived_at IS NOT NULL) AS archived, st.rate_tat, now() AS now,exists(select 1 from destination_breakers b where b.destination_id=d.id) AS has_breaker
-			FROM destinations d JOIN destination_state st ON st.destination_id = d.id WHERE d.id = $1`, destinationID)
+			d.max_concurrency, d.rate_limit_per_sec, d.retry_policy, d.paused, (d.archived_at IS NOT NULL) AS archived, st.rate_tat,d.dispatch_version,(d.verified_at IS NOT NULL OR NOT $2) AS verified, now() AS now,exists(select 1 from destination_breakers b where b.destination_id=d.id) AS has_breaker
+			FROM destinations d JOIN destination_state st ON st.destination_id = d.id WHERE d.id = $1 FOR SHARE OF d`, destinationID, s.requireVerified)
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -312,13 +337,24 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			return nil
 		}
 		lease := time.Duration(dest.TimeoutMs)*time.Millisecond + leaseMargin
-		claimed, err = queryAll[ClaimedDelivery](ctx, tx, `UPDATE deliveries d SET status = 'running', attempt_count = d.attempt_count + 1,
-			lease_owner = $2, lease_expires_at = now() + $3::interval, updated_at = now()
-			WHERE d.id IN (
-				SELECT id FROM deliveries WHERE destination_id = $1 AND status = 'pending' AND next_attempt_at <= now()
-				ORDER BY next_attempt_at, id LIMIT $4 FOR NO KEY UPDATE SKIP LOCKED)
-			RETURNING d.id, d.workspace_id, d.event_id, d.attempt_count, d.max_attempts, d.deadline_at, d.created_at, d.transform,
-				d.request_override, d.body_override`, destinationID, workerID, lease.String(), capacity)
+		// Reject stale reviewed targets in the same locked selection that claims
+		// work. Only runnable rows receive attempt numbers and leases.
+		claimed, err = queryAll[ClaimedDelivery](ctx, tx, `WITH candidates AS MATERIALIZED (
+            SELECT id, coalesce(destination_version=$5 AND $6, trigger='route' AND manual_retries=0)
+                AND (trigger='route' OR replay_projection IS NOT NULL OR release_original) AS allowed
+            FROM deliveries WHERE destination_id=$1 AND status='pending' AND next_attempt_at<=now()
+            ORDER BY next_attempt_at,id LIMIT $4 FOR NO KEY UPDATE SKIP LOCKED
+        ), rejected AS (
+            UPDATE deliveries d SET status='cancelled',completed_at=now(),updated_at=now(),
+                last_error_kind='config',last_error='the reviewed destination changed'
+            FROM candidates c WHERE d.id=c.id AND NOT c.allowed
+        )
+        UPDATE deliveries d SET status='running',attempt_count=attempt_count+1,
+            lease_owner=$2,lease_expires_at=now()+$3::interval,updated_at=now()
+        FROM candidates c WHERE d.id=c.id AND c.allowed
+        RETURNING d.id,d.workspace_id,d.event_id,d.attempt_count,d.max_attempts,d.deadline_at,
+            d.created_at,d.transform,d.request_override,d.body_override,d.replay_projection, d.release_original AS original_replay`,
+			destinationID, workerID, lease.String(), capacity, dest.DispatchVersion, dest.Verified)
 		if err != nil || len(claimed) == 0 {
 			return err
 		}

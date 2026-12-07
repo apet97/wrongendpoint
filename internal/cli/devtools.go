@@ -769,7 +769,12 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 				var run api.TestRun
 				local := targetURL != "" || tc.Target.Type == "url"
 				if local {
-					revealed, err := c.GetTestCaseRevealed(ctx, tc.ID)
+					var prepared api.TestCase
+					if tc.CaptureInput == "projected" {
+						prepared, err = c.GetTestCase(ctx, tc.ID)
+					} else {
+						prepared, err = c.GetTestCaseRevealed(ctx, tc.ID)
+					}
 					if err != nil {
 						var apiErr *client.Error
 						if errors.As(err, &apiErr) && apiErr.Code == "reveal_not_permitted" {
@@ -777,7 +782,7 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						}
 						return err
 					}
-					tc = revealed
+					tc = prepared
 					target := targetURL
 					if target == "" {
 						target = tc.Target.URL

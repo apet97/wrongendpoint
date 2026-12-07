@@ -189,7 +189,9 @@ func (s *Server) registerEndpoints() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "endpoint")
 			}
-			s.audit(ctx, "endpoint.create", "endpoint", created.ID, map[string]any{"name": created.Name})
+			if err := s.audit(ctx, "endpoint.create", "endpoint", created.ID, map[string]any{"name": created.Name}); err != nil {
+				return nil, err
+			}
 			return out(*s.finishEndpoint(created)), nil
 		}, status(http.StatusCreated), idempotent())
 
@@ -320,7 +322,9 @@ func (s *Server) registerEndpoints() {
 				return nil, s.mapStoreErr(err, "The endpoint")
 			}
 			s.editedConfig(ctx, "endpoint:"+e.ID)
-			s.audit(ctx, "endpoint.update", "endpoint", e.ID, map[string]any{"changed": changed})
+			if err := s.audit(ctx, "endpoint.update", "endpoint", e.ID, map[string]any{"changed": changed}); err != nil {
+				return nil, err
+			}
 			return out(*s.finishEndpoint(updated)), nil
 		})
 
@@ -332,18 +336,22 @@ func (s *Server) registerEndpoints() {
 			}
 			s.editedConfig(ctx, "endpoint:"+in.ID)
 			afterEdit(ctx, func(ctx context.Context) { s.ingest.Usage.Resync(ctx, p.WorkspaceID) })
-			s.audit(ctx, "endpoint.delete", "endpoint", in.ID, nil)
+			if err := s.audit(ctx, "endpoint.delete", "endpoint", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent), describe("Irreversible. Events, routes and deliveries of the endpoint are removed, including deliveries that are still pending. Archive the endpoint instead to keep its history."))
 
-	reg(s, http.MethodPost, "/endpoints/{id}/rotate-url", "rotate-endpoint-url", tag, "Replace the ingest URL of an endpoint", write,
+	regAtomic(s, http.MethodPost, "/endpoints/{id}/rotate-url", "rotate-endpoint-url", tag, "Replace the ingest URL of an endpoint", write,
 		func(ctx context.Context, in *IDIn) (*Out[api.Endpoint], error) {
 			e, err := s.store.RotateEndpointToken(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, ids.Token(16))
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The endpoint")
 			}
-			s.configChanged("endpoint:" + in.ID)
-			s.audit(ctx, "endpoint.rotate_url", "endpoint", in.ID, nil)
+			s.editedConfig(ctx, "endpoint:"+in.ID)
+			if err := s.audit(ctx, "endpoint.rotate_url", "endpoint", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return out(*s.finishEndpoint(e)), nil
 		}, describe("The previous URL stops accepting requests immediately."))
 
@@ -368,15 +376,12 @@ func (s *Server) registerEndpoints() {
 			ExpireOthersInHours *int   `json:"expire_others_in_hours,omitempty" minimum:"0" maximum:"8760" doc:"Rotation: expire every other secret after this many hours. 0 expires them immediately."`
 		}
 	}
-	reg(s, http.MethodPost, "/endpoints/{id}/secrets", "add-endpoint-secret", tag, "Add a signing secret", write,
+	regAtomic(s, http.MethodPost, "/endpoints/{id}/secrets", "add-endpoint-secret", tag, "Add a signing secret", write,
 		func(ctx context.Context, in *addSecretIn) (*Out[api.EndpointSecret], error) {
 			p := mustPrincipal(ctx)
 			e, err := s.store.GetEndpoint(ctx, p.WorkspaceID, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The endpoint")
-			}
-			if e.SecretCount >= 5 && in.Body.ExpireOthersInHours == nil {
-				return nil, errLimit("An endpoint can have at most 5 active secrets. Remove one or rotate with expire_others_in_hours.")
 			}
 			if err := signature.ValidateVerificationKey(e.Verification.Provider, in.Body.Secret); err != nil {
 				return nil, errInvalid("secret", err.Error())
@@ -388,33 +393,32 @@ func (s *Server) registerEndpoints() {
 			}
 			var sec *api.EndpointSecret
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
-				if sec, err = s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, nil); err != nil {
-					return err
-				}
-				if h := in.Body.ExpireOthersInHours; h != nil {
-					return s.store.ExpireOtherEndpointSecrets(ctx, tx, p.WorkspaceID, in.ID, sec.ID, time.Now().Add(time.Duration(*h)*time.Hour))
-				}
-				return nil
+				sec, err = s.store.RotateEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, in.Body.ExpireOthersInHours)
+				return err
 			})
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The secret")
 			}
-			s.configChanged("endpoint:" + in.ID)
-			s.audit(ctx, "endpoint.secret.add", "endpoint", in.ID, map[string]any{"secret_id": sec.ID, "rotation": in.Body.ExpireOthersInHours != nil})
+			s.editedConfig(ctx, "endpoint:"+in.ID)
+			if err := s.audit(ctx, "endpoint.secret.add", "endpoint", in.ID, map[string]any{"secret_id": sec.ID, "rotation": in.Body.ExpireOthersInHours != nil}); err != nil {
+				return nil, err
+			}
 			return out(*sec), nil
-		}, status(http.StatusCreated), describe("During rotation several secrets are active at once; a request is valid when any of them matches."))
+		}, status(http.StatusCreated), describe("Up to five secrets can verify requests during rotation. At the limit, use zero hours of overlap to retire all earlier keys atomically."))
 
 	type delSecretIn struct {
 		IDIn
 		SecretID string `path:"secret_id" format:"uuid"`
 	}
-	reg(s, http.MethodDelete, "/endpoints/{id}/secrets/{secret_id}", "delete-endpoint-secret", tag, "Remove a signing secret", write,
+	regAtomic(s, http.MethodDelete, "/endpoints/{id}/secrets/{secret_id}", "delete-endpoint-secret", tag, "Remove a signing secret", write,
 		func(ctx context.Context, in *delSecretIn) (*struct{}, error) {
 			if err := s.store.DeleteEndpointSecret(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.SecretID); err != nil {
 				return nil, s.mapStoreErr(err, "The secret")
 			}
-			s.configChanged("endpoint:" + in.ID)
-			s.audit(ctx, "endpoint.secret.remove", "endpoint", in.ID, map[string]any{"secret_id": in.SecretID})
+			s.editedConfig(ctx, "endpoint:"+in.ID)
+			if err := s.audit(ctx, "endpoint.secret.remove", "endpoint", in.ID, map[string]any{"secret_id": in.SecretID}); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent))
 
@@ -433,7 +437,17 @@ func (s *Server) registerEndpoints() {
 			if err != nil {
 				return nil, err
 			}
-			res := s.ingest.Capture(ctx, e.Token, req)
+			var check func() error
+			if _, bound := approvalBudget(ctx); bound {
+				check = func() error { return s.checkDispatchAuthority(ctx) }
+				if err := s.store.Atomic(ctx, s.consumeApproval); err != nil {
+					return nil, s.mapStoreErr(err, "approval")
+				}
+			}
+			res, err := s.ingest.CaptureAuthorized(ctx, e.Token, req, check)
+			if err != nil {
+				return nil, err
+			}
 			if res.ErrorCode != "" {
 				return nil, newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
 			}

@@ -9,6 +9,9 @@ import (
 )
 
 var problemHints = map[string]string{
+	"audit_unavailable":            "Retry when audit storage is available.",
+	"invalid_approval_body":        "Provide the JSON request reviewed by the approver.",
+	"approval_required":            "Obtain a single-use approval from another workspace administrator.",
 	"invalid_reset_link":           "Ask the instance administrator for a new one-hour reset link.",
 	"oidc_unavailable":             "Ask the operator to check issuer discovery and the configured endpoints.",
 	"invalid_oidc":                 "Start single sign-on again in the same browser.",
@@ -52,13 +55,14 @@ var problemHints = map[string]string{
 	"not_acceptable":               "Request a documented response media type.",
 	"not_cancellable":              "Read the current delivery status.",
 	"not_found":                    "Check the resource ID and selected workspace.",
-	"not_retryable":                "Create a replay to send a completed event again.",
+	"not_retryable":                "Check the current delivery status.",
 	"nothing_to_replay":            "Change the selection and preview the replay again.",
 	"payload_too_large":            "Reduce the request size.",
 	"precondition_failed":          "Reload the resource and review your changes.",
 	"quota_exceeded":               "Free storage or ask the owner to raise the quota.",
 	"rate_limited":                 "Wait for Retry-After before sending another request.",
 	"reveal_not_permitted":         "Use a member account with the events:reveal scope.",
+	"reviewed_replay_required":     "Create a replay after reviewing the current destination and source projection.",
 	"session_expired":              "Sign in again.",
 	"session_required":             "Use a user session rather than an API token.",
 	"timeout":                      "Retry with backoff after checking the operation status.",

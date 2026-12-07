@@ -96,6 +96,10 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 		return err
 	}
 	steps := []func() error{
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM action_approvals WHERE expires_at<=now()`)
+			return err
+		},
 		func() error { return run(&c.Sessions, `DELETE FROM sessions WHERE expires_at < now()`) },
 		func() error {
 			return run(&c.Invitations, `DELETE FROM invitations WHERE expires_at < now() - interval '30 days'`)
@@ -108,6 +112,10 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 		},
 		func() error {
 			return run(&c.AuditEntries, `DELETE FROM audit_log WHERE created_at < now() - $1::interval`, auditRetention.String())
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM installation_audit WHERE created_at < now() - interval '1 year'`)
+			return err
 		},
 		func() error {
 			return run(&c.DemoWorkspaces, `DELETE FROM workspaces WHERE is_demo AND expires_at < now()`)

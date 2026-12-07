@@ -49,7 +49,6 @@ type compiledRoute struct {
 
 type endpointConfig struct {
 	store.IngestEndpoint
-	secrets   []signature.Secret
 	routes    []compiledRoute
 	schema    *schema.Schema
 	schemaErr string
@@ -80,16 +79,16 @@ func (s *Service) Invalidate(key string) {
 
 var errUnknownEndpoint = errors.New("unknown endpoint")
 
-func (s *Service) config(ctx context.Context, token string) (*endpointConfig, error) {
+func (s *Service) config(ctx context.Context, token string, fresh bool) (*endpointConfig, error) {
 	now := time.Now()
 	s.mu.RLock()
 	c := s.byToken[token]
 	missUntil, missed := s.misses[token]
 	s.mu.RUnlock()
-	if c != nil && now.Sub(c.loadedAt) < configTTL {
+	if !fresh && c != nil && now.Sub(c.loadedAt) < configTTL {
 		return c, nil
 	}
-	if missed && now.Before(missUntil) {
+	if !fresh && missed && now.Before(missUntil) {
 		return nil, errUnknownEndpoint
 	}
 	c, err := s.load(ctx, token)
@@ -118,11 +117,6 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 		return nil, err
 	}
 	c := &endpointConfig{IngestEndpoint: *ep, loadedAt: time.Now()}
-	if ep.Verification.Provider != "" && ep.Verification.Provider != signature.None {
-		if c.secrets, err = s.store.ActiveEndpointSecrets(ctx, ep.WorkspaceID, ep.ID); err != nil {
-			return nil, err
-		}
-	}
 	routes, err := s.store.IngestRoutes(ctx, ep.WorkspaceID, ep.ID, s.cfg.DestinationVerification == "required")
 	if err != nil {
 		return nil, err
@@ -219,7 +213,7 @@ func (s *Service) checkAddress(ctx context.Context, c *endpointConfig, token, ip
 }
 
 func (s *Service) Lookup(ctx context.Context, token, ip string) (maxBody int, refusal *Result) {
-	c, err := s.config(ctx, token)
+	c, err := s.config(ctx, token, false)
 	if errors.Is(err, errUnknownEndpoint) {
 		r := refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
 		return 0, &r
@@ -244,8 +238,21 @@ func sanitize(s string) string {
 }
 
 func (s *Service) Capture(ctx context.Context, token string, req *Request) Result {
+	res, _ := s.CaptureAuthorized(ctx, token, req, nil)
+	return res
+}
+
+// CaptureAuthorized loads a fresh configuration before the final approval
+// check. The capture uses that same configuration after authorization.
+func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Request, authorize func() error) (Result, error) {
 	start := time.Now()
-	res := s.capture(ctx, token, req, start)
+	c, loadErr := s.config(ctx, token, authorize != nil)
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return Result{}, err
+		}
+	}
+	res := s.capture(ctx, token, req, start, c, loadErr, authorize != nil)
 	result := "accepted"
 	switch {
 	case res.ErrorCode != "":
@@ -258,11 +265,10 @@ func (s *Service) Capture(ctx context.Context, token string, req *Request) Resul
 		metrics.IngestDuration.Observe(time.Since(start).Seconds())
 		metrics.IngestBytes.Add(float64(len(req.Body)))
 	}
-	return res
+	return res, nil
 }
 
-func (s *Service) capture(ctx context.Context, token string, req *Request, now time.Time) Result {
-	c, err := s.config(ctx, token)
+func (s *Service) capture(ctx context.Context, token string, req *Request, now time.Time, c *endpointConfig, err error, pinDestinations bool) Result {
 	if errors.Is(err, errUnknownEndpoint) {
 		return refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
 	}
@@ -326,29 +332,6 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 
 	res := Result{EventID: ev.ID, Status: c.ResponseStatus, Headers: c.ResponseHeaders, Body: c.ResponseBody, DelayMs: c.ResponseDelayMs, Accepted: true}
 
-	ev.VerificationStatus = signature.StatusNone
-	if c.Verification.Provider != "" && c.Verification.Provider != signature.None {
-		rawURL := ""
-		if signature.URLBound(c.Verification.Provider) {
-			uri := req.WireURI
-			if uri == "" {
-				uri = "/in/" + token + req.Path
-				if req.RawQuery != "" {
-					uri += "?" + req.RawQuery
-				}
-			}
-			rawURL = s.cfg.IngestBaseURL.String() + uri
-		}
-		out := signature.Verify(c.Verification, c.secrets, signature.Request{URL: rawURL, Header: req.header, Body: req.Body}, now)
-		ev.Verification, ev.VerificationStatus = &out, out.Status
-		if c.RejectInvalid && out.Status != signature.StatusValid {
-			res.Accepted = false
-			res.Status = http.StatusUnauthorized
-			res.Headers = map[string]string{"Content-Type": "application/json"}
-			res.Body = `{"error":{"code":"signature_verification_failed","message":"The request signature could not be verified."}}`
-		}
-	}
-
 	ev.SchemaStatus = "none"
 	switch {
 	case c.schemaErr != "":
@@ -361,6 +344,59 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 			ev.SchemaStatus, ev.SchemaErrors = "invalid", violations
 		} else {
 			ev.SchemaStatus = "valid"
+		}
+	}
+
+	var revision *int64
+	if pinDestinations {
+		revision = &c.ApprovalRevision
+	}
+	err = s.store.AdmitEndpointCapture(ctx, ev, revision, func(verification store.CaptureVerification) []store.NewDelivery {
+		return s.planCapture(ctx, token, req, c, ev, &res, verification, pinDestinations)
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return refuse(http.StatusConflict, "precondition_failed", "The reviewed configuration changed before capture.")
+		}
+		if errors.Is(err, store.ErrIPDenied) {
+			return addressDenied()
+		}
+		s.log.Error("store event", "error", err, "endpoint_id", c.ID, "workspace_id", c.WorkspaceID)
+		r := refuse(http.StatusServiceUnavailable, "unavailable", "The event could not be stored. Retry the request.")
+		r.RetryAfter = 5
+		return r
+	}
+
+	s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))
+	s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
+	if res.RouteCount > 0 {
+		s.notifier.JobsQueued()
+	}
+	return res
+}
+
+func (s *Service) planCapture(ctx context.Context, token string, req *Request, c *endpointConfig, ev *store.EventRow, res *Result,
+	verification store.CaptureVerification, pinDestinations bool) []store.NewDelivery {
+	ev.VerificationStatus = signature.StatusNone
+	if policy := verification.Policy; policy.Provider != "" && policy.Provider != signature.None {
+		rawURL := ""
+		if signature.URLBound(policy.Provider) {
+			uri := req.WireURI
+			if uri == "" {
+				uri = "/in/" + token + req.Path
+				if req.RawQuery != "" {
+					uri += "?" + req.RawQuery
+				}
+			}
+			rawURL = s.cfg.IngestBaseURL.String() + uri
+		}
+		out := signature.Verify(policy, verification.Keys, signature.Request{URL: rawURL, Header: req.header, Body: req.Body}, ev.ReceivedAt)
+		ev.Verification, ev.VerificationStatus = &out, out.Status
+		if verification.RejectInvalid && out.Status != signature.StatusValid {
+			res.Accepted = false
+			res.Status = http.StatusUnauthorized
+			res.Headers = map[string]string{"Content-Type": "application/json"}
+			res.Body = `{"error":{"code":"signature_verification_failed","message":"The request signature could not be verified."}}`
 		}
 	}
 
@@ -383,7 +419,10 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 				nd := store.NewDelivery{
 					ID: ids.New(), EventID: ev.ID, DestinationID: d.ID, RouteID: &r.ID, Trigger: "route",
 					MaxAttempts: d.RetryPolicy.MaxAttempts,
-					DeadlineAt:  now.Add(time.Duration(d.RetryPolicy.MaxAgeSeconds) * time.Second),
+					DeadlineAt:  ev.ReceivedAt.Add(time.Duration(d.RetryPolicy.MaxAgeSeconds) * time.Second),
+				}
+				if pinDestinations {
+					nd.DestinationVersion = &d.DispatchVersion
 				}
 				if nd.MaxAttempts < 1 {
 					nd.MaxAttempts = 1
@@ -402,22 +441,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	ev.RouteCount = len(deliveries)
 	res.Verification, res.SchemaStatus, res.RouteCount = ev.VerificationStatus, ev.SchemaStatus, len(deliveries)
 
-	if err := s.store.InsertEventWithDeliveries(ctx, ev, deliveries); err != nil {
-		if errors.Is(err, store.ErrIPDenied) {
-			return addressDenied()
-		}
-		s.log.Error("store event", "error", err, "endpoint_id", c.ID, "workspace_id", c.WorkspaceID)
-		r := refuse(http.StatusServiceUnavailable, "unavailable", "The event could not be stored. Retry the request.")
-		r.RetryAfter = 5
-		return r
-	}
-
-	s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))
-	s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
-	if len(deliveries) > 0 {
-		s.notifier.JobsQueued()
-	}
-	return res
+	return deliveries
 }
 
 var blockedResponseHeaders = map[string]bool{

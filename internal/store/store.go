@@ -25,6 +25,7 @@ type DBTX interface {
 }
 
 type Store struct {
+	requireVerified bool
 	Pool            *pgxpool.Pool
 	Box             *secrets.Box
 	shortSearch     shortPageHints
@@ -33,7 +34,7 @@ type Store struct {
 }
 
 func New(pool *pgxpool.Pool, box *secrets.Box, cfg *config.Config) *Store {
-	return &Store{Pool: pool, Box: box, dataCredentials: cfg.DataCredentials(), searchVersion: cfg.PublicSearchVersion()}
+	return &Store{requireVerified: cfg.DestinationVerification == "required", Pool: pool, Box: box, dataCredentials: cfg.DataCredentials(), searchVersion: cfg.PublicSearchVersion()}
 }
 
 func (s *Store) Tx(ctx context.Context, fn func(tx pgx.Tx) error) error {
@@ -84,6 +85,9 @@ func queryOne[T any](ctx context.Context, db DBTX, sql string, args ...any) (*T,
 func mapErr(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
+		if pgErr.Code == "23514" && pgErr.ConstraintName == "endpoint_secrets_active_limit" {
+			return ErrActiveSecretLimit
+		}
 		switch pgErr.Code {
 		case "23505":
 			return ErrConflict

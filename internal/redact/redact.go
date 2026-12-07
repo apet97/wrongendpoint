@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -194,6 +195,10 @@ func Body(body []byte, cfg api.Redaction) (out []byte, fields []string, changed 
 		}
 		return bytes.TrimRight(buf.Bytes(), "\n"), sortedKeys(hit), true
 	}
+	// A field policy cannot safely expose a document it could not parse.
+	if len(cfg.JSONFields) > 0 && len(body) > 0 {
+		return []byte(Mask), []string{"body"}, true
+	}
 	if !p.any() {
 		return body, nil, false
 	}
@@ -346,4 +351,19 @@ func IsSensitiveHeader(name string) bool {
 	}
 	l := strings.ToLower(name)
 	return strings.Contains(l, "secret") || strings.Contains(l, "password") || strings.HasSuffix(l, "-token") || strings.HasSuffix(l, "-api-key")
+}
+
+// MergePolicies preserves all masks when a projected delivery is replayed under
+// a different policy. Deduplication bounds repeated replays of the same policy.
+func MergePolicies(a, b api.Redaction) api.Redaction {
+	union := func(x, y []string) []string {
+		out := slices.Clone(x)
+		for _, v := range y {
+			if !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	return api.Redaction{Headers: union(a.Headers, b.Headers), Patterns: union(a.Patterns, b.Patterns), JSONFields: union(a.JSONFields, b.JSONFields)}
 }

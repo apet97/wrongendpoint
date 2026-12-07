@@ -58,6 +58,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 	spoof.Get("/events").Want(404)
 
 	idFor := func(path, param string) string {
+		path = strings.TrimPrefix(path, "/previews")
 		switch {
 		case param == "other_id":
 			return event2
@@ -124,7 +125,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 			}
 			var body any
 			if op.Method == "POST" || op.Method == "PATCH" || op.Method == "PUT" {
-				body = bodies[op.ID]
+				body = bodies[strings.TrimPrefix(op.ID, "offline-")]
 				if body == nil {
 					body = map[string]any{}
 				}

@@ -473,6 +473,61 @@ func TestSignatureVerificationOnIngest(t *testing.T) {
 	f.c.Post("/endpoints", map[string]any{"name": "x", "verification": map[string]any{"provider": "paypal"}}).Want(422)
 }
 
+// A rotation can commit after a capture has loaded its configuration but before
+// it obtains the workspace lock to persist the event and its deliveries.
+func TestSignatureVerificationOnIngestAtAdmission(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	ep, _ := f.endpoint(map[string]any{"verification": map[string]string{"provider": "stripe"}, "reject_invalid": true, "secret": "whsec_old"})
+	old := f.c.Get("/endpoints/" + ep + "/secrets").Want(200).List()[0]["id"].(string)
+	f.c.Post("/endpoints/"+ep+"/secrets", map[string]string{"secret": "whsec_current"}).Want(201)
+	f.route(ep, []string{f.destination("receiver", newSink(t).URL, nil)}, nil)
+	path := "/endpoints/" + ep + "/send"
+	request := func(key string) map[string]any {
+		return map[string]any{"body": "{}", "signing": map[string]string{"provider": "stripe", "secret": key}}
+	}
+	if f.c.Post(path, request("whsec_old")).Want(200).Map()["verification_status"] != "valid" {
+		t.Fatal("active key did not verify")
+	}
+
+	ctx := t.Context()
+	tx, err := f.env.App.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT id FROM workspaces WHERE id=$1 FOR UPDATE`, f.c.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan *testutil.Resp, 1)
+	go func() { result <- f.c.Post(path, request("whsec_old")) }()
+	testutil.Eventually(t, 5*time.Second, "capture waiting for the pending rotation", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND $1::int=ANY(pg_blocking_pids(pid)) AND query ILIKE '%for share%'`, tx.Conn().PgConn().PID()) != 0
+	})
+	// Both the process clock at receipt and PostgreSQL transaction time predate
+	// this expiry. The decision must use database time after the lock wait.
+	if _, err := tx.Exec(ctx, `UPDATE endpoint_secrets SET expires_at=clock_timestamp() WHERE id=$1`, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rejected := (<-result).Want(200)
+	if m := rejected.Map(); m["verification_status"] != "invalid" || m["accepted"] != false || m["response_status"] != float64(401) {
+		t.Fatalf("admission used the expired signing key: status=%v accepted=%v", m["verification_status"], m["accepted"])
+	}
+	if countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND NOT accepted AND verification_status='invalid' AND route_count=0`, rejected.Str("event_id")) != 1 {
+		t.Fatal("rejected verification was not persisted with the capture")
+	}
+	if countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, rejected.Str("event_id")) != 0 {
+		t.Fatal("expired key queued a delivery")
+	}
+	valid := f.c.Post(path, request("whsec_current")).Want(200).Map()
+	if valid["verification_status"] != "valid" || valid["route_count"] != float64(1) {
+		t.Fatal("current key did not route")
+	}
+}
+
 func TestRequestSchemaValidation(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	schema := map[string]any{"type": "object", "required": []string{"type", "amount"}, "properties": map[string]any{"amount": map[string]any{"type": "integer", "minimum": 1}}}

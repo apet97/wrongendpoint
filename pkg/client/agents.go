@@ -75,12 +75,11 @@ func (c *Client) DryRun(ctx context.Context, collection, id string, body any) (o
 	if !slices.Contains([]string{"endpoints", "mocks", "routes", "destinations"}, collection) {
 		return out, errors.New("unsupported dry-run collection")
 	}
-	method, path := "POST", "/"+collection
+	path := "/previews/" + collection
 	if id != "" {
-		method = "PATCH"
 		path += "/" + url.PathEscape(id)
 	}
-	template := "/" + collection
+	template := "/previews/" + collection
 	if id != "" {
 		template += "/{id}"
 	}
@@ -88,17 +87,11 @@ func (c *Client) DryRun(ctx context.Context, collection, id string, body any) (o
 	if err != nil {
 		return
 	}
-	supported := false
-	for _, param := range doc.Paths[template][strings.ToLower(method)].Parameters {
-		if param.In == "query" && param.Name == "dry_run" {
-			supported = true
-			break
-		}
-	}
+	_, supported := doc.Paths[template]["post"]
 	if !supported {
 		return out, errors.New("server does not advertise dry_run; no mutation sent")
 	}
-	err = c.Do(ctx, method, path, url.Values{"dry_run": {"true"}}, body, &out)
+	err = c.Do(ctx, "POST", path, nil, body, &out)
 	if err == nil && !out.Valid {
 		return out, errors.New("server did not return a validation result")
 	}

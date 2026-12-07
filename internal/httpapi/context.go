@@ -11,6 +11,7 @@ type ctxKey int
 
 const (
 	infoKey ctxKey = iota
+	recheckKey
 	principalKey
 )
 
@@ -39,23 +40,15 @@ func mustPrincipal(ctx context.Context) *auth.Principal {
 	return p
 }
 
-func (s *Server) audit(ctx context.Context, action, targetType, targetID string, detail map[string]any) {
-	p := principalFrom(ctx)
-	if p == nil || p.WorkspaceID == "" {
-		return
-	}
-	s.auditFor(ctx, p.WorkspaceID, p, action, targetType, targetID, detail)
-}
-
-func (s *Server) auditFor(ctx context.Context, workspaceID string, p *auth.Principal, action, targetType, targetID string, detail map[string]any) {
-	rec := store.AuditRecord{WorkspaceID: workspaceID, ActorType: "system", Action: action, TargetType: targetType, TargetID: targetID, Detail: detail}
-	if p != nil {
-		rec.ActorType, rec.ActorID, rec.ActorLabel = p.Kind, p.ActorID(), p.Label()
-	}
+func (s *Server) audit(ctx context.Context, action, targetType, targetID string, detail map[string]any) error {
+	p := mustPrincipal(ctx)
+	rec := store.AuditRecord{WorkspaceID: p.WorkspaceID, ActorType: string(p.Kind), ActorID: p.ActorID(), ActorLabel: p.Label(), Action: action, TargetType: targetType, TargetID: targetID, Detail: detail}
 	if info := infoFrom(ctx); info != nil {
 		rec.IP, rec.RequestID = info.IP, info.ID
 	}
-	if err := s.store.InsertAudit(context.WithoutCancel(ctx), s.store.DB(ctx), rec); err != nil {
-		s.log.Error("write audit entry", "error", err, "action", action)
+	if err := s.store.InsertAudit(ctx, s.store.DB(ctx), rec); err != nil {
+		s.log.Error("write audit entry", "action", action, "error", err)
+		return newError(503, "audit_unavailable", "The required audit record could not be saved.")
 	}
+	return nil
 }

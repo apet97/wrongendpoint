@@ -2,7 +2,7 @@ package api
 
 type ValidationResult struct {
 	Valid               bool   `json:"valid"`
-	OutboundPolicy      string `json:"outbound_policy" enum:"not_applicable,allowed"`
+	OutboundPolicy      string `json:"outbound_policy" enum:"not_applicable,static_checks_passed"`
 	CheckedDestinations int    `json:"checked_destinations"`
 }
 

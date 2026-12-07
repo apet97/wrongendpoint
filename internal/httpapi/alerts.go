@@ -27,7 +27,9 @@ func (s *Server) registerAlerts() {
 		if id != "" {
 			action = "alert.update"
 		}
-		s.audit(ctx, action, "alert_rule", v.ID, nil)
+		if err := s.audit(ctx, action, "alert_rule", v.ID, nil); err != nil {
+			return nil, err
+		}
 		return out(*v), nil
 	}
 	reg(s, http.MethodGet, "/alert-rules", "list-alert-rules", tag, "List alert rules", permission, func(ctx context.Context, in *PageIn) (*Out[api.Page[api.AlertRule]], error) {
@@ -45,7 +47,7 @@ func (s *Server) registerAlerts() {
 		return out(v), nil
 	})
 	type input struct{ Body api.AlertInput }
-	reg(s, http.MethodPost, "/alert-rules", "create-alert-rule", tag, "Create an alert rule", permission, func(ctx context.Context, in *input) (*Out[api.AlertRule], error) { return save(ctx, "", in.Body) }, status(http.StatusCreated))
+	regAtomic(s, http.MethodPost, "/alert-rules", "create-alert-rule", tag, "Create an alert rule", permission, func(ctx context.Context, in *input) (*Out[api.AlertRule], error) { return save(ctx, "", in.Body) }, status(http.StatusCreated))
 	regRead(s, http.MethodGet, "/alert-rules/{id}", "get-alert-rule", tag, "Read an alert rule", permission, func(ctx context.Context, in *IDIn) (*Out[api.AlertRule], error) {
 		v, err := s.store.AlertRule(ctx, ws(ctx), in.ID)
 		if err != nil {
@@ -62,7 +64,9 @@ func (s *Server) registerAlerts() {
 		if err := s.store.DeleteAlert(ctx, ws(ctx), in.ID); err != nil {
 			return nil, s.mapStoreErr(err, "The alert rule")
 		}
-		s.audit(ctx, "alert.delete", "alert_rule", in.ID, nil)
+		if err := s.audit(ctx, "alert.delete", "alert_rule", in.ID, nil); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}, status(http.StatusNoContent))
 }

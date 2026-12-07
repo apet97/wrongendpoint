@@ -29,12 +29,12 @@ func (s *Store) GetMock(ctx context.Context, ws, id string) (*api.Mock, error) {
 
 func (s *Store) CountMocks(ctx context.Context, ws string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM mocks WHERE workspace_id = $1`, ws).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM mocks WHERE workspace_id = $1`, ws).Scan(&n)
 	return n, err
 }
 
 func (s *Store) CreateMock(ctx context.Context, ws string, m *api.Mock) (*api.Mock, error) {
-	return queryOne[api.Mock](ctx, s.Pool, `INSERT INTO mocks AS m (id, workspace_id, project_id, name, description, token, record_requests)
+	return queryOne[api.Mock](ctx, s.DB(ctx), `INSERT INTO mocks AS m (id, workspace_id, project_id, name, description, token, record_requests)
 		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+mockCols, ids.New(), ws, m.ProjectID, m.Name, m.Description, m.Token, m.RecordRequests)
 }
 
@@ -67,7 +67,7 @@ func (s *Store) GetMockRule(ctx context.Context, ws, mockID, id string) (*api.Mo
 
 func (s *Store) CountMockRules(ctx context.Context, ws, mockID string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM mock_rules WHERE workspace_id = $1 AND mock_id = $2`, ws, mockID).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM mock_rules WHERE workspace_id = $1 AND mock_id = $2`, ws, mockID).Scan(&n)
 	return n, err
 }
 

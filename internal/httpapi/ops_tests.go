@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,15 +194,59 @@ func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.Tes
 	return nil
 }
 
-func (s *Server) lastTestRun(ctx context.Context, ws string, t *api.TestCase) error {
-	last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID})
-	if err == nil {
-		t.LastRun = last[t.ID]
+func (s *Server) lastTestRun(ctx context.Context, ws string, t *api.TestCase, includeProtected bool) (protected bool, err error) {
+	last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID}, includeProtected)
+	if err != nil {
+		return false, err
 	}
+	if r := last[t.ID]; r != nil {
+		t.LastRun = &r.TestRun
+		return !r.Shared, nil
+	}
+	return false, nil
+}
+
+func (s *Server) checkTestSource(ctx context.Context, tc *api.TestCase, original bool) error {
+	if tc.SourceEventID == nil {
+		return nil
+	}
+	_, err := s.computationEvent(ctx, *tc.SourceEventID, original)
 	return err
 }
 
+// Re-evaluate all runs contributing to the response in one database snapshot.
+// originalIDs contains only runs whose original diagnostic was authorized and audited.
+func (s *Server) authorizeTestResults(ctx context.Context, runIDs, originalIDs []string) error {
+	if err := s.checkDispatchAuthority(ctx); err != nil {
+		return err
+	}
+	visible, err := s.store.TestResultsVisible(ctx, mustPrincipal(ctx).WorkspaceID, runIDs, originalIDs)
+	if err != nil {
+		return s.mapStoreErr(err, "The test results")
+	}
+	if !visible {
+		return errForbidden("The source policy changed. This result requires an audited history read.")
+	}
+	return nil
+}
+
+// Cases created before representation tracking may contain assertions inferred
+// from an original response. Keep the stored expectations for audited review.
+func protectedTestInput(tc *api.TestCase) bool {
+	return tc.SourceEventID != nil && tc.CaptureInput != "projected"
+}
+
+func hideProtectedDiagnostics(t *api.TestCase) {
+	if protectedTestInput(t) {
+		t.LastRun = nil
+		if t.CaptureInput == "unknown" {
+			t.Assertions = []api.Assertion{}
+		}
+	}
+}
+
 func (s *Server) displayTestCase(ctx context.Context, ws string, t *api.TestCase) {
+	hideProtectedDiagnostics(t)
 	red, missing := s.testCaseEndpointRedaction(ctx, ws, t)
 	t.Request.Query = redact.RawQuery(t.Request.Query)
 	for i, h := range t.Request.Headers {
@@ -255,14 +302,52 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
-	if err := s.openTestCaseHeaders(ctx, ws, tc); err != nil {
-		run.Status, run.Error = "error", "the stored credential headers could not be read"
-		run.DurationMs = int(time.Since(start).Milliseconds())
-		saved, ierr := s.store.InsertTestRun(ctx, ws, run)
-		if ierr != nil {
-			return nil, s.mapStoreErr(ierr, "test run")
+	storedHeaders := tc.CaptureInput != "projected" && slices.ContainsFunc(tc.Request.Headers, func(h api.Header) bool { return h.Sensitive })
+	var policy json.RawMessage
+	save := func() (*api.TestRun, error) {
+		if !run.ResponseProtected {
+			run.DurationMs = int(time.Since(start).Milliseconds())
+		}
+		saved, err := s.store.InsertTestRun(ctx, ws, run, policy)
+		if err != nil {
+			return nil, s.mapStoreErr(err, "The test run")
+		}
+		var originals []string
+		if protectedTestInput(tc) {
+			originals = []string{saved.ID}
+		}
+		if err := s.authorizeTestResults(ctx, []string{saved.ID}, originals); err != nil {
+			return nil, err
 		}
 		return saved, nil
+	}
+	if tc.CaptureInput == "projected" {
+		var err error
+		policy, err = s.store.CaptureRunPolicy(ctx, ws, tc)
+		if err != nil {
+			return nil, s.mapStoreErr(err, "The source policy")
+		}
+		body, err := decodeBody(tc.Request.Body, tc.Request.BodyEncoding)
+		if err != nil {
+			return nil, err
+		}
+		tc.Request.Query = redact.RawQuery(tc.Request.Query)
+		var masks []api.Redaction
+		if err := json.Unmarshal(policy, &masks); err != nil || len(masks) != 2 {
+			return nil, newError(503, "policy_unavailable", "The source policy could not be loaded.")
+		}
+		for _, cfg := range masks {
+			tc.Request.Headers, _ = redact.Headers(tc.Request.Headers, cfg.Headers)
+			body, _, _ = redact.Body(body, cfg)
+		}
+		if tc.Request.BodyEncoding == "base64" {
+			tc.Request.Body = base64.StdEncoding.EncodeToString(body)
+		} else {
+			tc.Request.Body = string(body)
+		}
+	} else if err := s.openTestCaseHeaders(ctx, ws, tc); err != nil {
+		run.Status, run.Error = "error", "the stored credential headers could not be read"
+		return save()
 	}
 	var obs testkit.Observation
 	eventID := ""
@@ -277,6 +362,25 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 	send := api.SendInput{Method: tc.Request.Method, Path: tc.Request.Path, Query: tc.Request.Query, Headers: tc.Request.Headers,
 		Body: tc.Request.Body, BodyEncoding: tc.Request.BodyEncoding, Signing: signing}
 
+	var authorizeDispatch func() error
+	if _, bound := approvalBudget(ctx); bound || ctx.Value(recheckKey) != nil || policy != nil {
+		authorizeDispatch = func() error {
+			if err := s.checkDispatchAuthority(ctx); err != nil {
+				return err
+			}
+			if policy != nil {
+				live, err := s.store.CaptureRunPolicy(ctx, ws, tc)
+				if err != nil {
+					return s.mapStoreErr(err, "The capture policy")
+				}
+				if !bytes.Equal(policy, live) {
+					return errConflict("precondition_failed", "The capture policy changed before dispatch.")
+				}
+			}
+			return nil
+		}
+	}
+
 	switch tc.Target.Type {
 	case "endpoint":
 		e, err := s.store.GetEndpoint(ctx, ws, tc.Target.ID)
@@ -290,7 +394,10 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			fail(err.Error())
 			break
 		}
-		res := s.ingest.Capture(ctx, e.Token, req)
+		res, err := s.ingest.CaptureAuthorized(ctx, e.Token, req, authorizeDispatch)
+		if err != nil {
+			return nil, err
+		}
 		obs = testkit.Observation{Status: res.Status, Headers: headerList(res.Headers), Body: []byte(res.Body),
 			HasEvent: res.EventID != "", Verification: res.Verification, SchemaStatus: res.SchemaStatus, Deliveries: res.RouteCount}
 		obs.DurationMs = int(time.Since(start).Milliseconds()) + res.DelayMs
@@ -308,7 +415,10 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			fail(err.Error())
 			break
 		}
-		resp := s.mocks.Serve(ctx, m.Token, req)
+		resp, err := s.mocks.ServeAuthorized(ctx, m.Token, req, authorizeDispatch)
+		if err != nil {
+			return nil, err
+		}
 		if resp.Fault != "" {
 			fail("the mock simulated a transport fault (" + resp.Fault + ")")
 			break
@@ -317,7 +427,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		obs.DurationMs = int(time.Since(start).Milliseconds()) + int(resp.Delay.Milliseconds())
 		eventID = resp.EventID
 	case "destination":
-		d, err := s.store.GetDestination(ctx, ws, tc.Target.ID, s.requireVerified())
+		d, destAuth, err := s.store.DestinationForDispatch(ctx, ws, tc.Target.ID, s.requireVerified())
 		if err != nil {
 			fail("the target destination no longer exists")
 			break
@@ -331,11 +441,6 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		req, err := s.buildSend(ctx, ws, nil, send, "test")
 		if err != nil {
 			fail(err.Error())
-			break
-		}
-		destAuth, err := s.store.DestinationAuth(ctx, ws, d.ID)
-		if err != nil {
-			fail("the destination credentials could not be read")
 			break
 		}
 		target, _ := url.Parse(d.URL)
@@ -354,8 +459,22 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			fail(err.Error())
 			break
 		}
+		// All URL, credential and request bytes are now pinned in memory.
+		if authorizeDispatch != nil {
+			if err := authorizeDispatch(); err != nil {
+				return nil, err
+			}
+		}
+		if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"test_case_id": tc.ID, "dispatch_version": d.DispatchVersion}); err != nil {
+			return nil, err
+		}
+		run.ResponseProtected = storedHeaders || s.protectedDestinationTest(outReq.URL, sendHeaders, destAuth)
 		resp, err := s.outbound.Do(ctx, outbound.Request{Method: outReq.Method, URL: outReq.URL, Headers: sendHeaders, Body: outReq.Body,
 			Timeout: time.Duration(d.TimeoutMs) * time.Millisecond, MaxResponseBytes: s.cfg.ResponseCaptureSize})
+		if run.ResponseProtected {
+			fail("This request used protected credentials. Receiver output and assertions are withheld.")
+			break
+		}
 		if err != nil {
 			fail("the request failed: " + err.Error())
 			break
@@ -388,12 +507,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		view.Size, view.Truncated = len(obs.Body), len(obs.Body) > len(body)
 		run.Response = &api.TestResponse{Status: obs.Status, Headers: maskHeaders(obs.Headers, api.Redaction{}), Body: view, DurationMs: obs.DurationMs, EventID: eventID}
 	}
-	run.DurationMs = int(time.Since(start).Milliseconds())
-	saved, err := s.store.InsertTestRun(ctx, ws, run)
-	if err != nil {
-		return nil, s.mapStoreErr(err, "test run")
-	}
-	return saved, nil
+	return save()
 }
 
 var signatureHeaders = map[string]bool{
@@ -404,6 +518,23 @@ var signatureHeaders = map[string]bool{
 func (s *Server) registerTests() {
 	const tag = "Testing"
 	read, write := perm(api.RoleViewer, "tests:read"), perm(api.RoleMember, "tests:write")
+
+	authorizeCaptureHistory := func(ctx context.Context, tc *api.TestCase) error {
+		if tc.SourceEventID == nil {
+			return nil
+		}
+		if err := s.checkTestSource(ctx, tc, true); err != nil {
+			return err
+		}
+		return s.audit(ctx, "event.diagnose", "event", *tc.SourceEventID, map[string]any{"test_case_id": tc.ID})
+	}
+
+	authorizeCaptureRun := func(ctx context.Context, tc *api.TestCase) error {
+		if protectedTestInput(tc) {
+			return authorizeCaptureHistory(ctx, tc)
+		}
+		return nil
+	}
 
 	reg(s, http.MethodGet, "/templates", "list-templates", tag, "List sample webhook payloads", read,
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.Template], error) {
@@ -424,6 +555,9 @@ func (s *Server) registerTests() {
 			}
 			var endpoint *api.Endpoint
 			if in.Body.EndpointID != "" {
+				if !mustPrincipal(ctx).HasScope("endpoints:read") {
+					return nil, errForbidden("Inspecting the endpoint requires endpoints:read.")
+				}
 				if endpoint, err = s.store.GetEndpoint(ctx, mustPrincipal(ctx).WorkspaceID, in.Body.EndpointID); err != nil {
 					return nil, s.mapStoreErr(err, "The endpoint")
 				}
@@ -440,6 +574,22 @@ func (s *Server) registerTests() {
 			return out(api.SignatureOutput{Headers: headerList(headers)}), nil
 		}, maxBody(48<<20), describe("Computes the headers a provider would attach for a secret that you supply, for example to sign a request to a service on your machine. The server never signs caller-directed payloads with a stored secret through this operation."))
 
+	type inferIn struct {
+		Body struct {
+			EventID string `json:"event_id" format:"uuid"`
+		}
+	}
+	reg(s, http.MethodPost, "/schema/infer", "infer-event-schema", tag, "Infer a JSON Schema from visible event fields", read, func(ctx context.Context, in *inferIn) (*Out[map[string]any], error) {
+		ev, err := s.computationEvent(ctx, in.Body.EventID, false)
+		if err != nil {
+			return nil, err
+		}
+		inferred, err := schema.Infer(ev.Body)
+		if err != nil {
+			return nil, errInvalid("event_id", err.Error())
+		}
+		return out(inferred), nil
+	})
 	type schemaIn struct {
 		Body api.SchemaValidateInput
 	}
@@ -451,9 +601,14 @@ func (s *Server) registerTests() {
 			}
 			var violations []string
 			if in.Body.EventID != "" {
-				ev, err := s.store.GetEvent(ctx, mustPrincipal(ctx).WorkspaceID, in.Body.EventID)
+				ev, err := s.computationEvent(ctx, in.Body.EventID, in.Body.Original)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The event")
+				}
+				if in.Body.Original {
+					if err := s.audit(ctx, "event.diagnose", "event", ev.ID, map[string]any{"via": "schema"}); err != nil {
+						return nil, err
+					}
 				}
 				violations = sc.ValidateBytes(ev.Body)
 			} else {
@@ -481,12 +636,14 @@ func (s *Server) registerTests() {
 			for i, t := range pg.Items {
 				caseIDs[i] = t.ID
 			}
-			last, err := s.store.LastTestRuns(ctx, ws, caseIDs)
+			last, err := s.store.LastTestRuns(ctx, ws, caseIDs, false)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test runs")
 			}
 			for i := range pg.Items {
-				pg.Items[i].LastRun = last[pg.Items[i].ID]
+				if r := last[pg.Items[i].ID]; r != nil {
+					pg.Items[i].LastRun = &r.TestRun
+				}
 				s.displayTestCase(ctx, ws, &pg.Items[i])
 			}
 			return out(pg), nil
@@ -495,7 +652,7 @@ func (s *Server) registerTests() {
 	type createIn struct {
 		Body api.TestCaseInput
 	}
-	reg(s, http.MethodPost, "/test-cases", "create-test-case", tag, "Save a test case", write,
+	regAtomic(s, http.MethodPost, "/test-cases", "create-test-case", tag, "Save a test case", write,
 		func(ctx context.Context, in *createIn) (*Out[api.TestCase], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			n, err := s.store.CountTestCases(ctx, ws)
@@ -528,7 +685,7 @@ func (s *Server) registerTests() {
 
 	type getIn struct {
 		IDIn
-		Reveal bool `query:"reveal" doc:"Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited."`
+		Reveal bool `query:"reveal" doc:"Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs and protected history also require diagnostics:original. Audited."`
 	}
 	regRead(s, http.MethodGet, "/test-cases/{id}", "get-test-case", tag, "Get a test case", read,
 		func(ctx context.Context, in *getIn) (*Out[api.TestCase], error) {
@@ -538,17 +695,26 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			if err := s.lastTestRun(ctx, ws, t); err != nil {
+			protectedRun, err := s.lastTestRun(ctx, ws, t, in.Reveal && p.HasScope("diagnostics:original"))
+			if err != nil {
 				return nil, s.mapStoreErr(err, "The last test run")
 			}
 			if in.Reveal {
+				if t.SourceEventID != nil && !p.HasScope("events:read") {
+					return nil, errForbidden("Revealing a request copied from an event requires events:read.")
+				}
 				if !canReveal(p) {
 					return nil, newError(http.StatusForbidden, "reveal_not_permitted", "Revealing stored credential headers requires the member role and the events:reveal scope.")
+				}
+				if err := s.checkTestSource(ctx, t, protectedRun || protectedTestInput(t)); err != nil {
+					return nil, err
 				}
 				if err := s.openTestCaseHeaders(ctx, ws, t); err != nil {
 					return nil, s.mapStoreErr(err, "The stored credential headers")
 				}
-				s.audit(ctx, "test_case.reveal", "test_case", t.ID, nil)
+				if err := s.audit(ctx, "test_case.reveal", "test_case", t.ID, nil); err != nil {
+					return nil, err
+				}
 				return out(*t), nil
 			}
 			s.displayTestCase(ctx, ws, t)
@@ -621,7 +787,7 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			if err := s.lastTestRun(ctx, ws, updated); err != nil {
+			if _, err := s.lastTestRun(ctx, ws, updated, false); err != nil {
 				return nil, s.mapStoreErr(err, "The last test run")
 			}
 			s.displayTestCase(ctx, ws, updated)
@@ -637,19 +803,30 @@ func (s *Server) registerTests() {
 		IDIn
 		Body api.TestFromEventInput
 	}
-	reg(s, http.MethodPost, "/events/{id}/test-case", "create-test-case-from-event", tag, "Create a reproducible test case from a captured event", write,
+	regAtomic(s, http.MethodPost, "/events/{id}/test-case", "create-test-case-from-event", tag, "Create a reproducible test case from a captured event", write,
 		func(ctx context.Context, in *fromEventIn) (*Out[api.TestCase], error) {
 			p := mustPrincipal(ctx)
 			ws := p.WorkspaceID
 			if in.Body.IncludeSensitiveHeaders && !canReveal(p) {
 				return nil, newError(http.StatusForbidden, "reveal_not_permitted", "Copying credential headers requires the member role and the events:reveal scope.")
 			}
+			if !p.HasScope("events:read") {
+				return nil, errForbidden("Reading the source event requires events:read.")
+			}
 			ev, err := s.store.GetEvent(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
 			}
-			t := &api.TestCase{Name: strings.TrimSpace(in.Body.Name), SourceEventID: &ev.ID,
+			if !in.Body.IncludeSensitiveHeaders {
+				if err := s.projectEvent(ctx, ev); err != nil {
+					return nil, err
+				}
+			}
+			t := &api.TestCase{Name: strings.TrimSpace(in.Body.Name), SourceEventID: &ev.ID, CaptureInput: "projected",
 				Description: "Created from event " + ev.ID + " received at " + ev.ReceivedAt.UTC().Format(time.RFC3339) + "."}
+			if in.Body.IncludeSensitiveHeaders {
+				t.CaptureInput = "original"
+			}
 			if t.Name == "" {
 				t.Name = ev.Method + " " + ev.Path + " (" + ev.ReceivedAt.UTC().Format("2006-01-02 15:04") + ")"
 			}
@@ -663,7 +840,10 @@ func (s *Server) registerTests() {
 				t.Target = api.TestTarget{Type: "mock", ID: *ev.MockID}
 			}
 			if ev.EndpointID != nil {
-				endpoint, _ = s.store.GetEndpoint(ctx, ws, *ev.EndpointID)
+				endpoint, err = s.store.GetEndpoint(ctx, ws, *ev.EndpointID)
+				if err != nil {
+					return nil, s.mapStoreErr(err, "The source endpoint")
+				}
 			}
 			drop := map[string]bool{}
 			for k := range signatureHeaders {
@@ -710,12 +890,21 @@ func (s *Server) registerTests() {
 				t.Request.Body, t.Request.BodyEncoding = base64.StdEncoding.EncodeToString(ev.Body), "base64"
 			}
 			if t.Target.Type == "endpoint" {
-				t.Assertions = append(t.Assertions, api.Assertion{Type: "status", Op: "equals", Value: strconv.Itoa(ev.ResponseStatus)})
+				// Shared expectations describe the target policy, independently of
+				// the source event's hidden values and runtime diagnostic outcome.
+				targetEndpoint := endpoint
+				if targetEndpoint == nil || targetEndpoint.ID != t.Target.ID {
+					targetEndpoint, err = s.store.GetEndpoint(ctx, ws, t.Target.ID)
+					if err != nil {
+						return nil, s.mapStoreErr(err, "The target endpoint")
+					}
+				}
+				t.Assertions = append(t.Assertions, api.Assertion{Type: "status", Op: "equals", Value: strconv.Itoa(targetEndpoint.ResponseStatus)})
 				if signed && ev.EndpointID != nil && t.Target.ID == *ev.EndpointID {
 					t.Signing = &api.SigningSpec{Provider: endpoint.Verification.Provider, UseEndpointPolicy: true}
 					t.Assertions = append(t.Assertions, api.Assertion{Type: "verification", Op: "equals", Value: "valid"})
 				}
-				if ev.SchemaStatus == "valid" {
+				if targetEndpoint.RequestSchema != nil {
 					t.Assertions = append(t.Assertions, api.Assertion{Type: "schema_valid"})
 				}
 			} else {
@@ -733,11 +922,13 @@ func (s *Server) registerTests() {
 				return nil, s.mapStoreErr(err, "test case")
 			}
 			if in.Body.IncludeSensitiveHeaders {
-				s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "test_case", "test_case_id": created.ID})
+				if err := s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "test_case", "test_case_id": created.ID}); err != nil {
+					return nil, err
+				}
 			}
 			s.displayTestCase(ctx, ws, created)
 			return out(*created), nil
-		}, status(http.StatusCreated), describe("Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked."))
+		}, status(http.StatusCreated), describe("Saves a test request from the visible event. With include_sensitive_headers, the request uses the original capture. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked. Generated assertions describe the target endpoint policy. Running a case saved with original input requires audited source and original diagnostic access."))
 
 	type runIn struct {
 		IDIn
@@ -755,12 +946,15 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
+			if err := authorizeCaptureRun(ctx, t); err != nil {
+				return nil, err
+			}
 			run, err := s.runTestCase(ctx, p, t, in.Body.Secret)
 			if err != nil {
 				return nil, err
 			}
 			return out(*run), nil
-		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Tests with a url target run only from the CLI."))
+		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI."))
 
 	type suiteIn struct {
 		Body api.TestSuiteInput
@@ -769,29 +963,54 @@ func (s *Server) registerTests() {
 		func(ctx context.Context, in *suiteIn) (*Out[api.TestSuiteResult], error) {
 			p := mustPrincipal(ctx)
 			var cases []api.TestCase
-			if len(in.Body.TestCaseIDs) > 0 {
-				for _, id := range in.Body.TestCaseIDs {
-					if !ids.Valid(id) {
-						return nil, errInvalid("test_case_ids", "test_case_ids contains an invalid identifier.")
+			load := func(ctx context.Context) error {
+				if len(in.Body.TestCaseIDs) > 0 {
+					for _, id := range in.Body.TestCaseIDs {
+						if !ids.Valid(id) {
+							return errInvalid("test_case_ids", "test_case_ids contains an invalid identifier.")
+						}
+						t, err := s.store.GetTestCase(ctx, p.WorkspaceID, id)
+						if err != nil {
+							return s.mapStoreErr(err, "Test case "+id)
+						}
+						cases = append(cases, *t)
 					}
-					t, err := s.store.GetTestCase(ctx, p.WorkspaceID, id)
+				} else {
+					pg, err := s.store.ListTestCases(ctx, p.WorkspaceID, in.Body.ProjectID, store.PageParams{Limit: 200})
 					if err != nil {
-						return nil, s.mapStoreErr(err, "Test case "+id)
+						return s.mapStoreErr(err, "test cases")
 					}
-					cases = append(cases, *t)
+					cases = pg.Items
+					for i, j := 0, len(cases)-1; i < j; i, j = i+1, j-1 {
+						cases[i], cases[j] = cases[j], cases[i]
+					}
 				}
-			} else {
-				pg, err := s.store.ListTestCases(ctx, p.WorkspaceID, in.Body.ProjectID, store.PageParams{Limit: 200})
-				if err != nil {
-					return nil, s.mapStoreErr(err, "test cases")
+				return nil
+			}
+			if _, bound := approvalBudget(ctx); bound {
+				if len(in.Body.TestCaseIDs) == 0 {
+					return nil, errInvalid("test_case_ids", "An approved suite requires an explicit case set.")
 				}
-				cases = pg.Items
-				for i, j := 0, len(cases)-1; i < j; i, j = i+1, j-1 {
-					cases[i], cases[j] = cases[j], cases[i]
+				if err := s.store.Atomic(ctx, func(c context.Context) error {
+					if err := s.consumeApproval(c); err != nil {
+						return err
+					}
+					limit, _ := approvalBudget(c)
+					if len(in.Body.TestCaseIDs) > limit {
+						return errForbidden("The test suite exceeds the approval budget.")
+					}
+					return load(c)
+				}); err != nil {
+					return nil, s.mapStoreErr(err, "approval")
 				}
+			} else if err := load(ctx); err != nil {
+				return nil, err
 			}
 			start := time.Now()
 			res := api.TestSuiteResult{Runs: []api.TestRun{}, Total: len(cases), Status: "passed"}
+			runIDs := make([]string, 0, len(cases))
+			var originals []string
+			var protectedReceiver bool
 			for i := range cases {
 				if cases[i].Target.Type == "url" {
 					res.Total--
@@ -801,11 +1020,24 @@ func (s *Server) registerTests() {
 					return nil, newError(http.StatusTooManyRequests, "", "Too many test runs. Wait a moment.")
 				}
 				if ctx.Err() != nil {
-					break
+					return nil, s.mapStoreErr(ctx.Err(), "The test suite")
+				}
+				if err := s.checkDispatchAuthority(ctx); err != nil {
+					return nil, err
+				}
+				if err := authorizeCaptureRun(ctx, &cases[i]); err != nil {
+					return nil, err
 				}
 				run, err := s.runTestCase(ctx, p, &cases[i], "")
 				if err != nil {
 					return nil, err
+				}
+				runIDs = append(runIDs, run.ID)
+				if protectedTestInput(&cases[i]) {
+					originals = append(originals, run.ID)
+				}
+				if run.ResponseProtected {
+					protectedReceiver = true
 				}
 				res.Runs = append(res.Runs, *run)
 				switch run.Status {
@@ -820,18 +1052,37 @@ func (s *Server) registerTests() {
 			if res.Failed+res.Errors > 0 {
 				res.Status = "failed"
 			}
-			res.DurationMs = int(time.Since(start).Milliseconds())
+			if !protectedReceiver {
+				res.DurationMs = int(time.Since(start).Milliseconds())
+			}
+			if err := s.authorizeTestResults(ctx, runIDs, originals); err != nil {
+				return nil, err
+			}
 			return out(res), nil
 		}, describe("Runs the listed test cases in order (or every test case of the workspace or project, oldest first) and returns a machine-readable summary for CI. Test cases with a url target are skipped; run them with the CLI."))
 
 	type listRunsIn struct {
+		Reveal bool `query:"reveal" doc:"Include original-capture diagnostics for a specific test_case_id. Requires audited source and original diagnostic access."`
 		PageIn
 		TestCaseID string `query:"test_case_id" format:"uuid"`
 		Status     string `query:"status" enum:"passed,failed,error"`
 	}
 	reg(s, http.MethodGet, "/test-runs", "list-test-runs", tag, "List test execution history", read,
 		func(ctx context.Context, in *listRunsIn) (*Out[api.Page[api.TestRun]], error) {
-			pg, err := s.store.ListTestRuns(ctx, mustPrincipal(ctx).WorkspaceID, in.TestCaseID, in.Status, in.params())
+			ws := mustPrincipal(ctx).WorkspaceID
+			if in.Reveal {
+				if in.TestCaseID == "" {
+					return nil, errInvalid("test_case_id", "Choose the test case whose history to reveal.")
+				}
+				tc, err := s.store.GetTestCase(ctx, ws, in.TestCaseID)
+				if err != nil {
+					return nil, s.mapStoreErr(err, "The test case")
+				}
+				if err := authorizeCaptureHistory(ctx, tc); err != nil {
+					return nil, err
+				}
+			}
+			pg, err := s.store.ListTestRuns(ctx, ws, in.TestCaseID, in.Status, in.params(), in.Reveal)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test runs")
 			}
@@ -844,7 +1095,16 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test run")
 			}
-			return out(*r), nil
+			if !r.Shared && r.TestCaseID != nil {
+				tc, err := s.store.GetTestCase(ctx, mustPrincipal(ctx).WorkspaceID, *r.TestCaseID)
+				if err != nil {
+					return nil, s.mapStoreErr(err, "The test case")
+				}
+				if err := authorizeCaptureHistory(ctx, tc); err != nil {
+					return nil, err
+				}
+			}
+			return out(r.TestRun), nil
 		})
 
 	type reportIn struct {
@@ -862,10 +1122,10 @@ func (s *Server) registerTests() {
 				b.Response.Body.Data, b.Response.Body.Truncated = b.Response.Body.Data[:128<<10], true
 			}
 			run, err := s.store.InsertTestRun(ctx, p.WorkspaceID, &api.TestRun{TestCaseID: &t.ID, TestName: t.Name, Status: b.Status, Runner: "cli",
-				TargetLabel: b.TargetLabel, DurationMs: b.DurationMs, Results: b.Results, Response: b.Response, Error: b.Error, ActorLabel: p.Label()})
+				TargetLabel: b.TargetLabel, DurationMs: b.DurationMs, Results: b.Results, Response: b.Response, Error: b.Error, ActorLabel: p.Label()}, nil)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test run")
 			}
 			return out(*run), nil
-		}, status(http.StatusCreated), maxBody(2<<20), describe("Used by `wrongendpoint test run` to store the result of a test that it executed against a service on the developer's machine."))
+		}, status(http.StatusCreated), maxBody(2<<20), describe("Used by `wrongendpoint test run` to store local results. For capture-derived cases, the server cannot verify the local input policy. Read these results through audited history with test_case_id and reveal=true."))
 }

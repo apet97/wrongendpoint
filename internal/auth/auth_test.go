@@ -61,3 +61,15 @@ func TestPermissions(t *testing.T) {
 		t.Fatal("scope validation")
 	}
 }
+
+func TestPrincipalRejectsUnknownAuthority(t *testing.T) {
+	for _, p := range []*Principal{nil, {}, {Kind: "unknown", WorkspaceID: "w", Role: "owner", Scopes: Grants{"*"}}} {
+		if p.HasScope("events:read") || p.Allows(Permission{Role: "viewer"}) || p.Allows(Permission{Account: true}) {
+			t.Fatal("unknown principal authorized")
+		}
+	}
+	p := Principal{Kind: TokenPrincipal, WorkspaceID: "w", Role: "owner", Scopes: Grants{"*"}}
+	if p.HasScope("made-up:grant") || p.Allows(Permission{Role: "unknown"}) {
+		t.Fatal("unknown permission authorized")
+	}
+}

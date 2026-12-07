@@ -17,6 +17,9 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"approve-agent-action approval.issue",
+	"run-test-case event.diagnose", "run-test-suite event.diagnose", "list-test-runs event.diagnose", "get-test-run event.diagnose",
+	"preview-route event.diagnose", "validate-schema event.diagnose", "verify-event event.diagnose",
 	"add-endpoint-secret endpoint.secret.add",
 	"cancel-delivery delivery.cancel",
 	"create-alert-rule alert.create",
@@ -50,7 +53,7 @@ var handlerAudits = []string{
 	"revoke-token token.revoke",
 	"rotate-endpoint-url endpoint.rotate_url",
 	"rotate-token token.rotate",
-	"test-destination destination.test",
+	"test-destination destination.test", "run-test-case destination.test", "run-test-suite destination.test",
 	"update-destination destination.update",
 	"update-endpoint endpoint.update",
 	"update-mock mock.update",

@@ -112,15 +112,25 @@ func TestRetentionCleanup(t *testing.T) {
 		t.Error("the event must be removed after its delivery finished")
 	}
 
-	pool.Exec(ctx, `UPDATE sessions SET expires_at = now() - interval '1 minute'`)                                                                         //nolint:errcheck
-	pool.Exec(ctx, `INSERT INTO idempotency_keys (workspace_id, key, request_hash, created_at) VALUES ($1, 'old', '\x00', now() - interval '2 days')`, ws) //nolint:errcheck
+	if err := st.RebuildPublicSearch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(f, `UPDATE sessions SET expires_at = now() - interval '1 minute'`)
+	sqlExec(f, `INSERT INTO idempotency_keys (workspace_id, key, request_hash, created_at) VALUES ($1, 'old', '\x00', now() - interval '2 days')`, ws)
 	if err := janitor.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var sessions, keys int
-	pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM sessions), (SELECT count(*) FROM idempotency_keys)`).Scan(&sessions, &keys) //nolint:errcheck
-	if sessions != 0 || keys != 0 {
-		t.Errorf("housekeeping left %d sessions and %d idempotency keys", sessions, keys)
+	var sessions, keys, checkpoints int
+	err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM sessions),
+		count(*) FILTER (WHERE actor <> 'system:search-repair'),
+		count(*) FILTER (WHERE actor = 'system:search-repair')
+		FROM idempotency_keys WHERE workspace_id = $1`, ws).Scan(&sessions, &keys, &checkpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("After cleanup: sessions=%d, request keys=%d, search repair checkpoints=%d", sessions, keys, checkpoints)
+	if sessions != 0 || keys != 0 || checkpoints != 1 {
+		t.Fatal("housekeeping must expire sessions and request keys while retaining the search repair checkpoint")
 	}
 	f.c.Get("/auth/me").Want(401)
 }

@@ -25,7 +25,8 @@ type eventDetails struct {
 // Summary reads need only the original Cookie fields to recognize
 // aliases. For sealed events those fields live inside the authenticated details.
 const cookieCols = `jsonb_path_query_array(ev.headers, '$[*] ? (@.name like_regex "^cookie$" flag "i")') AS cookies, ev.sealed_details`
-const summaryCols = eventCols + ", " + cookieCols
+const summaryCols = eventCols + ", " + cookieCols + `, EXISTS (SELECT 1 FROM endpoints ep WHERE ep.id=ev.endpoint_id AND ep.workspace_id=ev.workspace_id AND
+        (jsonb_array_length(coalesce(nullif(ep.redaction->'json_fields','null'),'[]'))>0 OR jsonb_array_length(coalesce(nullif(ep.redaction->'patterns','null'),'[]'))>0)) AS protect_verdict`
 
 type cookieRow struct {
 	Cookies       []api.Header
@@ -33,6 +34,7 @@ type cookieRow struct {
 }
 
 type summaryRow struct {
+	ProtectVerdict bool
 	api.Event
 	cookieRow
 	SealedMeta []byte
@@ -277,6 +279,9 @@ func (s *Store) readSummaries(ctx context.Context, ws, query string, args ...any
 	var box *secrets.Box
 	for i, r := range rows {
 		result[i] = r.Event
+		if r.ProtectVerdict {
+			result[i].SchemaStatus = "skipped"
+		}
 		if r.SealedMeta != nil {
 			if box == nil {
 				box, err = s.Box.EventWorkspace(ws)
@@ -299,7 +304,7 @@ func (s *Store) readSummaries(ctx context.Context, ws, query string, args ...any
 	return result, nil
 }
 func (s *Store) readFullEvents(ctx context.Context, query string, args ...any) ([]EventRow, error) {
-	rows, err := queryAll[EventRow](ctx, s.Pool, query, args...)
+	rows, err := queryAll[EventRow](ctx, s.DB(ctx), query, args...)
 	if err != nil {
 		return nil, err
 	}

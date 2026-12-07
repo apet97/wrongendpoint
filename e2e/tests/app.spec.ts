@@ -91,6 +91,36 @@ test.describe('first run', () => {
 test.describe('signed in', () => {
   test.use({ storageState: async ({}, use) => { await use(ownerState); } });
 
+  test('operator can read installation deletion history and issue approval-only tokens', async ({ page }) => {
+    await page.goto('/app/settings/account');
+    const history = page.getByRole('region', { name: 'Installation deletion history' });
+    await expect(history.getByText('No workspace deletions recorded.')).toBeVisible();
+    const created = await page.request.post('/api/v1/workspaces', { data: { name: 'Disposable' } });
+    expect(created.status()).toBe(201);
+    const { id } = await created.json();
+    const removed = await page.request.delete('/api/v1/workspace?confirm=Disposable', {
+      headers: { 'X-WrongEndpoint-Workspace': id },
+    });
+    expect(removed.status()).toBe(204);
+    await page.reload();
+    await expect(history).toContainText(id);
+    await expect(history).toContainText(removed.headers()['x-request-id']!);
+    await expect(history).not.toContainText('Disposable');
+    await expectAccessible(page, 'installation audit');
+
+    await page.goto('/app/settings/tokens');
+    await page.getByRole('button', { name: 'New token' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Audited agent');
+    await page.getByLabel('Require independent approval for writes').check();
+    await page.getByRole('button', { name: 'Read only', exact: true }).click();
+    await expect(page.getByLabel('replays:release-original', { exact: true })).not.toBeChecked();
+    await page.getByRole('button', { name: 'Create token' }).click();
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.reload();
+    await expect(page.getByRole('row').filter({ hasText: 'Audited agent' })).toContainText('Approval required');
+    await expectAccessible(page, 'agent token settings');
+  });
+
   test('create an endpoint, receive an event live and inspect it', async ({ page, request }) => {
     await page.goto('/app/inbox');
     await page.getByRole('button', { name: 'New endpoint' }).click();
@@ -422,6 +452,10 @@ test.describe('signed in', () => {
     await dialog.getByLabel('Token').fill('e2e-credential-token');
     await dialog.getByRole('button', { name: 'Create destination' }).click();
     await expect(page.getByRole('heading', { name: 'Auth service' })).toBeVisible();
+    await page.getByRole('button', { name: 'Send test request' }).click();
+    await expect(page.getByText('Protected response', { exact: true })).toBeVisible();
+    await expect(page.getByText('The request used protected credentials. Receiver output is withheld.')).toBeVisible();
+    await expectAccessible(page, 'protected destination test');
 
     await page.getByRole('button', { name: 'Edit' }).click();
     await expect(dialog.getByTestId('new-origin-auth')).toBeHidden();
@@ -541,6 +575,24 @@ test.describe('signed in', () => {
     await expect(page.getByRole('status').filter({ hasText: 'Not valid' })).toContainText('/id');
   });
 
+  test('original capture history requires an explicit audited read', async ({ page }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    const created = await page.request.post(`/api/v1/events/${state.firstEvent}/test-case`, {
+      headers, data: { name: 'Original capture history', include_sensitive_headers: true },
+    });
+    expect(created.status()).toBe(201);
+    const { id } = await created.json();
+    expect((await page.request.post(`/api/v1/test-cases/${id}/run`, { headers, data: {} })).status()).toBe(200);
+    await page.goto(`/app/tests/cases/${id}`);
+    const reveal = page.getByRole('button', { name: 'Reveal run history (audited)' });
+    await expect(reveal).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Passed' })).toHaveCount(0);
+    await reveal.click();
+    await expect(page.getByRole('heading', { name: 'Passed' })).toBeVisible();
+    await expectAccessible(page, 'protected capture history');
+  });
+
   test('operations dashboard, API reference and settings', async ({ page }) => {
     await page.goto('/app/operations');
     await expect(page.getByText('Events received')).toBeVisible();
@@ -568,7 +620,7 @@ test.describe('signed in', () => {
     await page.goto('/app/settings/audit');
     await expect(page.getByRole('cell', { name: 'replay.create' })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'event.reveal' }).first()).toBeVisible();
-    await expect(page.getByRole('cell', { name: 'token.create' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: '"name":"ci"' }).getByRole('cell', { name: 'token.create' })).toBeVisible();
     await page.goto('/app/settings/workspace');
     await expect(page.getByText('Events stored')).toBeVisible();
     await expectAccessible(page, 'settings');

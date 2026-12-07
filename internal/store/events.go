@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
@@ -19,6 +20,7 @@ const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id
 	ev.schema_status, ev.accepted, ev.response_status, ev.response_delay_ms, ev.route_count,ev.sealed_meta, (ev.sealed_meta IS NOT NULL) AS payload_sealed`
 
 type EventRow struct {
+	Redaction api.Redaction
 	api.Event
 	WorkspaceID   string
 	Headers       []api.Header
@@ -27,6 +29,28 @@ type EventRow struct {
 	SchemaErrors  []string
 	SealedMeta    []byte
 	SealedDetails []byte
+}
+
+// Project replaces original values and derived metadata before ad hoc evaluation.
+func (ev *EventRow) Project(cfg api.Redaction) {
+	ev.Headers, _ = redact.Headers(ev.Headers, cfg.Headers)
+	ev.Query = redact.RawQuery(ev.Query)
+	ev.Body, _, _ = redact.Body(ev.Body, cfg)
+	ev.BodySize = len(ev.Body)
+	for i, h := range ev.Headers {
+		switch strings.ToLower(h.Name) {
+		case "content-type":
+			ev.ContentType = h.Value
+		case "content-length":
+			if h.Value != redact.Mask {
+				ev.Headers[i].Value = strconv.Itoa(len(ev.Body))
+			}
+		}
+	}
+	ev.VerificationStatus = ""
+	ev.SchemaStatus = ""
+	ev.SchemaErrors = nil
+	ev.Verification = nil
 }
 
 func (e *EventRow) Input() *rules.Input {
@@ -45,18 +69,22 @@ func (e *EventRow) Input() *rules.Input {
 }
 
 type NewDelivery struct {
-	ID               string
-	EventID          string
-	DestinationID    string
-	RouteID          *string
-	ReplayID         *string
-	SourceDeliveryID *string
-	Trigger          string
-	MaxAttempts      int
-	DeadlineAt       time.Time
-	Transform        *rules.Transform
-	Override         *RequestOverride
-	BodyOverride     []byte
+	DestinationVersion *int64
+	ReplayProjection   *api.Redaction
+	InheritOverride    bool
+	ReleaseOriginal    bool
+	ID                 string
+	EventID            string
+	DestinationID      string
+	RouteID            *string
+	ReplayID           *string
+	SourceDeliveryID   *string
+	Trigger            string
+	MaxAttempts        int
+	DeadlineAt         time.Time
+	Transform          *rules.Transform
+	Override           *RequestOverride
+	BodyOverride       []byte
 }
 
 type RequestOverride struct {
@@ -83,35 +111,71 @@ func queueEvent(b *pgx.Batch, e *EventRow, searchText string) {
 }
 
 func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
-	b.Queue(`INSERT INTO deliveries (id, workspace_id, event_id, destination_id, route_id, replay_id, source_delivery_id, trigger, status,
-		max_attempts, next_attempt_at, deadline_at, transform, request_override, body_override)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, now(), $10, $11, $12, $13)`,
-		d.ID, ws, d.EventID, d.DestinationID, d.RouteID, d.ReplayID, d.SourceDeliveryID, d.Trigger, d.MaxAttempts, d.DeadlineAt,
-		d.Transform, d.Override, d.BodyOverride)
+	const insert = `INSERT INTO deliveries (id, workspace_id, event_id, destination_id, route_id, replay_id, source_delivery_id, trigger, status,
+        max_attempts, next_attempt_at, deadline_at, transform, destination_version, replay_projection,release_original,request_override,body_override) `
+	const values = `$1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,now(),$10,$11,$12,$13,$14`
+	args := []any{d.ID, ws, d.EventID, d.DestinationID, d.RouteID, d.ReplayID, d.SourceDeliveryID, d.Trigger, d.MaxAttempts, d.DeadlineAt, d.Transform, d.DestinationVersion, d.ReplayProjection, d.ReleaseOriginal}
+	if d.InheritOverride {
+		// Copy large replacement bodies in PostgreSQL. A vanished source must
+		// roll back the replay instead of falling back to the capture.
+		b.Queue(insert+"SELECT "+values+`,request_override,body_override FROM deliveries
+            WHERE workspace_id=$2 AND id=$7 AND event_id=$3 FOR SHARE`, args...).Exec(func(tag pgconn.CommandTag) error { return affected(tag, nil) })
+		return
+	}
+	b.Queue(insert+"VALUES ("+values+",$15,$16)", append(args, d.Override, d.BodyOverride)...)
+
 }
 
 func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deliveries []NewDelivery) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
-		enabled, err := eventWritePolicy(ctx, tx, e)
+		p, err := eventWritePolicy(ctx, tx, e)
 		if err != nil {
 			return err
 		}
-		row := *e
-		row.BodySize = len(row.Body)
-		searchText := s.eventSearchText(&row, enabled)
-		if enabled {
-			if err := s.sealEvent(&row); err != nil {
+		return s.writeEvent(ctx, tx, e, deliveries, p.seal)
+	})
+}
+
+// AdmitEndpointCapture verifies and plans work with the policy and active keys
+// protected by the event-write locks. Secret edits advance the workspace
+// revision in their transaction, so they serialize against the workspace lock.
+func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedRevision *int64,
+	decide func(CaptureVerification) []NewDelivery) error {
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		p, err := eventWritePolicy(ctx, tx, e)
+		if err != nil {
+			return err
+		}
+		if reviewedRevision != nil && p.approvalRevision != *reviewedRevision {
+			return ErrConflict
+		}
+		if provider := p.verification.Policy.Provider; provider != "" && provider != signature.None {
+			p.verification.Keys, err = s.activeEndpointSecrets(ctx, tx, e.WorkspaceID, *e.EndpointID)
+			if err != nil {
 				return err
 			}
 		}
-		b := &pgx.Batch{}
-		queueEvent(b, &row, searchText)
-		for _, d := range deliveries {
-			QueueDelivery(b, row.WorkspaceID, d)
-		}
-		e.PayloadSealed = enabled
-		return tx.SendBatch(ctx, b).Close()
+		deliveries := decide(p.verification)
+		return s.writeEvent(ctx, tx, e, deliveries, p.seal)
 	})
+}
+
+func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveries []NewDelivery, enabled bool) error {
+	row := *e
+	row.BodySize = len(row.Body)
+	searchText := s.eventSearchText(&row, enabled)
+	if enabled {
+		if err := s.sealEvent(&row); err != nil {
+			return err
+		}
+	}
+	b := &pgx.Batch{}
+	queueEvent(b, &row, searchText)
+	for _, d := range deliveries {
+		QueueDelivery(b, row.WorkspaceID, d)
+	}
+	e.PayloadSealed = enabled
+	return tx.SendBatch(ctx, b).Close()
 }
 
 // Every legacy projection is lowercase. The uppercase marker is neither
@@ -246,7 +310,7 @@ func (s *Store) EventSummaries(ctx context.Context, ws string, eventIDs []string
 }
 
 func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) {
-	v, err := queryOne[EventRow](ctx, s.Pool, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
+	v, err := queryOne[EventRow](ctx, s.DB(ctx), `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
 		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, id)
 	if err != nil {
 		return nil, err
@@ -255,6 +319,12 @@ func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) 
 		return nil, err
 	}
 	return v, nil
+}
+
+// ReplayEvents joins the source policy to the same bounded page of payloads.
+func (s *Store) ReplayEvents(ctx context.Context, ws string, ids []string) ([]EventRow, error) {
+	return s.readFullEvents(ctx, `SELECT `+eventCols+`, ev.workspace_id,ev.headers,ev.body,ev.verification,ev.schema_errors,ev.sealed_details,coalesce(ep.redaction,'{}') AS redaction
+    FROM events ev LEFT JOIN endpoints ep ON ep.id=ev.endpoint_id AND ep.workspace_id=ev.workspace_id WHERE ev.workspace_id=$1 AND ev.id=ANY($2::uuid[]) ORDER BY ev.id`, ws, ids)
 }
 
 func (s *Store) GetEvents(ctx context.Context, ws string, eventIDs []string) ([]EventRow, error) {

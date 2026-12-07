@@ -24,7 +24,7 @@ type DestinationRow struct {
 	Dead                int64
 }
 
-const destinationCols = `d.id, d.project_id, d.name, d.description, d.url, d.auth_type, d.auth_hint, d.timeout_ms, d.max_concurrency,
+const destinationCols = `d.dispatch_version,d.id, d.project_id, d.name, d.description, d.url, d.auth_type, d.auth_hint, d.timeout_ms, d.max_concurrency,
 	d.rate_limit_per_sec, d.retry_policy, d.paused, d.verified_at, d.verification_method, d.verification_code, d.archived_at,
 	CASE WHEN br.destination_id IS NOT NULL THEN jsonb_build_object('consecutive_failures',br.threshold,'cooldown_seconds',br.cooldown) END AS circuit_breaker,
  CASE WHEN br.destination_id IS NULL THEN 'disabled' WHEN br.open_until IS NULL THEN 'closed' WHEN br.open_until>now() THEN 'open' ELSE 'half_open' END AS circuit_state,br.open_until,
@@ -88,7 +88,7 @@ func (s *Store) GetDestination(ctx context.Context, ws, id string, requireVerifi
 
 func (s *Store) CountDestinations(ctx context.Context, ws string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM destinations WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM destinations WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
 	return n, err
 }
 
@@ -175,17 +175,23 @@ func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
 	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
-func (s *Store) DestinationAuth(ctx context.Context, ws, id string) (*api.DestinationAuth, error) {
-	var ct []byte
-	var authType string
-	err := s.Pool.QueryRow(ctx, `SELECT auth_type, auth_ciphertext FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&authType, &ct)
-	if err == pgx.ErrNoRows {
-		return nil, ErrNotFound
+// DestinationForDispatch reads the receiver, verification state and sealed credential
+// in the same PostgreSQL statement snapshot.
+func (s *Store) DestinationForDispatch(ctx context.Context, ws, id string, requireVerified bool) (*api.Destination, *api.DestinationAuth, error) {
+	type dispatchRow struct {
+		DestinationRow
+		AuthCiphertext []byte
 	}
+	row, err := queryOne[dispatchRow](ctx, s.DB(ctx), `SELECT `+destinationCols+`,d.auth_ciphertext`+destinationFrom+` WHERE d.workspace_id=$1 AND d.id=$2`, ws, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.openAuth(ws, id, authType, ct)
+	d := row.finish(requireVerified)
+	if !d.Verified || d.ArchivedAt != nil {
+		return d, nil, nil
+	}
+	auth, err := s.openAuth(ws, d.ID, d.AuthType, row.AuthCiphertext)
+	return d, auth, err
 }
 
 func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAuth, error) {
@@ -208,7 +214,7 @@ const routeCols = `r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter,
 
 func (s *Store) ListRoutes(ctx context.Context, ws, endpointID string, p PageParams) (api.Page[api.Route], error) {
 	limit := p.limit()
-	rows, err := queryAll[api.Route](ctx, s.Pool, `SELECT `+routeCols+` FROM routes r
+	rows, err := queryAll[api.Route](ctx, s.DB(ctx), `SELECT `+routeCols+` FROM routes r
 		WHERE r.workspace_id = $1 AND ($2::uuid IS NULL OR r.id < $2) AND ($3::uuid IS NULL OR r.endpoint_id = $3)
 		ORDER BY r.id DESC LIMIT $4`, ws, nullable(p.Cursor), nullable(endpointID), limit+1)
 	if err != nil {

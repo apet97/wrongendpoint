@@ -73,6 +73,12 @@ func (s *Server) checkDestinationURL(ctx context.Context, raw string) error {
 	return nil
 }
 
+// Classify the prepared request before dispatch. The receiver can echo any
+// credential through its status, headers, body, or transport diagnostics.
+func (s *Server) protectedDestinationTest(rawURL string, headers [][2]string, auth *api.DestinationAuth) bool {
+	return auth.Type != "none" || maskURL(rawURL) != rawURL || s.store.ProtectedDispatch(rawURL, headers)
+}
+
 func hostOf(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -111,27 +117,58 @@ func (s *Server) invalidateRoutesOf(ctx context.Context, ws, destinationID strin
 }
 
 func (s *Server) renderPreview(ctx context.Context, ws string, ev *store.EventRow, t *rules.Transform, ov *store.RequestOverride, bodyOv []byte, dest *api.Destination) (*api.RequestPreview, error) {
-	req, err := delivery.BuildRequest(ctx, ev, t, ov, bodyOv, dest.URL)
+	cfg, err := s.store.CapturedTestRedaction(ctx, ws, ev.ID)
 	if err != nil {
 		return nil, err
 	}
-	auth, err := s.store.DestinationAuth(ctx, ws, dest.ID)
+	return renderProjectedPreview(ctx, ev, t, ov, bodyOv, dest, cfg)
+}
+
+func renderProjectedPreview(ctx context.Context, ev *store.EventRow, t *rules.Transform, ov *store.RequestOverride, bodyOv []byte, dest *api.Destination, cfg api.Redaction) (*api.RequestPreview, error) {
+	if ov != nil {
+		ev = delivery.ProjectRequest(ev, ov, bodyOv, cfg)
+	}
+	req, err := delivery.BuildRequest(ctx, ev, t, nil, nil, dest.URL)
 	if err != nil {
 		return nil, err
 	}
+	// Construct display headers from the public authentication description.
+	// Preview never opens or signs with the destination credential.
 	header := func(name string) string { v, _ := ev.Input().Header(name); return v }
-	_, display, err := delivery.Finalize(req, delivery.DeliveryIdentity{EventID: ev.ID, DeliveryID: "(assigned when sent)", Attempt: 1, Hops: delivery.Hops(header)}, auth, time.Now())
+	_, display, err := delivery.Finalize(req, delivery.DeliveryIdentity{EventID: "(source event)", DeliveryID: "(assigned when sent)", Attempt: 1, Hops: delivery.Hops(header)}, nil, time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	for i := range display {
-		switch strings.ToLower(display[i].Name) {
-		case "webhook-signature", "webhook-id", "webhook-timestamp":
-			display[i].Value = "(computed when sent)"
+	set := func(name, value string) {
+		for i := range display {
+			if strings.EqualFold(display[i].Name, name) {
+				display[i].Value = value
+				return
+			}
+		}
+		display = append(display, api.Header{Name: name, Value: value})
+	}
+	switch dest.AuthType {
+	case "bearer":
+		set("Authorization", "Bearer "+deliveryMask)
+	case "basic":
+		set("Authorization", "Basic "+deliveryMask)
+	case "header":
+		name, _, ok := strings.Cut(dest.AuthHint, ": ")
+		if !ok || !rules.ValidHeaderName(name) {
+			return nil, errInvalid("destination", "The authentication header cannot be previewed.")
+		}
+		set(name, deliveryMask)
+	case "hmac":
+		for _, name := range []string{"webhook-id", "webhook-timestamp", "webhook-signature"} {
+			set(name, "(computed when sent)")
 		}
 	}
 	preview := &api.RequestPreview{Method: req.Method, URL: req.URL, Headers: display, BodyModified: req.BodyModified}
-	maskPreview(preview, req.Body, s.redactionOfEvent(ctx, ws, ev.ID))
+	if ov != nil && ov.HasBody {
+		preview.BodyModified = true
+	}
+	maskPreview(preview, req.Body, cfg)
 	return preview, nil
 }
 
@@ -177,7 +214,7 @@ func (s *Server) registerRouting() {
 			if err := s.checkProject(ctx, p.WorkspaceID, b.ProjectID); err != nil {
 				return nil, err
 			}
-			if err := s.checkDestinationURL(ctx, b.URL); err != nil {
+			if err := in.validateDestination(ctx, s, b.URL); err != nil {
 				return nil, err
 			}
 			if err := validateBreaker(b.CircuitBreaker); err != nil {
@@ -208,7 +245,7 @@ func (s *Server) registerRouting() {
 				method = "not_required"
 			}
 			if in.ValidateOnly {
-				return nil, in.checkURL(ctx, s, d.URL)
+				return nil, in.checkURL(s, d.URL)
 			}
 			d.VerificationCode = "we-verify-" + ids.Token(16)
 			id, err := s.store.CreateDestination(ctx, p.WorkspaceID, d, b.Auth, !s.requireVerified(), method)
@@ -219,7 +256,9 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
 			}
-			s.audit(ctx, "destination.create", "destination", id, map[string]any{"name": d.Name, "host": hostOf(d.URL)})
+			if err := s.audit(ctx, "destination.create", "destination", id, map[string]any{"name": d.Name, "host": hostOf(d.URL)}); err != nil {
+				return nil, err
+			}
 			return out(*created), nil
 		}, status(http.StatusCreated), idempotent(), describe("The URL must satisfy the outbound network policy of the installation. Credentials are stored encrypted and are never returned."))
 
@@ -265,7 +304,7 @@ func (s *Server) registerRouting() {
 			oldHost := hostOf(d.URL)
 			keptAuth := false
 			if b.URL != nil && *b.URL != d.URL {
-				if err := s.checkDestinationURL(ctx, *b.URL); err != nil {
+				if err := in.validateDestination(ctx, s, *b.URL); err != nil {
 					return nil, err
 				}
 				if originOf(*b.URL) != originOf(d.URL) && b.Auth == nil {
@@ -332,7 +371,7 @@ func (s *Server) registerRouting() {
 				changed = append(changed, "auth")
 			}
 			if in.ValidateOnly {
-				return nil, in.checkURL(ctx, s, d.URL)
+				return nil, in.checkURL(s, d.URL)
 			}
 			if err := s.store.UpdateDestination(ctx, p.WorkspaceID, d, b, s.requireVerified() && oldHost != hostOf(d.URL)); err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
@@ -350,7 +389,9 @@ func (s *Server) registerRouting() {
 			if keptAuth {
 				details["kept_auth_old_host"], details["kept_auth_new_host"] = oldHost, hostOf(d.URL)
 			}
-			s.audit(ctx, "destination.update", "destination", d.ID, details)
+			if err := s.audit(ctx, "destination.update", "destination", d.ID, details); err != nil {
+				return nil, err
+			}
 			updated, err := s.store.GetDestination(ctx, p.WorkspaceID, d.ID, s.requireVerified())
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
@@ -365,7 +406,9 @@ func (s *Server) registerRouting() {
 			if err := s.store.DeleteDestination(ctx, p.WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
 			}
-			s.audit(ctx, "destination.delete", "destination", in.ID, nil)
+			if err := s.audit(ctx, "destination.delete", "destination", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent))
 
@@ -375,6 +418,9 @@ func (s *Server) registerRouting() {
 			d, err := s.store.GetDestination(ctx, p.WorkspaceID, in.ID, s.requireVerified())
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
+			}
+			if err := s.audit(ctx, "destination.verify", "destination", d.ID, nil); err != nil {
+				return nil, err
 			}
 			res := s.verifyOwnership(ctx, d)
 			if res.Verified {
@@ -387,12 +433,11 @@ func (s *Server) registerRouting() {
 				}
 				s.invalidateRoutesOf(ctx, p.WorkspaceID, d.ID)
 			}
-			s.audit(ctx, "destination.verify", "destination", d.ID, map[string]any{"verified": res.Verified, "method": res.Method})
 			return out(res), nil
 		}, describe("Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`; the destination must answer 2xx and return the destination's `verification_code` in the `X-WrongEndpoint-Verification` response header or in the response body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification` on the destination host. The code is never sent to the destination, so an echo service cannot pass."))
 
 	type testOut struct {
-		Status     int           `json:"status" doc:"HTTP status of the destination, or 0 when the request failed."`
+		Status     int           `json:"status" doc:"HTTP status of the destination, or 0 for a failed request or protected receiver response."`
 		DurationMs int           `json:"duration_ms"`
 		ErrorKind  string        `json:"error_kind,omitempty"`
 		Error      string        `json:"error,omitempty"`
@@ -401,7 +446,7 @@ func (s *Server) registerRouting() {
 	reg(s, http.MethodPost, "/destinations/{id}/test", "test-destination", tag, "Send a test request to a destination", write,
 		func(ctx context.Context, in *IDIn) (*Out[testOut], error) {
 			p := mustPrincipal(ctx)
-			d, err := s.store.GetDestination(ctx, p.WorkspaceID, in.ID, s.requireVerified())
+			d, auth, err := s.store.DestinationForDispatch(ctx, p.WorkspaceID, in.ID, s.requireVerified())
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
 			}
@@ -411,19 +456,22 @@ func (s *Server) registerRouting() {
 			if d.ArchivedAt != nil {
 				return nil, errConflict("destination_archived", "The destination is archived.")
 			}
-			auth, err := s.store.DestinationAuth(ctx, p.WorkspaceID, d.ID)
-			if err != nil {
-				return nil, s.mapStoreErr(err, "The destination")
-			}
 			body := []byte(`{"type":"wrongendpoint.test","message":"Test request from WrongEndpoint"}`)
 			req := &rules.OutRequest{Method: http.MethodPost, URL: d.URL, Body: body, Headers: [][2]string{{"Content-Type", "application/json"}}}
 			send, _, err := delivery.Finalize(req, delivery.DeliveryIdentity{}, auth, time.Now())
 			if err != nil {
 				return nil, errInvalid("auth", err.Error())
 			}
+			if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"dispatch_version": d.DispatchVersion}); err != nil {
+				return nil, err
+			}
+			protectedResponse := s.protectedDestinationTest(req.URL, send, auth)
 			start := time.Now()
 			resp, err := s.outbound.Do(ctx, outbound.Request{Method: req.Method, URL: req.URL, Headers: send, Body: body,
 				Timeout: time.Duration(d.TimeoutMs) * time.Millisecond, MaxResponseBytes: 16 << 10})
+			if protectedResponse {
+				return out(testOut{ErrorKind: "protected_response", Error: "The request used protected credentials. Receiver output is withheld.", Body: displayBody(nil, false)}), nil
+			}
 			o := testOut{DurationMs: int(time.Since(start).Milliseconds()), Body: displayBody(nil, false)}
 			if err != nil {
 				if oe, ok := err.(*outbound.Error); ok {
@@ -434,7 +482,6 @@ func (s *Server) registerRouting() {
 			} else {
 				o.Status, o.Body = resp.Status, displayBody(resp.Body, false)
 			}
-			s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"status": o.Status, "error_kind": o.ErrorKind})
 			return out(o), nil
 		})
 
@@ -483,7 +530,7 @@ func (s *Server) registerRouting() {
 			if d.ArchivedAt != nil {
 				return errInvalid("destination_ids", "Destination "+d.Name+" is archived.")
 			}
-			if err := dry.checkURL(ctx, s, d.URL); err != nil {
+			if err := dry.checkURL(s, d.URL); err != nil {
 				return err
 			}
 		}
@@ -528,8 +575,10 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "route")
 			}
-			s.configChanged("endpoint:" + r.EndpointID)
-			s.audit(ctx, "route.create", "route", id, map[string]any{"name": r.Name, "endpoint_id": r.EndpointID})
+			s.editedConfig(ctx, "endpoint:"+r.EndpointID)
+			if err := s.audit(ctx, "route.create", "route", id, map[string]any{"name": r.Name, "endpoint_id": r.EndpointID}); err != nil {
+				return nil, err
+			}
 			created, err := s.store.GetRoute(ctx, p.WorkspaceID, id)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The route")
@@ -587,7 +636,9 @@ func (s *Server) registerRouting() {
 				return nil, s.mapStoreErr(err, "The route")
 			}
 			s.editedConfig(ctx, "endpoint:"+r.EndpointID)
-			s.audit(ctx, "route.update", "route", r.ID, map[string]any{"enabled": r.Enabled})
+			if err := s.audit(ctx, "route.update", "route", r.ID, map[string]any{"enabled": r.Enabled}); err != nil {
+				return nil, err
+			}
 			updated, err := s.store.GetRoute(ctx, p.WorkspaceID, r.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The route")
@@ -606,7 +657,9 @@ func (s *Server) registerRouting() {
 				return nil, s.mapStoreErr(err, "The route")
 			}
 			s.editedConfig(ctx, "endpoint:"+r.EndpointID)
-			s.audit(ctx, "route.delete", "route", in.ID, nil)
+			if err := s.audit(ctx, "route.delete", "route", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent))
 
@@ -617,9 +670,14 @@ func (s *Server) registerRouting() {
 		func(ctx context.Context, in *previewIn) (*Out[api.RoutePreview], error) {
 			p := mustPrincipal(ctx)
 			b := in.Body
-			ev, err := s.store.GetEvent(ctx, p.WorkspaceID, b.EventID)
+			ev, err := s.computationEvent(ctx, b.EventID, b.Original)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
+			}
+			if b.Original {
+				if err := s.audit(ctx, "event.diagnose", "event", ev.ID, map[string]any{"via": "route"}); err != nil {
+					return nil, err
+				}
 			}
 			var filter rules.Filter
 			var transform rules.Transform
@@ -649,6 +707,9 @@ func (s *Server) registerRouting() {
 			}
 			res := api.RoutePreview{Steps: []rules.MatchStep{}}
 			res.Matched = cf.Match(ctx, ev.Input(), &res.Steps)
+			if destID != "" && !p.HasScope("destinations:read") {
+				return nil, errForbidden("Rendering the destination requires destinations:read.")
+			}
 			if res.Matched && destID != "" {
 				d, err := s.store.GetDestination(ctx, p.WorkspaceID, destID, s.requireVerified())
 				if err != nil {
@@ -660,7 +721,7 @@ func (s *Server) registerRouting() {
 				}
 			}
 			return out(res), nil
-		}, describe("Nothing is sent. The response lists the outcome of every filter condition and, when the filter matches, the exact request that would be delivered (credentials masked)."))
+		}, describe("Evaluate the visible event representation without sending. Reading the event requires events:read. Rendering a destination also requires destinations:read."))
 }
 
 func (s *Server) verifyOwnership(ctx context.Context, d *api.Destination) api.DestinationVerification {

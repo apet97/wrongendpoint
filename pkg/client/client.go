@@ -51,6 +51,13 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
+type approvalKey struct{}
+
+// WithApproval attaches an independently issued nonce to a single mutating request.
+func WithApproval(ctx context.Context, nonce string) context.Context {
+	return context.WithValue(ctx, approvalKey{}, nonce)
+}
+
 type Client struct {
 	BaseURL    string
 	Token      string
@@ -92,7 +99,12 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", c.UserAgent)
 		if c.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.Token)
+			if nonce, bound := ctx.Value(approvalKey{}).(string); bound && method != http.MethodGet && path != "/replays/preview" {
+				req.Header.Set("Authorization", "WE-Approved "+c.Token)
+				req.Header.Set("X-WrongEndpoint-Approval", nonce)
+			} else {
+				req.Header.Set("Authorization", "Bearer "+c.Token)
+			}
 		}
 		if idempotencyKey != "" {
 			req.Header.Set("Idempotency-Key", idempotencyKey)

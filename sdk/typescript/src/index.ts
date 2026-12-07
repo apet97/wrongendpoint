@@ -123,12 +123,13 @@ export class WrongEndpoint {
   }
 
   async dryRun<C extends keyof AgentInputs>(collection: C, input: {create: AgentInputs[C][0]} | {id: string; update: AgentInputs[C][1]}, o?: RequestOptions): Promise<S['ValidationResult']> {
-    const create = 'create' in input, method = create ? 'post' : 'patch', template = '/'+collection+(create?'':'/{id}');
+    const create = 'create' in input, template = '/previews/'+collection+(create?'':'/{id}');
     const doc = await this.compactSpec(o);
-    if (!doc.paths?.[template]?.[method]?.parameters?.some(p=>p.in==='query' && p.name==='dry_run')) throw new Error('server does not advertise dry_run; no mutation sent');
-    const response = await this.http.send(method, this.http.url(template, create?undefined:{id:input.id},{dry_run:true}), create?input.create:input.update, o);
-    if (!response.headers.get('content-type')?.startsWith('application/vnd.wrongendpoint.validation+json')) throw new Error('server did not return a validation result');
-    return response.json();
+    if (!doc.paths?.[template]?.post) throw new Error('server does not advertise dry_run; no mutation sent');
+    const response = await this.http.send('post', this.http.url(template, create?undefined:{id:input.id}), create?input.create:input.update, o);
+    const result = await response.json();
+    if (result?.valid !== true) throw new Error('server did not return a validation result');
+    return result;
   }
 
   permissions = (o?: RequestOptions) => this.http.call('get','/me/permissions',o);

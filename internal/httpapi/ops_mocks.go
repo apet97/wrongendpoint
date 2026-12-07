@@ -99,7 +99,9 @@ func (s *Server) registerMocks() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "mock")
 			}
-			s.audit(ctx, "mock.create", "mock", created.ID, map[string]any{"name": created.Name})
+			if err := s.audit(ctx, "mock.create", "mock", created.ID, map[string]any{"name": created.Name}); err != nil {
+				return nil, err
+			}
 			return out(*s.finishMock(created)), nil
 		}, status(http.StatusCreated), idempotent())
 
@@ -155,7 +157,9 @@ func (s *Server) registerMocks() {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
 			s.editedConfig(ctx, "mock:"+m.ID)
-			s.audit(ctx, "mock.update", "mock", m.ID, nil)
+			if err := s.audit(ctx, "mock.update", "mock", m.ID, nil); err != nil {
+				return nil, err
+			}
 			return out(*s.finishMock(updated)), nil
 		})
 
@@ -167,7 +171,9 @@ func (s *Server) registerMocks() {
 			}
 			s.editedConfig(ctx, "mock:"+in.ID)
 			afterEdit(ctx, func(ctx context.Context) { s.ingest.Usage.Resync(ctx, p.WorkspaceID) })
-			s.audit(ctx, "mock.delete", "mock", in.ID, nil)
+			if err := s.audit(ctx, "mock.delete", "mock", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent))
 
@@ -188,7 +194,7 @@ func (s *Server) registerMocks() {
 		IDIn
 		Body api.MockRuleInput
 	}
-	reg(s, http.MethodPost, "/mocks/{id}/rules", "create-mock-rule", tag, "Add a rule to a mock", write,
+	regAtomic(s, http.MethodPost, "/mocks/{id}/rules", "create-mock-rule", tag, "Add a rule to a mock", write,
 		func(ctx context.Context, in *createRuleIn) (*Out[api.MockRule], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			if _, err := s.store.GetMock(ctx, ws, in.ID); err != nil {
@@ -213,11 +219,11 @@ func (s *Server) registerMocks() {
 			if err := validateMockRule(r); err != nil {
 				return nil, err
 			}
-			created, err := s.store.CreateMockRule(ctx, s.store.Pool, ws, r)
+			created, err := s.store.CreateMockRule(ctx, s.store.DB(ctx), ws, r)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "rule")
 			}
-			s.configChanged("mock:" + in.ID)
+			s.editedConfig(ctx, "mock:"+in.ID)
 			return out(*created), nil
 		}, status(http.StatusCreated), describe("Paths support literal segments, `{param}` segments and a trailing `/*`. Responses form a sequence: `cycle` repeats it, `hold_last` stays on the final response, `random` picks one. With `template: true`, `{{ expression }}` placeholders in the body, JSON values and header values are CEL expressions over method, path, params, query, headers and body, plus uuid(), now() and randomInt(a, b)."))
 
@@ -293,7 +299,7 @@ func (s *Server) registerMocks() {
 		IDIn
 		Body api.MockImportInput
 	}
-	reg(s, http.MethodPost, "/mocks/{id}/import-openapi", "import-mock-openapi", tag, "Create rules from an OpenAPI document", write,
+	regAtomic(s, http.MethodPost, "/mocks/{id}/import-openapi", "import-mock-openapi", tag, "Create rules from an OpenAPI document", write,
 		func(ctx context.Context, in *importIn) (*Out[api.MockImportResult], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			if _, err := s.store.GetMock(ctx, ws, in.ID); err != nil {
@@ -339,8 +345,10 @@ func (s *Server) registerMocks() {
 			if warnings == nil {
 				warnings = []string{}
 			}
-			s.configChanged("mock:" + in.ID)
-			s.audit(ctx, "mock.import_openapi", "mock", in.ID, map[string]any{"created": created, "replace": in.Body.Replace})
+			s.editedConfig(ctx, "mock:"+in.ID)
+			if err := s.audit(ctx, "mock.import_openapi", "mock", in.ID, map[string]any{"created": created, "replace": in.Body.Replace}); err != nil {
+				return nil, err
+			}
 			return out(api.MockImportResult{Created: created, Warnings: warnings}), nil
 		}, maxBody(4<<20), describe("Supports OpenAPI 3.0 and 3.1 as JSON or YAML. Each operation becomes one rule that answers with the documented example of its first successful response, or with a sample generated from the response schema. Only local `$ref` pointers are followed; external references are never fetched."))
 
@@ -358,6 +366,9 @@ func (s *Server) registerMocks() {
 				if _, err := rules.CompileConditions(*in.Body.Conditions); err != nil {
 					return nil, errInvalid("conditions", err.Error())
 				}
+			}
+			if !mustPrincipal(ctx).HasScope("events:read") {
+				return nil, errForbidden("Inspecting recorded requests requires events:read.")
 			}
 			res, err := s.mocks.VerifyRequests(ctx, ws, in.ID, in.Body)
 			if err != nil {

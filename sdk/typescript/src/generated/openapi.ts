@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/admin/installation-audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read installation deletion records
+         * @description Requires the instance administrator's user session.
+         */
+        get: operations["list-installation-audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/password-reset-links": {
         parameters: {
             query?: never;
@@ -22,6 +42,46 @@ export interface paths {
          * @description Requires the instance administrator's user session.
          */
         post: operations["create-password-reset-link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve one exact action for a different principal
+         * @description Requires a signed-in user with workspace role `admin` or higher.
+         */
+        post: operations["approve-agent-action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-approvals/revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the workspace revision for independent approval
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["get-approval-revision"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -458,7 +518,7 @@ export interface paths {
         put?: never;
         /**
          * Retry a dead or cancelled delivery
-         * @description A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. This differs from a replay, which creates a new delivery.
+         * @description A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. The reviewed destination version and source representation must still be valid. A historical replay without that binding requires a newly reviewed replay.
          *
          *     Requires workspace role `member` or higher. API tokens need the `deliveries:write` scope.
          */
@@ -658,7 +718,7 @@ export interface paths {
         put?: never;
         /**
          * Add a signing secret
-         * @description During rotation several secrets are active at once; a request is valid when any of them matches.
+         * @description Up to five secrets can verify requests during rotation. At the limit, use zero hours of overlap to retire all earlier keys atomically.
          *
          *     Requires workspace role `member` or higher. API tokens need the `endpoints:write` scope.
          */
@@ -876,7 +936,7 @@ export interface paths {
         put?: never;
         /**
          * Create a reproducible test case from a captured event
-         * @description Copies the method, path, query, headers and exact body of the event into a saved test case. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked.
+         * @description Saves a test request from the visible event. With include_sensitive_headers, the request uses the original capture. Provider signature headers are dropped and regenerated at run time with the endpoint's policy, so the test does not expire. Credential headers, the headers that the endpoint redacts and the values of credential-like query parameters are left out unless include_sensitive_headers is set. With it, those headers are stored encrypted and are returned masked. Generated assertions describe the target endpoint policy. Running a case saved with original input requires audited source and original diagnostic access.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -1261,6 +1321,166 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/previews/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.
+         */
+        post: operations["offline-create-destination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/destinations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.
+         */
+        post: operations["offline-update-destination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `endpoints:write` scope.
+         */
+        post: operations["offline-create-endpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/endpoints/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `endpoints:write` scope.
+         */
+        post: operations["offline-update-endpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/mocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+         */
+        post: operations["offline-create-mock"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/mocks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+         */
+        post: operations["offline-update-mock"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
+         */
+        post: operations["offline-create-route"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/routes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate without writing or resolving destinations
+         * @description Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
+         */
+        post: operations["offline-update-route"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects": {
         parameters: {
             query?: never;
@@ -1330,7 +1550,7 @@ export interface paths {
         put?: never;
         /**
          * Replay events or deliveries
-         * @description A replay creates new deliveries (new identifiers) that reference the original, unmodified event. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require confirm.
+         * @description A replay creates new deliveries (new identifiers) using the projected source request. The reviewed destination and credential version apply to every attempt. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require an independent approval.
          *
          *     Requires workspace role `member` or higher. API tokens need the `replays:write` scope.
          */
@@ -1422,7 +1642,7 @@ export interface paths {
         put?: never;
         /**
          * Dry-run a route against a captured event
-         * @description Nothing is sent. The response lists the outcome of every filter condition and, when the filter matches, the exact request that would be delivered (credentials masked).
+         * @description Evaluate the visible event representation without sending. Reading the event requires events:read. Rendering a destination also requires destinations:read.
          *
          *     Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
          */
@@ -1461,6 +1681,26 @@ export interface paths {
          *     Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
          */
         patch: operations["update-route"];
+        trace?: never;
+    };
+    "/schema/infer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Infer a JSON Schema from visible event fields
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+         */
+        post: operations["infer-event-schema"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/schema/validate": {
@@ -1596,7 +1836,7 @@ export interface paths {
         put?: never;
         /**
          * Run a test case
-         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Tests with a url target run only from the CLI.
+         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -1644,7 +1884,7 @@ export interface paths {
         put?: never;
         /**
          * Record a test run executed by the CLI
-         * @description Used by `wrongendpoint test run` to store the result of a test that it executed against a service on the developer's machine.
+         * @description Used by `wrongendpoint test run` to store local results. For capture-derived cases, the server cannot verify the local input policy. Read these results through audited history with test_case_id and reveal=true.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -1694,7 +1934,7 @@ export interface paths {
          * Create an API token
          * @description The secret is returned only in this response. Only its SHA-256 digest is stored.
          *
-         *     Requires workspace role `viewer` or higher. API tokens need the `workspace:admin` scope.
+         *     Requires a signed-in user with workspace role `viewer` or higher.
          */
         post: operations["create-token"];
         delete?: never;
@@ -1734,9 +1974,9 @@ export interface paths {
         put?: never;
         /**
          * Replace the secret of an API token
-         * @description The previous secret stops working immediately. Only the user who owns a token can rotate it. An API token can rotate only a token whose scopes it holds itself.
+         * @description The previous secret stops working immediately. Only the user who owns a token can rotate it. Rotation requires a user session.
          *
-         *     Requires workspace role `viewer` or higher. API tokens need the `workspace:admin` scope.
+         *     Requires a signed-in user with workspace role `viewer` or higher.
          */
         post: operations["rotate-token"];
         delete?: never;
@@ -1763,7 +2003,7 @@ export interface paths {
          * Delete the workspace and all of its data
          * @description This operation is irreversible. It removes endpoints, events, deliveries, mocks and tests.
          *
-         *     Requires workspace role `owner` or higher. API tokens need the `workspace:admin` scope.
+         *     Requires a signed-in user with workspace role `owner` or higher.
          */
         delete: operations["delete-workspace"];
         options?: never;
@@ -1792,7 +2032,7 @@ export interface paths {
          * Invite a person to the workspace
          * @description WrongEndpoint does not send email. Share the returned accept_url with the invitee. The link is valid for 7 days.
          *
-         *     Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         *     Requires a signed-in user with workspace role `admin` or higher.
          */
         post: operations["create-invitation"];
         delete?: never;
@@ -1855,14 +2095,14 @@ export interface paths {
          * Remove a member (or leave the workspace)
          * @description Any member can remove themselves. Removing someone else requires the admin role. API tokens created by the removed user stop working.
          *
-         *     Requires workspace role `viewer` or higher. API tokens need the `workspace:admin` scope.
+         *     Requires a signed-in user with workspace role `viewer` or higher.
          */
         delete: operations["remove-member"];
         options?: never;
         head?: never;
         /**
          * Change the role of a member
-         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         * @description Requires a signed-in user with workspace role `admin` or higher.
          */
         patch: operations["update-member"];
         trace?: never;
@@ -1936,6 +2176,8 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         APIToken: {
+            /** @description Writes require an independent single-use approval. */
+            approval_required: boolean;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -2178,6 +2420,8 @@ export interface components {
             name: string;
         };
         CreateTokenRequest: {
+            /** @description Require independently approved writes across the REST API, CLI, SDK and MCP. */
+            approval_required?: boolean;
             /** Format: int64 */
             expires_in_days?: number;
             name: string;
@@ -2235,6 +2479,8 @@ export interface components {
             modified: boolean;
             /** Format: date-time */
             next_attempt_at: string;
+            /** @description This replay was authorized to release the original capture to its reviewed destination. */
+            release_original?: boolean;
             /** Format: uuid */
             replay_id?: string;
             /** Format: uuid */
@@ -2283,6 +2529,8 @@ export interface components {
             modified: boolean;
             /** Format: date-time */
             next_attempt_at: string;
+            /** @description This replay was authorized to release the original capture to its reviewed destination. */
+            release_original?: boolean;
             /** Format: uuid */
             replay_id?: string;
             /** Format: uuid */
@@ -2439,7 +2687,7 @@ export interface components {
             error_kind?: string;
             /**
              * Format: int64
-             * @description HTTP status of the destination, or 0 when the request failed.
+             * @description HTTP status of the destination, or 0 for a failed request or protected receiver response.
              */
             status: number;
         };
@@ -2616,6 +2864,8 @@ export interface components {
              *
              *     active_deliveries: Cancel or finish active deliveries before deleting the event.
              *     already_set_up: Sign in to the existing installation.
+             *     approval_required: Obtain a single-use approval from another workspace administrator.
+             *     audit_unavailable: Retry when audit storage is available.
              *     auth_required_for_new_origin: Choose credentials explicitly for the new origin.
              *     bad_request: Correct the request and send it again.
              *     client_closed_request: Open a new request if you still need the result.
@@ -2641,6 +2891,7 @@ export interface components {
              *     insufficient_role: Ask an owner for a role that permits this operation.
              *     insufficient_scope: Use a token with the required scope.
              *     internal_error: Give the request ID to the operator.
+             *     invalid_approval_body: Provide the JSON request reviewed by the approver.
              *     invalid_credentials: Check the sign-in credentials.
              *     invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
              *     invalid_oidc: Start single sign-on again in the same browser.
@@ -2655,7 +2906,7 @@ export interface components {
              *     not_acceptable: Request a documented response media type.
              *     not_cancellable: Read the current delivery status.
              *     not_found: Check the resource ID and selected workspace.
-             *     not_retryable: Create a replay to send a completed event again.
+             *     not_retryable: Check the current delivery status.
              *     nothing_to_replay: Change the selection and preview the replay again.
              *     oidc_account_unavailable: Ask the operator to review account linking and signup policy.
              *     oidc_unavailable: Ask the operator to check issuer discovery and the configured endpoints.
@@ -2664,6 +2915,7 @@ export interface components {
              *     quota_exceeded: Free storage or ask the owner to raise the quota.
              *     rate_limited: Wait for Retry-After before sending another request.
              *     reveal_not_permitted: Use a member account with the events:reveal scope.
+             *     reviewed_replay_required: Create a replay after reviewing the current destination and source projection.
              *     session_expired: Sign in again.
              *     session_required: Use a user session rather than an API token.
              *     timeout: Retry with backoff after checking the operation status.
@@ -2677,7 +2929,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -2903,6 +3155,43 @@ export interface components {
             sensitive?: boolean;
             value: string;
         };
+        InferRequest: {
+            /** Format: uuid */
+            event_id: string;
+        };
+        InputBody: {
+            /** Format: uuid */
+            actor_id: string;
+            /** @enum {string} */
+            actor_kind: "user" | "token";
+            /**
+             * Format: int64
+             * @description Maximum logical starts. Each replay delivery or test case counts as one.
+             */
+            budget: number;
+            operation: string;
+            /** @description Exact workspace API path, without /api/v1. */
+            path: string;
+            /** @description Complete set digest from the reviewed replay preview. Required for event replays through routes. */
+            replay_set?: string;
+            /** @description Exact JSON request, preserving field order. Whitespace between JSON tokens is ignored. Omit for an empty body. */
+            request_body?: string;
+            /**
+             * Format: int64
+             * @description Workspace configuration revision reviewed by the approver.
+             */
+            revision: number;
+        };
+        InstallationAuditEntry: {
+            action: string;
+            /** @description Absent for installation maintenance. */
+            actor_id?: string;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            request_id: string;
+            workspace_id: string;
+        };
         Instance: {
             base_url: string;
             demo: boolean;
@@ -2947,6 +3236,9 @@ export interface components {
         };
         IssueBody: {
             email: string;
+        };
+        Issued: {
+            nonce: string;
         };
         LatencyStats: {
             /** Format: int64 */
@@ -3237,6 +3529,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageInstallationAuditEntry: {
+            has_more: boolean;
+            items: components["schemas"]["InstallationAuditEntry"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageMock: {
             has_more: boolean;
             items: components["schemas"]["Mock"][] | null;
@@ -3340,7 +3638,7 @@ export interface components {
             target: "routes" | "destination" | "original";
         };
         ReplayInput: {
-            /** @description Must be true when the replay creates more than 25 deliveries. */
+            /** @description Legacy client acknowledgement. Bulk replay requires an independent approval. */
             confirm?: boolean;
             /** @description Deliveries to replay as new deliveries to the same destination. */
             delivery_ids?: string[] | null;
@@ -3351,6 +3649,8 @@ export interface components {
             /** @description Edits to apply. Allowed only for a single event or delivery. */
             modifications?: components["schemas"]["ReplayModifications"];
             note?: string;
+            /** @description Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited. */
+            release_original?: boolean;
             /**
              * @description For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id.
              * @enum {string}
@@ -3390,6 +3690,8 @@ export interface components {
             event_count: number;
             items: components["schemas"]["ReplayPlanItem"][] | null;
             items_truncated: boolean;
+            /** @description Digest of all resolved event, route and destination tuples, including items beyond the preview page. */
+            replay_set: string;
             requires_confirmation: boolean;
         };
         RequestPreview: {
@@ -3488,6 +3790,10 @@ export interface components {
             /** @description Default 408, 425, 429, 5xx. */
             retry_on_status?: string[] | null;
         };
+        Revision: {
+            /** Format: int64 */
+            revision: number;
+        };
         Route: {
             /** Format: date-time */
             created_at: string;
@@ -3568,6 +3874,8 @@ export interface components {
             event_id: string;
             /** @description Unsaved filter to evaluate. Overrides the saved route's filter. */
             filter?: components["schemas"]["RouteFilter"];
+            /** @description Evaluate original inputs in an audited diagnostic. Requires events:read, events:reveal and diagnostics:original. */
+            original?: boolean;
             /**
              * Format: uuid
              * @description Evaluate a saved route.
@@ -3611,6 +3919,8 @@ export interface components {
              * @description Validate the body of this event instead of document.
              */
             event_id?: string;
+            /** @description Evaluate original event bytes in an audited diagnostic. Requires events:read, events:reveal and diagnostics:original. */
+            original?: boolean;
             /** @description JSON Schema (draft 2020-12). */
             schema: unknown;
         };
@@ -3716,6 +4026,11 @@ export interface components {
             assertions: components["schemas"]["Assertion"][] | null;
             /** @description True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original. */
             body_redacted?: boolean;
+            /**
+             * @description Representation copied from the source event. Runs using original or unknown input require audited diagnostic access. Assertions from unknown input are protected.
+             * @enum {string}
+             */
+            capture_input?: "projected" | "original" | "unknown";
             /** Format: date-time */
             created_at: string;
             description: string;
@@ -3787,6 +4102,8 @@ export interface components {
             /** Format: uuid */
             id: string;
             response?: components["schemas"]["TestResponse"];
+            /** @description Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown. */
+            response_protected?: boolean;
             results: components["schemas"]["AssertionResult"][] | null;
             /** @enum {string} */
             runner: "server" | "cli";
@@ -3933,7 +4250,7 @@ export interface components {
             /** Format: int64 */
             checked_destinations: number;
             /** @enum {string} */
-            outbound_policy: "not_applicable" | "allowed";
+            outbound_policy: "not_applicable" | "static_checks_passed";
             valid: boolean;
         };
         VerificationOutcome: {
@@ -4050,6 +4367,40 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "list-installation-audit": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageInstallationAuditEntry"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-password-reset-links": {
         parameters: {
             query?: never;
@@ -4099,6 +4450,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResetLink"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "approve-agent-action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Issued"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-approval-revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Revision"];
                 };
             };
             /** @description Error */
@@ -4850,6 +5263,8 @@ export interface operations {
                             modified?: boolean;
                             /** Format: date-time */
                             next_attempt_at?: string;
+                            /** @description This replay was authorized to release the original capture to its reviewed destination. */
+                            release_original?: boolean;
                             /** Format: uuid */
                             replay_id?: string;
                             /** Format: uuid */
@@ -5020,7 +5435,10 @@ export interface operations {
     "retry-delivery": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5140,6 +5558,8 @@ export interface operations {
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
             };
             path?: never;
             cookie?: never;
@@ -5265,6 +5685,8 @@ export interface operations {
                 dry_run?: boolean;
             };
             header?: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
                 /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
                 "If-Match"?: string;
             };
@@ -5422,6 +5844,8 @@ export interface operations {
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
             };
             path?: never;
             cookie?: never;
@@ -5732,6 +6156,8 @@ export interface operations {
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
             };
             path: {
                 /** @description Resource identifier. */
@@ -6498,6 +6924,8 @@ export interface operations {
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
             };
             path?: never;
             cookie?: never;
@@ -6776,7 +7204,10 @@ export interface operations {
     "create-mock-rule": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -6964,6 +7395,318 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MockVerifyResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-create-destination": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DestinationInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-update-destination": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DestinationPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-create-endpoint": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EndpointInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-update-endpoint": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EndpointPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-create-mock": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MockInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-update-mock": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MockPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-create-route": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "offline-update-route": {
+        parameters: {
+            query?: {
+                /** @description Validate without writing or sending. Returns a validation result rather than a resource. */
+                dry_run?: boolean;
+            };
+            header?: {
+                /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoutePatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationResult"];
                 };
             };
             /** @description Error */
@@ -7208,6 +7951,8 @@ export interface operations {
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
             };
             path?: never;
             cookie?: never;
@@ -7347,6 +8092,8 @@ export interface operations {
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
             };
             path?: never;
             cookie?: never;
@@ -7505,6 +8252,8 @@ export interface operations {
                 dry_run?: boolean;
             };
             header?: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
                 /** @description Optional strong ETag from the current resource. A mismatch returns 412 and the current ETag. A missing header allows the edit. */
                 "If-Match"?: string;
             };
@@ -7540,6 +8289,41 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "infer-event-schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InferRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Error */
@@ -7678,6 +8462,11 @@ export interface operations {
                             assertions?: components["schemas"]["Assertion"][] | null;
                             /** @description True when the body in this response has the endpoint's body redaction applied. reveal=true returns the original. */
                             body_redacted?: boolean;
+                            /**
+                             * @description Representation copied from the source event. Runs using original or unknown input require audited diagnostic access. Assertions from unknown input are protected.
+                             * @enum {string}
+                             */
+                            capture_input?: "projected" | "original" | "unknown";
                             /** Format: date-time */
                             created_at?: string;
                             description?: string;
@@ -7717,6 +8506,8 @@ export interface operations {
             header?: {
                 /** @description Makes the request safe to retry. See the Idempotency section. */
                 "Idempotency-Key"?: string;
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
             };
             path?: never;
             cookie?: never;
@@ -7750,7 +8541,7 @@ export interface operations {
     "get-test-case": {
         parameters: {
             query?: {
-                /** @description Return the encrypted credential headers and the original body. Requires the member role and the events:reveal scope. Audited. */
+                /** @description Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs and protected history also require diagnostics:original. Audited. */
                 reveal?: boolean;
             };
             header?: never;
@@ -7918,6 +8709,8 @@ export interface operations {
     "list-test-runs": {
         parameters: {
             query?: {
+                /** @description Include original-capture diagnostics for a specific test_case_id. Requires audited source and original diagnostic access. */
+                reveal?: boolean;
                 /** @description Cursor returned as next_cursor by the previous page. */
                 cursor?: string;
                 /** @description Maximum number of items. */
@@ -7954,7 +8747,10 @@ export interface operations {
     "run-test-suite": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
+            };
             path?: never;
             cookie?: never;
         };
