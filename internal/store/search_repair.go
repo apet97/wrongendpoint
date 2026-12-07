@@ -41,7 +41,13 @@ func (s *Store) RebuildPublicSearch(ctx context.Context) error {
 	var ws string
 	for {
 		var err error
-		ws, err = s.nextRepairWorkspace(ctx, ws)
+		// An MVCC read can skip a completed generation even while a monitor
+		// owns its checkpoint. Unfinished work still takes the normal row lock.
+		err = s.Pool.QueryRow(ctx, `SELECT w.id FROM workspaces w
+			WHERE w.id > coalesce($1::uuid,'00000000-0000-0000-0000-000000000000')
+			AND NOT EXISTS (SELECT FROM idempotency_keys k WHERE k.workspace_id=w.id
+				AND k.actor=$2 AND k.key=$3 AND k.request_hash=$4 AND k.status IS NOT NULL)
+			ORDER BY w.id LIMIT 1`, nullable(ws), searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion)).Scan(&ws)
 		if err == pgx.ErrNoRows {
 			return nil
 		}
@@ -143,7 +149,7 @@ func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRep
 		var recentlyChecked bool
 		err := tx.QueryRow(ctx, `SELECT status,response,created_at > clock_timestamp() - interval '1 second' FROM idempotency_keys
 			WHERE workspace_id=$1 AND actor=$2 AND key=$3 AND request_hash=$4 FOR UPDATE`, ws, searchRepairActor, searchRepairKey, ids.Hash(s.searchVersion)).Scan(&status, &cursor, &recentlyChecked)
-		if err == pgx.ErrNoRows || (err == nil && status != nil && (step != checkLateWrites || recentlyChecked)) {
+		if err == pgx.ErrNoRows || (err == nil && status != nil && (step != checkLateWrites || (*status == 200 && recentlyChecked))) {
 			return nil
 		}
 		if err != nil {
@@ -204,9 +210,13 @@ func (s *Store) repairSearchBatch(ctx context.Context, ws string, step searchRep
 				result = searchRepairedPage
 			}
 		}
-		b.Queue(`UPDATE idempotency_keys SET status=CASE WHEN $4 THEN 200 WHEN $5 THEN NULL ELSE status END,
+		// NULL means the initial pass is unfinished. Once it finishes, a late
+		// write only changes the monitor's pace: 206 continues a repaired page
+		// immediately, 200 waits for the usual check interval.
+		b.Queue(`UPDATE idempotency_keys SET status=CASE WHEN $4 THEN 200 WHEN status IS NULL THEN NULL
+				WHEN $5 THEN 206 ELSE 200 END,
 			response=$6,created_at=clock_timestamp() WHERE workspace_id=$1 AND actor=$2 AND key=$3`,
-			ws, searchRepairActor, searchRepairKey, result == searchFinished, len(stale) != 0, next)
+			ws, searchRepairActor, searchRepairKey, result == searchFinished, result == searchRepairedPage, next)
 		return tx.SendBatch(ctx, b).Close()
 	})
 	return result, err

@@ -910,6 +910,72 @@ func TestDataPlaneCredentialBoundaryHistoricalSearch(t *testing.T) {
 	}
 }
 
+// A restart can land between any two monitor transactions, even when every
+// projection is current and a monitor still has a clean suffix to inspect.
+func TestDataPlaneCredentialBoundaryHistoricalSearchReopen(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) { c.Role = "api" }})
+	ep, _ := f.endpoint(nil)
+	ctx := t.Context()
+	pool, err := db.Connect(ctx, f.env.DBURL, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	st := store.New(pool, f.env.App.Store.Box, f.env.Cfg)
+	f.env.Stop()
+	ws := f.c.Workspace
+	_, err = pool.Exec(ctx, `INSERT INTO events(id,workspace_id,endpoint_id,source,received_at,method,path,headers,body,body_size)
+		SELECT gen_random_uuid(),$1,$2,'endpoint',now(),'GET','/sample','[]','',0 FROM generate_series(1,35)`, ws, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RebuildPublicSearch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func(t *testing.T, holdCheckpoint bool) {
+		t.Helper()
+		lock, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback(ctx)
+		if _, err := lock.Exec(ctx, "LOCK events IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		if holdCheckpoint {
+			if _, err := lock.Exec(ctx, `SELECT 1 FROM idempotency_keys WHERE workspace_id=$1 AND actor='system:search-repair' FOR UPDATE`, ws); err != nil {
+				t.Fatal(err)
+			}
+		}
+		limited, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if err := st.RebuildPublicSearch(limited); err != nil {
+			t.Fatal("completed generation blocked on reopen", err)
+		}
+	}
+	t.Run("monitor holds checkpoint", func(t *testing.T) { reopen(t, true) })
+
+	// Commit a late write into the first page, then stop the monitor at the
+	// next checkpoint. The last stale row and its cursor have committed.
+	if _, err := pool.Exec(ctx, `UPDATE events SET search_text='legacy' WHERE id=(SELECT id FROM events ORDER BY id DESC LIMIT 1);
+		CREATE FUNCTION interrupt_next_page() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'interrupted monitor page'; END $$;
+		CREATE TRIGGER interrupt_next_page BEFORE UPDATE ON idempotency_keys FOR EACH ROW
+		WHEN (OLD.actor='system:search-repair' AND OLD.response IS NOT NULL) EXECUTE FUNCTION interrupt_next_page()`); err != nil {
+		t.Fatal(err)
+	}
+	monitor, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := st.MonitorPublicSearch(monitor); err == nil || !strings.Contains(err.Error(), "interrupted monitor page") {
+		t.Fatalf("expected interruption on the following page, got %v", err)
+	}
+	var current int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE starts_with(search_text,$1)", f.env.Cfg.PublicSearchVersion()).Scan(&current); err != nil || current != 35 {
+		t.Fatalf("before restart %d of 35 projections were current: %v", current, err)
+	}
+	t.Run("interrupted after last stale row", func(t *testing.T) { reopen(t, false) })
+}
+
 func TestDataPlaneCredentialBoundaryHistoricalSearchLockedPage(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	_, target := f.endpoint(nil)
