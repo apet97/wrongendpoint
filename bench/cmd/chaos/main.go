@@ -114,6 +114,8 @@ type seen struct {
 	Done     time.Time
 }
 
+const maxAttempts = 6
+
 type sink struct {
 	handlers  sync.WaitGroup
 	mu        sync.Mutex
@@ -124,6 +126,7 @@ type sink struct {
 	timeout   time.Duration
 	rnd       *rand.Rand
 	rndMu     sync.Mutex
+	draws     int
 	faults    map[string]int
 	requests  atomic.Int64
 	serviceNS atomic.Int64
@@ -136,7 +139,12 @@ func (s *sink) pick() string {
 	}
 	s.rndMu.Lock()
 	x := s.rnd.Float64()
+	s.draws++
 	s.rndMu.Unlock()
+	return sinkBehaviour(x)
+}
+
+func sinkBehaviour(x float64) string {
 	switch {
 	case x < 0.48:
 		return "ok"
@@ -355,8 +363,17 @@ func run() {
 	seedFlag := flag.Uint64("seed", 0, "seed of the fault schedule (0: from the clock)")
 	staleRoundsFlag := flag.Int("stale-rounds", 3, "rounds of the directed stale-worker scenario")
 	failover := flag.String("failover", "", "run the isolated primary/standby test instead: sync or async")
+	controls := flag.String("check-admission-controls", "", "comma-separated independent controls to validate before a candidate run")
 	compare := flag.String("compare-admission", "", "comma-separated control reports followed by the candidate")
 	flag.Parse()
+	if *controls != "" {
+		if *compare != "" {
+			must(fmt.Errorf("choose either control validation or candidate comparison"))
+		}
+		must(checkControlFiles(*controls))
+		fmt.Println("validated repeated controls")
+		return
+	}
 	if *compare != "" {
 		must(compareFiles(*compare))
 		fmt.Println("matched admitted work")
@@ -495,7 +512,6 @@ func run() {
 	var ep struct{ ID, URL string }
 	must(a.call("POST", "/endpoints", map[string]any{"name": "chaos"}, &ep))
 	var dest struct{ ID string }
-	const maxAttempts = 6
 	must(a.call("POST", "/destinations", map[string]any{"name": "sink", "url": "http://" + ln.Addr().String() + "/hook", "timeout_ms": int(destTimeout.Milliseconds()),
 		"max_concurrency": loadSlots, "retry_policy": map[string]any{"max_attempts": maxAttempts, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 			"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true}}, &dest))
@@ -525,11 +541,16 @@ func run() {
 		sent  atomic.Int64
 	)
 	sender := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 64}}
+	probeConfig, err := pgx.ParseConfig(scopedURL)
+	must(err)
+	witness := refusalObserver{config: probeConfig, probes: make(chan struct{}, 32)}
+	var firstUnwitnessed sync.Once
+	var witnessedRefusals atomic.Int64
 	loadStarted := time.Now()
 	var faultIntake, healthyIntake intake
 	loadCtx, stopLoad := context.WithTimeout(ctx, *duration)
 	defer stopLoad()
-	var wg sync.WaitGroup
+	var offers, observations sync.WaitGroup
 	tick := time.NewTicker(time.Second / time.Duration(*rate))
 	offeringDone := make(chan struct{})
 	go func() {
@@ -542,12 +563,15 @@ func run() {
 			case <-tick.C:
 			}
 			sent.Add(1)
-			wg.Add(1)
+			offers.Add(1)
+			observations.Add(1)
 			go func(n int) {
-				defer wg.Done()
+				defer observations.Done()
 				req, _ := http.NewRequest("POST", ep.URL, strings.NewReader(fmt.Sprintf(`{"n":%d,"seed":%d}`, n, seed)))
 				req.Header.Set("Content-Type", "application/json")
+				offerProbe := witness.atOffer()
 				resp, err := sender.Do(req)
+				replyEpoch := witness.kill.Load()
 				status, reason := 0, ""
 				if err == nil {
 					status = resp.StatusCode
@@ -559,6 +583,18 @@ func run() {
 					acked[n] = resp.Header.Get("X-Wrongendpoint-Event-Id")
 				}
 				ackMu.Unlock()
+				offers.Done()
+				if status == http.StatusServiceUnavailable && reason == "unavailable" {
+					if witness.observe(offerProbe, replyEpoch) {
+						witnessedRefusals.Add(1)
+					} else {
+						firstUnwitnessed.Do(func() {
+							fmt.Printf("first unwitnessed 503 at offer %d, elapsed %.4fs\n", n, time.Since(loadStarted).Seconds())
+						})
+					}
+				} else if offerProbe != nil {
+					<-offerProbe
+				}
 			}(n)
 		}
 	}()
@@ -624,6 +660,7 @@ faults:
 				}
 				time.Sleep(250 * time.Millisecond)
 			}
+			witness.kill.Store(int64(faultNo))
 			if err := docker("kill", "-s", "KILL", *pgContainer); err != nil {
 				must(fmt.Errorf("docker kill %s: %w", *pgContainer, err))
 			}
@@ -631,10 +668,12 @@ faults:
 			time.Sleep(time.Duration(500+rnd.IntN(2000)) * time.Millisecond)
 			must(docker("start", *pgContainer))
 			lastPG = time.Now()
+			epoch := int64(faultNo)
+			observations.Go(func() { witness.waitForRecovery(ctx, epoch) })
 		}
 	}
 	<-offeringDone
-	wg.Wait()
+	offers.Wait()
 	pauses.Wait()
 
 	faultsStopped := time.Now()
@@ -719,6 +758,13 @@ faults:
 	atHealthy, read := observeBoundary(ctx, db, sk)
 	healthyCut := time.Now()
 	account.finish("healthy", healthyCut.Sub(drainCut), read, healthyIntake, repeatedIDs(probeIDs), atDrain, atHealthy)
+
+	// Probe completion cannot move the fault cutoff, extend sink faults or
+	// postpone the live drain deadline. Join after the last measured interval.
+	observations.Wait()
+	confirmed := int(witnessedRefusals.Load())
+	account.OutageRefusals = &confirmed
+	fmt.Printf("503/unavailable: %d observed, %d witnessed against PostgreSQL\n", faultIntake.Refused["503/unavailable"], confirmed)
 
 	type staleRound struct{ eventID, note string }
 	var staleRounds []staleRound
@@ -940,6 +986,9 @@ faults:
 
 	total := int(sent.Load())
 	rep.Sent, rep.Acked, rep.NotAcked, rep.Stored = total, len(acked), total-len(acked), len(eventN)
+	afterIntervals := sk.requests.Load() - atHealthy.Received
+	account.AfterIntervals = &afterIntervals
+	account.SinkDraws = &sk.draws
 	rep.SinkReqs, rep.SinkFaults = sk.requests.Load(), sk.faults
 	for _, p := range procs {
 		rep.Restarts[p.name] = int(p.starts.Load())

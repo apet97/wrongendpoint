@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"runtime"
@@ -85,34 +87,46 @@ type interval struct {
 
 // A recorded zero is evidence. An absent count in an older or incomplete
 // report cannot be treated as a measured zero in a comparison.
-func (i *interval) UnmarshalJSON(raw []byte) error {
-	type wire interval
-	var v wire
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return err
-	}
+func decodeObservation(raw []byte, dest any, required ...string) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
-	for _, key := range []string{"name", "seconds", "boundary_read_seconds", "admitted_per_second", "terminals_per_second", "offered", "acknowledged", "unknown_transport", "refused", "committed", "accepted", "admitted_deliveries", "terminals", "due_at_end", "delayed_at_end", "running_at_end", "receiver_arrivals", "completed_receiver_service_ns", "occupied_sink_slot_ns", "repeated_ack_ids"} {
+	for _, key := range required {
 		value, ok := fields[key]
 		if !ok || (key != "refused" && string(value) == "null") {
-			return errors.New("missing interval observation")
+			return errors.New("missing comparison observation")
 		}
 	}
-	*i = interval(v)
-	return nil
+	return json.Unmarshal(raw, dest)
+}
+
+func (i *interval) UnmarshalJSON(raw []byte) error {
+	type wire interval
+	return decodeObservation(raw, (*wire)(i), "name", "seconds", "boundary_read_seconds", "admitted_per_second", "terminals_per_second", "offered", "acknowledged", "unknown_transport", "refused", "committed", "accepted", "admitted_deliveries", "terminals", "due_at_end", "delayed_at_end", "running_at_end", "receiver_arrivals", "completed_receiver_service_ns", "occupied_sink_slot_ns", "repeated_ack_ids")
+}
+
+func (c *concurrencySample) UnmarshalJSON(raw []byte) error {
+	type wire concurrencySample
+	return decodeObservation(raw, (*wire)(c), "limit", "peak", "requests", "over_limit")
+}
+
+func (c *check) UnmarshalJSON(raw []byte) error {
+	type wire check
+	return decodeObservation(raw, (*wire)(c), "id", "checked", "violations")
 }
 
 type accounting struct {
-	APITransport string     `json:"api_transport"`
-	Harness      string     `json:"harness_sha256"`
-	Allocation   string     `json:"allocation_sha256"`
-	Binary       string     `json:"binary_sha256"`
-	Machine      string     `json:"machine"`
-	Durability   [3]string  `json:"durability"`
-	Intervals    []interval `json:"intervals"`
+	AfterIntervals *int64     `json:"receiver_arrivals_after_intervals"`
+	SinkDraws      *int       `json:"sink_fault_draws"`
+	OutageRefusals *int       `json:"pg_witnessed_refusals"`
+	APITransport   string     `json:"api_transport"`
+	Harness        string     `json:"harness_sha256"`
+	Allocation     string     `json:"allocation_sha256"`
+	Binary         string     `json:"binary_sha256"`
+	Machine        string     `json:"machine"`
+	Durability     [3]string  `json:"durability"`
+	Intervals      []interval `json:"intervals"`
 }
 
 func fileDigest(path string) (string, error) {
@@ -211,9 +225,12 @@ func repeatedIDs(ids []string) int {
 }
 
 func (a *accounting) checkAdmission() error {
+	if len(a.Intervals) != 3 || a.OutageRefusals == nil || *a.OutageRefusals != a.Intervals[0].Refused["503/unavailable"] {
+		return errors.New("503 refusal lacks an independent PostgreSQL outage observation")
+	}
 	for _, i := range a.Intervals {
 		for reason, count := range i.Refused {
-			if reason != "503/unavailable" || count <= 0 {
+			if i.Name != "fault" || reason != "503/unavailable" || count <= 0 {
 				return errors.New("unexpected admission refusal")
 			}
 		}
@@ -224,14 +241,75 @@ func (a *accounting) checkAdmission() error {
 	return nil
 }
 
+// Reconstruct the six random behaviours from the seed and the observed draw
+// count. After the switch to a healthy sink, every ordinary arrival gets OK.
+func checkReceiver(r report) error {
+	a := r.Accounting
+	if a.SinkDraws == nil || *a.SinkDraws < 1 || *a.SinkDraws > 120*1200*maxAttempts || len(r.Concurrency) != 3 {
+		return errors.New("missing or invalid sink draw count")
+	}
+	if a.AfterIntervals == nil || *a.AfterIntervals < 0 {
+		return errors.New("missing post-cut receiver observation")
+	}
+	var intervalArrivals int64
+	for _, i := range a.Intervals {
+		intervalArrivals += i.Received
+	}
+	const rounds = 3
+	c1 := r.Concurrency["/c1"].Requests
+	ordinary := int64(r.Concurrency["/hook"].Requests) - 2*rounds
+	// A queue that missed its live deadline can still deliver ordinary
+	// traffic during the scripted rounds. Keep it outside the live intervals.
+	if int64(*a.SinkDraws) > a.Intervals[0].Received || ordinary < intervalArrivals ||
+		r.Concurrency["/late"].Requests != 2*rounds || c1 < 2*rounds ||
+		r.SinkReqs != intervalArrivals+*a.AfterIntervals ||
+		r.SinkReqs != ordinary+4*rounds+int64(c1) {
+		return errors.New("receiver arrivals do not reconcile")
+	}
+	expected := map[string]int{"scripted_500": rounds, "scripted_ok_slow": rounds,
+		"scripted_ok": rounds, "scripted_500_slow": rounds, "scripted_slow_ok": c1}
+	rng := rand.New(rand.NewPCG(r.Seed, 7))
+	for range *a.SinkDraws {
+		expected[sinkBehaviour(rng.Float64())]++
+	}
+	expected["ok"] += int(ordinary) - *a.SinkDraws
+	if len(expected) != 11 || !maps.Equal(expected, r.SinkFaults) {
+		return errors.New("receiver behaviour does not match seeded draws and directed requests")
+	}
+	return nil
+}
+
+func checkIdentityAndSlots(r report) error {
+	// These counts come from identities in the quiescent history. An
+	// edited ingress summary cannot replace that independent census.
+	required := map[string]int{"I1": r.Acked, "I2": r.Stored, "I3": r.Stored,
+		"I16": int(r.SinkReqs) + 3 + r.Concurrency["/c1"].Requests - 1}
+	seen := map[string]bool{}
+	for _, c := range r.Checks {
+		if seen[c.ID] {
+			return errors.New("duplicate invariant observation")
+		}
+		seen[c.ID] = true
+		if want, ok := required[c.ID]; ok {
+			if c.Violations != 0 || c.Checked != want {
+				return errors.New("identity or slot invariant disagrees with observed counts")
+			}
+			delete(required, c.ID)
+		}
+	}
+	if len(required) != 0 || r.NotAcked != r.Sent-r.Acked || r.StoredNoAck != r.Stored-r.Acked {
+		return errors.New("missing or inconsistent admission identity history")
+	}
+	return nil
+}
+
 // The repeated-control envelope is fixed before looking at a candidate.
 // Each comparison is specific to a duration, schedule, and receiving fixture.
-func matchedAdmission(controls []report, candidate report) error {
-	if len(controls) < 2 {
+func checkReports(reports []report, controlCount int) error {
+	if controlCount < 2 || controlCount > len(reports) {
 		return errors.New("two independent controls required")
 	}
-	reports := append(append([]report{}, controls...), candidate)
-	base := controls[0]
+	base := reports[0]
 	type metricKey struct {
 		phase   int
 		measure string
@@ -260,16 +338,22 @@ func matchedAdmission(controls []report, candidate report) error {
 			return errors.New("unmatched or missing API transport")
 		}
 		if a.Harness != base.Accounting.Harness || r.Seed != base.Seed || r.Duration != base.Duration || r.Postgres != base.Postgres || a.Machine != base.Accounting.Machine ||
-			(n < len(controls) && a.Binary != base.Accounting.Binary) {
+			(n < controlCount && a.Binary != base.Accounting.Binary) {
 			return errors.New("unmatched control configuration")
 		}
 		if err := a.checkAdmission(); err != nil {
 			return err
 		}
+		if err := checkReceiver(r); err != nil {
+			return err
+		}
+		if err := checkIdentityAndSlots(r); err != nil {
+			return err
+		}
 		allocations[a.Allocation] = true
 		for path, limit := range map[string]int{"/hook": 32, "/late": 4, "/c1": 1} {
 			m := r.Concurrency[path]
-			if m.Limit != limit || m.Requests <= 0 || m.Peak <= 0 || m.Peak > limit || m.OverLimit != 0 {
+			if m.Limit != limit || m.Requests < m.Peak || m.Peak <= 0 || m.Peak > limit || m.OverLimit != 0 {
 				return errors.New("missing or changed slot exposure")
 			}
 		}
@@ -286,7 +370,7 @@ func matchedAdmission(controls []report, candidate report) error {
 		}
 		checkBand := func(key metricKey, v int) error {
 			b := bands[key]
-			if n == len(controls) && (v < b.min || v > b.max) {
+			if n == controlCount && (v < b.min || v > b.max) {
 				return errors.New("outside repeated-control envelope")
 			}
 			if n == 0 {
@@ -336,27 +420,48 @@ func matchedAdmission(controls []report, candidate report) error {
 	return nil
 }
 
-func compareFiles(list string) error {
+func readReports(list string) ([]report, error) {
 	paths := strings.Split(list, ",")
 	var reports []report
 	unique := map[[32]byte]bool{}
 	for _, path := range paths {
 		f, err := os.Open(path)
 		if err != nil {
-			return errors.New("cannot open comparison report")
+			return nil, errors.New("cannot open comparison report")
 		}
 		data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 		f.Close()
 		digest := sha256.Sum256(data)
 		if err != nil || len(data) > 1<<20 || unique[digest] {
-			return errors.New("invalid or repeated comparison input")
+			return nil, errors.New("invalid or repeated comparison input")
 		}
 		unique[digest] = true
 		var r report
 		if err := json.Unmarshal(data, &r); err != nil {
-			return errors.New("invalid comparison report")
+			return nil, errors.New("invalid comparison report")
 		}
 		reports = append(reports, r)
+	}
+	return reports, nil
+}
+
+func checkControlFiles(list string) error {
+	reports, err := readReports(list)
+	if err != nil {
+		return err
+	}
+	return checkReports(reports, len(reports))
+}
+
+func matchedAdmission(controls []report, candidate report) error {
+	reports := append(append([]report{}, controls...), candidate)
+	return checkReports(reports, len(controls))
+}
+
+func compareFiles(list string) error {
+	reports, err := readReports(list)
+	if err != nil {
+		return err
 	}
 	if len(reports) < 3 {
 		return errors.New("supply controls followed by a candidate")

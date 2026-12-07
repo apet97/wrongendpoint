@@ -195,7 +195,14 @@ def validate_markdown(path, mode, data):
 
 
 def validate_accounting(account):
-    reject_extra_fields(account, {"binary_sha256", "harness_sha256", "allocation_sha256", "machine", "durability", "intervals", "api_transport"})
+    observations = ("pg_witnessed_refusals", "sink_fault_draws", "receiver_arrivals_after_intervals")
+    reject_extra_fields(account, {
+        "binary_sha256", "harness_sha256", "allocation_sha256", "machine",
+        "durability", "intervals", "api_transport", *observations,
+    })
+    for key in observations:
+        if key in account and (type(account[key]) is not int or account[key] < 0):
+            raise ValueError("invalid control observation")
     if account.get("api_transport", "inherited") not in ("inherited", "peer-checked"):
         raise ValueError("unexpected API transport")
     for key in ("binary_sha256", "harness_sha256", "allocation_sha256"):

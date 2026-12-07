@@ -60,11 +60,15 @@ class BenchmarkOutputTest(unittest.TestCase):
             "binary_sha256": "a" * 64, "harness_sha256": "b" * 64,
             "allocation_sha256": "c" * 64, "machine": "linux/amd64, 4 logical CPUs",
             "durability": ["on", "on", "on"], "api_transport": "peer-checked",
+            "pg_witnessed_refusals": 0, "sink_fault_draws": 12345, "receiver_arrivals_after_intervals": 18,
             "intervals": [dict(counts, name=name, refused=None, seconds=1, boundary_read_seconds=0.01)
                           for name in ("fault", "drain", "healthy")],
         }
         data["recovery_accounting"] = ledger
         clean = json.dumps(data).encode()
+        ledger["pg_witnessed_refusals"] = CANARY.decode()
+        private_witness = json.dumps(data).encode()
+        ledger["pg_witnessed_refusals"] = 0
         ledger["intervals"][0]["refused"] = {CANARY.decode(): 1}
         private_reason = json.dumps(data).encode()
         ledger["intervals"][0]["refused"] = None
@@ -74,6 +78,7 @@ class BenchmarkOutputTest(unittest.TestCase):
         ledger["intervals"][1]["occupied_sink_slot_ns"] = CANARY.decode()
         self.check_report("chaos", "chaos-latest.json", "CHAOS.md", [
             ("validated accounting", clean, md, True),
+            ("private witness", private_witness, md, False),
             ("private refusal", private_reason, md, False),
             ("private transport", private_mode, md, False),
             ("invalid occupancy", json.dumps(data).encode(), md, False),
