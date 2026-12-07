@@ -46,6 +46,11 @@ func (s *Store) LockedEdit(ctx context.Context, table, ws, id, parent string, ap
 	})
 }
 
+// Atomic supplies the same transaction to every store call in a business operation.
+func (s *Store) Atomic(ctx context.Context, apply func(context.Context) error) error {
+	return s.Tx(ctx, func(tx pgx.Tx) error { return apply(context.WithValue(ctx, editTxKey{}, tx)) })
+}
+
 type changes struct {
 	fields []string
 	args   []any

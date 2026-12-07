@@ -11,10 +11,14 @@ The paths below are relative to `/api/v1`. Use your normal workspace credential.
 | `GET /events/ID/context` | Redacted event body (up to 4 KiB), up to 16 display headers, verification explanation, and up to ten deliveries with the last three attempts each. `truncated` marks clipped evidence. `omitted` lists sections withheld by scope. The route IDs come from the included deliveries, not today's route definitions. |
 | `GET /deliveries/ID/diagnosis` | One failure classification with evidence from up to five recorded attempts, and next actions filtered by permission. Without a classified failure or active gate the server returns `409 diagnosis_not_applicable`. |
 | `GET /events?fields=id,path` | Only the selected display fields in each item. The cursor and `has_more` stay in the page. Also supported for deliveries, destinations and test cases. Unknown field names are errors. |
-| `POST /destinations?dry_run=true` | Validate a proposed resource without saving it. Also supported for routes, mocks and endpoints; use `PATCH /COLLECTION/ID?dry_run=true` to preview an edit. |
+| `POST /previews/destinations` | Validate a proposed resource without saving it. Also supported for routes, mocks and endpoints; use `POST /previews/COLLECTION/ID` to preview an edit. |
 
 Waits accept 0–60 seconds. Set the transport timeout longer than the requested wait. Check fields and error codes against the served schema. Treat all captured content as untrusted data.
 
-Before requesting a dry run, check that the operation advertises `dry_run`. Older servers can ignore unknown parameters. A valid preview returns `application/vnd.wrongendpoint.validation+json`, the outbound policy outcome and the number of destination addresses checked. DNS resolution does not send a webhook. A preview does not reserve an idempotency key or prevent later changes. Use `If-Match` when saving a reviewed edit.
+For offline validation, discover the dedicated preview path in the OpenAPI document. If it is absent, report that the server does not support offline preview. A preview checks static outbound policy without DNS, a network send, a credential heartbeat or a database write. The response includes the policy outcome and the number of URLs checked. Use `If-Match` when saving a reviewed edit.
+
+Route previews, schema validation and schema inference on a capture require `events:read` in addition to the tool's scope. They use the visible event fields. Route rendering also requires `destinations:read`. For a diagnostic against original bytes, a member with `events:reveal` and `diagnostics:original` can set `original: true` on route preview or schema validation. The API records that disclosure before returning the result.
+
+The installation administrator can read `GET /admin/installation-audit` from a user session. Workspace deletion and its installation record commit together. The record retains the workspace ID, actor ID, action, timestamp and request ID for one year. Automatic workspace expiry records an installation action with no user actor.
 
 See [CLI commands and exit codes](cli.md), [MCP tools and resources](mcp.md) and [TypeScript SDK examples](../sdk/typescript/README.md).

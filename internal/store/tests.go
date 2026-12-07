@@ -125,7 +125,7 @@ func (s *Store) MigrateTestCaseSensitiveHeaders(ctx context.Context, isSensitive
 	}
 }
 
-const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, created_at, updated_at`
+const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, coalesce(capture_input, CASE WHEN source_event_id IS NOT NULL THEN 'unknown' ELSE '' END) AS capture_input, created_at, updated_at`
 
 func (s *Store) ListTestCases(ctx context.Context, ws, projectID string, p PageParams) (api.Page[api.TestCase], error) {
 	limit := p.limit()
@@ -144,7 +144,7 @@ func (s *Store) GetTestCase(ctx context.Context, ws, id string) (*api.TestCase, 
 
 func (s *Store) CountTestCases(ctx context.Context, ws string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM test_cases WHERE workspace_id = $1`, ws).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM test_cases WHERE workspace_id = $1`, ws).Scan(&n)
 	return n, err
 }
 
@@ -157,9 +157,9 @@ func (s *Store) CreateTestCase(ctx context.Context, ws string, t *api.TestCase, 
 	if err != nil {
 		return nil, err
 	}
-	return queryOne[api.TestCase](ctx, s.Pool, `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id, sensitive_ciphertext)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING `+testCaseCols,
-		id, ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID, ct)
+	return queryOne[api.TestCase](ctx, s.DB(ctx), `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id, sensitive_ciphertext, capture_input)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+testCaseCols,
+		id, ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID, ct, nullable(t.CaptureInput))
 }
 
 func (s *Store) UpdateTestCase(ctx context.Context, ws string, t *api.TestCase, sensitive []api.Header, b api.TestCasePatch) (*api.TestCase, error) {
@@ -187,43 +187,75 @@ func (s *Store) DeleteTestCase(ctx context.Context, ws, id string) error {
 	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id))
 }
 
-const testRunCols = `id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label, created_at`
+const testRunCols = `id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label, created_at, response_protected`
 
-func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun) (*api.TestRun, error) {
+func (s *Store) CaptureRunPolicy(ctx context.Context, ws string, tc *api.TestCase) (json.RawMessage, error) {
+	var policy json.RawMessage
+	err := s.DB(ctx).QueryRow(ctx, `SELECT test_capture_policy(c) FROM test_cases c WHERE workspace_id=$1 AND id=$2 AND updated_at=$3`, ws, tc.ID, tc.UpdatedAt).Scan(&policy)
+	if err == nil && len(policy) == 0 {
+		err = ErrNotFound
+	}
+	return policy, err
+}
+
+const sharedTestRun = `NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_id=test_runs.workspace_id
+    AND c.id=test_runs.test_case_id AND c.source_event_id IS NOT NULL AND (c.capture_input IS DISTINCT FROM 'projected'
+    OR test_runs.capture_policy IS NULL OR test_runs.capture_policy IS DISTINCT FROM test_capture_policy(c)))`
+
+func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun, policy json.RawMessage) (*api.TestRun, error) {
 	if r.Results == nil {
 		r.Results = []api.AssertionResult{}
 	}
-	return queryOne[api.TestRun](ctx, s.Pool, `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+testRunCols,
-		ids.New(), ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel)
+	return queryOne[api.TestRun](ctx, s.Pool, `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label,capture_policy,response_protected)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,$13,$14) RETURNING `+testRunCols,
+		ids.New(), ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel, policy, r.ResponseProtected)
 }
 
-func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams) (api.Page[api.TestRun], error) {
+func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams, includeProtected bool) (api.Page[api.TestRun], error) {
 	limit := p.limit()
-	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM test_runs
+	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM visible_test_runs test_runs
 		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR test_case_id = $3) AND ($4 = '' OR status = $4)
-		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1)
+		  AND ($6 OR `+sharedTestRun+`)
+		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1, includeProtected)
 	if err != nil {
 		return api.Page[api.TestRun]{}, err
 	}
 	return page(rows, limit, func(r api.TestRun) string { return r.ID }), nil
 }
 
-func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*api.TestRun, error) {
-	return queryOne[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM test_runs WHERE workspace_id = $1 AND id = $2`, ws, id)
+type TestRunRecord struct {
+	api.TestRun
+	Shared bool
 }
 
-func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string) (map[string]*api.TestRun, error) {
-	rows, err := queryAll[api.TestRun](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+` FROM test_runs
-		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) ORDER BY test_case_id, id DESC`, ws, testCaseIDs)
+func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*TestRunRecord, error) {
+	return queryOne[TestRunRecord](ctx, s.DB(ctx), `SELECT `+testRunCols+`, `+sharedTestRun+` AS shared FROM visible_test_runs test_runs WHERE workspace_id=$1 AND id=$2`, ws, id)
+}
+
+func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string, includeProtected bool) (map[string]*TestRunRecord, error) {
+	rows, err := queryAll[TestRunRecord](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+`, `+sharedTestRun+` AS shared FROM visible_test_runs test_runs
+		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) AND ($3 OR `+sharedTestRun+`) ORDER BY test_case_id, id DESC`, ws, testCaseIDs, includeProtected)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]*api.TestRun, len(rows))
+	out := make(map[string]*TestRunRecord, len(rows))
 	for i := range rows {
 		if rows[i].TestCaseID != nil {
 			out[*rows[i].TestCaseID] = &rows[i]
 		}
 	}
 	return out, nil
+}
+
+// Check the entire response in one snapshot, including missing (deleted) runs.
+// Only an explicitly authorized original run may bypass the shared projection,
+// and only while its source still exists.
+func (s *Store) TestResultsVisible(ctx context.Context, ws string, ids, originals []string) (bool, error) {
+	var visible bool
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*)=cardinality($2::uuid[]) FROM test_runs WHERE workspace_id=$1 AND id=ANY($2)
+		AND (`+sharedTestRun+` OR (id=ANY($3::uuid[]) AND EXISTS (
+			SELECT 1 FROM test_cases c JOIN events e ON e.workspace_id=c.workspace_id AND e.id=c.source_event_id
+			WHERE c.workspace_id=test_runs.workspace_id AND c.id=test_runs.test_case_id AND c.capture_input IS DISTINCT FROM 'projected')))`,
+		ws, ids, originals).Scan(&visible)
+	return visible, err
 }

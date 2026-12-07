@@ -142,7 +142,7 @@ func TestRetentionDoesNotDeleteARetriedDelivery(t *testing.T) {
 	}
 	retryErr := make(chan error, 1)
 	go func() { retryErr <- st.RetryDelivery(ctx, ws, deliveryID) }()
-	waitBlocked("UPDATE deliveries")
+	waitBlocked("SELECT dl.status, set_config('wrongendpoint.reviewed_retry'")
 
 	type result struct {
 		n   int

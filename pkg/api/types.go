@@ -107,16 +107,17 @@ type InvitationPreview struct {
 }
 
 type APIToken struct {
-	ID         string     `json:"id" format:"uuid"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix" doc:"Non-secret beginning of the token, for identification."`
-	Scopes     []string   `json:"scopes"`
-	UserID     string     `json:"user_id" format:"uuid" doc:"User the token acts for. Its permissions never exceed that user's role."`
-	CreatedAt  time.Time  `json:"created_at"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	Secret     string     `json:"secret,omitempty" db:"-" doc:"The token. Returned only once, when the token is created or rotated."`
+	ApprovalRequired bool       `json:"approval_required" doc:"Writes require an independent single-use approval."`
+	ID               string     `json:"id" format:"uuid"`
+	Name             string     `json:"name"`
+	Prefix           string     `json:"prefix" doc:"Non-secret beginning of the token, for identification."`
+	Scopes           []string   `json:"scopes"`
+	UserID           string     `json:"user_id" format:"uuid" doc:"User the token acts for. Its permissions never exceed that user's role."`
+	CreatedAt        time.Time  `json:"created_at"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`
+	Secret           string     `json:"secret,omitempty" db:"-" doc:"The token. Returned only once, when the token is created or rotated."`
 }
 
 type AuditEntry struct {
@@ -350,6 +351,7 @@ type DestinationHealth struct {
 }
 
 type Destination struct {
+	DispatchVersion    int64             `json:"-"`
 	CircuitBreaker     *CircuitBreaker   `json:"circuit_breaker,omitempty"`
 	ID                 string            `json:"id" format:"uuid"`
 	ProjectID          *string           `json:"project_id,omitempty" format:"uuid"`
@@ -448,7 +450,17 @@ type RequestPreview struct {
 	BodyModified bool      `json:"body_modified" doc:"True when the body differs from the original event bytes. Provider signatures no longer match a modified body."`
 }
 
+type InstallationAuditEntry struct {
+	ID          string    `json:"id"`
+	ActorID     *string   `json:"actor_id,omitempty" doc:"Absent for installation maintenance."`
+	Action      string    `json:"action"`
+	WorkspaceID string    `json:"workspace_id"`
+	RequestID   string    `json:"request_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type RoutePreviewInput struct {
+	Original      bool             `json:"original,omitempty" doc:"Evaluate original inputs in an audited diagnostic. Requires events:read, events:reveal and diagnostics:original."`
 	EventID       string           `json:"event_id" format:"uuid" doc:"Captured event to evaluate against."`
 	RouteID       string           `json:"route_id,omitempty" format:"uuid" doc:"Evaluate a saved route."`
 	Filter        *rules.Filter    `json:"filter,omitempty" doc:"Unsaved filter to evaluate. Overrides the saved route's filter."`
@@ -464,6 +476,7 @@ type RoutePreview struct {
 }
 
 type Delivery struct {
+	ReleaseOriginal  bool       `json:"release_original,omitempty" doc:"This replay was authorized to release the original capture to its reviewed destination."`
 	ID               string     `json:"id" format:"uuid"`
 	EventID          string     `json:"event_id" format:"uuid"`
 	DestinationID    string     `json:"destination_id" format:"uuid"`
@@ -523,13 +536,14 @@ type ReplayModifications struct {
 }
 
 type ReplayInput struct {
-	EventIDs      []string             `json:"event_ids,omitempty" maxItems:"1000" doc:"Events to replay. Mutually exclusive with delivery_ids."`
-	DeliveryIDs   []string             `json:"delivery_ids,omitempty" maxItems:"1000" doc:"Deliveries to replay as new deliveries to the same destination."`
-	Target        string               `json:"target,omitempty" enum:"routes,destination" doc:"For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id."`
-	DestinationID string               `json:"destination_id,omitempty" format:"uuid"`
-	Modifications *ReplayModifications `json:"modifications,omitempty" doc:"Edits to apply. Allowed only for a single event or delivery."`
-	Note          string               `json:"note,omitempty" maxLength:"500"`
-	Confirm       bool                 `json:"confirm,omitempty" doc:"Must be true when the replay creates more than 25 deliveries."`
+	ReleaseOriginal bool                 `json:"release_original,omitempty" doc:"Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited."`
+	EventIDs        []string             `json:"event_ids,omitempty" maxItems:"1000" doc:"Events to replay. Mutually exclusive with delivery_ids."`
+	DeliveryIDs     []string             `json:"delivery_ids,omitempty" maxItems:"1000" doc:"Deliveries to replay as new deliveries to the same destination."`
+	Target          string               `json:"target,omitempty" enum:"routes,destination" doc:"For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id."`
+	DestinationID   string               `json:"destination_id,omitempty" format:"uuid"`
+	Modifications   *ReplayModifications `json:"modifications,omitempty" doc:"Edits to apply. Allowed only for a single event or delivery."`
+	Note            string               `json:"note,omitempty" maxLength:"500"`
+	Confirm         bool                 `json:"confirm,omitempty" doc:"Legacy client acknowledgement. Bulk replay requires an independent approval."`
 }
 
 type ReplayPlanItem struct {
@@ -542,6 +556,7 @@ type ReplayPlanItem struct {
 }
 
 type ReplayPreview struct {
+	ReplaySet            string           `json:"replay_set" doc:"Digest of all resolved event, route and destination tuples, including items beyond the preview page."`
 	EventCount           int              `json:"event_count"`
 	DeliveryCount        int              `json:"delivery_count" doc:"Number of deliveries the replay would create."`
 	RequiresConfirmation bool             `json:"requires_confirmation"`
@@ -747,6 +762,7 @@ type Assertion struct {
 }
 
 type TestCase struct {
+	CaptureInput  string       `json:"capture_input,omitempty" db:"capture_input" enum:"projected,original,unknown" doc:"Representation copied from the source event. Runs using original or unknown input require audited diagnostic access. Assertions from unknown input are protected."`
 	ID            string       `json:"id" format:"uuid"`
 	ProjectID     *string      `json:"project_id,omitempty" format:"uuid"`
 	Name          string       `json:"name"`
@@ -804,18 +820,19 @@ type TestResponse struct {
 }
 
 type TestRun struct {
-	ID          string            `json:"id" format:"uuid"`
-	TestCaseID  *string           `json:"test_case_id,omitempty" format:"uuid"`
-	TestName    string            `json:"test_name"`
-	Status      string            `json:"status" enum:"passed,failed,error"`
-	Runner      string            `json:"runner" enum:"server,cli"`
-	TargetLabel string            `json:"target_label"`
-	DurationMs  int               `json:"duration_ms"`
-	Results     []AssertionResult `json:"results"`
-	Response    *TestResponse     `json:"response,omitempty"`
-	Error       string            `json:"error"`
-	ActorLabel  string            `json:"actor_label"`
-	CreatedAt   time.Time         `json:"created_at"`
+	ResponseProtected bool              `json:"response_protected,omitempty" doc:"Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown."`
+	ID                string            `json:"id" format:"uuid"`
+	TestCaseID        *string           `json:"test_case_id,omitempty" format:"uuid"`
+	TestName          string            `json:"test_name"`
+	Status            string            `json:"status" enum:"passed,failed,error"`
+	Runner            string            `json:"runner" enum:"server,cli"`
+	TargetLabel       string            `json:"target_label"`
+	DurationMs        int               `json:"duration_ms"`
+	Results           []AssertionResult `json:"results"`
+	Response          *TestResponse     `json:"response,omitempty"`
+	Error             string            `json:"error"`
+	ActorLabel        string            `json:"actor_label"`
+	CreatedAt         time.Time         `json:"created_at"`
 }
 
 type TestRunReport struct {
@@ -844,6 +861,7 @@ type TestSuiteResult struct {
 }
 
 type SchemaValidateInput struct {
+	Original bool   `json:"original,omitempty" doc:"Evaluate original event bytes in an audited diagnostic. Requires events:read, events:reveal and diagnostics:original."`
 	Schema   any    `json:"schema" doc:"JSON Schema (draft 2020-12)."`
 	Document any    `json:"document,omitempty" doc:"JSON value to validate."`
 	EventID  string `json:"event_id,omitempty" format:"uuid" doc:"Validate the body of this event instead of document."`

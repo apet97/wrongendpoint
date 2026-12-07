@@ -2,8 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"github.com/apet97/wrongendpoint/internal/live"
 	"time"
+
+	"github.com/apet97/wrongendpoint/internal/live"
 )
 
 func waitFor[T any](ctx context.Context, s *Server, ws string, filter live.Filter, seconds int, read func() (T, bool, error)) (T, error) {
@@ -16,6 +17,12 @@ func waitFor[T any](ctx context.Context, s *Server, ws string, filter live.Filte
 	for {
 		v, ready, err := read()
 		if err != nil || ready || seconds == 0 || !time.Now().Before(end) {
+			if recheck, ok := ctx.Value(recheckKey).(func() error); ok && err == nil {
+				if err := recheck(); err != nil {
+					var empty T
+					return empty, err
+				}
+			}
 			return v, err
 		}
 		timer := time.NewTimer(min(time.Second, time.Until(end)))

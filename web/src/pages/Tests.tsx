@@ -19,11 +19,15 @@ const ASSERTION_TYPES: Array<{ value: Assertion['type']; label: string; name?: s
 ];
 const OPS = ['equals', 'not_equals', 'contains', 'not_contains', 'prefix', 'suffix', 'regex', 'exists', 'not_exists', 'gt', 'gte', 'lt', 'lte', 'in'] as const;
 
-function StatusIcon({ status }: { status?: string }) {
+function hasProtectedHistory(t: TestCase) {
+  return t.capture_input === 'unknown' || t.capture_input === 'original';
+}
+
+function StatusIcon({ status, protectedHistory = false }: { status?: string; protectedHistory?: boolean }) {
   if (status === 'passed') return <CheckCircle2 size={15} style={{ color: 'var(--green)' }} aria-label="passed" />;
   if (status === 'failed') return <XCircle size={15} style={{ color: 'var(--red)' }} aria-label="failed" />;
   if (status === 'error') return <CircleSlash size={15} style={{ color: 'var(--amber)' }} aria-label="error" />;
-  return <span className="dot" aria-label="not run" />;
+  return <span className="dot" aria-label={protectedHistory ? 'protected history' : 'not run'} />;
 }
 
 function RunResult({ run }: { run: TestRun }) {
@@ -35,7 +39,7 @@ function RunResult({ run }: { run: TestRun }) {
           {run.status}
         </h2>
         <span className="muted">
-          {run.runner === 'cli' ? 'run by the CLI' : 'run on the server'} · {run.target_label} · {ms(run.duration_ms)} · {ago(run.created_at)}
+          {run.runner === 'cli' ? 'run by the CLI' : 'run on the server'} · {run.target_label}{!run.response_protected && ` · ${ms(run.duration_ms)}`} · {ago(run.created_at)}
         </span>
       </div>
       {run.error && (
@@ -122,7 +126,14 @@ function CaseEditor({ testCase: initial, onClose }: { testCase?: TestCase; onClo
       assertions: assertions.map((a) => ({ ...a, name: a.name || undefined, value: a.value || undefined, op: a.op || undefined })),
     };
     try {
-      const saved = testCase ? await call('patch', '/test-cases/{id}', { baseline: testCase, path: { id: testCase.id }, body: payload }) : await call('post', '/test-cases', { body: payload });
+      const keepProtectedAssertions = testCase?.capture_input === 'unknown' && assertions.length === 0;
+      const saved = testCase
+        ? await call('patch', '/test-cases/{id}', {
+            baseline: testCase,
+            path: { id: testCase.id },
+            body: { ...payload, assertions: keepProtectedAssertions ? undefined : payload.assertions },
+          })
+        : await call('post', '/test-cases', { body: payload });
       invalidate('/test-cases');
       toast(testCase ? 'Test case saved.' : 'Test case created.');
       onClose();
@@ -201,7 +212,7 @@ function CaseEditor({ testCase: initial, onClose }: { testCase?: TestCase; onClo
         </label>
       )}
       <div className="row">
-        <h3 className="grow">Assertions</h3>
+        <h3 className="grow">{testCase?.capture_input === 'unknown' ? 'Replace protected assertions' : 'Assertions'}</h3>
         <button className="btn sm" onClick={() => setAssertions([...assertions, { type: 'body_json', name: '', op: 'equals', value: '' }])}>
           <Plus /> Add assertion
         </button>
@@ -246,6 +257,7 @@ function CaseEditor({ testCase: initial, onClose }: { testCase?: TestCase; onClo
 function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
   const q = useGet('/test-cases/{id}', { path: { id } });
   const runs = useGet('/test-runs', { query: { test_case_id: id, limit: 10 } });
+  const [revealedHistory, setRevealedHistory] = useState<TestRun[] | null>(null);
   const invalidate = useInvalidate();
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -258,6 +270,7 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
     setBusy(true);
     try {
       setLatest(await call('post', '/test-cases/{id}/run', { path: { id }, body: {} }));
+      setRevealedHistory(null);
       invalidate('/test-cases', '/test-runs');
     } catch (err) {
       toastError(err);
@@ -275,7 +288,20 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
       toastError(err);
     }
   };
-  const shown = latest ?? t.last_run ?? null;
+  const protectedHistory = hasProtectedHistory(t);
+  const history = revealedHistory ?? runs.data?.items ?? [];
+  const shown = latest ?? t.last_run ?? history[0];
+  const revealHistory = async () => {
+    setBusy(true);
+    try {
+      const page = await call('get', '/test-runs', { query: { test_case_id: id, limit: 10, reveal: true } });
+      setRevealedHistory(page.items ?? []);
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="content">
       <div className="row wrap">
@@ -306,7 +332,7 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
         <div className="k">Signing</div>
         <div className="v">{t.signing ? (t.signing.use_endpoint_policy ? 'endpoint policy, signed on every run' : t.signing.provider) : 'none'}</div>
         <div className="k">Assertions</div>
-        <div className="v">{(t.assertions ?? []).map((a) => `${a.type}${a.name ? ` ${a.name}` : ''} ${a.op ?? ''} ${a.value ?? ''}`.trim()).join('\n') || 'none'}</div>
+        <div className="v">{t.capture_input === 'unknown' ? 'Protected' : (t.assertions ?? []).map((a) => `${a.type}${a.name ? ` ${a.name}` : ''} ${a.op ?? ''} ${a.value ?? ''}`.trim()).join('\n') || 'none'}</div>
         {t.source_event_id && (
           <>
             <div className="k">Created from</div>
@@ -330,22 +356,28 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
           <CodeBlock code={`wrongendpoint test run ${t.id} --target-url http://localhost:3000/webhooks${t.signing ? ' --secret "$SIGNING_SECRET"' : ''}\nwrongendpoint test run --all --format junit > wrongendpoint.xml`} />
         </div>
       )}
-      {shown ? <RunResult run={shown} /> : <div className="notice">This test has not been run yet.</div>}
-      {(runs.data?.items ?? []).length > 1 && (
+      {protectedHistory && revealedHistory === null && (
+        <div className="notice">
+          Run history contains original capture diagnostics.
+          {canWrite && <button className="btn sm" disabled={busy} onClick={() => void revealHistory()}>Reveal run history (audited)</button>}
+        </div>
+      )}
+      {shown ? <RunResult run={shown} /> : (!protectedHistory || revealedHistory !== null) && <div className="notice">This test has not been run yet.</div>}
+      {history.length > 1 && (
         <div className="panel">
           <div className="panel-head">
             <h2>History</h2>
           </div>
           <table className="table">
             <tbody>
-              {(runs.data?.items ?? []).map((r) => (
+              {history.map((r) => (
                 <tr key={r.id} className="clickable" onClick={() => setLatest(r)}>
                   <td className="tight">
                     <StatusIcon status={r.status} />
                   </td>
                   <td><button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); setLatest(r); }}>{r.status}</button></td>
                   <td className="muted">{r.runner}</td>
-                  <td className="muted num">{ms(r.duration_ms)}</td>
+                  <td className="muted num">{r.response_protected ? 'Withheld' : ms(r.duration_ms)}</td>
                   <td className="muted">{r.actor_label}</td>
                   <td className="muted tight">{dateTime(r.created_at)}</td>
                 </tr>
@@ -399,7 +431,7 @@ function Cases({ selected, canWrite }: { selected?: string; canWrite: boolean })
         </div>
         {suite && (
           <div className={`banner ${suite.status === 'passed' ? 'blue' : 'red'}`} role="status">
-            Suite {suite.status}: {suite.passed} passed, {suite.failed} failed, {suite.errors} errors in {ms(suite.duration_ms)}
+            Suite {suite.status}: {suite.passed} passed, {suite.failed} failed, {suite.errors} errors{!suite.runs?.some((run) => run.response_protected) && ` in ${ms(suite.duration_ms)}`}
           </div>
         )}
         <div className="pane-scroll">
@@ -414,13 +446,13 @@ function Cases({ selected, canWrite }: { selected?: string; canWrite: boolean })
           ) : (
             items.map((t) => (
               <Link key={t.id} to={`/app/tests/cases/${t.id}`} className="list-row" style={{ height: 44 }} aria-current={t.id === selected ? 'page' : undefined}>
-                <StatusIcon status={t.last_run?.status} />
+                <StatusIcon status={t.last_run?.status} protectedHistory={hasProtectedHistory(t)} />
                 <span className="col grow" style={{ gap: 0 }}>
                   <span className="truncate">
                     <strong>{t.name}</strong>
                   </span>
                   <span className="faint truncate" style={{ fontSize: 11 }}>
-                    {t.target.type} · {(t.assertions ?? []).length} assertions{t.last_run ? ` · ${ago(t.last_run.created_at)}` : ' · never run'}
+                    {t.target.type} · {t.capture_input === 'unknown' ? 'protected assertions' : `${t.assertions?.length ?? 0} assertions`}{t.last_run ? ` · ${ago(t.last_run.created_at)}` : hasProtectedHistory(t) ? ' · protected history' : ' · never run'}
                   </span>
                 </span>
               </Link>
@@ -705,7 +737,7 @@ function Runs() {
       {q.isPending ? (
         <Loading />
       ) : items.length === 0 ? (
-        <Empty title="No test runs yet">Runs from the web application, the API and the CLI are listed here.</Empty>
+        <Empty title="No visible test runs">Open a test case to view its protected run history.</Empty>
       ) : (
         <table className="table">
           <thead>
@@ -731,7 +763,7 @@ function Runs() {
                 </td>
                 <td className="muted">{r.target_label}</td>
                 <td className="muted">{r.runner}</td>
-                <td className="num muted">{ms(r.duration_ms)}</td>
+                <td className="num muted">{r.response_protected ? 'Withheld' : ms(r.duration_ms)}</td>
                 <td className="muted">{r.actor_label}</td>
                 <td className="muted tight">{dateTime(r.created_at)}</td>
               </tr>

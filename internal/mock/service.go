@@ -21,7 +21,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/live"
 	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/netutil"
-	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -69,16 +68,16 @@ func (s *Service) Invalidate(key string) {
 
 var errUnknownMock = errors.New("unknown mock")
 
-func (s *Service) config(ctx context.Context, token string) (*mockConfig, error) {
+func (s *Service) config(ctx context.Context, token string, fresh bool) (*mockConfig, error) {
 	now := time.Now()
 	s.mu.RLock()
 	c := s.byToken[token]
 	missUntil, missed := s.misses[token]
 	s.mu.RUnlock()
-	if c != nil && now.Sub(c.loadedAt) < configTTL {
+	if !fresh && c != nil && now.Sub(c.loadedAt) < configTTL {
 		return c, nil
 	}
-	if missed && now.Before(missUntil) {
+	if !fresh && missed && now.Before(missUntil) {
 		return nil, errUnknownMock
 	}
 	m, ruleRows, err := s.store.ServeMockByToken(ctx, token)
@@ -128,7 +127,7 @@ func jsonError(status int, code, message string) *Response {
 }
 
 func (s *Service) MaxBody(ctx context.Context, token string) (int, *Response) {
-	c, err := s.config(ctx, token)
+	c, err := s.config(ctx, token, false)
 	if errors.Is(err, errUnknownMock) {
 		return 0, jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL.")
 	}
@@ -140,7 +139,20 @@ func (s *Service) MaxBody(ctx context.Context, token string) (int, *Response) {
 }
 
 func (s *Service) Serve(ctx context.Context, token string, req *ingest.Request) *Response {
-	resp := s.serve(ctx, token, req)
+	resp, _ := s.ServeAuthorized(ctx, token, req, nil)
+	return resp
+}
+
+// ServeAuthorized loads the mock and its rules before the final approval
+// check, then uses those rules for this request.
+func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest.Request, authorize func() error) (*Response, error) {
+	c, loadErr := s.config(ctx, token, authorize != nil)
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return nil, err
+		}
+	}
+	resp := s.serve(ctx, req, c, loadErr)
 	result := "matched"
 	switch {
 	case resp.Status == http.StatusTooManyRequests && !resp.Matched:
@@ -149,11 +161,10 @@ func (s *Service) Serve(ctx context.Context, token string, req *ingest.Request) 
 		result = "unmatched"
 	}
 	metrics.MockRequests.WithLabelValues(result).Inc()
-	return resp
+	return resp, nil
 }
 
-func (s *Service) serve(ctx context.Context, token string, req *ingest.Request) *Response {
-	c, err := s.config(ctx, token)
+func (s *Service) serve(ctx context.Context, req *ingest.Request, c *mockConfig, err error) *Response {
 	if errors.Is(err, errUnknownMock) {
 		return jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL.")
 	}
@@ -223,7 +234,6 @@ func (s *Service) serve(ctx context.Context, token string, req *ingest.Request) 
 	resp.EventID = ev.ID
 
 	if c.RecordRequests && s.usage.Allow(ctx, c.WorkspaceID, c.WsMaxEvents, c.WsMaxStorage, len(req.Body)) {
-		ev.SearchText = redact.SearchText(ev.Path, ev.Query, ev.Headers, ev.Body)
 		if err := s.store.InsertEventWithDeliveries(ctx, ev, nil); err != nil {
 			s.log.Error("record mock request", "error", err, "mock_id", c.ID)
 			resp.EventID = ""
@@ -335,11 +345,11 @@ func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule,
 
 const MaxFaultHold = 30 * time.Second
 
-func (s *Service) Handler() http.Handler {
+func (s *Service) Handler(transport func(context.Context) (string, bool)) http.Handler {
 	scanLimiter := netutil.NewKeyedLimiter(2, 20, 100_000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, rest := ingest.SplitTokenPath(r.URL.EscapedPath(), "/mock/")
-		ip := netutil.ClientIP(r, s.cfg.TrustedProxies)
+		ip, secure := transport(r.Context())
 		write := func(resp *Response) {
 			extra := map[string]string{}
 			if resp.EventID != "" {
@@ -375,7 +385,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		resp := s.Serve(r.Context(), token, &ingest.Request{
 			Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: ingest.HeadersFromRequest(r), Body: body,
-			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: netutil.ForwardedTLS(r, s.cfg.TrustedProxies),
+			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: secure,
 			Origin: "ingest", RequestID: w.Header().Get("X-Request-Id"),
 		})
 		if resp.Delay > 0 {
@@ -430,6 +440,7 @@ func (s *Service) VerifyRequests(ctx context.Context, ws, mockID string, in api.
 		if in.RuleID != "" && (ev.MockRuleID == nil || *ev.MockRuleID != in.RuleID) {
 			continue
 		}
+		ev.Project(api.Redaction{})
 		input := ev.Input()
 		if pattern != nil {
 			params, ok := pattern.Match(ev.Path)

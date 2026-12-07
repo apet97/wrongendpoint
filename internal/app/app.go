@@ -92,7 +92,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		pool.Close()
 		return nil, err
 	}
-	a.Store = store.New(pool, box)
+	a.Store = store.New(pool, box, cfg)
 	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
 		complete, err := store.SetupComplete(ctx, pool)
 		if err != nil {
@@ -198,6 +198,27 @@ func (a *App) Run(ctx context.Context) error {
 		go func() {
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errc <- err
+			}
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			repair := a.Store.RebuildPublicSearch
+			for bg.Err() == nil {
+				err := repair(bg)
+				if err == nil {
+					repair = a.Store.MonitorPublicSearch
+					continue
+				}
+				if bg.Err() != nil {
+					return
+				}
+				a.Log.Error("public search repair failed", "error", err)
+				select {
+				case <-bg.Done():
+					return
+				case <-time.After(time.Minute):
+				}
 			}
 		}()
 	}

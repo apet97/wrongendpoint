@@ -147,7 +147,13 @@ func TestBulkReplayRequiresConfirmationAndRespectsDestinationState(t *testing.T)
 		t.Fatal("an unconfirmed replay must not be recorded")
 	}
 	f.c.Patch("/destinations/"+dest, map[string]any{"paused": true}).Want(200)
-	r := f.c.Post("/replays", map[string]any{"event_ids": all, "confirm": true}).Want(201).Map()
+	body := map[string]any{"event_ids": all, "confirm": true}
+	f.c.Post("/replays", body).Want(409)
+	approver := invite(t, f.env, f.c, "replay-approver@example.org", "admin")
+	actor := f.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+	approved := *f.c
+	approved.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, approver, "user", actor, "create-replay", "/replays", body, 30)}
+	r := approved.Post("/replays", body).Want(201).Map()
 	if r["delivery_count"] != float64(30) || r["event_count"] != float64(40) {
 		t.Fatalf("bulk replay: %v", r)
 	}
@@ -275,19 +281,14 @@ func TestForwardingLoopProtection(t *testing.T) {
 	epID, epURL := f.endpoint(nil)
 	self := f.destination("self", epURL, nil)
 	f.route(epID, []string{self}, nil)
-	send(t, epURL, `{"loop":true}`, nil)
-	testutil.Eventually(t, 15*time.Second, "loop to be cut", func() bool {
-		events := f.c.Get("/events?limit=200").Want(200).Items()
-		for _, e := range events {
-			if e["response_status"] == float64(508) {
-				return true
-			}
-		}
-		return false
-	})
-	time.Sleep(500 * time.Millisecond)
+	_, first := send(t, epURL, `{"loop":true}`, nil)
+	d := f.waitDeliveries("&event_id="+first, "dead", 1, 15*time.Second)[0]
+	attempts := f.c.Get("/deliveries/" + d["id"].(string)).Want(200).Map()["attempts"].([]any)
+	if len(attempts) != 1 || attempts[0].(map[string]any)["response_status"] != float64(508) {
+		t.Fatal("the first legacy return must be refused without retry")
+	}
 	events := f.c.Get("/events?limit=200").Want(200).Items()
-	if len(events) != 6 {
-		t.Fatalf("the loop must stop after 5 hops (6 events), got %d", len(events))
+	if len(events) != 1 || events[0]["id"] != first || len(f.deliveries("")) != 1 {
+		t.Fatal("a refused return must create no capture or delivery")
 	}
 }

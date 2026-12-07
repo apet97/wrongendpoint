@@ -95,7 +95,7 @@ Controls:
   deliveries. This is the default when registration is open. Demo mode turns it off,
   because demo forwarding reaches only the built-in sink.
 - Per-destination rate limit and concurrency limit.
-- Bulk replays above 25 deliveries need an explicit confirmation.
+- Bulk replays above 25 deliveries require a single-use approval from another workspace administrator.
 - Demo mode restricts forwarding to the built-in sink of the same installation.
 
 Residual risk: with verification `off`, a member can send requests to any public URL.
@@ -107,8 +107,9 @@ Changing a destination's origin requires an explicit credential choice. Send new
 
 A route forwards to an endpoint of the same installation, which forwards again.
 
-Control: each delivery carries `X-Wrongendpoint-Hops`. Ingest refuses a request with more
-than 5 hops with status `508`. A `508` is never retried.
+Each delivery carries `X-Wrongendpoint-Hops`. Public HTTP ingest refuses marked returns
+with status `508` before storing or routing them. The worker treats this status as terminal.
+The `/internal/` namespace refuses returns on both origins.
 
 Test: `TestForwardingLoopProtection`.
 
@@ -188,9 +189,15 @@ Controls:
 - Operators can serve ingest and mock endpoints from a separate origin
   (`WE_INGEST_BASE_URL`). Then user-defined responses never run in the origin of the
   application. We recommend this for shared installations.
-- The session cookie is `HttpOnly` and `SameSite=Lax`.
+- The session cookie is host-only, `HttpOnly`, and `SameSite=Lax`. Separate origins
+  require distinct hostnames. On a shared origin, the ingress policy removes platform
+  cookies, bearer credentials, referrers and platform headers before capture or mock
+  evaluation. Unrelated repeated fields retain their order.
+- Public responses enforce `no-store` and `no-referrer` and suppress redirects and cookie
+  writes. Access logs identify the route by its registered pattern.
 
-Test: `TestOperationalEndpointsAndHostSeparation`.
+Tests include `TestOperationalEndpointsAndHostSeparation`, `TestDataPlaneCredentialBoundary`
+and `TestDataRoutePolicy`.
 
 ### T8. Cross-site request forgery
 
@@ -276,9 +283,9 @@ An AI agent that uses the MCP server acts with the permissions of its API token.
 Controls:
 
 - The MCP server uses the public API only. It has no extra privileges.
-- Tools that send requests to other systems (replay, retry, test event to a routed
-  endpoint) need `confirm=true`. Without it they return a description of what would
-  happen.
+- MCP tools that write or send require `confirm=true` and a single-use nonce issued by
+  a different workspace administrator. The server checks the principal, workspace
+  revision, action, exact request, expiry and start budget before execution.
 - Give the agent a token with the smallest set of scopes.
 
 Residual risk: captured payloads are attacker-controlled text. An agent that reads them

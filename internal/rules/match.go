@@ -399,6 +399,16 @@ func CompileFilter(f Filter) (*CompiledFilter, error) {
 }
 
 func (c *CompiledFilter) Match(ctx context.Context, in *Input, trace *[]MatchStep) bool {
+	return c.match(ctx, in, in.Verification, trace)
+}
+
+// MatchSavedRoute applies the captured signature verdict to the configured
+// verification gate. CEL and field conditions see only the projected input.
+func (c *CompiledFilter) MatchSavedRoute(ctx context.Context, in *Input, capturedVerification string) bool {
+	return c.match(ctx, in, capturedVerification, nil)
+}
+
+func (c *CompiledFilter) match(ctx context.Context, in *Input, verification string, trace *[]MatchStep) bool {
 	ok := true
 	record := func(s MatchStep) bool {
 		if trace != nil {
@@ -420,7 +430,7 @@ func (c *CompiledFilter) Match(ctx context.Context, in *Input, trace *[]MatchSte
 		}
 	}
 	if c.verification == "valid" {
-		if !record(MatchStep{Condition: "signature is valid", Matched: in.Verification == "valid", Detail: in.Verification}) {
+		if !record(MatchStep{Condition: "signature is valid", Matched: verification == "valid", Detail: verification}) {
 			return false
 		}
 	}

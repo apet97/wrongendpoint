@@ -13,10 +13,13 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-const endpointCols = `e.id, e.project_id, e.name, e.description, e.token, e.response_status, e.response_headers, e.response_body,
+var ErrActiveSecretLimit = errors.New("endpoint exceeds the active signing key limit")
+
+const endpointFields = `e.id, e.project_id, e.name, e.description, e.token, e.response_status, e.response_headers, e.response_body,
 	e.response_delay_ms, e.verification, e.reject_invalid, e.request_schema, e.redaction, e.retention_days, e.max_body_bytes,
-	e.rate_limit_per_sec,e.ip_allowlist, e.paused, e.archived_at, e.created_at, e.updated_at,
-	(SELECT count(*) FROM endpoint_secrets s WHERE s.endpoint_id = e.id AND (s.expires_at IS NULL OR s.expires_at > now()))::int AS secret_count`
+	e.rate_limit_per_sec,e.ip_allowlist, e.paused, e.archived_at, e.created_at, e.updated_at`
+
+const endpointCols = endpointFields + `, (SELECT count(*) FROM endpoint_secrets s WHERE s.endpoint_id = e.id AND coalesce(s.expires_at,'infinity') > now())::int AS secret_count`
 
 type EndpointFilter struct {
 	ProjectID       string
@@ -40,7 +43,7 @@ func (s *Store) GetEndpoint(ctx context.Context, ws, id string) (*api.Endpoint, 
 
 func (s *Store) CountEndpoints(ctx context.Context, ws string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM endpoints WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM endpoints WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
 	return n, err
 }
 
@@ -86,7 +89,7 @@ func (s *Store) DeleteEndpoint(ctx context.Context, ws, id string) error {
 }
 
 func (s *Store) RotateEndpointToken(ctx context.Context, ws, id, token string) (*api.Endpoint, error) {
-	return queryOne[api.Endpoint](ctx, s.Pool, `UPDATE endpoints AS e SET token = $3, updated_at = now() WHERE e.workspace_id = $1 AND e.id = $2 RETURNING `+endpointCols, ws, id, token)
+	return queryOne[api.Endpoint](ctx, s.DB(ctx), `UPDATE endpoints AS e SET token = $3, updated_at = now() WHERE e.workspace_id = $1 AND e.id = $2 RETURNING `+endpointCols, ws, id, token)
 }
 
 func secretContext(ws, endpointID string) string { return "endpoint_secret:" + ws + ":" + endpointID }
@@ -107,36 +110,58 @@ func (s *Store) ListEndpointSecrets(ctx context.Context, ws, endpointID string) 
 }
 
 func (s *Store) DeleteEndpointSecret(ctx context.Context, ws, endpointID, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM endpoint_secrets WHERE workspace_id = $1 AND endpoint_id = $2 AND id = $3`, ws, endpointID, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM endpoint_secrets WHERE workspace_id = $1 AND endpoint_id = $2 AND id = $3`, ws, endpointID, id))
 }
 
-func (s *Store) ExpireOtherEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID, keepID string, at time.Time) error {
-	_, err := db.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = $4 WHERE workspace_id = $1 AND endpoint_id = $2 AND id <> $3
-		AND (expires_at IS NULL OR expires_at > $4)`, ws, endpointID, keepID, at)
-	return err
+// RotateEndpointSecret retires the old keys and inserts the new key in the
+// same transaction. An immediate rotation therefore works even at capacity.
+func (s *Store) RotateEndpointSecret(ctx context.Context, tx pgx.Tx, ws, endpointID, label, value string, hours *int) (*api.EndpointSecret, error) {
+	if hours != nil {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM workspaces WHERE id=$1 FOR NO KEY UPDATE`, ws); err != nil {
+			return nil, err
+		}
+		_, err := tx.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = deadline.at
+			FROM (SELECT statement_timestamp()+make_interval(hours => $3) AS at) deadline
+			WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > deadline.at`, ws, endpointID, *hours)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+	}
+	return s.AddEndpointSecret(ctx, tx, ws, endpointID, label, value, nil)
 }
 
 func (s *Store) ActiveEndpointSecrets(ctx context.Context, ws, endpointID string) ([]signature.Secret, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id, ciphertext FROM endpoint_secrets
-		WHERE workspace_id = $1 AND endpoint_id = $2 AND (expires_at IS NULL OR expires_at > now()) ORDER BY id DESC`, ws, endpointID)
+	return s.activeEndpointSecrets(ctx, s.DB(ctx), ws, endpointID)
+}
+
+func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID string) ([]signature.Secret, error) {
+	// Existing installations may have exceeded the limit before overlapping
+	// rotations were bounded. Refuse admission before opening any key until
+	// the operator retires keys or performs an immediate rotation.
+	const maxActive = 5
+	type encryptedKey struct {
+		ID         string
+		Ciphertext []byte
+	}
+	keys, err := queryAll[encryptedKey](ctx, db, `SELECT id, ciphertext FROM (
+		SELECT id, ciphertext FROM endpoint_secrets
+		WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > statement_timestamp()
+		ORDER BY coalesce(expires_at,'infinity') LIMIT $3) active ORDER BY id DESC`, ws, endpointID, maxActive+1)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []signature.Secret
-	for rows.Next() {
-		var id string
-		var ct []byte
-		if err := rows.Scan(&id, &ct); err != nil {
-			return nil, err
-		}
-		plain, err := s.Box.Open(ct, secretContext(ws, endpointID))
+	if len(keys) > maxActive {
+		return nil, ErrActiveSecretLimit
+	}
+	out := make([]signature.Secret, 0, len(keys))
+	for _, key := range keys {
+		plain, err := s.Box.Open(key.Ciphertext, secretContext(ws, endpointID))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, signature.Secret{ID: id, Value: string(plain)})
+		out = append(out, signature.Secret{ID: key.ID, Value: string(plain)})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 type IngestEndpoint struct {
@@ -148,10 +173,11 @@ type IngestEndpoint struct {
 	WsMaxStorage     int64
 	WsRetentionDays  int
 	WorkspaceExpired bool
+	ApprovalRevision int64
 }
 
 func (s *Store) IngestEndpointByToken(ctx context.Context, token string) (*IngestEndpoint, error) {
-	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointCols+`, e.workspace_id, w.max_body_bytes AS ws_max_body_bytes,
+	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointFields+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate, w.max_events AS ws_max_events, w.max_storage_bytes AS ws_max_storage,
 		w.retention_days AS ws_retention_days, (w.expires_at IS NOT NULL AND w.expires_at < now()) AS workspace_expired
 		FROM endpoints e JOIN workspaces w ON w.id = e.workspace_id WHERE e.token = $1`, token)
@@ -163,21 +189,22 @@ type IngestRoute struct {
 }
 
 type IngestDestination struct {
-	RouteID     string
-	ID          string
-	Name        string
-	URL         string
-	RetryPolicy api.RetryPolicy
-	Usable      bool
+	DispatchVersion int64
+	RouteID         string
+	ID              string
+	Name            string
+	URL             string
+	RetryPolicy     api.RetryPolicy
+	Usable          bool
 }
 
 func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, requireVerified bool) ([]IngestRoute, error) {
-	routes, err := queryAll[IngestRoute](ctx, s.Pool, `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at
+	routes, err := queryAll[IngestRoute](ctx, s.DB(ctx), `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at
 		FROM routes r WHERE r.workspace_id = $1 AND r.endpoint_id = $2 AND r.enabled ORDER BY r.position, r.id`, ws, endpointID)
 	if err != nil || len(routes) == 0 {
 		return routes, err
 	}
-	dests, err := queryAll[IngestDestination](ctx, s.Pool, `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy,
+	dests, err := queryAll[IngestDestination](ctx, s.DB(ctx), `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy, d.dispatch_version,
 		(d.archived_at IS NULL AND (NOT $3 OR d.verified_at IS NOT NULL)) AS usable
 		FROM route_destinations rd
 		JOIN routes r ON r.id = rd.route_id AND r.workspace_id = rd.workspace_id
@@ -200,7 +227,7 @@ func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, require
 
 func (s *Store) EventRedaction(ctx context.Context, ws, eventID string) (api.Redaction, error) {
 	var r api.Redaction
-	err := s.Pool.QueryRow(ctx, `SELECT e.redaction FROM events ev JOIN endpoints e ON e.id = ev.endpoint_id
+	err := s.DB(ctx).QueryRow(ctx, `SELECT e.redaction FROM events ev JOIN endpoints e ON e.id = ev.endpoint_id
 		WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, eventID).Scan(&r)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.Redaction{}, nil

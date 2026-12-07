@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/store"
@@ -69,6 +69,19 @@ func ApplyOverride(ev *store.EventRow, ov *store.RequestOverride, bodyOverride [
 		}
 	}
 	return in
+}
+
+// ProjectRequest applies edits before masking, including historical overrides.
+func ProjectRequest(ev *store.EventRow, ov *store.RequestOverride, body []byte, policy api.Redaction) *store.EventRow {
+	input := ApplyOverride(ev, ov, body)
+	projected := *ev
+	projected.Method, projected.ContentType, projected.Body = input.Method, input.ContentType, input.Body
+	projected.Headers = make([]api.Header, len(input.Headers))
+	for i, h := range input.Headers {
+		projected.Headers[i] = api.Header{Name: h[0], Value: h[1]}
+	}
+	projected.Project(policy)
+	return &projected
 }
 
 func BuildRequest(ctx context.Context, ev *store.EventRow, transform *rules.Transform, ov *store.RequestOverride, bodyOverride []byte, destURL string) (*rules.OutRequest, error) {
@@ -161,16 +174,4 @@ func Finalize(req *rules.OutRequest, id DeliveryIdentity, auth *api.DestinationA
 	return h, display, nil
 }
 
-var sensitiveHeaders = map[string]bool{
-	"Authorization": true, "Proxy-Authorization": true, "Cookie": true, "Set-Cookie": true, "X-Api-Key": true,
-	"X-Auth-Token": true, "X-Amz-Security-Token": true, "X-Csrf-Token": true, "Api-Key": true, "X-Access-Token": true,
-}
-
-func IsSensitiveHeader(name string) bool {
-	c := http.CanonicalHeaderKey(name)
-	if sensitiveHeaders[c] {
-		return true
-	}
-	l := strings.ToLower(name)
-	return strings.Contains(l, "secret") || strings.Contains(l, "password") || strings.HasSuffix(l, "-token") || strings.HasSuffix(l, "-api-key")
-}
+func IsSensitiveHeader(name string) bool { return redact.IsSensitiveHeader(name) }

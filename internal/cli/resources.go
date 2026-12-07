@@ -765,7 +765,13 @@ its own identifier instead, use "wrongendpoint deliveries retry".`,
 				return &exitError{ExitUsage, fmt.Sprintf("this replay creates %d deliveries; repeat with --yes to confirm", preview.DeliveryCount)}
 			}
 			in.Confirm = yes || !preview.RequiresConfirmation
-			r, err := c.CreateReplay(cmd.Context(), in, "")
+			ctx := cmd.Context()
+			if nonce := os.Getenv("WRONGENDPOINT_APPROVAL_NONCE"); nonce != "" {
+				ctx = client.WithApproval(ctx, nonce)
+			} else if preview.RequiresConfirmation {
+				return &exitError{ExitUsage, "This replay requires a single-use WRONGENDPOINT_APPROVAL_NONCE from another administrator."}
+			}
+			r, err := c.CreateReplay(ctx, in, "")
 			if err != nil {
 				return err
 			}

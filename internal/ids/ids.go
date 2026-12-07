@@ -22,7 +22,13 @@ func Valid(s string) bool {
 	return err == nil
 }
 
-var enc = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+const (
+	tokenAlphabet  = "abcdefghijklmnopqrstuvwxyz234567"
+	APITokenPrefix = "we_"
+	apiTokenBytes  = 30
+)
+
+var enc = base32.NewEncoding(tokenAlphabet).WithPadding(base32.NoPadding)
 
 func Token(n int) string {
 	b := make([]byte, n)
@@ -32,7 +38,24 @@ func Token(n int) string {
 	return enc.EncodeToString(b)
 }
 
-func APIToken() string { return "we_" + Token(30) }
+func APIToken() string { return APITokenPrefix + Token(apiTokenBytes) }
+
+// ContainsAPIToken looks for a complete issued-format credential. A producer
+// may embed one in a longer field, including immediately before a suffix.
+func ContainsAPIToken(text string) bool {
+	size := enc.EncodedLen(apiTokenBytes)
+	for {
+		_, payload, found := strings.Cut(text, APITokenPrefix)
+		if !found {
+			return false
+		}
+		if len(payload) >= size && strings.Trim(payload[:size], tokenAlphabet) == "" {
+			return true
+		}
+		// A later prefix can begin within this run of letters (we_we_...).
+		text = payload
+	}
+}
 
 func Hash(token string) []byte {
 	sum := sha256.Sum256([]byte(token))

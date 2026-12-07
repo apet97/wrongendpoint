@@ -24,6 +24,7 @@ type auditSite struct {
 
 type productInventory struct {
 	raw, transports, kinds []string
+	membership             []string
 	audits                 []auditSite
 	sealers                map[string]bool
 }
@@ -47,7 +48,7 @@ func registeredOperation(stack []ast.Node) string {
 	for _, n := range slices.Backward(stack) {
 		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) > 3 {
 			switch identifier(call.Fun) {
-			case "reg", "regMutation", "regPatch", "regRead", "regDelete", "regFieldList":
+			case "regAtomic", "reg", "regMutation", "regPatch", "regRead", "regDelete", "regFieldList":
 				return literal(call.Args[3])
 			}
 		}
@@ -62,20 +63,39 @@ func auditOperations(file *ast.File, stack []ast.Node, info *types.Info) []strin
 		return []string{op}
 	}
 	for _, n := range slices.Backward(stack) {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-			continue
+		var owner *ast.Ident
+		switch decl := n.(type) {
+		case *ast.AssignStmt:
+			if len(decl.Lhs) == 1 && len(decl.Rhs) == 1 {
+				if _, ok := decl.Rhs[0].(*ast.FuncLit); ok {
+					owner, _ = decl.Lhs[0].(*ast.Ident)
+				}
+			}
+		case *ast.FuncDecl:
+			owner = decl.Name
 		}
-		name, ok := assign.Lhs[0].(*ast.Ident)
-		if _, closure := assign.Rhs[0].(*ast.FuncLit); !ok || !closure {
+		if owner == nil {
 			continue
 		}
 		var ops []string
 		ast.PreorderStack(file, nil, func(n ast.Node, parents []ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if id, ok := call.Fun.(*ast.Ident); ok && info.Uses[id] == info.Defs[name] {
-					ops = append(ops, registeredOperation(parents))
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var id *ast.Ident
+			switch f := call.Fun.(type) {
+			case *ast.Ident:
+				id = f
+			case *ast.SelectorExpr:
+				id = f.Sel
+			}
+			if id != nil && info.Uses[id] == info.Defs[owner] {
+				callers := auditOperations(file, parents, info)
+				if len(callers) == 0 {
+					callers = []string{""}
 				}
+				ops = append(ops, callers...)
 			}
 			return true
 		})
@@ -126,6 +146,10 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 			site = dir + ".<package>"
 		}
 		switch v := node.(type) {
+		case *ast.BasicLit:
+			if strings.Contains(strings.ToLower(literal(v)), "insert into memberships") {
+				inv.membership = append(inv.membership, site+" insert")
+			}
 		case *ast.SelectorExpr:
 			if imports[identifier(v.X)] == "net/http" && (v.Sel.Name == "DefaultClient" || v.Sel.Name == "DefaultTransport") {
 				inv.transports = append(inv.transports, site+" net/http."+v.Sel.Name)
@@ -150,7 +174,19 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 			}
 			switch fn.Sel.Name {
 			case "Handle", "HandleFunc":
+				// Inventory the forwarding binding as well as its concrete callers.
+				if site == "internal/httpapi.Handle" && types.TypeString(info.TypeOf(fn.X), nil) == "net/http.ServeMux" &&
+					identifier(v.Args[0]) == "pattern" {
+					inv.raw = append(inv.raw, "RouteMux.Handle pattern")
+					break
+				}
 				inv.raw = append(inv.raw, identifier(fn.X)+" "+literal(v.Args[0]))
+			case "CreateWorkspace", "AddMember", "createDemo":
+				owner := registeredOperation(stack)
+				if owner == "" {
+					owner = site
+				}
+				inv.membership = append(inv.membership, owner+" "+fn.Sel.Name)
 			case "InsertAudit":
 				// Mandatory store writes return the insert error from the mutation transaction.
 				_, returned := stack[len(stack)-1].(*ast.ReturnStmt)

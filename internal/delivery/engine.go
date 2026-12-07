@@ -255,11 +255,27 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		fail("internal", "the event no longer exists")
+	case errors.Is(err, store.ErrProtectedCapture):
+		fail("config", store.ErrProtectedCapture.Error())
 	case err != nil:
 		log.Error("load event for delivery", "error", err)
 		return
 	default:
-		req, err := BuildRequest(ctx, ev, c.Transform, c.Override, c.BodyOverride, c.Dest.URL)
+		override := c.Override
+		if c.ReplayProjection != nil {
+			live, err := e.store.CapturedTestRedaction(ctx, c.WorkspaceID, c.EventID)
+			if err != nil {
+				fail("config", "the source policy could not be loaded")
+				break
+			}
+			ev = ProjectRequest(ev, override, c.BodyOverride, *c.ReplayProjection)
+			ev.Project(live)
+			override = nil
+		}
+		req, err := BuildRequest(ctx, ev, c.Transform, override, c.BodyOverride, c.Dest.URL)
+		if err == nil && c.Override != nil && c.Override.HasBody {
+			req.BodyModified = true
+		}
 		if err != nil {
 			fail("transform", err.Error())
 			break
@@ -270,6 +286,8 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			fail("config", err.Error())
 			break
 		}
+		o.FilteredRequest = true
+		o.ProtectedRequest = c.OriginalReplay || e.store.ProtectedDispatch(req.URL, send)
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
 		if !time.Now().Before(c.SendBy) {
 			log.Warn("claim no longer has time for the request; leaving it for lease recovery")

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,16 +16,17 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 const (
-	sessionCookie = "we_session"
+	sessionCookie = config.SessionCookie
 	sessionTTL    = 30 * 24 * time.Hour
 )
 
-func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Principal, *Error) {
+func (s *Server) authenticate(r *http.Request, needWorkspace, recordUse bool) (*auth.Principal, *Error) {
 	ctx := r.Context()
 	wsParam := r.Header.Get(workspaceHeader)
 	if wsParam == "" {
@@ -35,7 +37,7 @@ func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Princi
 		if !ok || !strings.HasPrefix(secret, "we_") || len(secret) > 128 {
 			return nil, newError(http.StatusUnauthorized, "invalid_token", "The Authorization header must be `Bearer <API token>`.")
 		}
-		tp, err := s.store.TokenByHash(ctx, ids.Hash(secret))
+		tp, err := s.store.TokenByHash(ctx, ids.Hash(secret), recordUse)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, newError(http.StatusUnauthorized, "invalid_token", "The API token is invalid, expired or revoked.")
 		}
@@ -46,14 +48,14 @@ func (s *Server) authenticate(r *http.Request, needWorkspace bool) (*auth.Princi
 		if wsParam != "" && wsParam != tp.WorkspaceID {
 			return nil, newError(http.StatusForbidden, "", "This API token belongs to a different workspace.")
 		}
-		return &auth.Principal{Kind: "token", UserID: tp.UserID, TokenID: tp.TokenID, TokenName: tp.Name,
+		return &auth.Principal{Kind: auth.TokenPrincipal, ApprovalRequired: tp.ApprovalRequired, UserID: tp.UserID, TokenID: tp.TokenID, TokenName: tp.Name,
 			WorkspaceID: tp.WorkspaceID, Role: tp.Role, Scopes: tp.Scopes, IsDemo: tp.IsDemo}, nil
 	}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
 		return nil, newError(http.StatusUnauthorized, "", "Authentication is required.")
 	}
-	su, err := s.store.SessionByHash(ctx, ids.Hash(c.Value))
+	su, err := s.store.SessionByHash(ctx, ids.Hash(c.Value), recordUse)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, newError(http.StatusUnauthorized, "session_expired", "The session has expired. Sign in again.")
 	}
@@ -107,7 +109,14 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		return
 	}
 	r, _ := humago.Unwrap(ctx)
-	p, apiErr := s.authenticate(r, !perm.Account)
+	readOnly := readOnlyComputation(ctx.Operation())
+	// Older servers reject this authorization scheme before any mutation.
+	boundToken, bound := strings.CutPrefix(r.Header.Get("Authorization"), "WE-Approved ")
+	if bound {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+boundToken)
+	}
+	p, apiErr := s.authenticate(r, !perm.Account, !readOnly && !dryRequested(ctx))
 	if apiErr != nil {
 		s.writeHumaError(ctx, apiErr)
 		return
@@ -115,7 +124,7 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 	if !p.Allows(perm) {
 		msg := "Your role does not permit this operation."
 		code := "insufficient_role"
-		if perm.Account && p.Kind != "user" {
+		if (perm.Account || perm.Principal == auth.UserPrincipal) && p.Kind != auth.UserPrincipal {
 			msg, code = "This operation requires a user session, not an API token.", "session_required"
 		} else if perm.InstanceAdmin {
 			msg = "Only the setup account can manage reset links."
@@ -124,6 +133,29 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		}
 		s.writeHumaError(ctx, newError(http.StatusForbidden, code, msg))
 		return
+	}
+	write := approvalWrite(r.Method, readOnly)
+	if bound || r.Header.Get(approvalHeader) != "" || (p.ApprovalRequired && write) {
+		original, _ := humago.Unwrap(ctx)
+		use, e := bindApproval(original, ctx.Operation().OperationID)
+		if e != nil {
+			s.writeHumaError(ctx, e)
+			return
+		}
+		ctx = huma.WithValue(ctx, approvalKey{}, use)
+	}
+	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-test-suite" || ctx.Operation().OperationID == "run-test-case" || ctx.Operation().OperationID == "send-to-endpoint" || ctx.Operation().OperationID == "create-replay" {
+		recheck := func() error {
+			live, err := s.authenticate(r, !perm.Account, false)
+			if err != nil {
+				return err
+			}
+			if live.WorkspaceID != p.WorkspaceID || live.Kind != p.Kind || live.ActorID() != p.ActorID() || live.Role != p.Role || !slices.Equal(live.Scopes, p.Scopes) || live.ApprovalRequired != p.ApprovalRequired || !live.Allows(perm) {
+				return errForbidden("Access to this resource has changed.")
+			}
+			return nil
+		}
+		ctx = huma.WithValue(ctx, recheckKey, recheck)
 	}
 	next(huma.WithValue(ctx, principalKey, p))
 }
@@ -148,6 +180,10 @@ func (c *captureContext) BodyWriter() io.Writer {
 func (c *captureContext) Unwrap() huma.Context { return c.humaContext }
 
 func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
+	if _, bound := approvalBudget(ctx.Context()); bound {
+		next(ctx)
+		return
+	}
 	key := ctx.Header("Idempotency-Key")
 	if _, enabled := ctx.Operation().Metadata["idempotent"]; !enabled || key == "" || dryRequested(ctx) {
 		next(ctx)

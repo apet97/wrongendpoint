@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -27,7 +27,7 @@ func Headers(headers []api.Header, extra []string) (out []api.Header, redacted [
 	for i, h := range headers {
 		out[i] = h
 		canon := http.CanonicalHeaderKey(h.Name)
-		if delivery.IsSensitiveHeader(h.Name) || more[canon] {
+		if IsSensitiveHeader(h.Name) || more[canon] {
 			out[i].Value = Mask
 			if !seen[canon] {
 				seen[canon] = true
@@ -195,6 +195,10 @@ func Body(body []byte, cfg api.Redaction) (out []byte, fields []string, changed 
 		}
 		return bytes.TrimRight(buf.Bytes(), "\n"), sortedKeys(hit), true
 	}
+	// A field policy cannot safely expose a document it could not parse.
+	if len(cfg.JSONFields) > 0 && len(body) > 0 {
+		return []byte(Mask), []string{"body"}, true
+	}
 	if !p.any() {
 		return body, nil, false
 	}
@@ -295,7 +299,7 @@ func ValidPattern(name string) bool {
 	return name == "email" || name == "credit_card" || name == "bearer_token"
 }
 
-const searchBodyLimit = 64 << 10
+const SearchBodyLimit = 64 << 10
 
 func SearchText(path, rawQuery string, headers []api.Header, body []byte) string {
 	var sb strings.Builder
@@ -308,13 +312,13 @@ func SearchText(path, rawQuery string, headers []api.Header, body []byte) string
 			break
 		}
 		sb.WriteString(h.Name)
-		if !delivery.IsSensitiveHeader(h.Name) {
+		if !IsSensitiveHeader(h.Name) {
 			sb.WriteString(": ")
 			sb.WriteString(h.Value)
 		}
 		sb.WriteByte('\n')
 	}
-	if b := truncateToValidUTF8(body, searchBodyLimit); utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 {
+	if b := truncateToValidUTF8(body, SearchBodyLimit); utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 {
 		sb.Write(b)
 	}
 	return strings.ToLower(postgresText(sb.String()))
@@ -333,4 +337,33 @@ func truncateToValidUTF8(b []byte, limit int) []byte {
 
 func postgresText(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
+}
+
+var sensitiveHeaders = map[string]bool{
+	"Authorization": true, "Proxy-Authorization": true, "Cookie": true, "Set-Cookie": true, "X-Api-Key": true,
+	"X-Auth-Token": true, "X-Amz-Security-Token": true, "X-Csrf-Token": true, "Api-Key": true, "X-Access-Token": true,
+}
+
+func IsSensitiveHeader(name string) bool {
+	c := http.CanonicalHeaderKey(name)
+	if sensitiveHeaders[c] {
+		return true
+	}
+	l := strings.ToLower(name)
+	return strings.Contains(l, "secret") || strings.Contains(l, "password") || strings.HasSuffix(l, "-token") || strings.HasSuffix(l, "-api-key")
+}
+
+// MergePolicies preserves all masks when a projected delivery is replayed under
+// a different policy. Deduplication bounds repeated replays of the same policy.
+func MergePolicies(a, b api.Redaction) api.Redaction {
+	union := func(x, y []string) []string {
+		out := slices.Clone(x)
+		for _, v := range y {
+			if !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	return api.Redaction{Headers: union(a.Headers, b.Headers), Patterns: union(a.Patterns, b.Patterns), JSONFields: union(a.JSONFields, b.JSONFields)}
 }

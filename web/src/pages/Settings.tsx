@@ -8,7 +8,7 @@ import { settingsTabs } from './Settings.navigation';
 import { useSession, useWorkspace } from '../session';
 import { AlertsTab } from './Alerts';
 
-const SCOPES = ['events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'destinations:read', 'destinations:write', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'replays:write', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin'];
+const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'destinations:read', 'destinations:write', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin'];
 const READ_ONLY = SCOPES.filter((s) => s.endsWith(':read'));
 
 function WorkspaceTab() {
@@ -301,12 +301,13 @@ function TokensTab() {
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState<string[]>(READ_ONLY);
   const [expires, setExpires] = useState('90');
+  const [approvalRequired, setApprovalRequired] = useState(false);
   const [secret, setSecret] = useState<APIToken | null>(null);
   const [error, setError] = useState('');
   const create = async () => {
     setError('');
     try {
-      const t = await call('post', '/tokens', { body: { name, scopes, expires_in_days: expires ? Number(expires) : undefined } });
+      const t = await call('post', '/tokens', { body: { name, scopes, approval_required: approvalRequired, expires_in_days: expires ? Number(expires) : undefined } });
       setSecret(t);
       setCreating(false);
       setName('');
@@ -385,6 +386,7 @@ function TokensTab() {
                 <tr key={t.id}>
                   <td>
                     <strong>{t.name}</strong>
+                    {t.approval_required && <div className="muted">Approval required</div>}
                   </td>
                   <td className="mono muted">{t.prefix}…</td>
                   <td className="muted truncate" style={{ maxWidth: 260 }} title={(t.scopes ?? []).join(', ')}>
@@ -426,6 +428,10 @@ function TokensTab() {
           <Field label="Name" hint="Where the token is used: CI, laptop, MCP.">
             {(id) => <input id={id} className="input" autoFocus value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />}
           </Field>
+          <label className="check">
+            <input type="checkbox" checked={approvalRequired} onChange={(e) => setApprovalRequired(e.target.checked)} />
+            Require independent approval for writes
+          </label>
           <Field label="Expires after (days)" hint="Leave empty for a token that does not expire.">
             {(id) => <input id={id} className="input" type="number" min={1} max={3650} value={expires} onChange={(e) => setExpires(e.target.value)} />}
           </Field>
@@ -458,6 +464,34 @@ function TokensTab() {
         </Dialog>
       )}
     </div>
+  );
+}
+
+function InstallationAudit() {
+  const [cursors, setCursors] = useState<string[]>([]);
+  const q = useGet('/admin/installation-audit', { query: { limit: 25, cursor: cursors.at(-1) } });
+  if (q.isPending) return <Loading />;
+  if (q.isError) return <ErrorState error={q.error} />;
+  const next = q.data.next_cursor;
+  return (
+    <section aria-label="Installation deletion history">
+      <h3>Workspace deletions</h3>
+      {q.data.items?.length ? (
+        <ul>
+          {q.data.items.map((entry) => (
+            <li key={entry.id}>
+              {dateTime(entry.created_at)} · Workspace {entry.workspace_id} · {entry.actor_id ? `User ${entry.actor_id}` : 'Installation maintenance'} · Request {entry.request_id}
+            </li>
+          ))}
+        </ul>
+      ) : <p>No workspace deletions recorded.</p>}
+      {(cursors.length > 0 || next) && (
+        <div className="row">
+          <button className="btn" disabled={!cursors.length} onClick={() => setCursors(cursors.slice(0, -1))}>Newer deletions</button>
+          <button className="btn" disabled={!next} onClick={() => next && setCursors([...cursors, next])}>Older deletions</button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -625,6 +659,7 @@ function AccountTab() {
       <div className="col">
         <h2>Profile</h2>
         {!demo && <Link className="link" to="/account/security">Authenticator security</Link>}
+        {me?.user.is_instance_admin && <InstallationAudit />}
         {me?.user.is_instance_admin && <Link className="link" to="/account/reset-links">Password reset links</Link>}
         <div className="form-grid">
           <Field label="Email">{(id) => <input id={id} className="input" readOnly value={me?.user.email ?? ''} />}</Field>

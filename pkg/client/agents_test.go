@@ -15,7 +15,7 @@ func TestPreviewOnAnOlderServerNeverPosts(t *testing.T) {
 			posts.Add(1)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"paths":{"/mocks":{"post":{"parameters":[]}}}}`))
+		_, _ = w.Write([]byte(`{"paths":{"/mocks":{"post":{"parameters":[{"in":"query","name":"dry_run","schema":{"type":"boolean"}}]}}}}`))
 	}))
 	defer s.Close()
 	_, err := New(s.URL, "").DryRun(context.Background(), "mocks", "", map[string]string{"name": "test"})

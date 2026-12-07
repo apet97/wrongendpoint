@@ -2,16 +2,25 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/live"
 	"github.com/apet97/wrongendpoint/internal/netutil"
 	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -34,6 +43,16 @@ type replayPlan struct {
 	deliveries []store.NewDelivery
 	items      []api.ReplayPlanItem
 	truncated  bool
+}
+
+// Hash every delivery tuple, independently of preview pagination and generated IDs.
+func (p *replayPlan) setDigest() string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, d := range p.deliveries {
+		_ = enc.Encode([5]any{d.EventID, d.RouteID, d.DestinationID, d.DestinationVersion, d.SourceDeliveryID})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func toOverride(m *api.ReplayModifications) (*store.RequestOverride, []byte, error) {
@@ -77,6 +96,24 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 	if (len(in.EventIDs) == 0) == (len(in.DeliveryIDs) == 0) {
 		return nil, errInvalid("", "Provide either event_ids or delivery_ids.")
 	}
+	target := in.Target
+	switch {
+	case len(in.DeliveryIDs) > 0:
+		target = "original"
+	case target == "" && in.DestinationID != "":
+		target = "destination"
+	case target == "":
+		target = "routes"
+	}
+	p := mustPrincipal(ctx)
+	if !p.HasScope("events:read") || !p.HasScope("destinations:read") ||
+		(target == "original" && !p.HasScope("deliveries:read")) ||
+		(target == "routes" && !p.HasScope("routes:read")) {
+		return nil, errForbidden("Replay requires read access to each source and target.")
+	}
+	if in.ReleaseOriginal && (target != "destination" || !canReveal(p) || !p.HasScope("replays:release-original")) {
+		return nil, errForbidden("Releasing an original requires a direct destination, reveal access and replays:release-original.")
+	}
 	sources := len(in.EventIDs) + len(in.DeliveryIDs)
 	ov, bodyOv, err := toOverride(in.Modifications)
 	if err != nil {
@@ -86,13 +123,21 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 		return nil, errInvalid("modifications", "Modifications can only be applied when replaying a single event or delivery.")
 	}
 	seen := map[string]bool{}
-	for _, id := range append(append([]string{}, in.EventIDs...), in.DeliveryIDs...) {
-		if !ids.Valid(id) || seen[id] {
+	sourceIDs := in.EventIDs
+	if len(sourceIDs) == 0 {
+		sourceIDs = in.DeliveryIDs
+	}
+	ordered := make([]string, 0, len(sourceIDs))
+	for _, raw := range sourceIDs {
+		id, err := uuid.Parse(raw)
+		if err != nil || seen[id.String()] {
 			return nil, errInvalid("", "Identifiers must be valid and distinct.")
 		}
-		seen[id] = true
+		seen[id.String()] = true
+		ordered = append(ordered, id.String())
 	}
-	plan := &replayPlan{items: []api.ReplayPlanItem{}}
+	slices.Sort(ordered)
+	plan := &replayPlan{target: target, items: []api.ReplayPlanItem{}}
 	now := time.Now()
 	addItem := func(it api.ReplayPlanItem) {
 		if len(plan.items) < replayPreviewItems {
@@ -112,186 +157,308 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 		}
 		return ""
 	}
-	schedule := func(ev *store.EventRow, d *api.Destination, routeID *string, t *rules.Transform, o *store.RequestOverride, body []byte, source *string) {
+	schedule := func(ev *store.EventRow, d *api.Destination, routeID *string, t *rules.Transform, o *store.RequestOverride, body []byte, source *string) error {
+		if len(plan.deliveries) >= replayMaxDeliveries {
+			return errLimit("The replay would create more than 5000 deliveries. Replay fewer events at a time.")
+		}
+		cfg := ev.Redaction
+		version := d.DispatchVersion
 		nd := store.NewDelivery{ID: ids.New(), EventID: ev.ID, DestinationID: d.ID, RouteID: routeID, SourceDeliveryID: source, Trigger: "replay",
 			MaxAttempts: max(1, d.RetryPolicy.MaxAttempts), DeadlineAt: now.Add(time.Duration(d.RetryPolicy.MaxAgeSeconds) * time.Second),
-			Transform: t, Override: o, BodyOverride: body}
+			Transform: t, Override: o, BodyOverride: body, ReplayProjection: &cfg, DestinationVersion: &version}
+		if in.ReleaseOriginal {
+			nd.ReplayProjection = nil
+			nd.ReleaseOriginal = true
+		}
+		if source != nil && ov == nil {
+			nd.InheritOverride = true
+			nd.Override = nil
+			nd.BodyOverride = nil
+		}
 		plan.deliveries = append(plan.deliveries, nd)
 		it := api.ReplayPlanItem{EventID: ev.ID, DestinationID: d.ID, DestinationName: d.Name}
 		if routeID != nil {
 			it.RouteID = *routeID
 		}
 		if len(plan.items) < replayRenderedItems {
-			if req, err := s.renderPreview(ctx, ws, ev, t, o, body, d); err == nil {
-				it.Request = req
-			} else {
-				it.Skipped = ""
-			}
+			it.Request, _ = renderProjectedPreview(ctx, ev, t, o, body, d, cfg)
 		}
 		addItem(it)
+		return nil
 	}
 
-	if len(in.EventIDs) > 0 {
-		plan.kind = "events"
-		events, err := s.store.GetEvents(ctx, ws, in.EventIDs)
+	type endpointRoutes struct {
+		routes []store.IngestRoute
+		filter []*rules.CompiledFilter
+	}
+	cache := map[string]*endpointRoutes{}
+	destCache := map[string]*api.Destination{}
+
+	var direct *api.Destination
+	if target == "destination" {
+		if !ids.Valid(in.DestinationID) {
+			return nil, errInvalid("destination_id", "destination_id is required for target destination.")
+		}
+		direct, err = s.store.GetDestination(ctx, ws, in.DestinationID, s.requireVerified())
 		if err != nil {
-			return nil, s.mapStoreErr(err, "events")
+			return nil, s.mapStoreErr(err, "The destination")
 		}
-		if len(events) != len(in.EventIDs) {
-			return nil, errNotFound("One of the events")
+		if reason := usable(direct); reason != "" {
+			return nil, errConflict("destination_unusable", "The replay cannot be sent: "+reason+".")
 		}
-		plan.eventCount = len(events)
-		plan.target = in.Target
-		if plan.target == "" {
-			plan.target = "routes"
-			if in.DestinationID != "" {
-				plan.target = "destination"
-			}
-		}
-		switch plan.target {
-		case "destination":
-			if !ids.Valid(in.DestinationID) {
-				return nil, errInvalid("destination_id", "destination_id is required for target destination.")
-			}
-			d, err := s.store.GetDestination(ctx, ws, in.DestinationID, s.requireVerified())
+		plan.destID = direct.ID
+	}
+	uniqueEvents := map[string]bool{}
+	for batch := range slices.Chunk(ordered, 16) {
+		if len(in.EventIDs) > 0 {
+			plan.kind = "events"
+			events, err := s.store.ReplayEvents(ctx, ws, batch)
 			if err != nil {
-				return nil, s.mapStoreErr(err, "The destination")
+				return nil, s.mapStoreErr(err, "events")
 			}
-			if reason := usable(d); reason != "" {
-				return nil, errConflict("destination_unusable", "The replay cannot be sent: "+reason+".")
+			if len(events) != len(batch) {
+				return nil, errNotFound("One of the events")
 			}
-			plan.destID = d.ID
-			for i := range events {
-				schedule(&events[i], d, nil, nil, ov, bodyOv, nil)
-			}
-		case "routes":
-			type endpointRoutes struct {
-				routes []store.IngestRoute
-				filter []*rules.CompiledFilter
-			}
-			cache := map[string]*endpointRoutes{}
-			destCache := map[string]*api.Destination{}
-			for i := range events {
-				ev := &events[i]
-				if ev.EndpointID == nil {
-					addItem(api.ReplayPlanItem{EventID: ev.ID, Skipped: "the request was recorded by a mock; choose a destination"})
-					continue
-				}
-				er := cache[*ev.EndpointID]
-				if er == nil {
-					er = &endpointRoutes{}
-					if er.routes, err = s.store.IngestRoutes(ctx, ws, *ev.EndpointID, s.requireVerified()); err != nil {
-						return nil, s.mapStoreErr(err, "routes")
+			plan.eventCount += len(events)
+			switch plan.target {
+			case "destination":
+				for i := range events {
+					events[i].Project(events[i].Redaction)
+					if err := schedule(&events[i], direct, nil, nil, ov, bodyOv, nil); err != nil {
+						return nil, err
 					}
-					for _, r := range er.routes {
-						f, ferr := rules.CompileFilter(r.Filter)
-						if ferr != nil {
-							f = nil
-						}
-						er.filter = append(er.filter, f)
-					}
-					cache[*ev.EndpointID] = er
 				}
-				input := delivery.ApplyOverride(ev, ov, bodyOv)
-				matched := false
-				for ri, r := range er.routes {
-					if er.filter[ri] == nil || !er.filter[ri].Match(ctx, input, nil) {
+			case "routes":
+				for i := range events {
+					ev := &events[i]
+					if ev.EndpointID == nil {
+						addItem(api.ReplayPlanItem{EventID: ev.ID, Skipped: "the request was recorded by a mock; choose a destination"})
 						continue
 					}
-					for _, rd := range r.Destinations {
-						d := destCache[rd.ID]
-						if d == nil {
-							if d, err = s.store.GetDestination(ctx, ws, rd.ID, s.requireVerified()); err != nil {
-								return nil, s.mapStoreErr(err, "The destination")
-							}
-							destCache[rd.ID] = d
+					er := cache[*ev.EndpointID]
+					if er == nil {
+						er = &endpointRoutes{}
+						if er.routes, err = s.store.IngestRoutes(ctx, ws, *ev.EndpointID, s.requireVerified()); err != nil {
+							return nil, s.mapStoreErr(err, "routes")
 						}
-						routeID := r.ID
-						if reason := usable(d); reason != "" {
-							addItem(api.ReplayPlanItem{EventID: ev.ID, DestinationID: d.ID, DestinationName: d.Name, RouteID: routeID, Skipped: reason})
+						for _, r := range er.routes {
+							f, ferr := rules.CompileFilter(r.Filter)
+							if ferr != nil {
+								f = nil
+							}
+							er.filter = append(er.filter, f)
+						}
+						cache[*ev.EndpointID] = er
+					}
+					verification := ev.VerificationStatus
+					if ov != nil {
+						verification = ""
+					}
+					ev.Project(ev.Redaction)
+					input := ev.Input()
+					if ov != nil {
+						input = delivery.ProjectRequest(ev, ov, bodyOv, ev.Redaction).Input()
+					}
+					matched := false
+					for ri, r := range er.routes {
+						if er.filter[ri] == nil || !er.filter[ri].MatchSavedRoute(ctx, input, verification) {
 							continue
 						}
-						var t *rules.Transform
-						if !r.Transform.IsZero() {
-							tr := r.Transform
-							t = &tr
+						for _, rd := range r.Destinations {
+							d := destCache[rd.ID]
+							if d == nil {
+								if d, err = s.store.GetDestination(ctx, ws, rd.ID, s.requireVerified()); err != nil {
+									return nil, s.mapStoreErr(err, "The destination")
+								}
+								destCache[rd.ID] = d
+							}
+							routeID := r.ID
+							if reason := usable(d); reason != "" {
+								addItem(api.ReplayPlanItem{EventID: ev.ID, DestinationID: d.ID, DestinationName: d.Name, RouteID: routeID, Skipped: reason})
+								continue
+							}
+							var t *rules.Transform
+							if !r.Transform.IsZero() {
+								tr := r.Transform
+								t = &tr
+							}
+							if err := schedule(ev, d, &routeID, t, ov, bodyOv, nil); err != nil {
+								return nil, err
+							}
+							matched = true
 						}
-						schedule(ev, d, &routeID, t, ov, bodyOv, nil)
-						matched = true
+					}
+					if !matched {
+						addItem(api.ReplayPlanItem{EventID: ev.ID, Skipped: "no enabled route of the endpoint matches this event"})
 					}
 				}
-				if !matched {
-					addItem(api.ReplayPlanItem{EventID: ev.ID, Skipped: "no enabled route of the endpoint matches this event"})
+			default:
+				return nil, errInvalid("target", "target must be routes or destination.")
+			}
+		} else {
+			plan.kind = "deliveries"
+			snaps, err := s.store.DeliverySnapshots(ctx, ws, batch)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "deliveries")
+			}
+			if len(snaps) != len(batch) {
+				return nil, errNotFound("One of the deliveries")
+			}
+			eventIDs := map[string]bool{}
+			var evIDs, destIDs []string
+			for _, sn := range snaps {
+				if !eventIDs[sn.EventID] {
+					eventIDs[sn.EventID] = true
+					evIDs = append(evIDs, sn.EventID)
+				}
+				destIDs = append(destIDs, sn.DestinationID)
+			}
+			events, err := s.store.ReplayEvents(ctx, ws, evIDs)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "events")
+			}
+			byID := map[string]*store.EventRow{}
+			for i := range events {
+				events[i].Project(events[i].Redaction)
+				byID[events[i].ID] = &events[i]
+			}
+			dests, err := s.store.DestinationsByID(ctx, ws, destIDs, s.requireVerified())
+			if err != nil {
+				return nil, s.mapStoreErr(err, "destinations")
+			}
+			for _, id := range evIDs {
+				uniqueEvents[id] = true
+			}
+			plan.eventCount = len(uniqueEvents)
+			for i := range snaps {
+				sn := &snaps[i]
+				ev, d := byID[sn.EventID], dests[sn.DestinationID]
+				if ev == nil {
+					continue
+				}
+				if reason := usable(d); reason != "" {
+					it := api.ReplayPlanItem{EventID: sn.EventID, DestinationID: sn.DestinationID, Skipped: reason}
+					if d != nil {
+						it.DestinationName = d.Name
+					}
+					addItem(it)
+					continue
+				}
+				o, body := sn.Override, sn.BodyOverride
+				if ov != nil {
+					o, body = ov, bodyOv
+				}
+				source := sn.ID
+				projected := *ev
+				if sn.ReplayProjection != nil {
+					projected.Redaction = redact.MergePolicies(ev.Redaction, *sn.ReplayProjection)
+					projected.Project(projected.Redaction)
+				}
+				if err := schedule(&projected, d, sn.RouteID, sn.Transform, o, body, &source); err != nil {
+					return nil, err
 				}
 			}
-		default:
-			return nil, errInvalid("target", "target must be routes or destination.")
 		}
-	} else {
-		plan.kind, plan.target = "deliveries", "original"
-		snaps, err := s.store.DeliverySnapshots(ctx, ws, in.DeliveryIDs)
-		if err != nil {
-			return nil, s.mapStoreErr(err, "deliveries")
-		}
-		if len(snaps) != len(in.DeliveryIDs) {
-			return nil, errNotFound("One of the deliveries")
-		}
-		eventIDs := map[string]bool{}
-		var evIDs, destIDs []string
-		for _, sn := range snaps {
-			if !eventIDs[sn.EventID] {
-				eventIDs[sn.EventID] = true
-				evIDs = append(evIDs, sn.EventID)
-			}
-			destIDs = append(destIDs, sn.DestinationID)
-		}
-		events, err := s.store.GetEvents(ctx, ws, evIDs)
-		if err != nil {
-			return nil, s.mapStoreErr(err, "events")
-		}
-		byID := map[string]*store.EventRow{}
-		for i := range events {
-			byID[events[i].ID] = &events[i]
-		}
-		dests, err := s.store.DestinationsByID(ctx, ws, destIDs, s.requireVerified())
-		if err != nil {
-			return nil, s.mapStoreErr(err, "destinations")
-		}
-		plan.eventCount = len(evIDs)
-		for i := range snaps {
-			sn := &snaps[i]
-			ev, d := byID[sn.EventID], dests[sn.DestinationID]
-			if ev == nil {
-				continue
-			}
-			if reason := usable(d); reason != "" {
-				it := api.ReplayPlanItem{EventID: sn.EventID, DestinationID: sn.DestinationID, Skipped: reason}
-				if d != nil {
-					it.DestinationName = d.Name
-				}
-				addItem(it)
-				continue
-			}
-			o, body := sn.Override, sn.BodyOverride
-			if ov != nil {
-				o, body = ov, bodyOv
-			}
-			source := sn.ID
-			schedule(ev, d, sn.RouteID, sn.Transform, o, body, &source)
-		}
-	}
-	if len(plan.deliveries) > replayMaxDeliveries {
-		return nil, errLimit("The replay would create more than 5000 deliveries. Replay fewer events at a time.")
 	}
 	return plan, nil
 }
 
-func (s *Server) attemptView(a *store.AttemptRow, cfg api.Redaction) api.Attempt {
+// Keep destination-auth masks exactly as recorded. The server appends its own
+// delivery identity fields after ingress.
+func attemptHeaders(fields []api.Header, credentials config.DataCredentials, filteredRequest bool) ([]api.Header, bool) {
+	kept := make([]api.Header, 0, len(fields))
+	protected := false
+	for _, h := range fields {
+		clean, ok := credentials.PublicHeader(h.Name, h.Value)
+		// Delivery identity comes from Finalize, and some stored credential
+		// carriers contain a display mask instead of a parseable field.
+		switch http.CanonicalHeaderKey(h.Name) {
+		case "X-Request-Id":
+			if filteredRequest {
+				clean, ok = credentials.PublicHeader("Value", h.Value)
+			}
+		case "Authorization", "Proxy-Authorization":
+			// A legacy mask cannot distinguish producer auth, a rotated
+			// platform credential or auth supplied by a destination.
+			if !filteredRequest && strings.HasSuffix(h.Value, deliveryMask) {
+				protected = true
+			}
+		case delivery.HeaderEventID, delivery.HeaderDeliveryID:
+			ok = ids.Valid(h.Value)
+		case delivery.HeaderAttempt, delivery.HeaderHops:
+			n, err := strconv.Atoi(h.Value)
+			ok = err == nil && n >= 0 && strconv.Itoa(n) == h.Value
+		case "Cookie":
+			if h.Value == deliveryMask {
+				protected = protected || credentials.HasPlatformCookies()
+				ok = true
+			}
+		}
+		if ok && clean == "" {
+			clean, ok = credentials.PublicHeader("Value", h.Value)
+		}
+		if ok && (strings.EqualFold(h.Name, "Location") || strings.EqualFold(h.Name, "Content-Location")) {
+			u, err := url.Parse(clean)
+			ok = err == nil && !credentials.ProtectedTarget(u)
+			if ok {
+				clean = maskURL(clean)
+			}
+		}
+		if ok {
+			protected = protected || clean != h.Value
+			h.Value = clean
+			kept = append(kept, h)
+			continue
+		}
+		protected = true
+	}
+	return kept, protected
+}
+
+func attemptView(a *store.AttemptRow, cfg api.Redaction, source store.AttemptSource) api.Attempt {
 	out := a.Attempt
-	out.RequestURL = maskURL(out.RequestURL)
-	out.RequestHeaders = maskHeaders(out.RequestHeaders, cfg)
-	out.ResponseHeaders = maskHeaders(out.ResponseHeaders, api.Redaction{})
-	if a.ResponseStatus != nil {
+	credentials := source.Credentials.WithHeaderCookies(out.RequestHeaders)
+	target, err := url.Parse(out.RequestURL)
+	unsafeTarget := err != nil || credentials.ProtectedTarget(target)
+	if unsafeTarget || source.Protected {
+		out.RequestURL = deliveryMask
+	} else {
+		out.RequestURL = maskURL(out.RequestURL)
+	}
+	request, unsafeHeaders := attemptHeaders(out.RequestHeaders, credentials, a.FilteredRequest)
+	if source.Protected {
+		kept := request[:0]
+		for _, h := range request {
+			if source.AllowsHeader(h) {
+				kept = append(kept, h)
+			}
+		}
+		request = kept
+		out.RequestBodySize = 0
+	}
+	out.RequestHeaders = maskHeaders(request, cfg)
+	// A receiver could have echoed a protected target, referrer or credential
+	// anywhere in its response or transport diagnostic.
+	if unsafeTarget || unsafeHeaders || a.ProtectedRequest || source.Protected {
+		out.ResponseHeaders = []api.Header{}
+		out.ResponseTruncated = false
+		if out.ErrorMessage != "" {
+			out.ErrorMessage = deliveryMask
+		}
+		return out
+	}
+	if credentials.ContainsOutputCredential(out.ErrorMessage) {
+		out.ErrorMessage = deliveryMask
+	}
+	for _, h := range out.ResponseHeaders {
+		if credentials.ContainsOutputCredential(h.Name) || credentials.ContainsOutputCredential(h.Value) {
+			out.ResponseHeaders = []api.Header{}
+			return out
+		}
+	}
+	response, _ := attemptHeaders(out.ResponseHeaders, credentials, a.FilteredRequest)
+	out.ResponseHeaders = maskHeaders(response, api.Redaction{})
+	if a.ResponseStatus != nil && !credentials.ContainsOutputCredential(string(a.ResponseBodyRaw)) {
 		b := displayBody(a.ResponseBodyRaw, false)
 		b.Truncated = a.ResponseTruncated
 		out.ResponseBody = &b
@@ -341,14 +508,32 @@ func (s *Server) registerDeliveries() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
-			rows, err := s.store.ListAttempts(ctx, ws, in.ID)
+			rows, err := s.store.ListAttempts(ctx, ws, d.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "attempts")
 			}
 			detail := api.DeliveryDetail{Delivery: *d, Attempts: make([]api.Attempt, len(rows))}
-			cfg := s.redactionOfEvent(ctx, ws, d.EventID)
+			current := store.AttemptSource{Credentials: s.cfg.DataCredentials()}
+			var historical store.AttemptSource
+			for _, a := range rows {
+				if !a.FilteredRequest {
+					historical, err = s.store.HistoricalAttemptSource(ctx, ws, d.ID)
+					if err != nil {
+						return nil, s.mapStoreErr(err, "event credentials")
+					}
+					break
+				}
+			}
+			cfg, err := s.store.EventRedaction(ctx, ws, d.EventID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "event redaction")
+			}
 			for i := range rows {
-				detail.Attempts[i] = s.attemptView(&rows[i], cfg)
+				if rows[i].FilteredRequest {
+					detail.Attempts[i] = attemptView(&rows[i], cfg, current)
+				} else {
+					detail.Attempts[i] = attemptView(&rows[i], cfg, historical)
+				}
 			}
 			return out(detail), nil
 		}, describe("Each attempt records the request that was sent (masked like the event detail: credential headers, credential-like query parameters and the headers that the endpoint redacts), the response status, headers and a bounded copy of the response body, or the classified transport error."))
@@ -364,7 +549,10 @@ func (s *Server) registerDeliveries() {
 				return nil, errNotFound("The delivery")
 			}
 			sn := snaps[0]
-			ev, err := s.store.GetEvent(ctx, ws, sn.EventID)
+			if !mustPrincipal(ctx).HasScope("destinations:read") {
+				return nil, errForbidden("Rendering the destination requires destinations:read.")
+			}
+			ev, err := s.computationEvent(ctx, sn.EventID, false)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
 			}
@@ -372,14 +560,22 @@ func (s *Server) registerDeliveries() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
 			}
-			req, err := s.renderPreview(ctx, ws, ev, sn.Transform, sn.Override, sn.BodyOverride, d)
+			cfg, err := s.store.CapturedTestRedaction(ctx, ws, ev.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "event redaction")
+			}
+			if sn.ReplayProjection != nil {
+				cfg = redact.MergePolicies(cfg, *sn.ReplayProjection)
+				ev.Project(cfg)
+			}
+			req, err := renderProjectedPreview(ctx, ev, sn.Transform, sn.Override, sn.BodyOverride, d, cfg)
 			if err != nil {
 				return nil, newError(http.StatusUnprocessableEntity, "transform_failed", err.Error())
 			}
 			return out(*req), nil
 		})
 
-	reg(s, http.MethodPost, "/deliveries/{id}/retry", "retry-delivery", tag, "Retry a dead or cancelled delivery", write,
+	regAtomic(s, http.MethodPost, "/deliveries/{id}/retry", "retry-delivery", tag, "Retry a dead or cancelled delivery", write,
 		func(ctx context.Context, in *IDIn) (*Out[api.Delivery], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			d, err := s.store.GetDelivery(ctx, ws, in.ID)
@@ -387,7 +583,7 @@ func (s *Server) registerDeliveries() {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
 			if d.Status != "dead" && d.Status != "cancelled" {
-				return nil, errConflict("not_retryable", "Only dead or cancelled deliveries can be retried. To send a delivered event again, create a replay.")
+				return nil, s.mapStoreErr(store.ErrNotRetryable, "The delivery")
 			}
 			dest, err := s.store.GetDestination(ctx, ws, d.DestinationID, s.requireVerified())
 			if err != nil {
@@ -396,20 +592,27 @@ func (s *Server) registerDeliveries() {
 			if dest.ArchivedAt != nil || !dest.Verified {
 				return nil, errConflict("destination_unusable", "The destination is archived or not verified.")
 			}
-			if err := s.store.RetryDelivery(ctx, ws, in.ID); err != nil {
+			p := mustPrincipal(ctx)
+			allowOriginal := canReveal(p) && p.HasScope("events:read") && p.HasScope("destinations:read") && p.HasScope("replays:release-original")
+			if d.ReleaseOriginal && !allowOriginal {
+				return nil, errForbidden("Retrying this original release requires source, destination and original-release access.")
+			}
+			if err := s.store.RetryReviewedDelivery(ctx, ws, in.ID, dest.DispatchVersion, allowOriginal); err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
-			s.notifier.JobsQueued()
-			s.notifier.DeliveryChanged(ws, in.ID, "pending")
-			s.audit(ctx, "delivery.retry", "delivery", in.ID, nil)
+			afterEdit(ctx, func(context.Context) { s.notifier.JobsQueued() })
+			afterEdit(ctx, func(context.Context) { s.notifier.DeliveryChanged(ws, in.ID, "pending") })
+			if err := s.audit(ctx, "delivery.retry", "delivery", in.ID, map[string]any{"destination_id": dest.ID, "dispatch_version": dest.DispatchVersion, "release_original": d.ReleaseOriginal}); err != nil {
+				return nil, err
+			}
 			d, err = s.store.GetDelivery(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
 			return out(*d), nil
-		}, describe("A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. This differs from a replay, which creates a new delivery."))
+		}, describe("A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. The reviewed destination version and source representation must still be valid. A historical replay without that binding requires a newly reviewed replay."))
 
-	reg(s, http.MethodPost, "/deliveries/{id}/cancel", "cancel-delivery", tag, "Cancel a pending or running delivery", write,
+	regAtomic(s, http.MethodPost, "/deliveries/{id}/cancel", "cancel-delivery", tag, "Cancel a pending or running delivery", write,
 		func(ctx context.Context, in *IDIn) (*Out[api.Delivery], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			if err := s.store.CancelDelivery(ctx, ws, in.ID); err != nil {
@@ -418,8 +621,10 @@ func (s *Server) registerDeliveries() {
 				}
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
-			s.notifier.DeliveryChanged(ws, in.ID, "cancelled")
-			s.audit(ctx, "delivery.cancel", "delivery", in.ID, nil)
+			afterEdit(ctx, func(context.Context) { s.notifier.DeliveryChanged(ws, in.ID, "cancelled") })
+			if err := s.audit(ctx, "delivery.cancel", "delivery", in.ID, nil); err != nil {
+				return nil, err
+			}
 			d, err := s.store.GetDelivery(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
@@ -434,7 +639,7 @@ func (s *Server) registerDeliveries() {
 		Body api.ReplayInput
 	}
 	preview := func(plan *replayPlan) api.ReplayPreview {
-		return api.ReplayPreview{EventCount: plan.eventCount, DeliveryCount: len(plan.deliveries),
+		return api.ReplayPreview{ReplaySet: plan.setDigest(), EventCount: plan.eventCount, DeliveryCount: len(plan.deliveries),
 			RequiresConfirmation: len(plan.deliveries) > replayConfirmThreshold, Items: plan.items, ItemsTruncated: plan.truncated}
 	}
 	reg(s, http.MethodPost, "/replays/preview", "preview-replay", rtag, "Preview the effect of a replay", rwrite,
@@ -469,21 +674,46 @@ func (s *Server) registerDeliveries() {
 			if p.IsDemo && len(plan.deliveries) > 20 {
 				return nil, errLimit("Demo workspaces can replay at most 20 deliveries at a time.")
 			}
-			if len(plan.deliveries) > replayConfirmThreshold && !in.Body.Confirm {
-				return nil, newError(http.StatusConflict, "confirmation_required",
-					"This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Review the preview and repeat the request with confirm set to true.")
+			if recheck, ok := ctx.Value(recheckKey).(func() error); ok {
+				if err := recheck(); err != nil {
+					return nil, err
+				}
 			}
-			r, err := s.store.CreateReplay(ctx, p.WorkspaceID, store.NewReplay{Kind: plan.kind, Target: plan.target, DestinationID: plan.destID,
-				Modifications: in.Body.Modifications, Note: strings.TrimSpace(in.Body.Note), EventCount: plan.eventCount,
-				ActorType: p.Kind, ActorID: p.ActorID(), ActorLabel: p.Label()}, plan.deliveries)
+			reviewedSet := plan.setDigest()
+			var r *api.Replay
+			err = s.atomic(ctx, func(ctx context.Context) error {
+				budget, bound := approvalBudget(ctx)
+				if bound {
+					approval := ctx.Value(approvalKey{}).(*approvalUse)
+					if (plan.target == "routes" || approval.replaySet != "") && approval.replaySet != reviewedSet {
+						return errForbidden("The resolved replay set differs from the reviewed preview.")
+					}
+				}
+				if bound && len(plan.deliveries) > budget {
+					return errForbidden("The replay exceeds the approval budget.")
+				}
+				if len(plan.deliveries) > replayConfirmThreshold && !bound {
+					return newError(http.StatusConflict, "confirmation_required",
+						"This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
+				}
+				r, err = s.store.CreateReplay(ctx, p.WorkspaceID, store.NewReplay{Kind: plan.kind, Target: plan.target, DestinationID: plan.destID,
+					Modifications: in.Body.Modifications, Note: strings.TrimSpace(in.Body.Note), EventCount: plan.eventCount,
+					ActorType: string(p.Kind), ActorID: p.ActorID(), ActorLabel: p.Label()}, plan.deliveries)
+				if err != nil {
+					return s.mapStoreErr(err, "replay")
+				}
+				afterEdit(ctx, func(context.Context) { s.notifier.JobsQueued() })
+				if err := s.audit(ctx, "replay.create", "replay", r.ID, map[string]any{"kind": plan.kind, "target": plan.target,
+					"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified, "release_original": in.Body.ReleaseOriginal, "destination_id": plan.destID, "set_digest": reviewedSet}); err != nil {
+					return err
+				}
+				return nil
+			})
 			if err != nil {
-				return nil, s.mapStoreErr(err, "replay")
+				return nil, err
 			}
-			s.notifier.JobsQueued()
-			s.audit(ctx, "replay.create", "replay", r.ID, map[string]any{"kind": plan.kind, "target": plan.target,
-				"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified})
 			return out(*r), nil
-		}, status(http.StatusCreated), idempotent(), describe("A replay creates new deliveries (new identifiers) that reference the original, unmodified event. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require confirm."))
+		}, status(http.StatusCreated), idempotent(), describe("A replay creates new deliveries (new identifiers) using the projected source request. The reviewed destination and credential version apply to every attempt. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require an independent approval."))
 
 	reg(s, http.MethodGet, "/replays", "list-replays", rtag, "List replay history", read,
 		func(ctx context.Context, in *PageIn) (*Out[api.Page[api.Replay]], error) {

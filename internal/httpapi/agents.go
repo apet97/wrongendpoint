@@ -26,7 +26,7 @@ func (s *Server) registerAgentAPI() {
 			}
 		}
 		for _, o := range s.ops {
-			if p.Allows(o.Perm) {
+			if o.allows(p) {
 				v.OperationIDs = append(v.OperationIDs, o.ID)
 			}
 		}
