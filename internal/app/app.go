@@ -163,6 +163,15 @@ func (a *App) Close() {
 }
 
 func (a *App) Run(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	if a.Config.WorkerHealthSocket != "" {
+		health, err := a.startWorkerHealth(ctx)
+		if err != nil {
+			return err
+		}
+		defer health.Close()
+	}
 	var wg sync.WaitGroup
 	errc := make(chan error, 4)
 	bg, cancelBG := context.WithCancel(context.WithoutCancel(ctx))
@@ -238,6 +247,7 @@ func (a *App) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	case runErr = <-errc:
 	}
+	stop()
 	a.Log.Info("shutting down")
 	if srv != nil {
 		sctx, cancel := context.WithTimeout(context.Background(), a.Config.ShutdownGrace)

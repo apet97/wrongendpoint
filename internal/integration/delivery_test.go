@@ -18,6 +18,9 @@ import (
 func TestDeliverySuccessTransformAndHistory(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) {
+		return 200, fmt.Sprintf(`{"outcome":{"detail":%q}}`, r.Header.Get("Authorization")+r.Header.Get("Webhook-Signature")), 0
+	})
 	epID, epURL := f.endpoint(nil)
 	plain := f.destination("plain", sink.URL+"/plain", map[string]any{"auth": map[string]any{"type": "bearer", "token": "s3cr3t-token-value"}})
 	shaped := f.destination("shaped", sink.URL+"/shaped", map[string]any{"auth": map[string]any{"type": "hmac", "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}})
@@ -70,7 +73,7 @@ func TestDeliverySuccessTransformAndHistory(t *testing.T) {
 			t.Fatalf("want 1 attempt, got %d", len(attempts))
 		}
 		a := attempts[0].(map[string]any)
-		if a["status"] != "succeeded" || a["response_status"] != float64(200) || a["response_body"].(map[string]any)["data"] != `{"ok":true}` {
+		if a["status"] != "succeeded" || a["response_status"] != nil || a["response_body"] != nil {
 			t.Errorf("attempt record: %v", a)
 		}
 		raw, _ := json.Marshal(a["request_headers"])

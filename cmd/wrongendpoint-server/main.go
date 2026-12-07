@@ -35,7 +35,7 @@ Commands:
   seed         Fill a workspace with the synthetic demo dataset.
   cleanup      Run one retention and housekeeping pass and exit.
   openapi      Print the OpenAPI 3.1 document (YAML, or JSON with -json).
-  healthcheck  Exit 0 when the local server answers /readyz (for container health checks).
+  healthcheck  Check API readiness or the detached worker health socket.
   version      Print the version.
 
 Configuration is read from WE_* environment variables. See docs/configuration.md.
@@ -278,6 +278,26 @@ func openapi(args []string) error {
 }
 
 func healthcheck() error {
+	if os.Getenv("WE_ROLE") == "worker" {
+		path := os.Getenv("WE_WORKER_HEALTH_SOCKET")
+		if path == "" {
+			return errors.New("worker healthcheck requires WE_WORKER_HEALTH_SOCKET")
+		}
+		conn, err := net.DialTimeout("unix", path, 2*time.Second)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var reply [1]byte
+		if _, err := conn.Read(reply[:]); err != nil {
+			return err
+		}
+		if reply[0] != 1 {
+			return errors.New("worker is not ready")
+		}
+		return nil
+	}
 	addr := os.Getenv("WE_LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"

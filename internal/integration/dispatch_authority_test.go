@@ -407,9 +407,9 @@ func TestMandatoryAuditDestinationSnapshot(t *testing.T) {
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	(<-result).Want(200)
+	(<-result).Want(409)
 	f.c.Post("/destinations/"+d+"/test", nil).Want(200)
-	if first.Count() != 1 || first.Requests()[0].Header.Get("Authorization") != "Bearer first-fixture" || next.Count() != 1 || next.Requests()[0].Header.Get("Authorization") != "" {
+	if first.Count() != 0 || next.Count() != 1 || next.Requests()[0].Header.Get("Authorization") != "" {
 		t.Fatal("mixed destination and credential versions")
 	}
 	if countRows(f, `SELECT count(DISTINCT detail->>'dispatch_version') FROM audit_log WHERE action='destination.test'`) != 2 {

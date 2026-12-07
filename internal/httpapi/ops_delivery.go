@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -440,6 +441,10 @@ func attemptView(a *store.AttemptRow, cfg api.Redaction, source store.AttemptSou
 	// A receiver could have echoed a protected target, referrer or credential
 	// anywhere in its response or transport diagnostic.
 	if unsafeTarget || unsafeHeaders || a.ProtectedRequest || source.Protected {
+		if a.ProtectedRequest {
+			out.ResponseStatus = nil
+			out.RemoteAddr = ""
+		}
 		out.ResponseHeaders = []api.Header{}
 		out.ResponseTruncated = false
 		if out.ErrorMessage != "" {
@@ -696,6 +701,21 @@ func (s *Server) registerDeliveries() {
 					return newError(http.StatusConflict, "confirmation_required",
 						"This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
 				}
+				start, named := ctx.Value(replayStartKey{}).(store.StartIdentity)
+				var generation string
+				if named {
+					var existing *store.IdempotentRequest
+					generation, existing, err = s.store.BeginIdempotent(ctx, start)
+					if err != nil {
+						return err
+					}
+					if existing != nil {
+						if !bytes.Equal(start.RequestHash, existing.RequestHash) {
+							return errConflict("idempotency_key_reused", "This Idempotency-Key was already used with a different request.")
+						}
+						return errConflict("idempotency_in_progress", "Another request acquired this Idempotency-Key. Retry to recover its result.")
+					}
+				}
 				r, err = s.store.CreateReplay(ctx, p.WorkspaceID, store.NewReplay{Kind: plan.kind, Target: plan.target, DestinationID: plan.destID,
 					Modifications: in.Body.Modifications, Note: strings.TrimSpace(in.Body.Note), EventCount: plan.eventCount,
 					ActorType: string(p.Kind), ActorID: p.ActorID(), ActorLabel: p.Label()}, plan.deliveries)
@@ -706,6 +726,13 @@ func (s *Server) registerDeliveries() {
 				if err := s.audit(ctx, "replay.create", "replay", r.ID, map[string]any{"kind": plan.kind, "target": plan.target,
 					"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified, "release_original": in.Body.ReleaseOriginal, "destination_id": plan.destID, "set_digest": reviewedSet}); err != nil {
 					return err
+				}
+				if named {
+					response, err := json.Marshal(r)
+					if err != nil {
+						return err
+					}
+					return s.store.FinishIdempotent(ctx, start, generation, http.StatusCreated, response, r.ID)
 				}
 				return nil
 			})

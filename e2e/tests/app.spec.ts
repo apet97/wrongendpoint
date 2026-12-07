@@ -110,6 +110,7 @@ test.describe('signed in', () => {
 
     await page.goto('/app/settings/tokens');
     await page.getByRole('button', { name: 'New token' }).click();
+    await expect(page.getByLabel('destinations:verify', { exact: true })).toBeVisible();
     await page.getByLabel('Name', { exact: true }).fill('Audited agent');
     await page.getByLabel('Require independent approval for writes').check();
     await page.getByRole('button', { name: 'Read only', exact: true }).click();
@@ -347,6 +348,7 @@ test.describe('signed in', () => {
       await expect(page.getByRole('heading', { name })).toBeVisible();
     };
     await createDestination('Order service', `${state.mockUrl}/ok`);
+    await expect(page.getByLabel('Destination detail').getByText('Ownership proof')).toBeVisible();
     await page.getByRole('button', { name: 'Send test request' }).click();
     await expect(page.getByRole('heading', { name: 'Test request' })).toBeVisible();
     await expect(page.getByLabel('Destination detail').getByText('200').first()).toBeVisible();

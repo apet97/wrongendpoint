@@ -179,8 +179,11 @@ func (c *captureContext) BodyWriter() io.Writer {
 
 func (c *captureContext) Unwrap() huma.Context { return c.humaContext }
 
+type replayStartKey struct{}
+
 func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
-	if _, bound := approvalBudget(ctx.Context()); bound {
+	isReplay := ctx.Operation().OperationID == "create-replay"
+	if _, bound := approvalBudget(ctx.Context()); bound && !isReplay {
 		next(ctx)
 		return
 	}
@@ -207,12 +210,27 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	h := sha256.New()
 	h.Write([]byte(ctx.Operation().OperationID + "\x00" + r.URL.Path + "\x00"))
+	if query := r.URL.Query().Encode(); query != "" {
+		h.Write([]byte("\x00" + query + "\x00"))
+	}
 	h.Write(body)
 	hash := h.Sum(nil)
 
 	c := ctx.Context()
-	stored, err := s.store.BeginIdempotent(c, p.WorkspaceID, p.ActorID(), key, hash)
+	start := store.StartIdentity{WorkspaceID: p.WorkspaceID, Actor: p.ActorID(), Key: key, RequestHash: hash}
+	var (
+		stored     *store.IdempotentRequest
+		generation string
+	)
+	if isReplay {
+		stored, err = s.store.LookupStart(c, start)
+	} else {
+		generation, stored, err = s.store.BeginIdempotent(c, start)
+	}
 	switch {
+	case errors.Is(err, store.ErrStartInProgress):
+		s.writeHumaError(ctx, newError(http.StatusConflict, "idempotency_in_progress", "A request with this Idempotency-Key is still in progress."))
+		return
 	case err != nil:
 		s.log.Error("idempotency lookup", "error", err)
 		s.writeHumaError(ctx, newError(http.StatusServiceUnavailable, "", "The request could not be processed. Retry."))
@@ -224,7 +242,20 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 		ctx.SetHeader("Retry-After", "1")
 		s.writeHumaError(ctx, newError(http.StatusConflict, "idempotency_in_progress", "A request with this Idempotency-Key is still in progress."))
 		return
+	case stored != nil && len(stored.Response) == 0:
+		s.writeHumaError(ctx, newError(http.StatusConflict, "idempotency_response_unavailable", "The original response is unavailable and this key still identifies the previous request."))
+		return
 	case stored != nil:
+		if recheck, ok := c.Value(recheckKey).(func() error); ok {
+			if err := recheck(); err != nil {
+				var problem *Error
+				if !errors.As(err, &problem) {
+					problem = newError(http.StatusForbidden, "", "Access to the operation has changed.")
+				}
+				s.writeHumaError(ctx, problem)
+				return
+			}
+		}
 		if *stored.Status >= 400 {
 			ctx.SetHeader("Content-Type", "application/problem+json")
 		} else {
@@ -235,18 +266,19 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 		ctx.BodyWriter().Write(stored.Response) //nolint:errcheck
 		return
 	}
+	if isReplay {
+		next(huma.WithValue(ctx, replayStartKey{}, start))
+		return
+	}
 	cc := &captureContext{humaContext: ctx}
 	next(cc)
 	st := cc.status
 	if st == 0 {
 		st = http.StatusOK
 	}
-	wctx := context.WithoutCancel(c)
-	if st >= 500 {
-		_ = s.store.DeleteIdempotent(wctx, p.WorkspaceID, p.ActorID(), key)
-		return
-	}
-	if err := s.store.FinishIdempotent(wctx, p.WorkspaceID, p.ActorID(), key, st, cc.buf.Bytes()); err != nil {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(c), 5*time.Second)
+	defer cancel()
+	if err := s.store.FinishIdempotent(wctx, start, generation, st, cc.buf.Bytes(), ""); err != nil {
 		s.log.Error("store idempotent response", "error", err)
 	}
 }

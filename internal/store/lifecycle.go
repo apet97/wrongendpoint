@@ -105,7 +105,20 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 			return run(&c.Invitations, `DELETE FROM invitations WHERE expires_at < now() - interval '30 days'`)
 		},
 		func() error {
-			return run(&c.IdempotencyKeys, `DELETE FROM idempotency_keys WHERE actor <> '`+searchRepairActor+`' AND created_at < now() - interval '24 hours'`)
+			return s.Tx(ctx, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `UPDATE idempotency_keys SET response=NULL WHERE replay_id IS NOT NULL
+					AND response IS NOT NULL AND finished_at < now() - interval '24 hours'`); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(ctx, `DELETE FROM idempotency_keys k WHERE actor <> '`+searchRepairActor+`'
+					AND created_at < now() - interval '24 hours'
+					AND coalesce(finished_at, created_at) < now() - interval '24 hours'
+					AND (replay_id IS NULL OR NOT EXISTS (
+						SELECT 1 FROM deliveries d WHERE d.workspace_id=k.workspace_id AND d.replay_id=k.replay_id
+						  AND (d.completed_at IS NULL OR d.completed_at >= now() - interval '24 hours')))`)
+				c.IdempotencyKeys = tag.RowsAffected()
+				return err
+			})
 		},
 		func() error {
 			return run(&c.TestRuns, `DELETE FROM test_runs WHERE created_at < now() - $1::interval`, testRunRetention.String())

@@ -100,12 +100,12 @@ func (s *Store) AddEndpointSecret(ctx context.Context, db DBTX, ws, endpointID, 
 		return nil, err
 	}
 	return queryOne[api.EndpointSecret](ctx, db, `INSERT INTO endpoint_secrets (id, workspace_id, endpoint_id, label, ciphertext, hint, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, label, hint, created_at, expires_at`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, generation, label, hint, created_at, expires_at`,
 		ids.New(), ws, endpointID, label, ct, secrets.Hint(value), expiresAt)
 }
 
 func (s *Store) ListEndpointSecrets(ctx context.Context, ws, endpointID string) ([]api.EndpointSecret, error) {
-	return queryAll[api.EndpointSecret](ctx, s.Pool, `SELECT id, label, hint, created_at, expires_at FROM endpoint_secrets
+	return queryAll[api.EndpointSecret](ctx, s.Pool, `SELECT id, generation, label, hint, created_at, expires_at FROM endpoint_secrets
 		WHERE workspace_id = $1 AND endpoint_id = $2 ORDER BY id DESC`, ws, endpointID)
 }
 
@@ -141,10 +141,12 @@ func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpoint
 	const maxActive = 5
 	type encryptedKey struct {
 		ID         string
+		Generation int64
+		ExpiresAt  *time.Time
 		Ciphertext []byte
 	}
-	keys, err := queryAll[encryptedKey](ctx, db, `SELECT id, ciphertext FROM (
-		SELECT id, ciphertext FROM endpoint_secrets
+	keys, err := queryAll[encryptedKey](ctx, db, `SELECT id, generation, expires_at, ciphertext FROM (
+		SELECT id, generation, expires_at, ciphertext FROM endpoint_secrets
 		WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > statement_timestamp()
 		ORDER BY coalesce(expires_at,'infinity') LIMIT $3) active ORDER BY id DESC`, ws, endpointID, maxActive+1)
 	if err != nil {
@@ -159,7 +161,7 @@ func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpoint
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, signature.Secret{ID: key.ID, Value: string(plain)})
+		out = append(out, signature.Secret{ID: key.ID, Value: string(plain), Generation: key.Generation, ExpiresAt: key.ExpiresAt})
 	}
 	return out, nil
 }
@@ -205,7 +207,7 @@ func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, require
 		return routes, err
 	}
 	dests, err := queryAll[IngestDestination](ctx, s.DB(ctx), `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy, d.dispatch_version,
-		(d.archived_at IS NULL AND (NOT $3 OR d.verified_at IS NOT NULL)) AS usable
+		(d.archived_at IS NULL AND (NOT $3 OR destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version))) AS usable
 		FROM route_destinations rd
 		JOIN routes r ON r.id = rd.route_id AND r.workspace_id = rd.workspace_id
 		JOIN destinations d ON d.id = rd.destination_id AND d.workspace_id = rd.workspace_id

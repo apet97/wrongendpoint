@@ -412,7 +412,7 @@ func (s *Server) registerRouting() {
 			return nil, nil
 		}, status(http.StatusNoContent))
 
-	reg(s, http.MethodPost, "/destinations/{id}/verify", "verify-destination", tag, "Verify ownership of a destination", write,
+	reg(s, http.MethodPost, "/destinations/{id}/verify", "verify-destination", tag, "Verify ownership of a destination", perm(api.RoleMember, "destinations:verify"),
 		func(ctx context.Context, in *IDIn) (*Out[api.DestinationVerification], error) {
 			p := mustPrincipal(ctx)
 			d, err := s.store.GetDestination(ctx, p.WorkspaceID, in.ID, s.requireVerified())
@@ -422,14 +422,17 @@ func (s *Server) registerRouting() {
 			if err := s.audit(ctx, "destination.verify", "destination", d.ID, nil); err != nil {
 				return nil, err
 			}
-			res := s.verifyOwnership(ctx, d)
-			if res.Verified {
-				ok, err := s.store.MarkDestinationVerified(ctx, p.WorkspaceID, d.ID, d.URL, res.Method)
+			res, err := s.verifyOwnership(ctx, p.WorkspaceID, d)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "destination verification")
+			}
+			if res.Verified && res.Method != "not_required" {
+				ok, err := s.store.MarkDestinationVerified(ctx, p.WorkspaceID, d.ID, d.URL, res.Method, d.DispatchVersion)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The destination")
 				}
 				if !ok {
-					return nil, errConflict("destination_changed", "The destination URL changed during the verification. Verify again.")
+					return nil, errConflict("destination_changed", "The destination binding changed during verification. Verify again.")
 				}
 				s.invalidateRoutesOf(ctx, p.WorkspaceID, d.ID)
 			}
@@ -464,6 +467,9 @@ func (s *Server) registerRouting() {
 			}
 			if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"dispatch_version": d.DispatchVersion}); err != nil {
 				return nil, err
+			}
+			if err := s.store.CheckDestinationDispatch(ctx, p.WorkspaceID, d); err != nil {
+				return nil, s.mapStoreErr(err, "destination binding")
 			}
 			protectedResponse := s.protectedDestinationTest(req.URL, send, auth)
 			start := time.Now()
@@ -724,9 +730,9 @@ func (s *Server) registerRouting() {
 		}, describe("Evaluate the visible event representation without sending. Reading the event requires events:read. Rendering a destination also requires destinations:read."))
 }
 
-func (s *Server) verifyOwnership(ctx context.Context, d *api.Destination) api.DestinationVerification {
+func (s *Server) verifyOwnership(ctx context.Context, workspaceID string, d *api.Destination) (api.DestinationVerification, error) {
 	if !s.requireVerified() {
-		return api.DestinationVerification{Verified: true, Method: "not_required", Detail: "This installation does not require destination verification."}
+		return api.DestinationVerification{Verified: true, Method: "not_required", Detail: "This installation does not require destination verification."}, nil
 	}
 	contains := func(resp *outbound.Response) bool {
 		for _, h := range resp.Headers {
@@ -737,6 +743,9 @@ func (s *Server) verifyOwnership(ctx context.Context, d *api.Destination) api.De
 		return strings.Contains(string(resp.Body), d.VerificationCode)
 	}
 	var notes []string
+	if err := s.store.ReserveVerification(ctx, workspaceID, d.ID, d.DispatchVersion); err != nil {
+		return api.DestinationVerification{}, err
+	}
 	resp, err := s.outbound.Do(ctx, outbound.Request{Method: http.MethodPost, URL: d.URL, Timeout: 10 * time.Second, MaxResponseBytes: 16 << 10,
 		Headers: [][2]string{{"Content-Type", "application/json"}, {"X-Wrongendpoint-Verification-Request", "1"}},
 		Body:    []byte(`{"type":"wrongendpoint.destination_verification"}`)})
@@ -744,21 +753,24 @@ func (s *Server) verifyOwnership(ctx context.Context, d *api.Destination) api.De
 	case err != nil:
 		notes = append(notes, "challenge request failed: "+err.Error())
 	case resp.Status >= 200 && resp.Status < 300 && contains(resp):
-		return api.DestinationVerification{Verified: true, Method: "challenge", Detail: "The destination returned the verification code."}
+		return api.DestinationVerification{Verified: true, Method: "challenge", Detail: "The destination returned the verification code."}, nil
 	default:
 		notes = append(notes, "challenge request: HTTP "+http.StatusText(resp.Status)+" without the verification code")
 	}
 	if u, perr := url.Parse(d.URL); perr == nil {
 		wk := u.Scheme + "://" + u.Host + "/.well-known/wrongendpoint-verification"
+		if err := s.store.ReserveVerification(ctx, workspaceID, d.ID, d.DispatchVersion); err != nil {
+			return api.DestinationVerification{}, err
+		}
 		resp, err := s.outbound.Do(ctx, outbound.Request{Method: http.MethodGet, URL: wk, Timeout: 10 * time.Second, MaxResponseBytes: 16 << 10})
 		switch {
 		case err != nil:
 			notes = append(notes, "well-known file request failed: "+err.Error())
 		case resp.Status == http.StatusOK && contains(resp):
-			return api.DestinationVerification{Verified: true, Method: "well_known", Detail: "The verification code was found at " + wk + "."}
+			return api.DestinationVerification{Verified: true, Method: "well_known", Detail: "The verification code was found at " + wk + "."}, nil
 		default:
 			notes = append(notes, "well-known file: not found or without the verification code")
 		}
 	}
-	return api.DestinationVerification{Verified: false, Detail: strings.Join(notes, "; ")}
+	return api.DestinationVerification{Verified: false, Detail: strings.Join(notes, "; ")}, nil
 }

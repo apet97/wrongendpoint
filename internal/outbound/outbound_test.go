@@ -2,13 +2,118 @@ package outbound
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestPhysicalSend(t *testing.T) {
+	for _, tls := range []bool{false, true} {
+		scheme := "http"
+		if tls {
+			scheme = "https"
+		}
+		for _, header := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
+			for _, body := range []string{"", "change state"} {
+				t.Run(scheme+"/"+header+"/"+body, func(t *testing.T) {
+					var mu sync.Mutex
+					var primed string
+					var sends int
+					sink := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
+						defer mu.Unlock()
+						if r.URL.Path == "/prime" {
+							primed = r.RemoteAddr
+							w.WriteHeader(http.StatusNoContent)
+							return
+						}
+						sends++
+						data, err := io.ReadAll(r.Body)
+						if err != nil || string(data) != body || r.Header.Get(header) != "caller-key" {
+							t.Errorf("received an altered request: body %q, read error %v", data, err)
+						}
+						if r.RemoteAddr == primed || r.ProtoMajor != 1 {
+							t.Error("unsafe send must use a fresh HTTP/1 connection")
+						}
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_ = conn.Close()
+					}))
+					c := NewClient(Policy{Mode: "trusted"}, "test")
+					if tls {
+						sink.EnableHTTP2 = true
+						sink.StartTLS()
+						c.transport.TLSClientConfig = sink.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+					} else {
+						sink.Start()
+					}
+					defer sink.Close()
+					if _, err := c.Do(t.Context(), Request{Method: "GET", URL: sink.URL + "/prime"}); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := c.Do(t.Context(), Request{Method: "POST", URL: sink.URL + "/write", Headers: [][2]string{{header, "caller-key"}}, Body: []byte(body)}); err == nil {
+						t.Fatal("the receiver closed the connection without acknowledging the request")
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					if sends != 1 {
+						t.Fatalf("receiver saw %d sends, want one", sends)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestPhysicalSendMeterDetectsTransportReplay(t *testing.T) {
+	var sends atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/prime" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		if sends.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sink.Close()
+	client := sink.Client()
+	resp, err := client.Get(sink.URL + "/prime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	req, err := http.NewRequestWithContext(t.Context(), "POST", sink.URL+"/write", strings.NewReader("fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Idempotency-Key", "caller-enabled-replay")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if sends.Load() != 2 {
+		t.Fatalf("the unsafe control should fail the one-send meter, got %d sends", sends.Load())
+	}
+}
 
 func TestCheckAddrStrict(t *testing.T) {
 	p := &Policy{Mode: "strict"}
@@ -61,6 +166,20 @@ func TestCheckAddrTrustedAndLists(t *testing.T) {
 	for _, s := range []string{"10.20.1.7", "10.20.0.99", "169.254.169.253"} {
 		if err := p.CheckAddr(netip.MustParseAddr(s)); err == nil {
 			t.Errorf("%s must be blocked", s)
+		}
+	}
+}
+
+func TestNativeIPv6LoopbackRequiresExplicitPolicy(t *testing.T) {
+	loopback := netip.IPv6Loopback()
+	for _, p := range []Policy{
+		{Mode: "local"}, {Mode: "strict", AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("::1/128")}},
+	} {
+		if err := p.CheckAddr(loopback); err != nil {
+			t.Fatalf("explicit loopback access rejected: %v", err)
+		}
+		if err := p.CheckAddr(netip.MustParseAddr("::127.0.0.1")); err == nil {
+			t.Fatal("deprecated IPv4-compatible aliases cannot inherit IPv6 loopback access")
 		}
 	}
 }

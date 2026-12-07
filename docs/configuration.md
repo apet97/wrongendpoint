@@ -7,7 +7,10 @@
 | `WE_OIDC_ISSUER` | Exact trusted issuer URL. HTTPS except for loopback development. Unset disables OIDC. |
 | `WE_OIDC_CLIENT_ID` | Required with an issuer. The expected ID-token audience. |
 | `WE_OIDC_CLIENT_SECRET` | Confidential client credential, when required by the provider. |
+| `WE_OIDC_ALLOW_CIDRS` | Comma-separated private networks allowed for the configured issuer. Discovery, authorization, token exchange and JWKS must use the issuer's origin. Explicit loopback issuers can use loopback without this setting. |
 | `WE_OIDC_ALLOW_SIGNUP` | Default `false`. Permit verified new accounts without granting a workspace. Does not override single-user mode. |
+
+For a detached worker, set `WE_WORKER_HEALTH_SOCKET` to an absolute Unix socket path in a directory accessible only to the worker's operating-system user. Set the same path and `WE_ROLE=worker` when running `wrongendpoint-server healthcheck`. The probe checks that the worker has recently polled PostgreSQL and can access its execution tables.
 
 Register `WE_BASE_URL/oidc/callback`. See [account security](authentication.md) before enabling email linking.
 
@@ -66,7 +69,7 @@ separately from the database.
 | `WE_OUTBOUND_ALLOW_PORTS` | empty | Allowed ports. Empty: 80 and 443 in `strict` mode, any port in `trusted` mode |
 | `WE_OUTBOUND_ALLOW_HOSTS` | empty | If set, only these host names are allowed |
 | `WE_OUTBOUND_REQUIRE_HTTPS` | `false` | Refuse `http://` destinations |
-| `WE_DESTINATION_VERIFICATION` | `required` when registration is open, else `off` | `required`: a destination must prove ownership before it receives deliveries. Demo mode always sets `off`, because demo forwarding reaches only the built-in sink |
+| `WE_DESTINATION_VERIFICATION` | `required` | Destinations must prove ownership for their URL and credential revision. Proof expires after 30 days. Changing the URL or credentials requires a new challenge. `off` is an explicit compatibility setting. Demo mode uses the built-in sink. |
 
 ## Limits and defaults for new workspaces
 

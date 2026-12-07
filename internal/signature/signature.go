@@ -52,8 +52,10 @@ type HMACPolicy struct {
 }
 
 type Secret struct {
-	ID    string
-	Value string
+	ID         string
+	Value      string `json:"-"`
+	Generation int64
+	ExpiresAt  *time.Time
 }
 
 type Request struct {
@@ -63,17 +65,19 @@ type Request struct {
 }
 
 type Outcome struct {
-	URLDigest       string `json:"url_digest,omitempty" doc:"SHA-256 of the exact public URL for URL-bound signature schemes."`
-	Status          string `json:"status" enum:"none,valid,invalid,missing,expired,error"`
-	Provider        string `json:"provider"`
-	Reason          string `json:"reason,omitempty" doc:"Human-readable explanation of a non-valid outcome."`
-	Header          string `json:"header,omitempty" doc:"Signature header that was inspected."`
-	Algorithm       string `json:"algorithm,omitempty"`
-	Timestamp       *int64 `json:"timestamp,omitempty" doc:"Signed Unix timestamp, when the scheme has one."`
-	AgeSeconds      *int64 `json:"age_seconds,omitempty" doc:"Age of the signed timestamp at verification time."`
-	Tolerance       int    `json:"tolerance_seconds,omitempty"`
-	MatchedSecretID string `json:"matched_secret_id,omitempty" doc:"Identifier of the secret that produced a matching signature."`
-	SecretsTried    int    `json:"secrets_tried,omitempty"`
+	URLDigest               string     `json:"url_digest,omitempty" doc:"SHA-256 of the exact public URL for URL-bound signature schemes."`
+	Status                  string     `json:"status" enum:"none,valid,invalid,missing,expired,error"`
+	Provider                string     `json:"provider"`
+	Reason                  string     `json:"reason,omitempty" doc:"Human-readable explanation of a non-valid outcome."`
+	Header                  string     `json:"header,omitempty" doc:"Signature header that was inspected."`
+	Algorithm               string     `json:"algorithm,omitempty"`
+	Timestamp               *int64     `json:"timestamp,omitempty" doc:"Signed Unix timestamp, when the scheme has one."`
+	AgeSeconds              *int64     `json:"age_seconds,omitempty" doc:"Age of the signed timestamp at verification time."`
+	Tolerance               int        `json:"tolerance_seconds,omitempty"`
+	MatchedSecretID         string     `json:"matched_secret_id,omitempty" doc:"Identifier of the secret that produced a matching signature."`
+	MatchedSecretGeneration int64      `json:"matched_secret_generation,omitempty" doc:"Stored key generation used at verification."`
+	MatchedSecretExpiresAt  *time.Time `json:"matched_secret_expires_at,omitempty" doc:"Key expiry at the time of verification."`
+	SecretsTried            int        `json:"secrets_tried,omitempty"`
 }
 
 func (c Policy) Validate() error {
@@ -421,6 +425,8 @@ func Verify(cfg Policy, secrets []Secret, req Request, now time.Time) Outcome {
 		for _, got := range candidates {
 			if hmac.Equal(want, got) && res.MatchedSecretID == "" {
 				res.MatchedSecretID = s.ID
+				res.MatchedSecretGeneration = s.Generation
+				res.MatchedSecretExpiresAt = s.ExpiresAt
 				res.Status = StatusValid
 			}
 		}

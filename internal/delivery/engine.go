@@ -54,6 +54,7 @@ type Engine struct {
 
 	wake     chan struct{}
 	inFlight atomic.Int64
+	lastScan atomic.Int64
 	wg       sync.WaitGroup
 
 	OnAttempt         func(workspaceID, deliveryID, status string)
@@ -74,9 +75,15 @@ func (e *Engine) Wake() {
 
 func (e *Engine) InFlight() int { return int(e.inFlight.Load()) }
 
+func (e *Engine) Healthy() bool {
+	last := e.lastScan.Load()
+	return last != 0 && time.Since(time.Unix(0, last)) <= 2*max(e.cfg.PollInterval, e.cfg.ReapInterval)+time.Second
+}
+
 func (e *Engine) Run(ctx context.Context) error {
 	attemptCtx, cancelAttempts := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelAttempts()
+	defer e.lastScan.Store(0)
 
 	poll := time.NewTicker(e.cfg.PollInterval)
 	defer poll.Stop()
@@ -126,6 +133,7 @@ func (e *Engine) reap(ctx context.Context) {
 			}
 			return
 		}
+		e.lastScan.Store(time.Now().UnixNano())
 		for _, r := range reaped {
 			metrics.DeliveryLeasesReaped.Inc()
 			metrics.DeliveryAttempts.WithLabelValues("lost").Inc()
@@ -158,6 +166,7 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 		}
 		return
 	}
+	e.lastScan.Store(time.Now().UnixNano())
 	rand.Shuffle(len(dests), func(i, j int) { dests[i], dests[j] = dests[j], dests[i] })
 	perDest := free
 	if len(dests) > 1 {
@@ -287,10 +296,22 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			break
 		}
 		o.FilteredRequest = true
-		o.ProtectedRequest = c.OriginalReplay || e.store.ProtectedDispatch(req.URL, send)
+		o.ProtectedRequest = c.OriginalReplay || c.Auth.Type != "none" || e.store.ProtectedDispatch(req.URL, send)
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
 		if !time.Now().Before(c.SendBy) {
 			log.Warn("claim no longer has time for the request; leaving it for lease recovery")
+			return
+		}
+		reserveCtx, cancelReserve := context.WithDeadline(ctx, c.SendBy)
+		reserved, err := e.store.ReserveDeliveryTransmission(reserveCtx, c, e.cfg.WorkerID, o.ProtectedRequest)
+		cancelReserve()
+		if err != nil {
+			log.Error("reserve delivery transmission", "error", err)
+			return
+		}
+		if !reserved {
+			// The lease may already have been reaped or the destination may
+			// have changed. Let the claim/reaper lifecycle handle either.
 			return
 		}
 		requestCtx, cancel := context.WithDeadline(ctx, c.SendBy.Add(time.Duration(c.Dest.TimeoutMs)*time.Millisecond))

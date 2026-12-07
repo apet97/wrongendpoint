@@ -147,8 +147,10 @@ Collections are ordered newest first and use cursor pagination: pass ` + "`next_
 ## Idempotency
 
 POST operations that create resources or trigger deliveries accept an ` + "`Idempotency-Key`" + ` header
-(up to 200 characters). A repeated request with the same key and body returns the stored response
-for 24 hours; the same key with a different body is rejected with ` + "`409 idempotency_key_reused`" + `.
+(up to 200 characters). A repeated request with the same key and request returns the stored response
+for up to 24 hours. The same key with a different request returns ` + "`409 idempotency_key_reused`" + `.
+A replay key stays reserved while its deliveries are open and for at least 24 hours after they complete.
+If the response has expired, the reserved key returns ` + "`409 idempotency_response_unavailable`" + `.
 
 ## Limits
 

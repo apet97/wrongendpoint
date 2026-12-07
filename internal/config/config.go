@@ -15,13 +15,14 @@ import (
 var Version = "dev"
 
 type Config struct {
-	OIDC          OIDCConfig
-	DatabaseURL   string
-	ListenAddr    string
-	BaseURL       *url.URL
-	IngestBaseURL *url.URL
-	SecretKey     []byte
-	Role          string
+	OIDC               OIDCConfig
+	DatabaseURL        string
+	ListenAddr         string
+	BaseURL            *url.URL
+	IngestBaseURL      *url.URL
+	SecretKey          []byte
+	Role               string
+	WorkerHealthSocket string
 
 	SingleUser   bool
 	Registration string
@@ -125,6 +126,7 @@ func Load() (*Config, error) {
 		DatabaseURL:             env("WE_DATABASE_URL", ""),
 		ListenAddr:              env("WE_LISTEN_ADDR", ":8080"),
 		Role:                    env("WE_ROLE", "all"),
+		WorkerHealthSocket:      env("WE_WORKER_HEALTH_SOCKET", ""),
 		Registration:            env("WE_REGISTRATION", "invite"),
 		SetupToken:              env("WE_SETUP_TOKEN", ""),
 		DestinationVerification: env("WE_DESTINATION_VERIFICATION", ""),
@@ -139,6 +141,9 @@ func Load() (*Config, error) {
 	case "all", "api", "worker":
 	default:
 		fail(fmt.Errorf("WE_ROLE: %q must be all, api or worker", c.Role))
+	}
+	if c.WorkerHealthSocket != "" && c.Role != "worker" {
+		fail(errors.New("WE_WORKER_HEALTH_SOCKET requires WE_ROLE=worker"))
 	}
 	switch c.Registration {
 	case "closed", "invite", "open":
@@ -224,11 +229,7 @@ func Load() (*Config, error) {
 	}
 
 	if c.DestinationVerification == "" {
-		if c.Registration == "open" || c.Demo {
-			c.DestinationVerification = "required"
-		} else {
-			c.DestinationVerification = "off"
-		}
+		c.DestinationVerification = "required"
 	}
 	switch c.DestinationVerification {
 	case "off", "required":

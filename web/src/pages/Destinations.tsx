@@ -288,7 +288,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                 <h2 className="grow">Verify ownership</h2>
               </div>
               <div className="panel-body col">
-                <p className="muted">This installation only forwards to destinations whose owner has proven control. Make the destination return this code, then verify:</p>
+                <p className="muted">Make the destination return this code, then verify. Proof expires after 30 days or when the URL or credentials change.</p>
                 <CodeBlock code={d.verification_code} />
                 <p className="muted">
                   Either answer the request <code>POST {new URL(d.url).pathname}</code> that carries the header <code>X-WrongEndpoint-Verification-Request: 1</code> with a 2xx response whose body or <code>X-WrongEndpoint-Verification</code> header contains the code, or
@@ -342,7 +342,9 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
             <div className="k">Rate limit</div><div className="v">{d.rate_limit_per_sec ? `${d.rate_limit_per_sec}/s` : 'unlimited'}</div>
             <div className="k">Retries</div><div className="v">{d.retry_policy.max_attempts} attempts, first retry after {ms(d.retry_policy.initial_backoff_ms)}, ×{d.retry_policy.multiplier}, at most {ms(d.retry_policy.max_backoff_ms)}, give up after {ms(d.retry_policy.max_age_seconds * 1000)}</div>
             <div className="k">Retry on</div><div className="v">{(d.retry_policy.retry_on_status ?? []).join(', ')}{d.retry_policy.retry_on_network_error ? ', network errors' : ''}</div>
-            <div className="k">Verified</div><div className="v">{d.verified_at ? `${dateTime(d.verified_at)} (${d.verification_method})` : d.verified ? 'not required' : 'no'}</div>
+            <div className="k">Ownership proof</div><div className="v">
+              {d.verification_expires_at ? `${d.verified ? 'Valid until' : 'Expired'} ${dateTime(d.verification_expires_at)}` : d.verified ? 'Optional on this installation' : 'Required'}
+            </div>
           </div>
           <div className="panel">
             <div className="panel-head">

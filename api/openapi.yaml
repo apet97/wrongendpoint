@@ -903,6 +903,10 @@ components:
         verification_code:
           description: Value the destination must return to prove ownership.
           type: string
+        verification_expires_at:
+          description: Expiration of the proof for this destination URL and credential revision.
+          format: date-time
+          type: string
         verification_method:
           type: string
         verified:
@@ -1449,6 +1453,10 @@ components:
           description: After this time the secret is no longer used for verification.
           format: date-time
           type: string
+        generation:
+          description: The key generation assigned when this signing credential was created.
+          format: int64
+          type: integer
         hint:
           description: Last characters of the secret.
           type: string
@@ -1459,6 +1467,7 @@ components:
           type: string
       required:
         - id
+        - generation
         - label
         - hint
         - created_at
@@ -1510,6 +1519,7 @@ components:
             gone: Select a resource that is still available.
             idempotency_in_progress: Retry the same request after Retry-After.
             idempotency_key_reused: Use a new key for a different request.
+            idempotency_response_unavailable: Inspect the original operation before starting another one.
             insufficient_role: Ask an owner for a role that permits this operation.
             insufficient_scope: Use a token with the required scope.
             internal_error: Give the request ID to the operator.
@@ -1546,6 +1556,7 @@ components:
             unavailable: Retry later with backoff.
             unsupported_media_type: Send a documented Content-Type.
             validation_failed: Correct the fields listed in the problem details.
+            verification_budget_exhausted: Wait five minutes before requesting another verification probe.
             workspace_expired: Choose an active workspace.
             workspace_not_found: Choose a workspace you belong to.
             workspace_required: Set the X-WrongEndpoint-Workspace header.
@@ -1576,6 +1587,7 @@ components:
             - gone
             - idempotency_in_progress
             - idempotency_key_reused
+            - idempotency_response_unavailable
             - insufficient_role
             - insufficient_scope
             - internal_error
@@ -1612,6 +1624,7 @@ components:
             - unavailable
             - unsupported_media_type
             - validation_failed
+            - verification_budget_exhausted
             - workspace_expired
             - workspace_not_found
             - workspace_required
@@ -4715,6 +4728,14 @@ components:
         header:
           description: Signature header that was inspected.
           type: string
+        matched_secret_expires_at:
+          description: Key expiry at the time of verification.
+          format: date-time
+          type: string
+        matched_secret_generation:
+          description: Stored key generation used at verification.
+          format: int64
+          type: integer
         matched_secret_id:
           description: Identifier of the secret that produced a matching signature.
           type: string
@@ -4941,8 +4962,10 @@ info:
     ## Idempotency
 
     POST operations that create resources or trigger deliveries accept an `Idempotency-Key` header
-    (up to 200 characters). A repeated request with the same key and body returns the stored response
-    for 24 hours; the same key with a different body is rejected with `409 idempotency_key_reused`.
+    (up to 200 characters). A repeated request with the same key and request returns the stored response
+    for up to 24 hours. The same key with a different request returns `409 idempotency_key_reused`.
+    A replay key stays reserved while its deliveries are open and for at least 24 hours after they complete.
+    If the response has expired, the reserved key returns `409 idempotency_response_unavailable`.
 
     ## Limits
 
@@ -6282,6 +6305,10 @@ paths:
                         verification_code:
                           description: Value the destination must return to prove ownership.
                           type: string
+                        verification_expires_at:
+                          description: Expiration of the proof for this destination URL and credential revision.
+                          format: date-time
+                          type: string
                         verification_method:
                           type: string
                         verified:
@@ -6583,7 +6610,7 @@ paths:
       description: |-
         Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`; the destination must answer 2xx and return the destination's `verification_code` in the `X-WrongEndpoint-Verification` response header or in the response body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification` on the destination host. The code is never sent to the destination, so an echo service cannot pass.
 
-        Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.
+        Requires workspace role `member` or higher. API tokens need the `destinations:verify` scope.
       operationId: verify-destination
       parameters:
         - description: Resource identifier.
@@ -6614,7 +6641,7 @@ paths:
       tags:
         - Destinations
       x-required-role: member
-      x-required-scope: destinations:write
+      x-required-scope: destinations:verify
   /endpoints:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `endpoints:read` scope.

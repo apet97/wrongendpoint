@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,10 +23,13 @@ type DestinationRow struct {
 	Pending             int64
 	Running             int64
 	Dead                int64
+	PositiveProof       bool
 }
 
-const destinationCols = `d.dispatch_version,d.id, d.project_id, d.name, d.description, d.url, d.auth_type, d.auth_hint, d.timeout_ms, d.max_concurrency,
+const destinationCols = `destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version) AS positive_proof,
+	d.dispatch_version,d.id, d.project_id, d.name, d.description, d.url, d.auth_type, d.auth_hint, d.timeout_ms, d.max_concurrency,
 	d.rate_limit_per_sec, d.retry_policy, d.paused, d.verified_at, d.verification_method, d.verification_code, d.archived_at,
+	CASE WHEN d.proof_revision=d.dispatch_version THEN d.verified_at + interval '720 hours' END AS verification_expires_at,
 	CASE WHEN br.destination_id IS NOT NULL THEN jsonb_build_object('consecutive_failures',br.threshold,'cooldown_seconds',br.cooldown) END AS circuit_breaker,
  CASE WHEN br.destination_id IS NULL THEN 'disabled' WHEN br.open_until IS NULL THEN 'closed' WHEN br.open_until>now() THEN 'open' ELSE 'half_open' END AS circuit_state,br.open_until,
  d.created_at, d.updated_at, st.consecutive_failures, st.last_success_at, st.last_failure_at, st.last_error,
@@ -37,7 +41,7 @@ const destinationFrom = ` FROM destinations d JOIN destination_state st ON st.de
 
 func (r *DestinationRow) finish(requireVerified bool) *api.Destination {
 	d := &r.Destination
-	d.Verified = !requireVerified || d.VerifiedAt != nil
+	d.Verified = !requireVerified || r.PositiveProof
 	h := api.DestinationHealth{
 		ConsecutiveFailures: r.ConsecutiveFailures, LastSuccessAt: r.LastSuccessAt, LastFailureAt: r.LastFailureAt,
 		CircuitState: r.CircuitState, OpenUntil: r.OpenUntil, LastError: summaryDiagnostic(r.LastError), Pending: r.Pending, Running: r.Running, Dead: r.Dead,
@@ -162,13 +166,56 @@ func (s *Store) UpdateDestination(ctx context.Context, ws string, d *api.Destina
 	return setBreaker(ctx, s.DB(ctx), d.ID, b.CircuitBreaker)
 }
 
-func (s *Store) MarkDestinationVerified(ctx context.Context, ws, id, url, method string) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE destinations SET verified_at = now(), verification_method = $4, updated_at = now()
-		WHERE workspace_id = $1 AND id = $2 AND url = $3`, ws, id, url, method)
+func (s *Store) MarkDestinationVerified(ctx context.Context, ws, id, url, method string, revision int64) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE destinations SET verified_at = statement_timestamp(), verification_method = $4,
+		proof_revision=dispatch_version+1, updated_at = now()
+		WHERE workspace_id=$1 AND id=$2 AND url=$3 AND dispatch_version=$5
+		  AND archived_at IS NULL AND $4 IN ('challenge','well_known')`, ws, id, url, method, revision)
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+var ErrVerificationBudget = errors.New("destination verification budget exhausted")
+
+// ReserveVerification charges one probe before DNS or a connection. The
+// transaction charges both scopes or neither, with a consistent lock order
+// from the destination to the workspace counter and destination counter.
+func (s *Store) ReserveVerification(ctx context.Context, ws, id string, revision int64) error {
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		var window time.Time
+		err := tx.QueryRow(ctx, `SELECT date_bin('5 minutes',clock_timestamp(),'2000-01-01'::timestamptz)
+			FROM destinations WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3 AND archived_at IS NULL
+			FOR SHARE`, ws, id, revision).Scan(&window)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO verification_usage AS v(workspace_id,window_start,sends) VALUES ($1,$2,1)
+			ON CONFLICT (workspace_id) DO UPDATE SET window_start=greatest(v.window_start,$2),
+				sends=CASE WHEN v.window_start<$2 THEN 1 ELSE v.sends+1 END
+			WHERE v.window_start<$2 OR v.sends<30`, ws, window)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrVerificationBudget
+		}
+		tag, err = tx.Exec(ctx, `UPDATE destination_state SET verification_window_start=greatest(verification_window_start,$3),
+			verification_sends=CASE WHEN verification_window_start IS NULL OR verification_window_start<$3 THEN 1 ELSE verification_sends+1 END
+			WHERE workspace_id=$1 AND destination_id=$2
+			  AND (verification_window_start IS NULL OR verification_window_start<$3 OR verification_sends<6)`, ws, id, window)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrVerificationBudget
+		}
+		return nil
+	})
 }
 
 func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
@@ -194,9 +241,27 @@ func (s *Store) DestinationForDispatch(ctx context.Context, ws, id string, requi
 	return d, auth, err
 }
 
+func (s *Store) CheckDestinationDispatch(ctx context.Context, ws string, d *api.Destination) error {
+	var allowed bool
+	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM destinations
+		WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3 AND archived_at IS NULL
+		  AND (NOT $4 OR destination_proven(verified_at,verification_method,proof_revision,dispatch_version)))`,
+		ws, d.ID, d.DispatchVersion, s.requireVerified).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrConflict
+	}
+	return nil
+}
+
 func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAuth, error) {
-	if authType == "none" || len(ct) == 0 {
+	if authType == "none" && len(ct) == 0 {
 		return &api.DestinationAuth{Type: "none"}, nil
+	}
+	if len(ct) == 0 {
+		return nil, errors.New("destination credentials are unavailable")
 	}
 	raw, err := s.Box.Open(ct, destinationAuthContext(ws, id))
 	if err != nil {
@@ -205,6 +270,9 @@ func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAu
 	var auth api.DestinationAuth
 	if err := json.Unmarshal(raw, &auth); err != nil {
 		return nil, err
+	}
+	if auth.Type != authType {
+		return nil, errors.New("stored destination credential type does not match its binding")
 	}
 	return &auth, nil
 }

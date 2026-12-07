@@ -2,6 +2,9 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -9,6 +12,30 @@ import (
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/internal/testutil/oidcfixture"
 )
+
+func TestOIDCEgressRejectsDiscoveredPeer(t *testing.T) {
+	other := newSink(t)
+	issuer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		issuerURL := "http://" + r.Host
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": issuerURL, "authorization_endpoint": issuerURL + "/authorize",
+			"token_endpoint": other.URL + "/token", "jwks_uri": other.URL + "/keys",
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	}))
+	issuer.Start()
+	defer issuer.Close()
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) {
+		c.OIDC = config.OIDCConfig{Issuer: issuer.URL, ClientID: "fixture", ClientSecret: "fixture"}
+	}})
+	if code := f.env.NewClient().Post("/auth/oidc/start", nil).Want(503).Code(); code != "oidc_unavailable" {
+		t.Fatalf("discovered origin returned %s", code)
+	}
+	if other.Count() != 0 {
+		t.Fatal("unapproved identity provider received traffic")
+	}
+}
 
 func oidcEnv(t *testing.T, signup bool) (*fixture, *oidcfixture.Issuer) {
 	t.Helper()

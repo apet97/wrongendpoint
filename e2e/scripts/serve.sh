@@ -18,7 +18,11 @@ fi
 export WE_ROLE=all
 export WE_SECRET_KEY="ZTJlLW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE="
 export WE_SETUP_TOKEN="${WE_SETUP_TOKEN:?supply the fixture bootstrap credential}"
-export WE_OUTBOUND_MODE="trusted"
+export WE_OUTBOUND_MODE="strict"
+export WE_OUTBOUND_ALLOW_CIDRS="127.0.0.0/8,::1/128"
+export WE_OUTBOUND_ALLOW_HOSTS="127.0.0.1,localhost"
+export WE_OUTBOUND_ALLOW_PORTS="$WE_E2E_PORT"
+export WE_DESTINATION_VERIFICATION="off"
 export WE_REGISTRATION="invite"
 export WE_LOG_LEVEL="warn"
 export WE_WORKER_POLL_INTERVAL_MS="200"

@@ -115,8 +115,8 @@ func TestDestinationOwnershipVerification(t *testing.T) {
 	_, e2 := send(t, epURL, `{}`, nil)
 	f.waitDeliveries("&event_id="+e2, "succeeded", 1, 10*time.Second)
 	f.c.Post("/destinations/"+id+"/test", nil).Want(200)
-	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": sink.URL + "/other"}).Want(200).Map(); d["verified"] != true {
-		t.Fatal("same host must stay verified")
+	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": sink.URL + "/other"}).Want(200).Map(); d["verified"] != false {
+		t.Fatal("a different path on the same host must be verified again")
 	}
 	other := newSink(t)
 	if d := f.c.Patch("/destinations/"+id, map[string]any{"url": other.URL + "/hook", "auth": map[string]any{"type": "none"}}).Want(200).Map(); d["verified"] != false {
@@ -284,20 +284,29 @@ func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	dbURL := testutil.NewDatabase(t)
-	api := testutil.Start(t, testutil.Options{DBURL: dbURL, Config: func(c *testutilConfig) { c.Role = "api" }})
+	api := testutil.Start(t, testutil.Options{DBURL: dbURL, Config: func(c *testutilConfig) {
+		c.Role, c.DestinationVerification = "api", "required"
+	}})
 	f := &fixture{t: t, env: api, c: api.Setup()}
 
 	sink := newSink(t)
 	inFlight := make(chan struct{}, 1)
-	sink.setHandler(func(n int, _ received) (int, string, time.Duration) {
-		if n == 1 {
+	epID, epURL := f.endpoint(nil)
+	destination := f.destination("d", sink.URL, map[string]any{"timeout_ms": 5000, "retry_policy": fastRetry(3)})
+	path := "/destinations/" + destination
+	verificationCode := f.c.Get(path).Want(200).Str("verification_code")
+	sink.setHandler(func(n int, r received) (int, string, time.Duration) {
+		if r.Header.Get("X-Wrongendpoint-Verification-Request") == "1" {
+			return 200, verificationCode, 0
+		}
+		if n == 2 {
 			inFlight <- struct{}{}
 			return 200, "processed, but the worker will never know", 3 * time.Second
 		}
 		return 200, "ok", 0
 	})
-	epID, epURL := f.endpoint(nil)
-	f.route(epID, []string{f.destination("d", sink.URL, map[string]any{"timeout_ms": 5000, "retry_policy": fastRetry(3)})}, nil)
+	f.c.Post(path+"/verify", nil).Want(200)
+	f.route(epID, []string{destination}, nil)
 	_, eventID := send(t, epURL, `{"must":"arrive"}`, nil)
 
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
@@ -323,7 +332,9 @@ func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 		t.Fatalf("after the kill the delivery is still leased to the dead worker, got %v", d["status"])
 	}
 
-	testutil.Start(t, testutil.Options{DBURL: dbURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
+	testutil.Start(t, testutil.Options{DBURL: dbURL, Config: func(c *testutilConfig) {
+		c.Role, c.DestinationVerification = "worker", "required"
+	}})
 	done := f.waitDeliveries("&event_id="+eventID, "succeeded", 1, 30*time.Second)[0]
 	attempts := f.c.Get("/deliveries/" + done["id"].(string)).Want(200).Map()["attempts"].([]any)
 	if len(attempts) != 2 || attempts[0].(map[string]any)["status"] != "lost" || attempts[1].(map[string]any)["status"] != "succeeded" {
@@ -333,7 +344,7 @@ func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 		t.Fatal("the recovery must have been done by a different worker")
 	}
 	reqs := sink.Requests()
-	if len(reqs) != 2 || reqs[0].DeliveryID != reqs[1].DeliveryID {
-		t.Fatalf("the destination sees the delivery twice with the same id: %+v", reqs)
+	if len(reqs) != 3 || reqs[0].DeliveryID != "" || reqs[1].DeliveryID == "" || reqs[1].DeliveryID != reqs[2].DeliveryID {
+		t.Fatalf("the destination sees one challenge and two deliveries with the same id: %+v", reqs)
 	}
 }

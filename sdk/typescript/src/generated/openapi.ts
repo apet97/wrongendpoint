@@ -618,7 +618,7 @@ export interface paths {
          * Verify ownership of a destination
          * @description Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`; the destination must answer 2xx and return the destination's `verification_code` in the `X-WrongEndpoint-Verification` response header or in the response body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification` on the destination host. The code is never sent to the destination, so an echo service cannot pass.
          *
-         *     Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.
+         *     Requires workspace role `member` or higher. API tokens need the `destinations:verify` scope.
          */
         post: operations["verify-destination"];
         delete?: never;
@@ -2583,6 +2583,11 @@ export interface components {
             url: string;
             /** @description Value the destination must return to prove ownership. */
             verification_code: string;
+            /**
+             * Format: date-time
+             * @description Expiration of the proof for this destination URL and credential revision.
+             */
+            verification_expires_at?: string;
             verification_method: string;
             /** @description True when ownership is verified or this installation does not require verification. */
             verified: boolean;
@@ -2846,6 +2851,11 @@ export interface components {
              * @description After this time the secret is no longer used for verification.
              */
             expires_at?: string;
+            /**
+             * Format: int64
+             * @description The key generation assigned when this signing credential was created.
+             */
+            generation: number;
             /** @description Last characters of the secret. */
             hint: string;
             /** Format: uuid */
@@ -2888,6 +2898,7 @@ export interface components {
              *     gone: Select a resource that is still available.
              *     idempotency_in_progress: Retry the same request after Retry-After.
              *     idempotency_key_reused: Use a new key for a different request.
+             *     idempotency_response_unavailable: Inspect the original operation before starting another one.
              *     insufficient_role: Ask an owner for a role that permits this operation.
              *     insufficient_scope: Use a token with the required scope.
              *     internal_error: Give the request ID to the operator.
@@ -2924,12 +2935,13 @@ export interface components {
              *     unavailable: Retry later with backoff.
              *     unsupported_media_type: Send a documented Content-Type.
              *     validation_failed: Correct the fields listed in the problem details.
+             *     verification_budget_exhausted: Wait five minutes before requesting another verification probe.
              *     workspace_expired: Choose an active workspace.
              *     workspace_not_found: Choose a workspace you belong to.
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -4262,6 +4274,16 @@ export interface components {
             algorithm?: string;
             /** @description Signature header that was inspected. */
             header?: string;
+            /**
+             * Format: date-time
+             * @description Key expiry at the time of verification.
+             */
+            matched_secret_expires_at?: string;
+            /**
+             * Format: int64
+             * @description Stored key generation used at verification.
+             */
+            matched_secret_generation?: number;
             /** @description Identifier of the secret that produced a matching signature. */
             matched_secret_id?: string;
             provider: string;
@@ -5527,6 +5549,11 @@ export interface operations {
                             url?: string;
                             /** @description Value the destination must return to prove ownership. */
                             verification_code?: string;
+                            /**
+                             * Format: date-time
+                             * @description Expiration of the proof for this destination URL and credential revision.
+                             */
+                            verification_expires_at?: string;
                             verification_method?: string;
                             /** @description True when ownership is verified or this installation does not require verification. */
                             verified?: boolean;

@@ -9,7 +9,7 @@ import (
 var AllScopes = []string{
 	"diagnostics:original", "events:read", "events:write", "events:reveal",
 	"endpoints:read", "endpoints:write",
-	"destinations:read", "destinations:write",
+	"destinations:read", "destinations:write", "destinations:verify",
 	"routes:read", "routes:write",
 	"deliveries:read", "deliveries:write",
 	"replays:write", "replays:release-original",

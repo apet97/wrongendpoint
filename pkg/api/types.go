@@ -219,11 +219,12 @@ type EndpointPatch struct {
 }
 
 type EndpointSecret struct {
-	ID        string     `json:"id" format:"uuid"`
-	Label     string     `json:"label"`
-	Hint      string     `json:"hint" doc:"Last characters of the secret."`
-	CreatedAt time.Time  `json:"created_at"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"After this time the secret is no longer used for verification."`
+	ID         string     `json:"id" format:"uuid"`
+	Generation int64      `json:"generation" doc:"The key generation assigned when this signing credential was created."`
+	Label      string     `json:"label"`
+	Hint       string     `json:"hint" doc:"Last characters of the secret."`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty" doc:"After this time the secret is no longer used for verification."`
 }
 
 type Event struct {
@@ -351,28 +352,29 @@ type DestinationHealth struct {
 }
 
 type Destination struct {
-	DispatchVersion    int64             `json:"-"`
-	CircuitBreaker     *CircuitBreaker   `json:"circuit_breaker,omitempty"`
-	ID                 string            `json:"id" format:"uuid"`
-	ProjectID          *string           `json:"project_id,omitempty" format:"uuid"`
-	Name               string            `json:"name"`
-	Description        string            `json:"description"`
-	URL                string            `json:"url"`
-	AuthType           string            `json:"auth_type" enum:"none,bearer,basic,header,hmac"`
-	AuthHint           string            `json:"auth_hint" doc:"Non-secret description of the stored credentials."`
-	TimeoutMs          int               `json:"timeout_ms"`
-	MaxConcurrency     int               `json:"max_concurrency"`
-	RateLimitPerSec    float64           `json:"rate_limit_per_sec" doc:"0 means unlimited."`
-	RetryPolicy        RetryPolicy       `json:"retry_policy"`
-	Paused             bool              `json:"paused"`
-	Verified           bool              `json:"verified" db:"-" doc:"True when ownership is verified or this installation does not require verification."`
-	VerifiedAt         *time.Time        `json:"verified_at,omitempty"`
-	VerificationMethod string            `json:"verification_method"`
-	VerificationCode   string            `json:"verification_code" doc:"Value the destination must return to prove ownership."`
-	ArchivedAt         *time.Time        `json:"archived_at,omitempty"`
-	Health             DestinationHealth `json:"health" db:"-"`
-	CreatedAt          time.Time         `json:"created_at"`
-	UpdatedAt          time.Time         `json:"updated_at"`
+	DispatchVersion       int64             `json:"-"`
+	CircuitBreaker        *CircuitBreaker   `json:"circuit_breaker,omitempty"`
+	ID                    string            `json:"id" format:"uuid"`
+	ProjectID             *string           `json:"project_id,omitempty" format:"uuid"`
+	Name                  string            `json:"name"`
+	Description           string            `json:"description"`
+	URL                   string            `json:"url"`
+	AuthType              string            `json:"auth_type" enum:"none,bearer,basic,header,hmac"`
+	AuthHint              string            `json:"auth_hint" doc:"Non-secret description of the stored credentials."`
+	TimeoutMs             int               `json:"timeout_ms"`
+	MaxConcurrency        int               `json:"max_concurrency"`
+	RateLimitPerSec       float64           `json:"rate_limit_per_sec" doc:"0 means unlimited."`
+	RetryPolicy           RetryPolicy       `json:"retry_policy"`
+	Paused                bool              `json:"paused"`
+	Verified              bool              `json:"verified" db:"-" doc:"True when ownership is verified or this installation does not require verification."`
+	VerifiedAt            *time.Time        `json:"verified_at,omitempty"`
+	VerificationExpiresAt *time.Time        `json:"verification_expires_at,omitempty" doc:"Expiration of the proof for this destination URL and credential revision."`
+	VerificationMethod    string            `json:"verification_method"`
+	VerificationCode      string            `json:"verification_code" doc:"Value the destination must return to prove ownership."`
+	ArchivedAt            *time.Time        `json:"archived_at,omitempty"`
+	Health                DestinationHealth `json:"health" db:"-"`
+	CreatedAt             time.Time         `json:"created_at"`
+	UpdatedAt             time.Time         `json:"updated_at"`
 }
 
 type DestinationInput struct {

@@ -8,7 +8,7 @@ import { settingsTabs } from './Settings.navigation';
 import { useSession, useWorkspace } from '../session';
 import { AlertsTab } from './Alerts';
 
-const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'destinations:read', 'destinations:write', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin'];
+const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'destinations:read', 'destinations:write', 'destinations:verify', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin'];
 const READ_ONLY = SCOPES.filter((s) => s.endsWith(':read'));
 
 function WorkspaceTab() {

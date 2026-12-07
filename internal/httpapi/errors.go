@@ -129,6 +129,10 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return errLimit("An endpoint can have at most five active signing secrets. Remove a key or rotate with zero hours of overlap.")
 	case errors.Is(err, store.ErrConflict):
 		return errConflict("conflict", what+" conflicts with an existing resource.")
+	case errors.Is(err, store.ErrStartInProgress):
+		return errConflict("idempotency_in_progress", "A request with this Idempotency-Key is still in progress.")
+	case errors.Is(err, store.ErrVerificationBudget):
+		return newError(http.StatusTooManyRequests, "verification_budget_exhausted", "The verification probe budget is exhausted. Try again in five minutes.")
 	case outbound.IsBlocked(err):
 		return newError(http.StatusUnprocessableEntity, "destination_not_allowed", err.Error())
 	}

@@ -98,7 +98,7 @@ func (s *Store) ReserveAlerts(ctx context.Context, requireVerified bool) ([]Aler
 			var authType string
 			var cipher []byte
 			var ms int
-			if err = tx.QueryRow(ctx, `select url,auth_type,auth_ciphertext,timeout_ms,paused or archived_at is not null or ($3 and verified_at is null) from destinations where workspace_id=$1 and id=$2`, r.WorkspaceID, r.DestinationID, requireVerified).Scan(&entry.URL, &authType, &cipher, &ms, &entry.Blocked); err != nil {
+			if err = tx.QueryRow(ctx, `select url,auth_type,auth_ciphertext,timeout_ms,paused or archived_at is not null or ($3 and not destination_proven(verified_at,verification_method,proof_revision,dispatch_version)) from destinations where workspace_id=$1 and id=$2`, r.WorkspaceID, r.DestinationID, requireVerified).Scan(&entry.URL, &authType, &cipher, &ms, &entry.Blocked); err != nil {
 				return err
 			}
 			entry.Timeout = time.Duration(ms) * time.Millisecond

@@ -288,8 +288,43 @@ func TestCLILocalTestAlwaysRequiresReveal(t *testing.T) {
 	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "config.json")}
 	r.ok("login", "--url", f.env.BaseURL, "--token", token)
 	code, _, stderr := r.run("test", "run", tc, "--no-report")
+	if code == 0 || !strings.Contains(stderr, "--target-url") || len(sink.Requests()) != 0 {
+		t.Fatalf("local run without consent: exit %d, %d requests, %s", code, len(sink.Requests()), stderr)
+	}
+	code, _, stderr = r.run("test", "run", tc, "--target-url", sink.URL, "--no-report")
 	if code == 0 || !strings.Contains(stderr, "events:reveal") || len(sink.Requests()) != 0 {
 		t.Fatalf("local run without reveal: exit %d, %d requests, %s", code, len(sink.Requests()), stderr)
+	}
+}
+
+func TestSavedRequestEgressUsesOnlyExplicitLoopbackTarget(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	saved, consented := newSink(t), newSink(t)
+	consented.setHandler(func(_ int, _ received) (int, string, time.Duration) { return 200, "approved", 0 })
+	tc := f.c.Post("/test-cases", map[string]any{
+		"name": "CLI consent", "target": map[string]string{"type": "url", "url": saved.URL},
+		"request":    map[string]string{"method": "POST", "body": "fixture"},
+		"assertions": []map[string]string{{"type": "status", "value": "200"}},
+	}).Want(201).Str("id")
+	r := &cliRunner{t: t, env: f.env, config: filepath.Join(t.TempDir(), "config.json")}
+	token := f.c.Post("/tokens", map[string]any{"name": "test runner", "scopes": []string{"*"}}).Want(201).Str("secret")
+	r.ok("login", "--url", f.env.BaseURL, "--token", token)
+	if code, _, _ := r.run("test", "run", tc, "--no-report"); code == 0 {
+		t.Fatal("a saved URL was accepted as local operator consent")
+	}
+	r.ok("test", "run", tc, "--target-url", consented.URL, "--no-report")
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, saved.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	if code, _, _ := r.run("test", "run", tc, "--target-url", redirect.URL, "--no-report"); code == 0 {
+		t.Fatal("the runner followed a redirect to the unapproved saved target")
+	}
+	if code, _, _ := r.run("test", "run", tc, "--target-url", "http://192.0.2.2:8080", "--no-report"); code == 0 {
+		t.Fatal("nonlocal address accepted")
+	}
+	if saved.Count() != 0 || consented.Count() != 1 {
+		t.Fatalf("saved target received %d requests, consented target received %d", saved.Count(), consented.Count())
 	}
 }
 

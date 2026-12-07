@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -32,7 +35,16 @@ func (s *Server) issuer(ctx context.Context) (*issuerRuntime, error) {
 		return r, nil
 	}
 	cfg := s.cfg.OIDC
-	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	issuerURL, err := url.Parse(cfg.Issuer)
+	if err != nil || !config.OIDCURLAllowed(cfg.Issuer, true) {
+		return nil, newError(503, "oidc_unavailable", "The configured identity provider URL is invalid.")
+	}
+	policy := outbound.Policy{Origin: cfg.Issuer, RequireHTTPS: issuerURL.Scheme == "https", AllowCIDRs: cfg.AllowCIDRs}
+	ip, _ := netip.ParseAddr(issuerURL.Hostname())
+	if ip.IsLoopback() || issuerURL.Hostname() == "localhost" {
+		policy.Mode = "local"
+	}
+	client := outbound.NewClient(policy, "WrongEndpoint/"+config.Version).HTTPClient(8 * time.Second)
 	p, err := oidc.NewProvider(oidc.ClientContext(ctx, client), cfg.Issuer)
 	if err != nil {
 		return nil, newError(503, "oidc_unavailable", "The configured identity provider could not be reached or validated.")
@@ -41,9 +53,20 @@ func (s *Server) issuer(ctx context.Context) (*issuerRuntime, error) {
 		Keys string `json:"jwks_uri"`
 	}
 	end := p.Endpoint()
-	loopback := strings.HasPrefix(cfg.Issuer, "http://")
-	if p.Claims(&meta) != nil || !config.OIDCURLAllowed(meta.Keys, loopback) || !config.OIDCURLAllowed(end.AuthURL, loopback) || !config.OIDCURLAllowed(end.TokenURL, loopback) {
+	if p.Claims(&meta) != nil {
 		return nil, newError(503, "oidc_unavailable", "The configured provider advertised an invalid endpoint.")
+	}
+	for _, raw := range []string{meta.Keys, end.AuthURL, end.TokenURL} {
+		if _, err := policy.CheckURL(raw); err != nil {
+			return nil, newError(503, "oidc_unavailable", "The configured provider advertised an endpoint outside its approved origin.")
+		}
+	}
+	// An authorization code exchange has one transmission. Disable oauth2's
+	// fallback that may submit the same code a second time with a different
+	// client authentication style.
+	end.AuthStyle = oauth2.AuthStyleInHeader
+	if cfg.ClientSecret == "" {
+		end.AuthStyle = oauth2.AuthStyleInParams
 	}
 	r.oauth = oauth2.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Endpoint: end, RedirectURL: strings.TrimRight(s.cfg.BaseURL.String(), "/") + "/oidc/callback", Scopes: []string{oidc.ScopeOpenID, "email", "profile"}}
 	r.client = client

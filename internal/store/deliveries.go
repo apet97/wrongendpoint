@@ -94,7 +94,9 @@ func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]Atte
 			ELSE coalesce(request_headers->'headers','[]'::jsonb) END AS request_headers,
 		coalesce(request_headers->>'policy' = 'public-v1' OR
 			request_headers->0->>'projection' IN ('public-v1','protected-v1'),false) AS filtered_request,
-		CASE WHEN jsonb_typeof(request_headers) = 'object' THEN
+		CASE WHEN coalesce(transmission_protected,false)
+			OR (transmission_reserved_at IS NULL AND (response_status IS NOT NULL OR response_body IS NOT NULL)) THEN true
+			WHEN jsonb_typeof(request_headers) = 'object' THEN
 			(request_headers->>'policy' IS DISTINCT FROM 'public-v1' OR request_headers->'protected' IS DISTINCT FROM 'false'::jsonb)
 			ELSE coalesce(request_headers->0 ? 'projection' AND
 				request_headers->0->>'projection' IS DISTINCT FROM 'public-v1',false) END AS protected_request, request_body_size, response_status,
@@ -299,7 +301,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 			return nil
 		}
 		dest, err := queryOne[ClaimDestination](ctx, tx, `SELECT d.id, d.workspace_id, d.url, d.auth_type, d.auth_ciphertext, d.timeout_ms,
-			d.max_concurrency, d.rate_limit_per_sec, d.retry_policy, d.paused, (d.archived_at IS NOT NULL) AS archived, st.rate_tat,d.dispatch_version,(d.verified_at IS NOT NULL OR NOT $2) AS verified, now() AS now,exists(select 1 from destination_breakers b where b.destination_id=d.id) AS has_breaker
+			d.max_concurrency, d.rate_limit_per_sec, d.retry_policy, d.paused, (d.archived_at IS NOT NULL) AS archived, st.rate_tat,d.dispatch_version,(NOT $2 OR destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version)) AS verified, now() AS now,exists(select 1 from destination_breakers b where b.destination_id=d.id) AS has_breaker
 			FROM destinations d JOIN destination_state st ON st.destination_id = d.id WHERE d.id = $1 FOR SHARE OF d`, destinationID, s.requireVerified)
 		if errors.Is(err, ErrNotFound) {
 			return nil
@@ -340,7 +342,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 		// Reject stale reviewed targets in the same locked selection that claims
 		// work. Only runnable rows receive attempt numbers and leases.
 		claimed, err = queryAll[ClaimedDelivery](ctx, tx, `WITH candidates AS MATERIALIZED (
-            SELECT id, coalesce(destination_version=$5 AND $6, trigger='route' AND manual_retries=0)
+            SELECT id, $6 AND coalesce(destination_version=$5, trigger='route' AND manual_retries=0)
                 AND (trigger='route' OR replay_projection IS NOT NULL OR release_original) AS allowed
             FROM deliveries WHERE destination_id=$1 AND status='pending' AND next_attempt_at<=now()
             ORDER BY next_attempt_at,id LIMIT $4 FOR NO KEY UPDATE SKIP LOCKED
@@ -384,6 +386,49 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 		return nil, err
 	}
 	return claimed, nil
+}
+
+// ReserveDeliveryTransmission is the last durable check before legacy
+// dispatch. The attempt ID serves as the transmission ID. A failed or
+// indeterminate commit aborts this send; the legacy reaper can later create
+// another visible attempt under the delivery's at-least-once policy.
+func (s *Store) ReserveDeliveryTransmission(ctx context.Context, c *ClaimedDelivery, workerID string, protected bool) (bool, error) {
+	var reserved bool
+	err := s.Tx(ctx, func(tx pgx.Tx) error {
+		var live int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM destinations
+			WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3
+			  AND NOT paused AND archived_at IS NULL
+			  AND (NOT $4 OR destination_proven(verified_at,verification_method,proof_revision,dispatch_version))
+			FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified).Scan(&live)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT 1 FROM deliveries
+			WHERE workspace_id=$1 AND id=$2 AND destination_id=$3 AND event_id=$4
+			  AND status='running' AND attempt_count=$5 AND lease_owner=$6
+			  AND lease_expires_at>clock_timestamp()+$7::interval
+			FOR NO KEY UPDATE`, c.WorkspaceID, c.ID, c.Dest.ID, c.EventID, c.Attempt, workerID,
+			(time.Duration(c.Dest.TimeoutMs) * time.Millisecond).String()).Scan(&live)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts
+			SET transmission_reserved_at=clock_timestamp(), transmission_revision=$6, transmission_protected=$7
+			WHERE workspace_id=$1 AND delivery_id=$2 AND id=$3 AND attempt=$4
+			  AND worker_id=$5 AND status='running' AND transmission_reserved_at IS NULL
+			  AND lease_expires_at>clock_timestamp()+$8::interval`, c.WorkspaceID, c.ID, c.AttemptID, c.Attempt, workerID,
+			c.Dest.DispatchVersion, protected, (time.Duration(c.Dest.TimeoutMs) * time.Millisecond).String())
+		reserved = tag.RowsAffected() == 1
+		return err
+	})
+	return reserved && err == nil, err
 }
 
 // Classify the unmasked wire fields after transform and authentication.
@@ -457,6 +502,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		// generated delivery identity and keep private wire bytes out of
 		// the snapshot those readers can open.
 		o.RequestURL, o.RequestHeaders, o.RequestBodySize = protectedAttemptRequest(c.ID, o.RequestHeaders)
+		o.ResponseStatus = nil
 		o.ResponseBody = nil
 		o.ResponseHeaders = []api.Header{}
 		o.Truncated = false
@@ -477,24 +523,33 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 	}
 	summary := summaryDiagnostic(o.ErrorMessage)
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM deliveries WHERE id = $1 FOR NO KEY UPDATE`, c.ID); err != nil {
+		var live int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM deliveries WHERE id=$1 AND workspace_id=$2
+			AND destination_id=$3 AND event_id=$4 FOR NO KEY UPDATE`, c.ID, c.WorkspaceID, c.Dest.ID, c.EventID).Scan(&live)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		willRetry := o.NextStatus == "pending"
-		if _, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status = $2, finished_at = now(), duration_ms = $3, request_method = $4,
+		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status = $2, finished_at = now(), duration_ms = $3, request_method = $4,
 			request_url = $5, request_headers = CASE WHEN $16::text IS NULL THEN $6::jsonb
 				ELSE jsonb_set($6::jsonb,'{0,projection}',to_jsonb($16::text)) END, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,
 			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15
-			WHERE id = $1 AND status IN ('running', 'lost')`,
+			WHERE id=$1 AND status IN ('running', 'lost') AND workspace_id=$17 AND delivery_id=$18
+			  AND attempt=$19 AND worker_id=$20`,
 			c.AttemptID, o.Status, int(o.Duration.Milliseconds()), o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize,
-			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry, projection); err != nil {
+			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry, projection,
+			c.WorkspaceID, c.ID, c.Attempt, workerID)
+		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
 		nextAt := o.NextAttemptAt
 		if nextAt.IsZero() {
 			nextAt = time.Now()
 		}
-		tag, err := tx.Exec(ctx, `UPDATE deliveries SET status = $4, lease_owner = NULL, lease_expires_at = NULL, next_attempt_at = $5,
+		tag, err = tx.Exec(ctx, `UPDATE deliveries SET status = $4, lease_owner = NULL, lease_expires_at = NULL, next_attempt_at = $5,
 			last_status_code = $6, last_error = $7, last_error_kind = $8, updated_at = now(),
 			completed_at = CASE WHEN $4 IN ('succeeded', 'dead') THEN now() END
 			WHERE id = $1 AND status = 'running' AND lease_owner = $2 AND attempt_count = $3`,
