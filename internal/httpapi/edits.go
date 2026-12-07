@@ -168,7 +168,7 @@ func (s *Server) runEdit(ctx context.Context, path string, in any, apply func(co
 	condition := in.(interface{ condition() string }).condition()
 	table := editTables[path]
 	var effects []func(context.Context)
-	err := s.store.LockedEdit(ctx, table, ws, id, parent, func(locked context.Context) error {
+	check := func(locked context.Context) error {
 		view, err := s.editView(locked, table, ws, id, parent)
 		if err != nil {
 			return err
@@ -180,8 +180,17 @@ func (s *Server) runEdit(ctx context.Context, path string, in any, apply func(co
 		if !matchesTag(condition, current) {
 			return newError(http.StatusPreconditionFailed, "precondition_failed", "This resource changed. Reload it and review your changes before saving again.")
 		}
+		if err := s.consumeApproval(locked); err != nil {
+			return err
+		}
 		return apply(context.WithValue(locked, effectKey{}, &effects))
-	})
+	}
+	var err error
+	if d, ok := in.(interface{ preview() *DryRun }); ok && d.preview().ValidateOnly {
+		err = check(ctx)
+	} else {
+		err = s.store.LockedEdit(ctx, table, ws, id, parent, check)
+	}
 	if err != nil {
 		var e *Error
 		if errors.As(err, &e) && e.Status == 412 {
@@ -194,6 +203,35 @@ func (s *Server) runEdit(ctx context.Context, path string, in any, apply func(co
 	}
 	return current, nil
 }
+func (s *Server) atomic(ctx context.Context, apply func(context.Context) error) error {
+	var effects []func(context.Context)
+	err := s.store.Atomic(ctx, func(c context.Context) error {
+		if err := s.consumeApproval(c); err != nil {
+			return err
+		}
+		return apply(context.WithValue(c, effectKey{}, &effects))
+	})
+	if err != nil {
+		return s.mapStoreErr(err, "operation")
+	}
+	for _, effect := range effects {
+		effect(ctx)
+	}
+	return nil
+}
+
+func regAtomic[I, O any](s *Server, method, path, id, tag, summary string, p auth.Permission, h func(context.Context, *I) (*O, error), opts ...opOption) {
+	reg(s, method, path, id, tag, summary, p, func(ctx context.Context, in *I) (*O, error) {
+		var result *O
+		err := s.atomic(ctx, func(c context.Context) error {
+			var err error
+			result, err = h(c, in)
+			return err
+		})
+		return result, err
+	}, opts...)
+}
+
 func editErrors(op *huma.Operation) {
 	problem := map[string]*huma.MediaType{"application/problem+json": {Schema: &huma.Schema{Ref: "#/components/schemas/Error"}}}
 	op.Responses = map[string]*huma.Response{"default": {Description: "Error", Content: problem}, "412": {Description: "Precondition failed", Content: problem, Headers: map[string]*huma.Param{"ETag": {Description: "Current strong ETag", Schema: &huma.Schema{Type: "string"}}}}}

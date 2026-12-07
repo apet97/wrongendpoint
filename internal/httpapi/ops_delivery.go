@@ -76,6 +76,10 @@ func toOverride(m *api.ReplayModifications) (*store.RequestOverride, []byte, err
 }
 
 func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) (*replayPlan, error) {
+	p := mustPrincipal(ctx)
+	if !p.HasScope("events:read") || !p.HasScope("destinations:read") || (len(in.DeliveryIDs) > 0 && !p.HasScope("deliveries:read")) || (len(in.EventIDs) > 0 && in.Target != "destination" && in.DestinationID == "" && !p.HasScope("routes:read")) {
+		return nil, errForbidden("Replay requires read access to each source and target.")
+	}
 	if (len(in.EventIDs) == 0) == (len(in.DeliveryIDs) == 0) {
 		return nil, errInvalid("", "Provide either event_ids or delivery_ids.")
 	}
@@ -141,6 +145,11 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 		}
 		if len(events) != len(in.EventIDs) {
 			return nil, errNotFound("One of the events")
+		}
+		for i := range events {
+			if err := s.projectEvent(ctx, &events[i]); err != nil {
+				return nil, err
+			}
 		}
 		plan.eventCount = len(events)
 		plan.target = in.Target
@@ -253,6 +262,9 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 		}
 		byID := map[string]*store.EventRow{}
 		for i := range events {
+			if err := s.projectEvent(ctx, &events[i]); err != nil {
+				return nil, err
+			}
 			byID[events[i].ID] = &events[i]
 		}
 		dests, err := s.store.DestinationsByID(ctx, ws, destIDs, s.requireVerified())
@@ -474,7 +486,10 @@ func (s *Server) registerDeliveries() {
 				return nil, errNotFound("The delivery")
 			}
 			sn := snaps[0]
-			ev, err := s.store.GetEvent(ctx, ws, sn.EventID)
+			if !mustPrincipal(ctx).HasScope("destinations:read") {
+				return nil, errForbidden("Rendering the destination requires destinations:read.")
+			}
+			ev, err := s.computationEvent(ctx, sn.EventID, false)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
 			}
@@ -489,7 +504,7 @@ func (s *Server) registerDeliveries() {
 			return out(*req), nil
 		})
 
-	reg(s, http.MethodPost, "/deliveries/{id}/retry", "retry-delivery", tag, "Retry a dead or cancelled delivery", write,
+	regAtomic(s, http.MethodPost, "/deliveries/{id}/retry", "retry-delivery", tag, "Retry a dead or cancelled delivery", write,
 		func(ctx context.Context, in *IDIn) (*Out[api.Delivery], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			d, err := s.store.GetDelivery(ctx, ws, in.ID)
@@ -509,9 +524,11 @@ func (s *Server) registerDeliveries() {
 			if err := s.store.RetryDelivery(ctx, ws, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
-			s.notifier.JobsQueued()
-			s.notifier.DeliveryChanged(ws, in.ID, "pending")
-			s.audit(ctx, "delivery.retry", "delivery", in.ID, nil)
+			afterEdit(ctx, func(context.Context) { s.notifier.JobsQueued() })
+			afterEdit(ctx, func(context.Context) { s.notifier.DeliveryChanged(ws, in.ID, "pending") })
+			if err := s.audit(ctx, "delivery.retry", "delivery", in.ID, nil); err != nil {
+				return nil, err
+			}
 			d, err = s.store.GetDelivery(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
@@ -519,7 +536,7 @@ func (s *Server) registerDeliveries() {
 			return out(*d), nil
 		}, describe("A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. This differs from a replay, which creates a new delivery."))
 
-	reg(s, http.MethodPost, "/deliveries/{id}/cancel", "cancel-delivery", tag, "Cancel a pending or running delivery", write,
+	regAtomic(s, http.MethodPost, "/deliveries/{id}/cancel", "cancel-delivery", tag, "Cancel a pending or running delivery", write,
 		func(ctx context.Context, in *IDIn) (*Out[api.Delivery], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			if err := s.store.CancelDelivery(ctx, ws, in.ID); err != nil {
@@ -528,8 +545,10 @@ func (s *Server) registerDeliveries() {
 				}
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
-			s.notifier.DeliveryChanged(ws, in.ID, "cancelled")
-			s.audit(ctx, "delivery.cancel", "delivery", in.ID, nil)
+			afterEdit(ctx, func(context.Context) { s.notifier.DeliveryChanged(ws, in.ID, "cancelled") })
+			if err := s.audit(ctx, "delivery.cancel", "delivery", in.ID, nil); err != nil {
+				return nil, err
+			}
 			d, err := s.store.GetDelivery(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
@@ -556,7 +575,7 @@ func (s *Server) registerDeliveries() {
 			return out(preview(plan)), nil
 		}, describe("Nothing is sent or stored. The response lists the deliveries the replay would create and renders the first requests."))
 
-	reg(s, http.MethodPost, "/replays", "create-replay", rtag, "Replay events or deliveries", rwrite,
+	regAtomic(s, http.MethodPost, "/replays", "create-replay", rtag, "Replay events or deliveries", rwrite,
 		func(ctx context.Context, in *replayIn) (*Out[api.Replay], error) {
 			p := mustPrincipal(ctx)
 			if !replayLimiter.Allow(p.WorkspaceID) {
@@ -579,21 +598,27 @@ func (s *Server) registerDeliveries() {
 			if p.IsDemo && len(plan.deliveries) > 20 {
 				return nil, errLimit("Demo workspaces can replay at most 20 deliveries at a time.")
 			}
-			if len(plan.deliveries) > replayConfirmThreshold && !in.Body.Confirm {
+			budget, bound := approvalBudget(ctx)
+			if bound && len(plan.deliveries) > budget {
+				return nil, errForbidden("The replay exceeds the approval budget.")
+			}
+			if len(plan.deliveries) > replayConfirmThreshold && !bound {
 				return nil, newError(http.StatusConflict, "confirmation_required",
-					"This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Review the preview and repeat the request with confirm set to true.")
+					"This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
 			}
 			r, err := s.store.CreateReplay(ctx, p.WorkspaceID, store.NewReplay{Kind: plan.kind, Target: plan.target, DestinationID: plan.destID,
 				Modifications: in.Body.Modifications, Note: strings.TrimSpace(in.Body.Note), EventCount: plan.eventCount,
-				ActorType: p.Kind, ActorID: p.ActorID(), ActorLabel: p.Label()}, plan.deliveries)
+				ActorType: string(p.Kind), ActorID: p.ActorID(), ActorLabel: p.Label()}, plan.deliveries)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "replay")
 			}
-			s.notifier.JobsQueued()
-			s.audit(ctx, "replay.create", "replay", r.ID, map[string]any{"kind": plan.kind, "target": plan.target,
-				"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified})
+			afterEdit(ctx, func(context.Context) { s.notifier.JobsQueued() })
+			if err := s.audit(ctx, "replay.create", "replay", r.ID, map[string]any{"kind": plan.kind, "target": plan.target,
+				"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified}); err != nil {
+				return nil, err
+			}
 			return out(*r), nil
-		}, status(http.StatusCreated), idempotent(), describe("A replay creates new deliveries (new identifiers) that reference the original, unmodified event. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require confirm."))
+		}, status(http.StatusCreated), idempotent(), describe("A replay creates new deliveries (new identifiers) that reference the original, unmodified event. With event_ids and target routes, the endpoint's current routes are evaluated; with target destination, the events are sent to one verified destination. With delivery_ids, each delivery is sent again to its destination with the request it was created with. Modifications apply to a single event or delivery and are stored on the replay. Destination pause state, concurrency and rate limits apply to replayed deliveries. Replays that create more than 25 deliveries require an independent approval."))
 
 	reg(s, http.MethodGet, "/replays", "list-replays", rtag, "List replay history", read,
 		func(ctx context.Context, in *PageIn) (*Out[api.Page[api.Replay]], error) {

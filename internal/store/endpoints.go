@@ -40,7 +40,7 @@ func (s *Store) GetEndpoint(ctx context.Context, ws, id string) (*api.Endpoint, 
 
 func (s *Store) CountEndpoints(ctx context.Context, ws string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM endpoints WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM endpoints WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
 	return n, err
 }
 
@@ -86,7 +86,7 @@ func (s *Store) DeleteEndpoint(ctx context.Context, ws, id string) error {
 }
 
 func (s *Store) RotateEndpointToken(ctx context.Context, ws, id, token string) (*api.Endpoint, error) {
-	return queryOne[api.Endpoint](ctx, s.Pool, `UPDATE endpoints AS e SET token = $3, updated_at = now() WHERE e.workspace_id = $1 AND e.id = $2 RETURNING `+endpointCols, ws, id, token)
+	return queryOne[api.Endpoint](ctx, s.DB(ctx), `UPDATE endpoints AS e SET token = $3, updated_at = now() WHERE e.workspace_id = $1 AND e.id = $2 RETURNING `+endpointCols, ws, id, token)
 }
 
 func secretContext(ws, endpointID string) string { return "endpoint_secret:" + ws + ":" + endpointID }
@@ -107,7 +107,7 @@ func (s *Store) ListEndpointSecrets(ctx context.Context, ws, endpointID string) 
 }
 
 func (s *Store) DeleteEndpointSecret(ctx context.Context, ws, endpointID, id string) error {
-	return affected(s.Pool.Exec(ctx, `DELETE FROM endpoint_secrets WHERE workspace_id = $1 AND endpoint_id = $2 AND id = $3`, ws, endpointID, id))
+	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM endpoint_secrets WHERE workspace_id = $1 AND endpoint_id = $2 AND id = $3`, ws, endpointID, id))
 }
 
 func (s *Store) ExpireOtherEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID, keepID string, at time.Time) error {
@@ -172,12 +172,12 @@ type IngestDestination struct {
 }
 
 func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, requireVerified bool) ([]IngestRoute, error) {
-	routes, err := queryAll[IngestRoute](ctx, s.Pool, `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at
+	routes, err := queryAll[IngestRoute](ctx, s.DB(ctx), `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at
 		FROM routes r WHERE r.workspace_id = $1 AND r.endpoint_id = $2 AND r.enabled ORDER BY r.position, r.id`, ws, endpointID)
 	if err != nil || len(routes) == 0 {
 		return routes, err
 	}
-	dests, err := queryAll[IngestDestination](ctx, s.Pool, `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy,
+	dests, err := queryAll[IngestDestination](ctx, s.DB(ctx), `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy,
 		(d.archived_at IS NULL AND (NOT $3 OR d.verified_at IS NOT NULL)) AS usable
 		FROM route_destinations rd
 		JOIN routes r ON r.id = rd.route_id AND r.workspace_id = rd.workspace_id
@@ -200,7 +200,7 @@ func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, require
 
 func (s *Store) EventRedaction(ctx context.Context, ws, eventID string) (api.Redaction, error) {
 	var r api.Redaction
-	err := s.Pool.QueryRow(ctx, `SELECT e.redaction FROM events ev JOIN endpoints e ON e.id = ev.endpoint_id
+	err := s.DB(ctx).QueryRow(ctx, `SELECT e.redaction FROM events ev JOIN endpoints e ON e.id = ev.endpoint_id
 		WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, eventID).Scan(&r)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.Redaction{}, nil

@@ -7,6 +7,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
@@ -18,6 +19,36 @@ func (s *Server) redactionOfEvent(ctx context.Context, ws, eventID string) api.R
 		s.log.Warn("load redaction settings", "event_id", eventID, "error", err)
 	}
 	return r
+}
+
+// projectEvent prepares the input before evaluating any caller-controlled expression.
+func (s *Server) projectEvent(ctx context.Context, ev *store.EventRow) error {
+	cfg, err := s.store.CapturedTestRedaction(ctx, ev.WorkspaceID, ev.ID)
+	if err != nil {
+		return s.mapStoreErr(err, "event redaction")
+	}
+	ev.Project(cfg)
+	return nil
+}
+
+func (s *Server) computationEvent(ctx context.Context, id string, original bool) (*store.EventRow, error) {
+	p := mustPrincipal(ctx)
+	if !p.HasScope("events:read") {
+		return nil, errForbidden("Reading the source event requires events:read.")
+	}
+	if original && !(canReveal(p) && p.HasScope("diagnostics:original")) {
+		return nil, errForbidden("An original diagnostic requires reveal and diagnostic access.")
+	}
+	ev, err := s.store.GetEvent(ctx, p.WorkspaceID, id)
+	if err != nil {
+		return nil, s.mapStoreErr(err, "The event")
+	}
+	if !original {
+		if err = s.projectEvent(ctx, ev); err != nil {
+			return nil, err
+		}
+	}
+	return ev, nil
 }
 
 func maskURL(raw string) string {

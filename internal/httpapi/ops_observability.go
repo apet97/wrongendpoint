@@ -72,11 +72,25 @@ func (s *Server) registerObservability() {
 			if p.IsDemo {
 				return nil, errForbidden("Export is disabled for demo workspaces.")
 			}
+			if in.Type == "events" && (!p.HasScope("events:read") || !canReveal(p)) {
+				return nil, errForbidden("Exporting original events requires read and reveal access.")
+			}
+			required := map[string][]string{
+				"deliveries":    {"deliveries:read"},
+				"configuration": {"endpoints:read", "destinations:read", "routes:read", "mocks:read", "tests:read"},
+			}
+			for _, scope := range required[in.Type] {
+				if !p.HasScope(scope) {
+					return nil, errForbidden("This export requires " + scope + ".")
+				}
+			}
 			if !exportLimiter.Allow(p.WorkspaceID) {
 				return nil, newError(http.StatusTooManyRequests, "", "An export was started recently. Wait before starting another one.")
 			}
 			ws := p.WorkspaceID
-			s.audit(ctx, "workspace.export", "workspace", ws, map[string]any{"type": in.Type})
+			if err := s.audit(ctx, "workspace.export", "workspace", ws, map[string]any{"type": in.Type}); err != nil {
+				return nil, err
+			}
 			return &huma.StreamResponse{Body: func(hc huma.Context) {
 				hc.SetHeader("Content-Type", "application/x-ndjson")
 				hc.SetHeader("Content-Disposition", `attachment; filename="wrongendpoint-`+in.Type+`-`+time.Now().UTC().Format("20060102-150405")+`.ndjson"`)

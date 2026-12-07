@@ -20,7 +20,7 @@ One server binary. One PostgreSQL database. Apache-2.0.
 | **Signatures** | GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC, [Slack, Twilio, Paddle, Square, Discord and SendGrid](docs/signature-providers.md). Key rotation. Timestamp tolerance. An explanation when verification fails |
 | **Routing** | Filters and transformations in CEL. Several destinations. Dry run on a captured event. Destination credentials and health |
 | **Delivery** | At-least-once delivery. Backoff with jitter. Dead letters. Leases and crash recovery. Concurrency and rate limits. Pause and cancel |
-| **Replay** | Original or edited. Bulk with confirmation. Preview. Provenance |
+| **Replay** | Original or edited. Bulk with independent approval. Preview. Provenance |
 | **Mocks** | Path parameters, conditions, response sequences, latency, faults, templates, OpenAPI import, request verification |
 | **Testing** | Sample payloads, signing, JSON Schema validation, saved tests, JUnit output for CI |
 | **Access** | Workspaces, four roles, invitations, scoped API tokens, audit log, single-user mode |
@@ -106,8 +106,7 @@ a registry yet.
 ## MCP server
 
 `wrongendpoint mcp` lets an AI assistant inspect events, diagnose deliveries and run
-tests with the permissions of an API token. All tools that write or send need explicit
-confirmation. Start at `/llms.txt` to find the REST operations on your installation, or
+tests with the permissions of an API token. A different workspace administrator must approve each tool call that writes or sends. Start at `/llms.txt` to find the REST operations on your installation, or
 run `wrongendpoint permissions -o json` to list the operations your token can call.
 See [the agent API guide](docs/agent-api.md) and [MCP tools and resources](docs/mcp.md).
 

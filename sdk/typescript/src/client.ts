@@ -24,6 +24,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
   idempotencyKey?: string;
   ifMatch?: string;
+  approvalNonce?: string;
   timeoutMs?: number;
 }
 
@@ -125,6 +126,10 @@ export class HttpClient {
     if (body !== undefined) {
       payload = JSON.stringify(body);
       headers.set('Content-Type', 'application/json');
+    }
+    if (options.approvalNonce) {
+      headers.set('X-WrongEndpoint-Approval', options.approvalNonce);
+      if (this.token) headers.set('Authorization', `WE-Approved ${this.token}`);
     }
     if (options.ifMatch !== undefined) headers.set('If-Match', options.ifMatch);
     if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey);

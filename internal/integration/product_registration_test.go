@@ -17,6 +17,8 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"approve-agent-action approval.issue",
+	"preview-route event.diagnose", "validate-schema event.diagnose", "verify-event event.diagnose",
 	"add-endpoint-secret endpoint.secret.add",
 	"cancel-delivery delivery.cancel",
 	"create-alert-rule alert.create",

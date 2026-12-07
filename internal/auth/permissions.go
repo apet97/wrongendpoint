@@ -7,7 +7,7 @@ import (
 )
 
 var AllScopes = []string{
-	"events:read", "events:write", "events:reveal",
+	"diagnostics:original", "events:read", "events:write", "events:reveal",
 	"endpoints:read", "endpoints:write",
 	"destinations:read", "destinations:write",
 	"routes:read", "routes:write",
@@ -25,12 +25,13 @@ func ValidScope(s string) bool { return s == "*" || slices.Contains(AllScopes, s
 var roleRank = map[string]int{api.RoleViewer: 1, api.RoleMember: 2, api.RoleAdmin: 3, api.RoleOwner: 4}
 
 func RoleAtLeast(role, min string) bool {
-	return roleRank[role] > 0 && roleRank[role] >= roleRank[min]
+	return roleRank[min] > 0 && roleRank[role] >= roleRank[min]
 }
 
 func ValidRole(role string) bool { return roleRank[role] > 0 }
 
 type Permission struct {
+	Principal     PrincipalKind
 	InstanceAdmin bool
 	Public        bool
 	Account       bool
@@ -38,20 +39,30 @@ type Permission struct {
 	Scope         string
 }
 
+type PrincipalKind string
+
+const (
+	UserPrincipal  PrincipalKind = "user"
+	TokenPrincipal PrincipalKind = "token"
+)
+
+type Grants []string
+
 type Principal struct {
-	IsInstanceAdmin bool
-	MFAVerified     bool
-	Kind            string
-	UserID          string
-	Email           string
-	Name            string
-	SessionID       string
-	TokenID         string
-	TokenName       string
-	WorkspaceID     string
-	Role            string
-	Scopes          []string
-	IsDemo          bool
+	ApprovalRequired bool
+	IsInstanceAdmin  bool
+	MFAVerified      bool
+	Kind             PrincipalKind
+	UserID           string
+	Email            string
+	Name             string
+	SessionID        string
+	TokenID          string
+	TokenName        string
+	WorkspaceID      string
+	Role             string
+	Scopes           Grants
+	IsDemo           bool
 }
 
 func (p *Principal) Label() string {
@@ -69,8 +80,11 @@ func (p *Principal) ActorID() string {
 }
 
 func (p *Principal) HasScope(scope string) bool {
-	if p.Kind != "token" {
-		return true
+	if p == nil || !ValidScope(scope) {
+		return false
+	}
+	if p.Kind != TokenPrincipal {
+		return p.Kind == UserPrincipal
 	}
 	return slices.Contains(p.Scopes, "*") || slices.Contains(p.Scopes, scope)
 }
@@ -78,6 +92,12 @@ func (p *Principal) HasScope(scope string) bool {
 func (p *Principal) Allows(perm Permission) bool {
 	if perm.Public {
 		return true
+	}
+	if p == nil || (p.Kind != UserPrincipal && p.Kind != TokenPrincipal) {
+		return false
+	}
+	if perm.Principal != "" && p.Kind != perm.Principal {
+		return false
 	}
 	if perm.Account {
 		return p.Kind == "user" && (!perm.InstanceAdmin || p.IsInstanceAdmin)

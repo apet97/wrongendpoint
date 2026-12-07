@@ -24,6 +24,7 @@ type auditSite struct {
 
 type productInventory struct {
 	raw, transports, kinds []string
+	membership             []string
 	audits                 []auditSite
 	sealers                map[string]bool
 }
@@ -47,7 +48,7 @@ func registeredOperation(stack []ast.Node) string {
 	for _, n := range slices.Backward(stack) {
 		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) > 3 {
 			switch identifier(call.Fun) {
-			case "reg", "regMutation", "regPatch", "regRead", "regDelete", "regFieldList":
+			case "regAtomic", "reg", "regMutation", "regPatch", "regRead", "regDelete", "regFieldList":
 				return literal(call.Args[3])
 			}
 		}
@@ -126,6 +127,10 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 			site = dir + ".<package>"
 		}
 		switch v := node.(type) {
+		case *ast.BasicLit:
+			if strings.Contains(strings.ToLower(literal(v)), "insert into memberships") {
+				inv.membership = append(inv.membership, site+" insert")
+			}
 		case *ast.SelectorExpr:
 			if imports[identifier(v.X)] == "net/http" && (v.Sel.Name == "DefaultClient" || v.Sel.Name == "DefaultTransport") {
 				inv.transports = append(inv.transports, site+" net/http."+v.Sel.Name)
@@ -157,6 +162,12 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 					break
 				}
 				inv.raw = append(inv.raw, identifier(fn.X)+" "+literal(v.Args[0]))
+			case "CreateWorkspace", "AddMember", "createDemo":
+				owner := registeredOperation(stack)
+				if owner == "" {
+					owner = site
+				}
+				inv.membership = append(inv.membership, owner+" "+fn.Sel.Name)
 			case "InsertAudit":
 				// Mandatory store writes return the insert error from the mutation transaction.
 				_, returned := stack[len(stack)-1].(*ast.ReturnStmt)

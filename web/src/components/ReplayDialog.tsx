@@ -24,7 +24,7 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
   const [preview, setPreview] = useState<ReplayPreview | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [ack, setAck] = useState(false);
+  const [nonce, setNonce] = useState('');
   const invalidate = useInvalidate();
 
   const input = (): ReplayInput => {
@@ -49,7 +49,7 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
 
   const ready = !isEvents || target === 'routes' || destinationId !== '';
   useEffect(() => {
-    setAck(false);
+    setNonce('');
     if (!ready) {
       setPreview(null);
       return;
@@ -73,12 +73,12 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
       stale = true;
       clearTimeout(t);
     };
-  }, [target, destinationId, edit, body, method, headers, ready]);
+  }, [target, destinationId, edit, body, method, headers, note, ready]);
 
   const submit = async () => {
     setBusy(true);
     try {
-      const replay = await call('post', '/replays', { body: { ...input(), confirm: ack || !preview?.requires_confirmation } });
+      const replay = await call('post', '/replays', { body: input(), approvalNonce: preview?.requires_confirmation ? nonce : undefined });
       toast(`Replay started: ${replay.delivery_count} new deliver${replay.delivery_count === 1 ? 'y' : 'ies'}.`);
       invalidate('/deliveries', '/replays', '/metrics');
       onClose();
@@ -102,7 +102,7 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
           <button className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy || !preview || count === 0 || (preview.requires_confirmation && !ack)} onClick={() => void submit()}>
+          <button className="btn primary" disabled={busy || !preview || count === 0 || (preview.requires_confirmation && !nonce.trim())} onClick={() => void submit()}>
             {busy && <Spinner />}
             Replay {count > 0 ? `(${count})` : ''}
           </button>
@@ -225,12 +225,15 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
         </div>
       )}
       {preview?.requires_confirmation && (
-        <label className="check notice amber">
-          <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-          <span>
-            I understand that this sends <strong>{count} requests</strong> to the destinations listed above.
-          </span>
-        </label>
+        <div className="col gap-12">
+          <details>
+            <summary>Request for the approving administrator</summary>
+            <pre className="mono">{JSON.stringify(input(), null, 2)}</pre>
+          </details>
+          <Field label="Independent approval" hint={`Ask another workspace administrator to approve these ${count} deliveries. Enter the single-use nonce.`}>
+          {id => <input id={id} className="input" type="password" autoComplete="off" value={nonce} onChange={e => setNonce(e.target.value.trim())} />}
+          </Field>
+        </div>
       )}
     </Dialog>
   );

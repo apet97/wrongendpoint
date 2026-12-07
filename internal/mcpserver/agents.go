@@ -13,7 +13,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type Approval struct {
+	Nonce string `json:"approval_nonce,omitempty" jsonschema:"Single-use approval from a different administrator for the exact REST action and request."`
+}
+
+func (a Approval) approvalNonce() string { return a.Nonce }
+
 type Confirmation struct {
+	Approval
 	Confirm bool `json:"confirm,omitempty" jsonschema:"true only after the user approves this change"`
 }
 
@@ -74,6 +81,13 @@ func addTool[In any](s *mcp.Server, t *mcp.Tool, h mcp.ToolHandlerFor[In, any]) 
 	mcp.AddTool(s, t, func(ctx context.Context, r *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		if check, ok := any(in).(interface{ confirmed() bool }); ok && !check.confirmed() {
 			return result(map[string]any{"confirmation_required": true, "reason": "Ask the user before applying this change."})
+		}
+		if !t.Annotations.ReadOnlyHint {
+			a, ok := any(in).(interface{ approvalNonce() string })
+			if !ok {
+				return fail(errors.New("missing approval binding"))
+			}
+			ctx = client.WithApproval(ctx, a.approvalNonce())
 		}
 		return h(ctx, r, in)
 	})

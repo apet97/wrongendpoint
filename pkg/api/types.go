@@ -107,16 +107,17 @@ type InvitationPreview struct {
 }
 
 type APIToken struct {
-	ID         string     `json:"id" format:"uuid"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix" doc:"Non-secret beginning of the token, for identification."`
-	Scopes     []string   `json:"scopes"`
-	UserID     string     `json:"user_id" format:"uuid" doc:"User the token acts for. Its permissions never exceed that user's role."`
-	CreatedAt  time.Time  `json:"created_at"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	Secret     string     `json:"secret,omitempty" db:"-" doc:"The token. Returned only once, when the token is created or rotated."`
+	ApprovalRequired bool       `json:"approval_required" doc:"Writes require an independent single-use approval."`
+	ID               string     `json:"id" format:"uuid"`
+	Name             string     `json:"name"`
+	Prefix           string     `json:"prefix" doc:"Non-secret beginning of the token, for identification."`
+	Scopes           []string   `json:"scopes"`
+	UserID           string     `json:"user_id" format:"uuid" doc:"User the token acts for. Its permissions never exceed that user's role."`
+	CreatedAt        time.Time  `json:"created_at"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`
+	Secret           string     `json:"secret,omitempty" db:"-" doc:"The token. Returned only once, when the token is created or rotated."`
 }
 
 type AuditEntry struct {
@@ -448,7 +449,17 @@ type RequestPreview struct {
 	BodyModified bool      `json:"body_modified" doc:"True when the body differs from the original event bytes. Provider signatures no longer match a modified body."`
 }
 
+type InstallationAuditEntry struct {
+	ID          string    `json:"id"`
+	ActorID     *string   `json:"actor_id,omitempty" doc:"Absent for installation maintenance."`
+	Action      string    `json:"action"`
+	WorkspaceID string    `json:"workspace_id"`
+	RequestID   string    `json:"request_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type RoutePreviewInput struct {
+	Original      bool             `json:"original,omitempty" doc:"Evaluate original inputs in an audited diagnostic. Requires events:read, events:reveal and diagnostics:original."`
 	EventID       string           `json:"event_id" format:"uuid" doc:"Captured event to evaluate against."`
 	RouteID       string           `json:"route_id,omitempty" format:"uuid" doc:"Evaluate a saved route."`
 	Filter        *rules.Filter    `json:"filter,omitempty" doc:"Unsaved filter to evaluate. Overrides the saved route's filter."`
@@ -529,7 +540,7 @@ type ReplayInput struct {
 	DestinationID string               `json:"destination_id,omitempty" format:"uuid"`
 	Modifications *ReplayModifications `json:"modifications,omitempty" doc:"Edits to apply. Allowed only for a single event or delivery."`
 	Note          string               `json:"note,omitempty" maxLength:"500"`
-	Confirm       bool                 `json:"confirm,omitempty" doc:"Must be true when the replay creates more than 25 deliveries."`
+	Confirm       bool                 `json:"confirm,omitempty" doc:"Legacy client acknowledgement. Bulk replay requires an independent approval."`
 }
 
 type ReplayPlanItem struct {
@@ -844,6 +855,7 @@ type TestSuiteResult struct {
 }
 
 type SchemaValidateInput struct {
+	Original bool   `json:"original,omitempty" doc:"Evaluate original event bytes in an audited diagnostic. Requires events:read, events:reveal and diagnostics:original."`
 	Schema   any    `json:"schema" doc:"JSON Schema (draft 2020-12)."`
 	Document any    `json:"document,omitempty" doc:"JSON value to validate."`
 	EventID  string `json:"event_id,omitempty" format:"uuid" doc:"Validate the body of this event instead of document."`

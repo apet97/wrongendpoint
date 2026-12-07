@@ -64,14 +64,14 @@ func (s *Store) CreateSession(ctx context.Context, db DBTX, userID string, token
 	return id, err
 }
 
-func (s *Store) SessionByHash(ctx context.Context, tokenHash []byte) (*SessionUser, error) {
+func (s *Store) SessionByHash(ctx context.Context, tokenHash []byte, recordUse bool) (*SessionUser, error) {
 	su, err := queryOne[SessionUser](ctx, s.Pool, `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, u.is_instance_admin, s.expires_at, s.last_seen_at,s.mfa_verified
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, tokenHash)
 	if err != nil {
 		return nil, err
 	}
-	if time.Since(su.LastSeenAt) > time.Minute {
+	if recordUse && time.Since(su.LastSeenAt) > time.Minute {
 		_, _ = s.Pool.Exec(ctx, `UPDATE sessions SET last_seen_at = now() WHERE id = $1`, su.SessionID)
 	}
 	return su, nil
@@ -141,8 +141,19 @@ func (s *Store) PatchWorkspace(ctx context.Context, w *api.Workspace, fields map
 	return c.update(ctx, s.DB(ctx), "workspaces", w.ID, w.ID)
 }
 
-func (s *Store) DeleteWorkspace(ctx context.Context, workspaceID string) error {
-	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, workspaceID))
+func (s *Store) DeleteWorkspace(ctx context.Context, workspaceID, actor, request string) error {
+	return s.Atomic(ctx, func(ctx context.Context) error {
+		if _, err := s.DB(ctx).Exec(ctx, `select set_config('wrongendpoint.actor',$1,true),set_config('wrongendpoint.request',$2,true)`, actor, request); err != nil {
+			return err
+		}
+		return affected(s.DB(ctx).Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, workspaceID))
+	})
+}
+
+func (s *Store) InstallationAudit(ctx context.Context, p PageParams) (api.Page[api.InstallationAuditEntry], error) {
+	limit := p.limit()
+	rows, err := queryAll[api.InstallationAuditEntry](ctx, s.DB(ctx), `SELECT id, actor_id, action, workspace_id, request_id, created_at FROM installation_audit WHERE ($1::uuid IS NULL OR (created_at,id) < (SELECT created_at,id FROM installation_audit WHERE id=$1)) ORDER BY created_at DESC,id DESC LIMIT $2`, nullable(p.Cursor), limit+1)
+	return page(rows, limit, func(r api.InstallationAuditEntry) string { return r.ID }), err
 }
 
 func (s *Store) WorkspaceUsage(ctx context.Context, ws string) (*api.WorkspaceUsage, error) {
@@ -196,17 +207,17 @@ func (s *Store) AddMember(ctx context.Context, db DBTX, ws, userID, role string)
 const invitationCols = `id, email, role, created_at, expires_at, accepted_at`
 
 func (s *Store) CreateInvitation(ctx context.Context, ws, email, role string, tokenHash []byte, invitedBy string, ttl time.Duration) (*api.Invitation, error) {
-	return queryOne[api.Invitation](ctx, s.Pool, `INSERT INTO invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at)
+	return queryOne[api.Invitation](ctx, s.DB(ctx), `INSERT INTO invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, now() + $7::interval) RETURNING `+invitationCols, ids.New(), ws, email, role, tokenHash, nullable(invitedBy), ttl.String())
 }
 
 func (s *Store) ListInvitations(ctx context.Context, ws string) ([]api.Invitation, error) {
-	return queryAll[api.Invitation](ctx, s.Pool, `SELECT `+invitationCols+` FROM invitations
+	return queryAll[api.Invitation](ctx, s.DB(ctx), `SELECT `+invitationCols+` FROM invitations
 		WHERE workspace_id = $1 AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > now() ORDER BY id DESC LIMIT 200`, ws)
 }
 
 func (s *Store) RevokeInvitation(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `UPDATE invitations SET revoked_at = now() WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL AND accepted_at IS NULL`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE invitations SET revoked_at = now() WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL AND accepted_at IS NULL`, ws, id))
 }
 
 type PendingInvitation struct {
@@ -232,52 +243,59 @@ func (s *Store) MarkInvitationAccepted(ctx context.Context, db DBTX, id string) 
 	return affected(db.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL`, id))
 }
 
-const tokenCols = `id, name, prefix, scopes, user_id, created_at, expires_at, revoked_at, last_used_at`
+const tokenCols = `approval_required,id, name, prefix, scopes, user_id, created_at, expires_at, revoked_at, last_used_at`
 
-func (s *Store) CreateToken(ctx context.Context, ws, userID, name, secret string, scopes []string, expiresAt *time.Time) (*api.APIToken, error) {
-	return queryOne[api.APIToken](ctx, s.Pool, `INSERT INTO api_tokens (id, workspace_id, user_id, name, prefix, token_hash, scopes, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+tokenCols, ids.New(), ws, userID, name, ids.Prefix(secret), ids.Hash(secret), scopes, expiresAt)
+func (s *Store) CreateToken(ctx context.Context, ws, userID, name, secret string, scopes []string, expiresAt *time.Time, approvalRequired bool) (*api.APIToken, error) {
+	hash := ids.Hash(secret)
+	if approvalRequired {
+		hash = approvalTokenHash(hash)
+	}
+	return queryOne[api.APIToken](ctx, s.DB(ctx), `INSERT INTO api_tokens (id, workspace_id, user_id, name, prefix, token_hash, scopes, expires_at,approval_required)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8,$9) RETURNING `+tokenCols, ids.New(), ws, userID, name, ids.Prefix(secret), hash, scopes, expiresAt, approvalRequired)
 }
 
 func (s *Store) ListTokens(ctx context.Context, ws string) ([]api.APIToken, error) {
-	return queryAll[api.APIToken](ctx, s.Pool, `SELECT `+tokenCols+` FROM api_tokens WHERE workspace_id = $1 AND revoked_at IS NULL ORDER BY id DESC LIMIT 500`, ws)
+	return queryAll[api.APIToken](ctx, s.DB(ctx), `SELECT `+tokenCols+` FROM api_tokens WHERE workspace_id = $1 AND revoked_at IS NULL ORDER BY id DESC LIMIT 500`, ws)
 }
 
 func (s *Store) GetToken(ctx context.Context, ws, id string) (*api.APIToken, error) {
-	return queryOne[api.APIToken](ctx, s.Pool, `SELECT `+tokenCols+` FROM api_tokens WHERE workspace_id = $1 AND id = $2`, ws, id)
+	return queryOne[api.APIToken](ctx, s.DB(ctx), `SELECT `+tokenCols+` FROM api_tokens WHERE workspace_id = $1 AND id = $2`, ws, id)
 }
 
 func (s *Store) RevokeToken(ctx context.Context, ws, id string) error {
-	return affected(s.Pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = now() WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL`, ws, id))
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE api_tokens SET revoked_at = now() WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL`, ws, id))
 }
 
 func (s *Store) RotateToken(ctx context.Context, ws, id, newSecret string) (*api.APIToken, error) {
-	return queryOne[api.APIToken](ctx, s.Pool, `UPDATE api_tokens SET token_hash = $3, prefix = $4, last_used_at = NULL
-		WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING `+tokenCols, ws, id, ids.Hash(newSecret), ids.Prefix(newSecret))
+	return queryOne[api.APIToken](ctx, s.DB(ctx), `UPDATE api_tokens SET token_hash = CASE WHEN approval_required THEN $5::bytea ELSE $3::bytea END, prefix = $4, last_used_at = NULL
+		WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING `+tokenCols, ws, id, ids.Hash(newSecret), ids.Prefix(newSecret), approvalTokenHash(ids.Hash(newSecret)))
 }
 
 type TokenPrincipal struct {
-	TokenID     string
-	WorkspaceID string
-	UserID      string
-	Name        string
-	Scopes      []string
-	Role        string
-	IsDemo      bool
-	LastUsedAt  *time.Time
+	ApprovalRequired bool
+	TokenID          string
+	WorkspaceID      string
+	UserID           string
+	Name             string
+	Scopes           []string
+	Role             string
+	IsDemo           bool
+	LastUsedAt       *time.Time
 }
 
-func (s *Store) TokenByHash(ctx context.Context, hash []byte) (*TokenPrincipal, error) {
-	tp, err := queryOne[TokenPrincipal](ctx, s.Pool, `SELECT t.id AS token_id, t.workspace_id, t.user_id, t.name, t.scopes, m.role, w.is_demo, t.last_used_at
+func approvalTokenHash(hash []byte) []byte { return ids.Hash("approval-only/v1\x00" + string(hash)) }
+
+func (s *Store) TokenByHash(ctx context.Context, hash []byte, recordUse bool) (*TokenPrincipal, error) {
+	tp, err := queryOne[TokenPrincipal](ctx, s.Pool, `SELECT t.approval_required,t.id AS token_id, t.workspace_id, t.user_id, t.name, t.scopes, m.role, w.is_demo, t.last_used_at
 		FROM api_tokens t
 		JOIN memberships m ON m.workspace_id = t.workspace_id AND m.user_id = t.user_id
 		JOIN users u ON u.id = t.user_id
 		JOIN workspaces w ON w.id = t.workspace_id
-		WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now()) AND u.disabled_at IS NULL`, hash)
+		WHERE ((t.token_hash = $1 AND NOT t.approval_required) OR (t.token_hash=$2 AND t.approval_required)) AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now()) AND u.disabled_at IS NULL`, hash, approvalTokenHash(hash))
 	if err != nil {
 		return nil, err
 	}
-	if tp.LastUsedAt == nil || time.Since(*tp.LastUsedAt) > time.Minute {
+	if recordUse && (tp.LastUsedAt == nil || time.Since(*tp.LastUsedAt) > time.Minute) {
 		_, _ = s.Pool.Exec(ctx, `UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, tp.TokenID)
 	}
 	return tp, nil
@@ -322,7 +340,7 @@ func (s *Store) ListProjects(ctx context.Context, ws string) ([]api.Project, err
 }
 
 func (s *Store) CreateProject(ctx context.Context, ws, name, description string) (*api.Project, error) {
-	return queryOne[api.Project](ctx, s.Pool, `INSERT INTO projects (id, workspace_id, name, description) VALUES ($1, $2, $3, $4)
+	return queryOne[api.Project](ctx, s.DB(ctx), `INSERT INTO projects (id, workspace_id, name, description) VALUES ($1, $2, $3, $4)
 		RETURNING id, name, description, created_at`, ids.New(), ws, name, description)
 }
 

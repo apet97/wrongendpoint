@@ -88,7 +88,7 @@ func (s *Store) GetDestination(ctx context.Context, ws, id string, requireVerifi
 
 func (s *Store) CountDestinations(ctx context.Context, ws string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM destinations WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM destinations WHERE workspace_id = $1 AND archived_at IS NULL`, ws).Scan(&n)
 	return n, err
 }
 
@@ -178,7 +178,7 @@ func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
 func (s *Store) DestinationAuth(ctx context.Context, ws, id string) (*api.DestinationAuth, error) {
 	var ct []byte
 	var authType string
-	err := s.Pool.QueryRow(ctx, `SELECT auth_type, auth_ciphertext FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&authType, &ct)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT auth_type, auth_ciphertext FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&authType, &ct)
 	if err == pgx.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -208,7 +208,7 @@ const routeCols = `r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter,
 
 func (s *Store) ListRoutes(ctx context.Context, ws, endpointID string, p PageParams) (api.Page[api.Route], error) {
 	limit := p.limit()
-	rows, err := queryAll[api.Route](ctx, s.Pool, `SELECT `+routeCols+` FROM routes r
+	rows, err := queryAll[api.Route](ctx, s.DB(ctx), `SELECT `+routeCols+` FROM routes r
 		WHERE r.workspace_id = $1 AND ($2::uuid IS NULL OR r.id < $2) AND ($3::uuid IS NULL OR r.endpoint_id = $3)
 		ORDER BY r.id DESC LIMIT $4`, ws, nullable(p.Cursor), nullable(endpointID), limit+1)
 	if err != nil {

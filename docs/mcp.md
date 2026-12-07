@@ -91,11 +91,23 @@ Every tool declares an output schema and returns structured content on success. 
 
 ## Confirmation
 
-Every tool that writes or sends requires `confirm=true`. Without it the tool can read a preview, but does not change state or send a webhook. This includes tests against mocks: the server records their results. A replay preview includes the delivery count.
+Each MCP write or send needs `confirm=true` and a single-use `approval_nonce`. Create an API token with **Require independent approval for writes** to enforce the same restriction when the token is used directly over REST or in a script. Existing ordinary tokens retain their scopes.
 
-This is a guard against mistakes. It is not a security boundary: an assistant can set
-`confirm=true` by itself. The security boundary is the token. A token without the
-`replays:write` and `deliveries:write` scopes cannot replay or retry.
+A different workspace administrator signs in, reads `GET /agent-approvals/revision`, reviews the concrete request and issues a grant with `POST /agent-approvals`. For example, to create one mock, provide the following fields using the intended token ID and the reviewed workspace revision.
+
+```json
+{
+  "actor_kind": "token",
+  "actor_id": "<token ID>",
+  "revision": 12,
+  "operation": "create-mock",
+  "path": "/mocks",
+  "request_body": "{\"name\":\"Billing sandbox\"}",
+  "budget": 1
+}
+```
+
+Pass the returned nonce as `approval_nonce` to the tool. The grant expires after five minutes. The server checks the actor, exact path, JSON request including field order, workspace revision, and the approver's current authority. Run tests with explicit case IDs. Each test or replay delivery counts against the approved start budget. For bulk replay from a user session, approve the user's ID with `actor_kind=user` and supply the nonce in the replay dialog. For a CLI replay with a token, set `WRONGENDPOINT_APPROVAL_NONCE` for that command.
 
 ## Safety
 

@@ -70,7 +70,7 @@ func (s *Store) ListDeliveries(ctx context.Context, ws string, f DeliveryFilter,
 }
 
 func (s *Store) GetDelivery(ctx context.Context, ws, id string) (*api.Delivery, error) {
-	d, err := queryOne[api.Delivery](ctx, s.Pool, `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
+	d, err := queryOne[api.Delivery](ctx, s.DB(ctx), `SELECT `+deliveryCols+deliveryFrom+` WHERE dl.workspace_id = $1 AND dl.id = $2`, ws, id)
 	if err == nil {
 		d.LastError = summaryDiagnostic(d.LastError)
 	}
@@ -124,7 +124,7 @@ type DeliverySnapshot struct {
 }
 
 func (s *Store) DeliverySnapshots(ctx context.Context, ws string, deliveryIDs []string) ([]DeliverySnapshot, error) {
-	return queryAll[DeliverySnapshot](ctx, s.Pool, `SELECT id, event_id, destination_id, route_id, status, transform, request_override, body_override
+	return queryAll[DeliverySnapshot](ctx, s.DB(ctx), `SELECT id, event_id, destination_id, route_id, status, transform, request_override, body_override
 		FROM deliveries WHERE workspace_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`, ws, deliveryIDs)
 }
 

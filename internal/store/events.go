@@ -29,6 +29,28 @@ type EventRow struct {
 	SealedDetails []byte
 }
 
+// Project replaces original values and derived metadata before ad hoc evaluation.
+func (ev *EventRow) Project(cfg api.Redaction) {
+	ev.Headers, _ = redact.Headers(ev.Headers, cfg.Headers)
+	ev.Query = redact.RawQuery(ev.Query)
+	ev.Body, _, _ = redact.Body(ev.Body, cfg)
+	ev.BodySize = len(ev.Body)
+	for i, h := range ev.Headers {
+		switch strings.ToLower(h.Name) {
+		case "content-type":
+			ev.ContentType = h.Value
+		case "content-length":
+			if h.Value != redact.Mask {
+				ev.Headers[i].Value = strconv.Itoa(len(ev.Body))
+			}
+		}
+	}
+	ev.VerificationStatus = ""
+	ev.SchemaStatus = ""
+	ev.SchemaErrors = nil
+	ev.Verification = nil
+}
+
 func (e *EventRow) Input() *rules.Input {
 	h := make([][2]string, len(e.Headers))
 	for i, x := range e.Headers {
@@ -246,7 +268,7 @@ func (s *Store) EventSummaries(ctx context.Context, ws string, eventIDs []string
 }
 
 func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) {
-	v, err := queryOne[EventRow](ctx, s.Pool, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
+	v, err := queryOne[EventRow](ctx, s.DB(ctx), `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
 		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, id)
 	if err != nil {
 		return nil, err

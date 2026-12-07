@@ -428,6 +428,7 @@ func (s *Service) VerifyRequests(ctx context.Context, ws, mockID string, in api.
 		if in.RuleID != "" && (ev.MockRuleID == nil || *ev.MockRuleID != in.RuleID) {
 			continue
 		}
+		ev.Project(api.Redaction{})
 		input := ev.Input()
 		if pattern != nil {
 			params, ok := pattern.Match(ev.Path)

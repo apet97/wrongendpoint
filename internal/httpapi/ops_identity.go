@@ -90,6 +90,7 @@ func (s *Server) me(ctx context.Context, userID string) (*api.Me, error) {
 }
 
 func (s *Server) registerIdentity() {
+	s.registerApprovals()
 	s.registerMFA()
 	s.registerOIDC()
 	s.registerReset()
@@ -554,7 +555,9 @@ func (s *Server) registerIdentity() {
 				return nil, s.mapStoreErr(err, "The workspace")
 			}
 			s.editedConfig(ctx, "workspace:"+ws.ID)
-			s.audit(ctx, "workspace.update", "workspace", ws.ID, detail)
+			if err := s.audit(ctx, "workspace.update", "workspace", ws.ID, detail); err != nil {
+				return nil, err
+			}
 			ws, err = s.store.WorkspaceForUser(ctx, p.WorkspaceID, p.UserID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The workspace")
@@ -562,16 +565,20 @@ func (s *Server) registerIdentity() {
 			return out(*ws), nil
 		})
 
+	reg(s, http.MethodGet, "/admin/installation-audit", "list-installation-audit", "Administration", "Read installation deletion records", auth.Permission{Account: true, InstanceAdmin: true}, func(ctx context.Context, in *PageIn) (*Out[api.Page[api.InstallationAuditEntry]], error) {
+		pg, err := s.store.InstallationAudit(ctx, in.params())
+		if err != nil {
+			return nil, s.mapStoreErr(err, "installation audit")
+		}
+		return out(pg), nil
+	})
 	type deleteWsIn struct {
 		Match
 		Confirm string `query:"confirm" doc:"Must equal the workspace name."`
 	}
-	regDelete(s, http.MethodDelete, "/workspace", "delete-workspace", tagWs, "Delete the workspace and all of its data", perm(api.RoleOwner, "workspace:admin"),
+	regDelete(s, http.MethodDelete, "/workspace", "delete-workspace", tagWs, "Delete the workspace and all of its data", sessionPerm(api.RoleOwner, "workspace:admin"),
 		func(ctx context.Context, in *deleteWsIn) (*struct{}, error) {
 			p := mustPrincipal(ctx)
-			if p.Kind != "user" {
-				return nil, errForbidden("A workspace can only be deleted from a user session.")
-			}
 			ws, err := s.store.WorkspaceForUser(ctx, p.WorkspaceID, p.UserID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The workspace")
@@ -579,11 +586,10 @@ func (s *Server) registerIdentity() {
 			if in.Confirm != ws.Name {
 				return nil, errInvalid("", "Pass confirm=<workspace name> to delete the workspace.")
 			}
-			if err := s.store.DeleteWorkspace(ctx, ws.ID); err != nil {
+			if err := s.store.DeleteWorkspace(ctx, ws.ID, p.UserID, infoFrom(ctx).ID); err != nil {
 				return nil, s.mapStoreErr(err, "The workspace")
 			}
 			s.editedConfig(ctx, "workspace:"+ws.ID)
-			s.log.Info("workspace deleted", "workspace_id", ws.ID, "user_id", p.UserID)
 			return nil, nil
 		}, status(http.StatusNoContent), describe("This operation is irreversible. It removes endpoints, events, deliveries, mocks and tests."))
 
@@ -653,16 +659,16 @@ func (s *Server) registerIdentity() {
 			if err != nil {
 				return err
 			}
-			return s.store.InsertAudit(ctx, tx, store.AuditRecord{WorkspaceID: p.WorkspaceID, ActorType: p.Kind, ActorID: p.ActorID(), ActorLabel: p.Label(),
+			return s.store.InsertAudit(ctx, tx, store.AuditRecord{WorkspaceID: p.WorkspaceID, ActorType: string(p.Kind), ActorID: p.ActorID(), ActorLabel: p.Label(),
 				Action: action, TargetType: "user", TargetID: targetID, Detail: detail, IP: infoFrom(ctx).IP, RequestID: infoFrom(ctx).ID})
 		})
 	}
-	reg(s, http.MethodPatch, "/workspace/members/{user_id}", "update-member", tagWs, "Change the role of a member", perm(api.RoleAdmin, "workspace:admin"),
+	reg(s, http.MethodPatch, "/workspace/members/{user_id}", "update-member", tagWs, "Change the role of a member", sessionPerm(api.RoleAdmin, "workspace:admin"),
 		func(ctx context.Context, in *patchMemberIn) (*struct{}, error) {
 			return nil, s.mapStoreErr(changeMember(ctx, in.UserID, in.Body.Role), "The member")
 		}, status(http.StatusNoContent))
 
-	reg(s, http.MethodDelete, "/workspace/members/{user_id}", "remove-member", tagWs, "Remove a member (or leave the workspace)", perm(api.RoleViewer, "workspace:admin"),
+	reg(s, http.MethodDelete, "/workspace/members/{user_id}", "remove-member", tagWs, "Remove a member (or leave the workspace)", sessionPerm(api.RoleViewer, "workspace:admin"),
 		func(ctx context.Context, in *memberIn) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			if in.UserID != p.UserID && !auth.RoleAtLeast(p.Role, api.RoleAdmin) {
@@ -686,7 +692,7 @@ func (s *Server) registerIdentity() {
 			Role  string `json:"role" enum:"admin,member,viewer"`
 		}
 	}
-	reg(s, http.MethodPost, "/workspace/invitations", "create-invitation", tagWs, "Invite a person to the workspace", perm(api.RoleAdmin, "workspace:admin"),
+	regAtomic(s, http.MethodPost, "/workspace/invitations", "create-invitation", tagWs, "Invite a person to the workspace", sessionPerm(api.RoleAdmin, "workspace:admin"),
 		func(ctx context.Context, in *inviteIn) (*Out[api.Invitation], error) {
 			p := mustPrincipal(ctx)
 			if s.cfg.SingleUser || p.IsDemo {
@@ -713,16 +719,20 @@ func (s *Server) registerIdentity() {
 			}
 			inv.Token = secret
 			inv.AcceptURL = s.cfg.BaseURL.String() + "/invite/" + secret
-			s.audit(ctx, "invitation.create", "invitation", inv.ID, map[string]any{"email": email, "role": in.Body.Role})
+			if err := s.audit(ctx, "invitation.create", "invitation", inv.ID, map[string]any{"email": email, "role": in.Body.Role}); err != nil {
+				return nil, err
+			}
 			return out(*inv), nil
 		}, status(http.StatusCreated), describe("WrongEndpoint does not send email. Share the returned accept_url with the invitee. The link is valid for 7 days."))
 
-	reg(s, http.MethodDelete, "/workspace/invitations/{id}", "revoke-invitation", tagWs, "Revoke a pending invitation", perm(api.RoleAdmin, "workspace:admin"),
+	regAtomic(s, http.MethodDelete, "/workspace/invitations/{id}", "revoke-invitation", tagWs, "Revoke a pending invitation", perm(api.RoleAdmin, "workspace:admin"),
 		func(ctx context.Context, in *IDIn) (*struct{}, error) {
 			if err := s.store.RevokeInvitation(ctx, mustPrincipal(ctx).WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The invitation")
 			}
-			s.audit(ctx, "invitation.revoke", "invitation", in.ID, nil)
+			if err := s.audit(ctx, "invitation.revoke", "invitation", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent))
 
@@ -762,23 +772,21 @@ func (s *Server) registerIdentity() {
 
 	type createTokenIn struct {
 		Body struct {
-			Name          string   `json:"name" minLength:"1" maxLength:"100"`
-			Scopes        []string `json:"scopes" minItems:"1" maxItems:"30" doc:"Scopes such as events:read, or * for every scope your role allows."`
-			ExpiresInDays *int     `json:"expires_in_days,omitempty" minimum:"1" maximum:"3650"`
+			Name             string   `json:"name" minLength:"1" maxLength:"100"`
+			ApprovalRequired bool     `json:"approval_required,omitempty" doc:"Require independently approved writes across the REST API, CLI, SDK and MCP."`
+			Scopes           []string `json:"scopes" minItems:"1" maxItems:"30" doc:"Scopes such as events:read, or * for every scope your role allows."`
+			ExpiresInDays    *int     `json:"expires_in_days,omitempty" minimum:"1" maximum:"3650"`
 		}
 	}
-	reg(s, http.MethodPost, "/tokens", "create-token", tagTokens, "Create an API token", perm(api.RoleViewer, "workspace:admin"),
+	regAtomic(s, http.MethodPost, "/tokens", "create-token", tagTokens, "Create an API token", sessionPerm(api.RoleViewer, "workspace:admin"),
 		func(ctx context.Context, in *createTokenIn) (*Out[api.APIToken], error) {
 			p := mustPrincipal(ctx)
+			if _, err := s.store.MemberRole(ctx, s.store.DB(ctx), p.WorkspaceID, p.UserID); err != nil {
+				return nil, s.mapStoreErr(err, "membership")
+			}
 			for _, sc := range in.Body.Scopes {
 				if !auth.ValidScope(sc) {
 					return nil, errInvalid("scopes", "Unknown scope "+sc+".")
-				}
-				if p.Kind == "token" && sc != "*" && !p.HasScope(sc) {
-					return nil, errForbidden("An API token cannot create a token with scopes it does not have.")
-				}
-				if p.Kind == "token" && sc == "*" && !p.HasScope("*") {
-					return nil, errForbidden("An API token cannot create a token with scopes it does not have.")
 				}
 			}
 			list, err := s.store.ListTokens(ctx, p.WorkspaceID)
@@ -794,16 +802,18 @@ func (s *Server) registerIdentity() {
 				expires = &t
 			}
 			secret := ids.APIToken()
-			t, err := s.store.CreateToken(ctx, p.WorkspaceID, p.UserID, strings.TrimSpace(in.Body.Name), secret, in.Body.Scopes, expires)
+			t, err := s.store.CreateToken(ctx, p.WorkspaceID, p.UserID, strings.TrimSpace(in.Body.Name), secret, in.Body.Scopes, expires, in.Body.ApprovalRequired)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "token")
 			}
 			t.Secret = secret
-			s.audit(ctx, "token.create", "token", t.ID, map[string]any{"name": t.Name, "scopes": t.Scopes})
+			if err := s.audit(ctx, "token.create", "token", t.ID, map[string]any{"name": t.Name, "scopes": t.Scopes}); err != nil {
+				return nil, err
+			}
 			return out(*t), nil
 		}, status(http.StatusCreated), describe("The secret is returned only in this response. Only its SHA-256 digest is stored."))
 
-	reg(s, http.MethodDelete, "/tokens/{id}", "revoke-token", tagTokens, "Revoke an API token", perm(api.RoleViewer, "workspace:admin"),
+	regAtomic(s, http.MethodDelete, "/tokens/{id}", "revoke-token", tagTokens, "Revoke an API token", perm(api.RoleViewer, "workspace:admin"),
 		func(ctx context.Context, in *IDIn) (*struct{}, error) {
 			if _, err := ownToken(ctx, in.ID); err != nil {
 				return nil, err
@@ -811,11 +821,13 @@ func (s *Server) registerIdentity() {
 			if err := s.store.RevokeToken(ctx, mustPrincipal(ctx).WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The token")
 			}
-			s.audit(ctx, "token.revoke", "token", in.ID, nil)
+			if err := s.audit(ctx, "token.revoke", "token", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent))
 
-	reg(s, http.MethodPost, "/tokens/{id}/rotate", "rotate-token", tagTokens, "Replace the secret of an API token", perm(api.RoleViewer, "workspace:admin"),
+	regAtomic(s, http.MethodPost, "/tokens/{id}/rotate", "rotate-token", tagTokens, "Replace the secret of an API token", sessionPerm(api.RoleViewer, "workspace:admin"),
 		func(ctx context.Context, in *IDIn) (*Out[api.APIToken], error) {
 			p := mustPrincipal(ctx)
 			cur, err := ownToken(ctx, in.ID)
@@ -825,22 +837,17 @@ func (s *Server) registerIdentity() {
 			if cur.UserID != p.UserID {
 				return nil, errNotFound("The token")
 			}
-			if p.Kind == "token" && !p.HasScope("*") {
-				for _, sc := range cur.Scopes {
-					if sc == "*" || !p.HasScope(sc) {
-						return nil, errForbidden("An API token cannot rotate a token with scopes it does not have.")
-					}
-				}
-			}
 			secret := ids.APIToken()
 			t, err := s.store.RotateToken(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, secret)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The token")
 			}
 			t.Secret = secret
-			s.audit(ctx, "token.rotate", "token", t.ID, nil)
+			if err := s.audit(ctx, "token.rotate", "token", t.ID, nil); err != nil {
+				return nil, err
+			}
 			return out(*t), nil
-		}, describe("The previous secret stops working immediately. Only the user who owns a token can rotate it. An API token can rotate only a token whose scopes it holds itself."))
+		}, describe("The previous secret stops working immediately. Only the user who owns a token can rotate it. Rotation requires a user session."))
 
 	type auditIn struct {
 		PageIn
@@ -871,7 +878,7 @@ func (s *Server) registerIdentity() {
 			Description string `json:"description,omitempty" maxLength:"1000"`
 		}
 	}
-	reg(s, http.MethodPost, "/projects", "create-project", tagProjects, "Create a project", perm(api.RoleMember, "workspace:admin"),
+	regAtomic(s, http.MethodPost, "/projects", "create-project", tagProjects, "Create a project", perm(api.RoleMember, "workspace:admin"),
 		func(ctx context.Context, in *projectIn) (*Out[api.Project], error) {
 			p := mustPrincipal(ctx)
 			list, err := s.store.ListProjects(ctx, p.WorkspaceID)
@@ -885,7 +892,9 @@ func (s *Server) registerIdentity() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "A project with this name")
 			}
-			s.audit(ctx, "project.create", "project", pr.ID, map[string]any{"name": pr.Name})
+			if err := s.audit(ctx, "project.create", "project", pr.ID, map[string]any{"name": pr.Name}); err != nil {
+				return nil, err
+			}
 			return out(*pr), nil
 		}, status(http.StatusCreated))
 
@@ -917,7 +926,9 @@ func (s *Server) registerIdentity() {
 			if err := s.store.DeleteProject(ctx, mustPrincipal(ctx).WorkspaceID, in.ID); err != nil {
 				return nil, s.mapStoreErr(err, "The project")
 			}
-			s.audit(ctx, "project.delete", "project", in.ID, nil)
+			if err := s.audit(ctx, "project.delete", "project", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent), describe("Resources of the project are kept and become unassigned."))
 }

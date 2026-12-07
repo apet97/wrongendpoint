@@ -74,7 +74,7 @@ func (s *Server) registerDiagnostics() {
 		}
 		add := func(op, id string) {
 			for _, o := range s.ops {
-				if o.ID == op && p.Allows(o.Perm) {
+				if o.ID == op && o.allows(p) {
 					v.NextActions = append(v.NextActions, api.NextAction{OperationID: op, Parameters: map[string]string{"id": id}})
 					return
 				}

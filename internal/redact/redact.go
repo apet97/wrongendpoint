@@ -194,6 +194,10 @@ func Body(body []byte, cfg api.Redaction) (out []byte, fields []string, changed 
 		}
 		return bytes.TrimRight(buf.Bytes(), "\n"), sortedKeys(hit), true
 	}
+	// A field policy cannot safely expose a document it could not parse.
+	if len(cfg.JSONFields) > 0 && len(body) > 0 {
+		return []byte(Mask), []string{"body"}, true
+	}
 	if !p.any() {
 		return body, nil, false
 	}

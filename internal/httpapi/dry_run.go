@@ -3,13 +3,13 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"github.com/apet97/wrongendpoint/internal/auth"
-	"github.com/apet97/wrongendpoint/internal/outbound"
-	"github.com/apet97/wrongendpoint/pkg/api"
-	"github.com/danielgtaylor/huma/v2"
 	"net/http"
 	"reflect"
 	"strconv"
+
+	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/danielgtaylor/huma/v2"
 )
 
 const validationMedia = "application/vnd.wrongendpoint.validation+json"
@@ -20,18 +20,23 @@ type DryRun struct {
 }
 
 func (d *DryRun) preview() *DryRun { return d }
-func (d *DryRun) checkURL(ctx context.Context, s *Server, raw string) error {
+func (d *DryRun) checkURL(s *Server, raw string) error {
 	if !d.ValidateOnly {
 		return nil
 	}
-	if err := s.outbound.Resolve(ctx, raw); err != nil {
-		if outbound.IsBlocked(err) {
-			return newError(422, "destination_not_allowed", "The outbound policy denies this URL.")
-		}
-		return newError(503, "unavailable", "The destination address could not be resolved.")
+	if _, err := s.outbound.Policy().CheckURL(raw); err != nil {
+		return newError(422, "destination_not_allowed", "The outbound policy denies this URL.")
 	}
 	d.checked++
 	return nil
+}
+
+func (d *DryRun) validateDestination(ctx context.Context, s *Server, raw string) error {
+	// Offline validation checks the final candidate with checkURL.
+	if d.ValidateOnly {
+		return nil
+	}
+	return s.checkDestinationURL(ctx, raw)
 }
 
 type mutationValue[T any] struct {
@@ -67,7 +72,7 @@ func regMutation[I, T any](s *Server, method, path, id, tag, summary string, p a
 		opts = append(opts, editErrors)
 	}
 	opts = append(opts, func(op *huma.Operation) { op.Metadata["dry_run"] = true })
-	reg(s, method, path, id, tag, summary, p, func(ctx context.Context, in *I) (*mutationOut[T], error) {
+	apply := func(ctx context.Context, in *I) (*mutationOut[T], error) {
 		dry := any(in).(interface{ preview() *DryRun }).preview()
 		result := &mutationOut[T]{Status: 200}
 		run := func(c context.Context) error {
@@ -81,7 +86,7 @@ func regMutation[I, T any](s *Server, method, path, id, tag, summary string, p a
 				}
 				policy := "not_applicable"
 				if dry.checked > 0 {
-					policy = "allowed"
+					policy = "static_checks_passed"
 				}
 				result.Body.validation = &api.ValidationResult{Valid: true, OutboundPolicy: policy, CheckedDestinations: dry.checked}
 				return nil
@@ -97,11 +102,22 @@ func regMutation[I, T any](s *Server, method, path, id, tag, summary string, p a
 		var err error
 		if patch {
 			_, err = s.runEdit(ctx, path, in, run)
-		} else {
+		} else if dry.ValidateOnly {
 			err = run(ctx)
+		} else {
+			err = s.atomic(ctx, run)
 		}
 		return result, err
-	}, opts...)
+	}
+	reg(s, method, path, id, tag, summary, p, apply, opts...)
+	reg(s, http.MethodPost, "/previews"+path, "offline-"+id, tag, "Validate without writing or resolving destinations", p, func(ctx context.Context, in *I) (*Out[api.ValidationResult], error) {
+		any(in).(interface{ preview() *DryRun }).preview().ValidateOnly = true
+		v, err := apply(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		return out(*v.Body.validation), nil
+	}, func(op *huma.Operation) { op.Metadata["offline"] = true })
 	item := s.OpenAPI().Paths[path]
 	op := item.Post
 	if patch {

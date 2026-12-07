@@ -144,7 +144,7 @@ func (s *Store) GetTestCase(ctx context.Context, ws, id string) (*api.TestCase, 
 
 func (s *Store) CountTestCases(ctx context.Context, ws string) (int, error) {
 	var n int
-	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM test_cases WHERE workspace_id = $1`, ws).Scan(&n)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*) FROM test_cases WHERE workspace_id = $1`, ws).Scan(&n)
 	return n, err
 }
 
@@ -157,7 +157,7 @@ func (s *Store) CreateTestCase(ctx context.Context, ws string, t *api.TestCase, 
 	if err != nil {
 		return nil, err
 	}
-	return queryOne[api.TestCase](ctx, s.Pool, `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id, sensitive_ciphertext)
+	return queryOne[api.TestCase](ctx, s.DB(ctx), `INSERT INTO test_cases (id, workspace_id, project_id, name, description, target, request, signing, assertions, source_event_id, sensitive_ciphertext)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING `+testCaseCols,
 		id, ws, t.ProjectID, t.Name, t.Description, t.Target, t.Request, t.Signing, t.Assertions, t.SourceEventID, ct)
 }

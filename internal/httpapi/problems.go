@@ -9,6 +9,9 @@ import (
 )
 
 var problemHints = map[string]string{
+	"audit_unavailable":            "Retry when audit storage is available.",
+	"invalid_approval_body":        "Provide the JSON request reviewed by the approver.",
+	"approval_required":            "Obtain a single-use approval from another workspace administrator.",
 	"invalid_reset_link":           "Ask the instance administrator for a new one-hour reset link.",
 	"oidc_unavailable":             "Ask the operator to check issuer discovery and the configured endpoints.",
 	"invalid_oidc":                 "Start single sign-on again in the same browser.",

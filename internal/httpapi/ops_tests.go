@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"mime"
 	"net/http"
 	"net/url"
 	"sort"
@@ -424,6 +425,9 @@ func (s *Server) registerTests() {
 			}
 			var endpoint *api.Endpoint
 			if in.Body.EndpointID != "" {
+				if !mustPrincipal(ctx).HasScope("endpoints:read") {
+					return nil, errForbidden("Inspecting the endpoint requires endpoints:read.")
+				}
 				if endpoint, err = s.store.GetEndpoint(ctx, mustPrincipal(ctx).WorkspaceID, in.Body.EndpointID); err != nil {
 					return nil, s.mapStoreErr(err, "The endpoint")
 				}
@@ -440,6 +444,22 @@ func (s *Server) registerTests() {
 			return out(api.SignatureOutput{Headers: headerList(headers)}), nil
 		}, maxBody(48<<20), describe("Computes the headers a provider would attach for a secret that you supply, for example to sign a request to a service on your machine. The server never signs caller-directed payloads with a stored secret through this operation."))
 
+	type inferIn struct {
+		Body struct {
+			EventID string `json:"event_id" format:"uuid"`
+		}
+	}
+	reg(s, http.MethodPost, "/schema/infer", "infer-event-schema", tag, "Infer a JSON Schema from visible event fields", read, func(ctx context.Context, in *inferIn) (*Out[map[string]any], error) {
+		ev, err := s.computationEvent(ctx, in.Body.EventID, false)
+		if err != nil {
+			return nil, err
+		}
+		inferred, err := schema.Infer(ev.Body)
+		if err != nil {
+			return nil, errInvalid("event_id", err.Error())
+		}
+		return out(inferred), nil
+	})
 	type schemaIn struct {
 		Body api.SchemaValidateInput
 	}
@@ -451,9 +471,14 @@ func (s *Server) registerTests() {
 			}
 			var violations []string
 			if in.Body.EventID != "" {
-				ev, err := s.store.GetEvent(ctx, mustPrincipal(ctx).WorkspaceID, in.Body.EventID)
+				ev, err := s.computationEvent(ctx, in.Body.EventID, in.Body.Original)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The event")
+				}
+				if in.Body.Original {
+					if err := s.audit(ctx, "event.diagnose", "event", ev.ID, map[string]any{"via": "schema"}); err != nil {
+						return nil, err
+					}
 				}
 				violations = sc.ValidateBytes(ev.Body)
 			} else {
@@ -495,7 +520,7 @@ func (s *Server) registerTests() {
 	type createIn struct {
 		Body api.TestCaseInput
 	}
-	reg(s, http.MethodPost, "/test-cases", "create-test-case", tag, "Save a test case", write,
+	regAtomic(s, http.MethodPost, "/test-cases", "create-test-case", tag, "Save a test case", write,
 		func(ctx context.Context, in *createIn) (*Out[api.TestCase], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			n, err := s.store.CountTestCases(ctx, ws)
@@ -542,13 +567,18 @@ func (s *Server) registerTests() {
 				return nil, s.mapStoreErr(err, "The last test run")
 			}
 			if in.Reveal {
+				if t.SourceEventID != nil && !p.HasScope("events:read") {
+					return nil, errForbidden("Revealing a request copied from an event requires events:read.")
+				}
 				if !canReveal(p) {
 					return nil, newError(http.StatusForbidden, "reveal_not_permitted", "Revealing stored credential headers requires the member role and the events:reveal scope.")
 				}
 				if err := s.openTestCaseHeaders(ctx, ws, t); err != nil {
 					return nil, s.mapStoreErr(err, "The stored credential headers")
 				}
-				s.audit(ctx, "test_case.reveal", "test_case", t.ID, nil)
+				if err := s.audit(ctx, "test_case.reveal", "test_case", t.ID, nil); err != nil {
+					return nil, err
+				}
 				return out(*t), nil
 			}
 			s.displayTestCase(ctx, ws, t)
@@ -637,16 +667,24 @@ func (s *Server) registerTests() {
 		IDIn
 		Body api.TestFromEventInput
 	}
-	reg(s, http.MethodPost, "/events/{id}/test-case", "create-test-case-from-event", tag, "Create a reproducible test case from a captured event", write,
+	regAtomic(s, http.MethodPost, "/events/{id}/test-case", "create-test-case-from-event", tag, "Create a reproducible test case from a captured event", write,
 		func(ctx context.Context, in *fromEventIn) (*Out[api.TestCase], error) {
 			p := mustPrincipal(ctx)
 			ws := p.WorkspaceID
 			if in.Body.IncludeSensitiveHeaders && !canReveal(p) {
 				return nil, newError(http.StatusForbidden, "reveal_not_permitted", "Copying credential headers requires the member role and the events:reveal scope.")
 			}
+			if !p.HasScope("events:read") {
+				return nil, errForbidden("Reading the source event requires events:read.")
+			}
 			ev, err := s.store.GetEvent(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
+			}
+			if !in.Body.IncludeSensitiveHeaders {
+				if err := s.projectEvent(ctx, ev); err != nil {
+					return nil, err
+				}
 			}
 			t := &api.TestCase{Name: strings.TrimSpace(in.Body.Name), SourceEventID: &ev.ID,
 				Description: "Created from event " + ev.ID + " received at " + ev.ReceivedAt.UTC().Format(time.RFC3339) + "."}
@@ -710,12 +748,24 @@ func (s *Server) registerTests() {
 				t.Request.Body, t.Request.BodyEncoding = base64.StdEncoding.EncodeToString(ev.Body), "base64"
 			}
 			if t.Target.Type == "endpoint" {
-				t.Assertions = append(t.Assertions, api.Assertion{Type: "status", Op: "equals", Value: strconv.Itoa(ev.ResponseStatus)})
+				expectedStatus := ev.ResponseStatus
+				if !in.Body.IncludeSensitiveHeaders && endpoint != nil && (len(endpoint.Redaction.JSONFields)+len(endpoint.Redaction.Headers)+len(endpoint.Redaction.Patterns) > 0) {
+					expectedStatus = endpoint.ResponseStatus
+				}
+				t.Assertions = append(t.Assertions, api.Assertion{Type: "status", Op: "equals", Value: strconv.Itoa(expectedStatus)})
 				if signed && ev.EndpointID != nil && t.Target.ID == *ev.EndpointID {
 					t.Signing = &api.SigningSpec{Provider: endpoint.Verification.Provider, UseEndpointPolicy: true}
 					t.Assertions = append(t.Assertions, api.Assertion{Type: "verification", Op: "equals", Value: "valid"})
 				}
-				if ev.SchemaStatus == "valid" {
+				validSchema := ev.SchemaStatus == "valid"
+				if !in.Body.IncludeSensitiveHeaders && endpoint != nil && endpoint.RequestSchema != nil {
+					media, _, _ := mime.ParseMediaType(ev.ContentType)
+					if len(ev.Body) != 0 && (media == "" || media == "application/json" || strings.HasSuffix(media, "+json")) {
+						sc, err := schema.Compile(endpoint.RequestSchema)
+						validSchema = err == nil && len(sc.ValidateBytes(ev.Body)) == 0
+					}
+				}
+				if validSchema {
 					t.Assertions = append(t.Assertions, api.Assertion{Type: "schema_valid"})
 				}
 			} else {
@@ -733,7 +783,9 @@ func (s *Server) registerTests() {
 				return nil, s.mapStoreErr(err, "test case")
 			}
 			if in.Body.IncludeSensitiveHeaders {
-				s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "test_case", "test_case_id": created.ID})
+				if err := s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "test_case", "test_case_id": created.ID}); err != nil {
+					return nil, err
+				}
 			}
 			s.displayTestCase(ctx, ws, created)
 			return out(*created), nil
@@ -769,26 +821,48 @@ func (s *Server) registerTests() {
 		func(ctx context.Context, in *suiteIn) (*Out[api.TestSuiteResult], error) {
 			p := mustPrincipal(ctx)
 			var cases []api.TestCase
-			if len(in.Body.TestCaseIDs) > 0 {
-				for _, id := range in.Body.TestCaseIDs {
-					if !ids.Valid(id) {
-						return nil, errInvalid("test_case_ids", "test_case_ids contains an invalid identifier.")
+			load := func(ctx context.Context) error {
+				if len(in.Body.TestCaseIDs) > 0 {
+					for _, id := range in.Body.TestCaseIDs {
+						if !ids.Valid(id) {
+							return errInvalid("test_case_ids", "test_case_ids contains an invalid identifier.")
+						}
+						t, err := s.store.GetTestCase(ctx, p.WorkspaceID, id)
+						if err != nil {
+							return s.mapStoreErr(err, "Test case "+id)
+						}
+						cases = append(cases, *t)
 					}
-					t, err := s.store.GetTestCase(ctx, p.WorkspaceID, id)
+				} else {
+					pg, err := s.store.ListTestCases(ctx, p.WorkspaceID, in.Body.ProjectID, store.PageParams{Limit: 200})
 					if err != nil {
-						return nil, s.mapStoreErr(err, "Test case "+id)
+						return s.mapStoreErr(err, "test cases")
 					}
-					cases = append(cases, *t)
+					cases = pg.Items
+					for i, j := 0, len(cases)-1; i < j; i, j = i+1, j-1 {
+						cases[i], cases[j] = cases[j], cases[i]
+					}
 				}
-			} else {
-				pg, err := s.store.ListTestCases(ctx, p.WorkspaceID, in.Body.ProjectID, store.PageParams{Limit: 200})
-				if err != nil {
-					return nil, s.mapStoreErr(err, "test cases")
+				return nil
+			}
+			if _, bound := approvalBudget(ctx); bound {
+				if len(in.Body.TestCaseIDs) == 0 {
+					return nil, errInvalid("test_case_ids", "An approved suite requires an explicit case set.")
 				}
-				cases = pg.Items
-				for i, j := 0, len(cases)-1; i < j; i, j = i+1, j-1 {
-					cases[i], cases[j] = cases[j], cases[i]
+				if err := s.store.Atomic(ctx, func(c context.Context) error {
+					if err := s.consumeApproval(c); err != nil {
+						return err
+					}
+					limit, _ := approvalBudget(c)
+					if len(in.Body.TestCaseIDs) > limit {
+						return errForbidden("The test suite exceeds the approval budget.")
+					}
+					return load(c)
+				}); err != nil {
+					return nil, s.mapStoreErr(err, "approval")
 				}
+			} else if err := load(ctx); err != nil {
+				return nil, err
 			}
 			start := time.Now()
 			res := api.TestSuiteResult{Runs: []api.TestRun{}, Total: len(cases), Status: "passed"}

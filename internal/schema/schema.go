@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -113,4 +114,67 @@ func collect(ve *jsonschema.ValidationError, out *[]string) {
 		}
 		collect(c, out)
 	}
+}
+
+// Infer describes the types of visible JSON fields. Heterogeneous arrays keep
+// unconstrained items. Bound work and output before returning a derived schema.
+func Infer(data []byte) (map[string]any, error) {
+	if len(data) > maxSchemaBytes {
+		return nil, errors.New("the document exceeds the inference limit")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var doc any
+	if !json.Valid(data) || dec.Decode(&doc) != nil {
+		return nil, errors.New("the visible document is not valid JSON")
+	}
+	remaining := 4096
+	var visit func(any, int) (map[string]any, error)
+	visit = func(v any, depth int) (map[string]any, error) {
+		remaining--
+		if remaining < 0 || depth > 32 {
+			return nil, errors.New("the document exceeds the inference limit")
+		}
+		s := map[string]any{}
+		switch x := v.(type) {
+		case map[string]any:
+			props := map[string]any{}
+			for k, child := range x {
+				shape, err := visit(child, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				props[k] = shape
+			}
+			s["type"], s["properties"] = "object", props
+		case []any:
+			s["type"] = "array"
+			var items map[string]any
+			for i, child := range x {
+				shape, err := visit(child, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				if i == 0 {
+					items = shape
+				} else if !reflect.DeepEqual(items, shape) {
+					items = nil
+					break
+				}
+			}
+			if items != nil {
+				s["items"] = items
+			}
+		case json.Number:
+			s["type"] = "number"
+		case string:
+			s["type"] = "string"
+		case bool:
+			s["type"] = "boolean"
+		case nil:
+			s["type"] = "null"
+		}
+		return s, nil
+	}
+	return visit(doc, 0)
 }

@@ -147,7 +147,13 @@ func TestBulkReplayRequiresConfirmationAndRespectsDestinationState(t *testing.T)
 		t.Fatal("an unconfirmed replay must not be recorded")
 	}
 	f.c.Patch("/destinations/"+dest, map[string]any{"paused": true}).Want(200)
-	r := f.c.Post("/replays", map[string]any{"event_ids": all, "confirm": true}).Want(201).Map()
+	body := map[string]any{"event_ids": all, "confirm": true}
+	f.c.Post("/replays", body).Want(409)
+	approver := invite(t, f.env, f.c, "replay-approver@example.org", "admin")
+	actor := f.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+	approved := *f.c
+	approved.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, approver, "user", actor, "create-replay", "/replays", body, 30)}
+	r := approved.Post("/replays", body).Want(201).Map()
 	if r["delivery_count"] != float64(30) || r["event_count"] != float64(40) {
 		t.Fatalf("bulk replay: %v", r)
 	}

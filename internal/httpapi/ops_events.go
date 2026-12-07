@@ -174,6 +174,11 @@ func (s *Server) eventDetail(ctx context.Context, ev *store.EventRow, reveal boo
 		}
 		cfg = ep.Redaction
 	}
+	// Original validation errors can quote field values and disclose predicates.
+	// Keep those findings with the audited original.
+	if len(cfg.JSONFields) > 0 || len(cfg.Patterns) > 0 {
+		d.SchemaStatus, d.SchemaErrors = "skipped", nil
+	}
 	var fields []string
 	d.Headers, fields = redact.Headers(ev.Headers, cfg.Headers)
 	var qf []string
@@ -367,18 +372,25 @@ func (s *Server) registerEvents() {
 				return nil, err
 			}
 			if in.Reveal {
-				s.audit(ctx, "event.reveal", "event", ev.ID, nil)
+				if err := s.audit(ctx, "event.reveal", "event", ev.ID, nil); err != nil {
+					return nil, err
+				}
 			}
 			return out(*d), nil
 		}, describe("The body is a display representation: UTF-8 text or base64, cut at 1 MiB, with configured redactions applied. The stored bytes are never modified; download them with the raw body operation."))
 
 	reg(s, http.MethodGet, "/events/{id}/body", "download-event-body", tag, "Download the original request body", perm(api.RoleMember, "events:reveal"),
 		func(ctx context.Context, in *IDIn) (*huma.StreamResponse, error) {
+			if !mustPrincipal(ctx).HasScope("events:read") {
+				return nil, errForbidden("Reading the source event requires events:read.")
+			}
 			ev, err := s.store.GetEvent(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
 			}
-			s.audit(ctx, "event.download", "event", ev.ID, nil)
+			if err := s.audit(ctx, "event.download", "event", ev.ID, nil); err != nil {
+				return nil, err
+			}
 			return &huma.StreamResponse{Body: func(hc huma.Context) {
 				hc.SetHeader("Content-Type", "application/octet-stream")
 				hc.SetHeader("Content-Disposition", `attachment; filename="event-`+ev.ID+`.bin"`)
@@ -404,6 +416,11 @@ func (s *Server) registerEvents() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
 			}
+			if !in.IncludeSensitive {
+				if err := s.projectEvent(ctx, ev); err != nil {
+					return nil, err
+				}
+			}
 			base := in.BaseURL
 			if base == "" {
 				base = s.cfg.IngestBaseURL.String()
@@ -419,7 +436,9 @@ func (s *Server) registerEvents() {
 				}
 			}
 			if in.IncludeSensitive {
-				s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "curl"})
+				if err := s.audit(ctx, "event.reveal", "event", ev.ID, map[string]any{"via": "curl"}); err != nil {
+					return nil, err
+				}
 			}
 			return out(curlCommand(ev, base, in.IncludeSensitive)), nil
 		}, describe("Credential headers (Authorization, Cookie, API keys) and credential-like query parameters are omitted by default."))
@@ -447,15 +466,20 @@ func (s *Server) registerEvents() {
 			if left == nil || right == nil {
 				return nil, errNotFound("The event")
 			}
-			ld, err := s.eventDetail(ctx, left, false)
+			for _, ev := range []*store.EventRow{left, right} {
+				if err := s.projectEvent(ctx, ev); err != nil {
+					return nil, err
+				}
+			}
+			ld, err := s.eventDetail(ctx, left, true)
 			if err != nil {
 				return nil, err
 			}
-			rd, err := s.eventDetail(ctx, right, false)
+			rd, err := s.eventDetail(ctx, right, true)
 			if err != nil {
 				return nil, err
 			}
-			return out(compareEvents(ld, rd, bodyBytes(ld.Body, left.Body), bodyBytes(rd.Body, right.Body))), nil
+			return out(compareEvents(ld, rd, left.Body, right.Body)), nil
 		}, describe("JSON bodies are compared structurally (objects by key, arrays by index). The comparison uses redacted representations."))
 
 	type verifyIn struct {
@@ -472,6 +496,12 @@ func (s *Server) registerEvents() {
 			ev, err := s.store.GetEvent(ctx, p.WorkspaceID, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
+			}
+			if !canReveal(p) || !p.HasScope("diagnostics:original") {
+				return nil, errForbidden("Verifying original bytes requires reveal and diagnostic access.")
+			}
+			if err := s.audit(ctx, "event.diagnose", "event", ev.ID, map[string]any{"via": "signature"}); err != nil {
+				return nil, err
 			}
 			var policy signature.Policy
 			var endpointURL string
@@ -520,7 +550,7 @@ func (s *Server) registerEvents() {
 			return out(res), nil
 		}, describe("Diagnostic operation: the stored event is not changed. Use it to test a different secret or policy against the original bytes."))
 
-	reg(s, http.MethodDelete, "/events/{id}", "delete-event", tag, "Delete an event", perm(api.RoleMember, "events:write"),
+	regAtomic(s, http.MethodDelete, "/events/{id}", "delete-event", tag, "Delete an event", perm(api.RoleMember, "events:write"),
 		func(ctx context.Context, in *IDIn) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			deleted, bytes, kept, err := s.store.DeleteEvents(ctx, p.WorkspaceID, []string{in.ID})
@@ -533,8 +563,10 @@ func (s *Server) registerEvents() {
 			if deleted == 0 {
 				return nil, errNotFound("The event")
 			}
-			s.ingest.Usage.Add(p.WorkspaceID, -int64(deleted), -bytes)
-			s.audit(ctx, "event.delete", "event", in.ID, nil)
+			afterEdit(ctx, func(context.Context) { s.ingest.Usage.Add(p.WorkspaceID, -int64(deleted), -bytes) })
+			if err := s.audit(ctx, "event.delete", "event", in.ID, nil); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}, status(http.StatusNoContent))
 
@@ -547,7 +579,7 @@ func (s *Server) registerEvents() {
 		Deleted int `json:"deleted"`
 		Kept    int `json:"kept" doc:"Events kept because a delivery is still pending or running."`
 	}
-	reg(s, http.MethodPost, "/events/delete", "delete-events", tag, "Delete several events", perm(api.RoleMember, "events:write"),
+	regAtomic(s, http.MethodPost, "/events/delete", "delete-events", tag, "Delete several events", perm(api.RoleMember, "events:write"),
 		func(ctx context.Context, in *bulkDeleteIn) (*Out[bulkDeleteOut], error) {
 			p := mustPrincipal(ctx)
 			for _, id := range in.Body.EventIDs {
@@ -559,21 +591,16 @@ func (s *Server) registerEvents() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "events")
 			}
-			s.ingest.Usage.Add(p.WorkspaceID, -int64(deleted), -bytes)
-			s.audit(ctx, "event.delete", "event", "", map[string]any{"deleted": deleted, "kept": kept})
+			afterEdit(ctx, func(context.Context) { s.ingest.Usage.Add(p.WorkspaceID, -int64(deleted), -bytes) })
+			if err := s.audit(ctx, "event.delete", "event", "", map[string]any{"deleted": deleted, "kept": kept}); err != nil {
+				return nil, err
+			}
 			return out(bulkDeleteOut{Deleted: deleted, Kept: kept}), nil
 		})
 }
 
-func bodyBytes(display api.EventBody, original []byte) []byte {
-	if display.Redacted && display.Encoding == "utf8" {
-		return []byte(display.Data)
-	}
-	return original
-}
-
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
-	p, apiErr := s.authenticate(r, true)
+	p, apiErr := s.authenticate(r, true, true)
 	if apiErr != nil {
 		writeError(w, r, apiErr)
 		return
@@ -627,7 +654,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-recheck.C:
-			if _, apiErr := s.authenticate(r, true); apiErr != nil {
+			if _, apiErr := s.authenticate(r, true, true); apiErr != nil {
 				return
 			}
 		case <-heartbeat.C:
@@ -635,6 +662,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case m := <-sub.C:
+			current, e := s.authenticate(r, true, false)
+			if e != nil || current.ActorID() != p.ActorID() || current.WorkspaceID != p.WorkspaceID || !current.Allows(perm(api.RoleViewer, "events:read")) {
+				return
+			}
 			var sb strings.Builder
 			if sub.Lagged() {
 				sb.WriteString("event: resync\ndata: {}\n\n")

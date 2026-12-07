@@ -299,7 +299,7 @@ func (s *Store) readSummaries(ctx context.Context, ws, query string, args ...any
 	return result, nil
 }
 func (s *Store) readFullEvents(ctx context.Context, query string, args ...any) ([]EventRow, error) {
-	rows, err := queryAll[EventRow](ctx, s.Pool, query, args...)
+	rows, err := queryAll[EventRow](ctx, s.DB(ctx), query, args...)
 	if err != nil {
 		return nil, err
 	}
