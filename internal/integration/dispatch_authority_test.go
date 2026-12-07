@@ -214,7 +214,23 @@ func TestBoundApprovalCompleteRoutedSet(t *testing.T) {
 	}
 	sqlExec(f, `INSERT INTO events(id,workspace_id,endpoint_id,source,received_at,method,path,headers,body,body_size)
         SELECT id,$1,$2,'endpoint',now(),'POST','/','[]','{"side":"left"}',15 FROM unnest($3::uuid[]) id`, f.c.Workspace, ep, events)
-	// Record the page size of each actual payload query, including preview rendering.
+	// Pin this workspace's repair checkpoint before installing the probes. Every
+	// payload and policy read during the preview then counts, including reads
+	// introduced by rendering or by a new query shape.
+	ctx := t.Context()
+	checkpoint, err := f.env.App.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkpoint.Rollback(ctx)
+	testutil.Eventually(t, 10*time.Second, "pin search repair checkpoint", func() bool {
+		var pinned bool
+		if err := checkpoint.QueryRow(ctx, `SELECT EXISTS(SELECT FROM idempotency_keys
+			WHERE workspace_id=$1 AND actor='system:search-repair' FOR UPDATE)`, f.c.Workspace).Scan(&pinned); err != nil {
+			t.Fatal(err)
+		}
+		return pinned
+	})
 	sqlExec(f, `CREATE TABLE reads(at timestamptz,id uuid);
         CREATE FUNCTION observe_body(id uuid,b bytea) RETURNS bytea LANGUAGE plpgsql AS $$ BEGIN
         INSERT INTO reads VALUES(statement_timestamp(),id); RETURN b; END $$;
@@ -236,8 +252,14 @@ func TestBoundApprovalCompleteRoutedSet(t *testing.T) {
 	if preview.Map()["items_truncated"] != true || preview.Map()["delivery_count"] != float64(1000) {
 		t.Fatal("incomplete max-size preview")
 	}
-	if countRows(f, `SELECT count(DISTINCT at) FROM reads`) != 63 || countRows(f, `SELECT count(DISTINCT at) FROM policy_reads`) != 63 || countRows(f, `SELECT max(n) FROM (SELECT count(*) n FROM reads GROUP BY at) b`) != 16 {
-		t.Fatal("replay payload reads were not bounded")
+	var queries, rows, maxPage int
+	if err := f.env.App.Pool.QueryRow(ctx, `SELECT count(*),coalesce(sum(n),0),coalesce(max(n),0)
+		FROM (SELECT count(*) n FROM reads GROUP BY at) pages`).Scan(&queries, &rows, &maxPage); err != nil {
+		t.Fatal(err)
+	}
+	policies := countRows(f, `SELECT count(DISTINCT at) FROM policy_reads`)
+	if queries != 63 || policies != 63 || rows != len(events) || maxPage != 16 {
+		t.Fatalf("replay read %d payloads in %d queries (largest page %d), with %d policy queries", rows, queries, maxPage, policies)
 	}
 	actor := f.c.WithToken(token.Str("secret"))
 	actor.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, admin, "token", token.Str("id"), "create-replay", "/replays", body, 1000)}

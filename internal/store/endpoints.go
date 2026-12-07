@@ -110,15 +110,21 @@ func (s *Store) DeleteEndpointSecret(ctx context.Context, ws, endpointID, id str
 	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM endpoint_secrets WHERE workspace_id = $1 AND endpoint_id = $2 AND id = $3`, ws, endpointID, id))
 }
 
-func (s *Store) ExpireOtherEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID, keepID string, at time.Time) error {
-	_, err := db.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = $4 WHERE workspace_id = $1 AND endpoint_id = $2 AND id <> $3
-		AND (expires_at IS NULL OR expires_at > $4)`, ws, endpointID, keepID, at)
+func (s *Store) ExpireOtherEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID, keepID string, hours int) error {
+	_, err := db.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = deadline.at
+		FROM (SELECT statement_timestamp() + make_interval(hours => $4) AS at) deadline
+		WHERE workspace_id = $1 AND endpoint_id = $2 AND id <> $3
+		AND (expires_at IS NULL OR expires_at > deadline.at)`, ws, endpointID, keepID, hours)
 	return err
 }
 
 func (s *Store) ActiveEndpointSecrets(ctx context.Context, ws, endpointID string) ([]signature.Secret, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id, ciphertext FROM endpoint_secrets
-		WHERE workspace_id = $1 AND endpoint_id = $2 AND (expires_at IS NULL OR expires_at > now()) ORDER BY id DESC`, ws, endpointID)
+	return s.activeEndpointSecrets(ctx, s.DB(ctx), ws, endpointID)
+}
+
+func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID string) ([]signature.Secret, error) {
+	rows, err := db.Query(ctx, `SELECT id, ciphertext FROM endpoint_secrets
+		WHERE workspace_id = $1 AND endpoint_id = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp()) ORDER BY id DESC`, ws, endpointID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,10 +154,11 @@ type IngestEndpoint struct {
 	WsMaxStorage     int64
 	WsRetentionDays  int
 	WorkspaceExpired bool
+	ApprovalRevision int64
 }
 
 func (s *Store) IngestEndpointByToken(ctx context.Context, token string) (*IngestEndpoint, error) {
-	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointCols+`, e.workspace_id, w.max_body_bytes AS ws_max_body_bytes,
+	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointCols+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate, w.max_events AS ws_max_events, w.max_storage_bytes AS ws_max_storage,
 		w.retention_days AS ws_retention_days, (w.expires_at IS NOT NULL AND w.expires_at < now()) AS workspace_expired
 		FROM endpoints e JOIN workspaces w ON w.id = e.workspace_id WHERE e.token = $1`, token)

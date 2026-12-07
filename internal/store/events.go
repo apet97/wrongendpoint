@@ -128,26 +128,54 @@ func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
 
 func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deliveries []NewDelivery) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
-		enabled, err := eventWritePolicy(ctx, tx, e)
+		p, err := eventWritePolicy(ctx, tx, e)
 		if err != nil {
 			return err
 		}
-		row := *e
-		row.BodySize = len(row.Body)
-		searchText := s.eventSearchText(&row, enabled)
-		if enabled {
-			if err := s.sealEvent(&row); err != nil {
+		return s.writeEvent(ctx, tx, e, deliveries, p.seal)
+	})
+}
+
+// AdmitEndpointCapture verifies and plans work with the policy and active keys
+// protected by the event-write locks. Secret edits advance the workspace
+// revision in their transaction, so they serialize against the workspace lock.
+func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedRevision *int64,
+	decide func(CaptureVerification) []NewDelivery) error {
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		p, err := eventWritePolicy(ctx, tx, e)
+		if err != nil {
+			return err
+		}
+		if reviewedRevision != nil && p.approvalRevision != *reviewedRevision {
+			return ErrConflict
+		}
+		if provider := p.verification.Policy.Provider; provider != "" && provider != signature.None {
+			p.verification.Keys, err = s.activeEndpointSecrets(ctx, tx, e.WorkspaceID, *e.EndpointID)
+			if err != nil {
 				return err
 			}
 		}
-		b := &pgx.Batch{}
-		queueEvent(b, &row, searchText)
-		for _, d := range deliveries {
-			QueueDelivery(b, row.WorkspaceID, d)
-		}
-		e.PayloadSealed = enabled
-		return tx.SendBatch(ctx, b).Close()
+		deliveries := decide(p.verification)
+		return s.writeEvent(ctx, tx, e, deliveries, p.seal)
 	})
+}
+
+func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveries []NewDelivery, enabled bool) error {
+	row := *e
+	row.BodySize = len(row.Body)
+	searchText := s.eventSearchText(&row, enabled)
+	if enabled {
+		if err := s.sealEvent(&row); err != nil {
+			return err
+		}
+	}
+	b := &pgx.Batch{}
+	queueEvent(b, &row, searchText)
+	for _, d := range deliveries {
+		QueueDelivery(b, row.WorkspaceID, d)
+	}
+	e.PayloadSealed = enabled
+	return tx.SendBatch(ctx, b).Close()
 }
 
 // Every legacy projection is lowercase. The uppercase marker is neither

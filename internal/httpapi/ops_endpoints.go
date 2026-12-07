@@ -400,7 +400,7 @@ func (s *Server) registerEndpoints() {
 					return err
 				}
 				if h := in.Body.ExpireOthersInHours; h != nil {
-					return s.store.ExpireOtherEndpointSecrets(ctx, tx, p.WorkspaceID, in.ID, sec.ID, time.Now().Add(time.Duration(*h)*time.Hour))
+					return s.store.ExpireOtherEndpointSecrets(ctx, tx, p.WorkspaceID, in.ID, sec.ID, *h)
 				}
 				return nil
 			})
