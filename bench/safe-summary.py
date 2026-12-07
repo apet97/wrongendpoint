@@ -196,9 +196,12 @@ def validate_markdown(path, mode, data):
 
 def validate_accounting(account):
     observations = ("pg_witnessed_refusals", "sink_fault_draws", "receiver_arrivals_after_intervals")
+    timelines = {"boundary_timing", "pg_refusal_timing", "pg_probe_timing"}
+    additional_timelines = {"pg_crash_timing": 6, "pg_refusal_details": 2}
+    timed = bool((timelines | additional_timelines.keys()) & account.keys())
     reject_extra_fields(account, {
         "binary_sha256", "harness_sha256", "allocation_sha256", "machine",
-        "durability", "intervals", "api_transport", *observations,
+        "durability", "intervals", "api_transport", *observations, *timelines, *additional_timelines,
     })
     for key in observations:
         if key in account and (type(account[key]) is not int or account[key] < 0):
@@ -208,20 +211,48 @@ def validate_accounting(account):
     for key in ("binary_sha256", "harness_sha256", "allocation_sha256"):
         require_match(r"[0-9a-f]{64}", account[key])
     require_match(MACHINE, account["machine"])
-    if account["durability"] != ["on", "on", "on"] or len(account["intervals"]) != 3:
+    names = ("fault", "transition", "drain", "healthy") if timed else ("fault", "drain", "healthy")
+    if account["durability"] != ["on", "on", "on"] or len(account["intervals"]) != len(names):
         raise ValueError("invalid control configuration")
+    if timed:
+        timing = account["boundary_timing"]
+        boundary_fields = {"live_drain_origin_ns", "sink_transition_ns", "first_database_snapshot_ns"}
+        reject_extra_fields(timing, boundary_fields)
+        measurements(timing, boundary_fields)
+        traces = {"pg_refusal_timing": 3, "pg_probe_timing": 4}
+        if additional_timelines.keys() & account.keys():
+            traces.update(additional_timelines)
+        for name, width in traces.items():
+            trace = account[name]
+            if not isinstance(trace, list) or any(
+                not isinstance(row, list) or len(row) != width or
+                any(type(value) is not int or not 0 <= value < 2**63 for value in row)
+                for row in trace
+            ):
+                raise ValueError("invalid outage timeline")
     fields = {
-        "seconds", "boundary_read_seconds", "admitted_per_second", "terminals_per_second",
+        "seconds", "boundary_read_seconds", "admitted_per_second",
         "offered", "acknowledged",
         "unknown_transport", "committed", "accepted", "admitted_deliveries",
-        "terminals", "due_at_end", "delayed_at_end", "running_at_end",
         "receiver_arrivals", "completed_receiver_service_ns", "repeated_ack_ids",
     }
-    for name, row in zip(("fault", "drain", "healthy"), account["intervals"]):
-        reject_extra_fields(row, fields | {"name", "refused", "occupied_sink_slot_ns"})
+    queue_fields = {"terminals", "due_at_end", "delayed_at_end", "running_at_end"}
+    for name, row in zip(names, account["intervals"]):
+        numeric = set(fields)
+        allowed = {"name", "refused", "occupied_sink_slot_ns"}
+        if timed:
+            if name != "fault":
+                allowed.add("queue")
+                reject_extra_fields(row["queue"], queue_fields)
+                measurements(row["queue"], queue_fields)
+            if name in ("drain", "healthy"):
+                numeric.add("terminals_per_second")
+        else:
+            numeric.update(queue_fields | {"terminals_per_second"})
+        reject_extra_fields(row, numeric | allowed)
         if "occupied_sink_slot_ns" in row:
-            measurements(row, ("occupied_sink_slot_ns",))
-        measurements(row, fields)
+            numeric.add("occupied_sink_slot_ns")
+        measurements(row, numeric)
         if row["name"] != name:
             raise ValueError("unexpected control interval")
         if row["refused"] is not None:
@@ -270,7 +301,9 @@ def main(mode):
         != (os.environ["WE_FIXTURE_OWNER"] + "\n").encode("ascii")
     ):
         raise ValueError("unexpected fixture output")
-    data = json.loads(read_report(root / report), object_pairs_hook=unique_object)
+    # Chaos reports can include bounded numeric per-offer and probe timelines.
+    raw = read_report(root / report, 16 * 1024 * 1024) if mode == "chaos" else read_report(root / report)
+    data = json.loads(raw, object_pairs_hook=unique_object)
     result = measurements(data, fields)
     if mode == "load":
         reject_extra_fields(

@@ -3,8 +3,10 @@
 package integration
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -46,6 +48,70 @@ func directedListener(t *testing.T, key string) *net.TCPListener {
 	}
 	t.Cleanup(func() { ln.Close() })
 	return ln.(*net.TCPListener)
+}
+
+const directedDrainDeadline = 4 * time.Minute
+const directedShutdownGrace = 3 * time.Second
+
+type directedCounts struct{ Due, Delayed, Running, Succeeded, Dead, Cancelled int }
+
+type directedSample struct {
+	at     time.Time
+	counts directedCounts
+}
+
+func pollDirectedDrain(ctx context.Context, delay time.Duration, read func(context.Context) (directedCounts, error),
+	check func(context.Context, directedSample) (bool, error)) (*directedSample, error) {
+	var last *directedSample
+	for ctx.Err() == nil {
+		counts, err := read(ctx)
+		at := time.Now()
+		if err != nil {
+			return last, err
+		}
+		deadline, bounded := ctx.Deadline()
+		if bounded && !at.Before(deadline) {
+			return last, context.DeadlineExceeded
+		}
+		last = &directedSample{at: at, counts: counts}
+		done, err := check(ctx, *last)
+		if done || err != nil {
+			return last, err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return last, ctx.Err()
+}
+
+// Start grace for the group at once so one unresponsive child cannot
+// postpone signal delivery or add another grace period for each worker.
+func stopDirectedProcesses(children []*exec.Cmd, reaped <-chan struct{}, grace time.Duration) (forced bool, err error) {
+	for _, cmd := range children {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-reaped:
+		return false, nil
+	case <-timer.C:
+	}
+	for _, cmd := range children {
+		_ = cmd.Process.Kill()
+	}
+	reapTimer := time.NewTimer(2 * time.Second)
+	defer reapTimer.Stop()
+	select {
+	case <-reaped:
+		return true, nil
+	case <-reapTimer.C:
+		return true, errors.New("selected processes did not reap after kill")
+	}
 }
 
 func TestDirectedDrain(t *testing.T) { runDirectedDrain(t, false) }
@@ -146,10 +212,20 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 		t.Fatal("could not start selected API binary")
 	}
 	apiSocket.Started(api.Process)
+	apiDone := make(chan struct{})
+	var apiExit error
+	go func() {
+		apiExit = api.Wait()
+		close(apiDone)
+	}()
 	defer func() {
-		_ = api.Process.Signal(syscall.SIGTERM)
-		if err := api.Wait(); err != nil {
-			t.Errorf("selected API exit: %v", err)
+		forced, err := stopDirectedProcesses([]*exec.Cmd{api}, apiDone, directedShutdownGrace)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if forced || apiExit != nil {
+			t.Errorf("selected API exit (forced=%v): %v", forced, apiExit)
 		}
 	}()
 	probe := http.Client{Timeout: 250 * time.Millisecond}
@@ -213,24 +289,28 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 		})
 	}
 	wg.Wait()
-	type counts struct{ Due, Delayed, Running, Succeeded, Dead, Cancelled int }
-	sample := func() counts {
-		var c counts
-		err := pool.QueryRow(t.Context(), `SELECT
+	sample := func(ctx context.Context) (directedCounts, error) {
+		var c directedCounts
+		err := pool.QueryRow(ctx, `SELECT
 			count(*) FILTER (WHERE status='pending' AND next_attempt_at<=now()),
 			count(*) FILTER (WHERE status='pending' AND next_attempt_at>now()),
 			count(*) FILTER (WHERE status='running'), count(*) FILTER (WHERE status='succeeded'),
 			count(*) FILTER (WHERE status='dead'), count(*) FILTER (WHERE status='cancelled') FROM deliveries`).
 			Scan(&c.Due, &c.Delayed, &c.Running, &c.Succeeded, &c.Dead, &c.Cancelled)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
+		return c, err
+	}
+	sampleOutsideLive := func() (directedCounts, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		return sample(ctx)
 	}
 	logSample := func(label string) {
-		s, err := recovery.Observe(t.Context(), pool)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		s, err := recovery.Observe(ctx, pool)
 		if err != nil {
-			t.Fatal(err)
+			t.Errorf("database_sample %s unavailable: %v", label, err)
+			return
 		}
 		data, err := json.Marshal(s)
 		if err != nil {
@@ -239,13 +319,18 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 		t.Logf("database_sample %s %s", label, data)
 	}
 	logSample("drain_start")
-	startCounts := sample()
-	if acked.Load() != int64(backlog) || startCounts != (counts{Due: backlog}) {
+	startCounts, err := sampleOutsideLive()
+	if err != nil {
+		t.Fatal("initial directed queue observation unavailable")
+	}
+	if acked.Load() != int64(backlog) || startCounts != (directedCounts{Due: backlog}) {
 		t.Fatalf("offered=%d acknowledged=%d start=%+v", backlog, acked.Load(), startCounts)
 	}
 
 	// Count startup and claim discovery against the four-minute deadline.
 	started := time.Now()
+	live, cancelLive := context.WithDeadline(t.Context(), started.Add(directedDrainDeadline))
+	defer cancelLive()
 	var workers []*exec.Cmd
 	var waits sync.WaitGroup
 	var earlyExit atomic.Bool
@@ -253,10 +338,19 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	exits := make([]error, len(costs))
 	var poolReports []*os.File
 	stopWorkers := sync.OnceFunc(func() {
-		for _, cmd := range workers {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
+		reaped := make(chan struct{})
+		go func() {
+			waits.Wait()
+			close(reaped)
+		}()
+		forced, err := stopDirectedProcesses(workers, reaped, directedShutdownGrace)
+		if err != nil {
+			t.Error(err)
+			return
 		}
-		waits.Wait()
+		if forced {
+			t.Error("selected workers did not exit within graceful shutdown")
+		}
 		for worker, err := range exits {
 			if err != nil {
 				t.Errorf("worker-%d exit: %v", worker+1, err)
@@ -301,32 +395,43 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 			earlyExit.Store(true)
 		})
 	}
-	deadline := started.Add(4 * time.Minute)
 	// Sample server-visible lock waiters once while the backlog is still live.
 	// Return only counts; statement text can contain captured input.
 	var observedLockWaits bool
-	end := sample()
-	for end.Succeeded+end.Dead+end.Cancelled < backlog && time.Now().Before(deadline) && !earlyExit.Load() {
-		time.Sleep(200 * time.Millisecond)
-		end = sample()
-		if !observedLockWaits && time.Since(started) >= time.Second && end.Due > 0 {
+	last, liveErr := pollDirectedDrain(live, 200*time.Millisecond, sample, func(ctx context.Context, s directedSample) (bool, error) {
+		end := s.counts
+		if earlyExit.Load() || end.Succeeded+end.Dead+end.Cancelled >= backlog {
+			return true, nil
+		}
+		if !observedLockWaits && s.at.Sub(started) >= time.Second && end.Due > 0 {
 			var waiters, stateWaiters int
-			err := pool.QueryRow(t.Context(), `SELECT count(*), count(*) FILTER (WHERE query ILIKE 'UPDATE destination_state SET consecutive_failures%')
+			err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE query ILIKE 'UPDATE destination_state SET consecutive_failures%')
 				FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&waiters, &stateWaiters)
 			if err != nil {
-				t.Fatal(err)
+				return false, err
 			}
-			t.Logf("directed_lock_sample elapsed_seconds=%.3f due=%d lock_waiters=%d destination_state_update_waiters=%d", time.Since(started).Seconds(), end.Due, waiters, stateWaiters)
+			t.Logf("directed_lock_sample elapsed_seconds=%.3f due=%d lock_waiters=%d destination_state_update_waiters=%d", s.at.Sub(started).Seconds(), end.Due, waiters, stateWaiters)
 			observedLockWaits = true
 		}
-	}
+		return false, nil
+	})
 	elapsed := time.Since(started)
 	exitedDuringDrain := earlyExit.Load()
+	var end *directedCounts
+	var lastLive any
+	if last != nil {
+		lastLive = map[string]any{"counts": last.counts, "elapsed_seconds": last.at.Sub(started).Seconds()}
+		if liveErr == nil && !exitedDuringDrain {
+			end = &last.counts
+			elapsed = last.at.Sub(started)
+		}
+	}
+	cancelLive()
 	mu.Lock()
 	receiverOK := sends == backlog && len(seen) == backlog && bad == 0 && peak <= 32
 	raw, err := json.Marshal(map[string]any{"binary_sha256": fmt.Sprintf("%x", hash.Sum(nil)),
 		"api_transport": apiSocket.Mode(), "seed": seed, "offered": backlog, "acknowledged": acked.Load(), "start": startCounts, "end": end,
-		"elapsed_seconds": elapsed.Seconds(), "sink_requests": sends, "sink_peak": peak, "sink_service_seconds": service.Seconds()})
+		"elapsed_seconds": elapsed.Seconds(), "last_live_sample": lastLive, "final_observation_missing": end == nil, "sink_requests": sends, "sink_peak": peak, "sink_service_seconds": service.Seconds()})
 	mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -339,18 +444,23 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	logSample("drain_end")
 	stopWorkers()
 	// Keep graceful settlement after the deadline separate from the live result.
-	cutoff := sample()
+	cutoff, err := sampleOutsideLive()
+	if err != nil {
+		t.Fatal("directed history after workers stopped unavailable")
+	}
 	data, err := json.Marshal(cutoff)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("directed_history_after_workers_stopped %s", data)
-	if exitedDuringDrain || !receiverOK || end != (counts{Succeeded: backlog}) || cutoff != end || elapsed > 4*time.Minute {
+	if end == nil || !receiverOK || *end != (directedCounts{Succeeded: backlog}) || cutoff != *end || elapsed > directedDrainDeadline {
 		t.Fatal("directed drain missed its deadline or receiver invariants")
 	}
 
 	// Reconcile the identities, including the committed attempt result.
-	rows, err := pool.Query(t.Context(), `SELECT d.id::text,e.id::text,(convert_from(e.body,'UTF8')::jsonb->>'n')::int
+	history, cancelHistory := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancelHistory()
+	rows, err := pool.Query(history, `SELECT d.id::text,e.id::text,(convert_from(e.body,'UTF8')::jsonb->>'n')::int
 		FROM deliveries d JOIN delivery_attempts a ON a.delivery_id=d.id JOIN events e ON e.id=d.event_id
 		WHERE d.status='succeeded' AND d.attempt_count=1 AND a.attempt=1 AND a.status='succeeded' AND a.response_status=200 AND e.accepted
 		 AND convert_from(e.body,'UTF8')::jsonb->>'seed'=$1`, strconv.FormatUint(seed, 10))

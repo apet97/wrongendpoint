@@ -84,6 +84,49 @@ class BenchmarkOutputTest(unittest.TestCase):
             ("invalid occupancy", json.dumps(data).encode(), md, False),
         ])
 
+    def test_recovery_timing(self):
+        data = json.loads((BENCH / "results/chaos-latest.json").read_text())
+        md = (BENCH / "results/CHAOS.md").read_bytes()
+        counts = dict.fromkeys((
+            "offered", "acknowledged", "unknown_transport", "committed", "accepted",
+            "admitted_deliveries", "admitted_per_second", "receiver_arrivals",
+            "completed_receiver_service_ns", "repeated_ack_ids", "occupied_sink_slot_ns",
+        ), 0)
+        queue = dict.fromkeys(("terminals", "due_at_end", "delayed_at_end", "running_at_end"), 0)
+        ledger = {
+            "binary_sha256": "a" * 64, "harness_sha256": "b" * 64,
+            "allocation_sha256": "c" * 64, "machine": "linux/amd64, 4 logical CPUs",
+            "durability": ["on", "on", "on"], "api_transport": "peer-checked",
+            "boundary_timing": {"live_drain_origin_ns": 99, "sink_transition_ns": 100, "first_database_snapshot_ns": 101},
+            "pg_refusal_timing": [[0, 31, 34]], "pg_probe_timing": [[1, 25, 30, 1], [1, 35, 40, 1]],
+            "pg_crash_timing": [[1, 25, 28, 30, 50, 55]], "pg_refusal_details": [[35, 2]],
+            "intervals": [dict(counts, name=name, refused=None, seconds=1, boundary_read_seconds=0)
+                          for name in ("fault", "transition", "drain", "healthy")],
+        }
+        for row in ledger["intervals"][1:]:
+            row["queue"] = dict(queue)
+        for row in ledger["intervals"][2:]:
+            row["terminals_per_second"] = 0
+        data["recovery_accounting"] = ledger
+        clean = json.dumps(data).encode()
+        ledger["pg_refusal_timing"][0][1] = CANARY.decode()
+        private_refusal = json.dumps(data).encode()
+        ledger["pg_refusal_timing"][0][1] = 31
+        ledger["pg_probe_timing"][0].append(CANARY.decode())
+        private_probe = json.dumps(data).encode()
+        ledger["pg_probe_timing"][0].pop()
+        ledger["pg_refusal_details"][0][1] = CANARY.decode()
+        private_stage = json.dumps(data).encode()
+        ledger["pg_refusal_details"][0][1] = 2
+        ledger["intervals"][1]["queue"]["unexpected"] = CANARY.decode()
+        self.check_report("chaos", "chaos-latest.json", "CHAOS.md", [
+            ("validated timing", clean, md, True),
+            ("private refusal timing", private_refusal, md, False),
+            ("private probe timing", private_probe, md, False),
+            ("private refusal stage", private_stage, md, False),
+            ("private queue timing", json.dumps(data).encode(), md, False),
+        ])
+
     def reports(self, mode, json_name, md_name):
         raw = (BENCH / "results" / json_name).read_bytes()
         markdown = (BENCH / "results" / md_name).read_bytes()

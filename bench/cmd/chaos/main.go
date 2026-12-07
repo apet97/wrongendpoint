@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
-
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,31 +116,38 @@ type seen struct {
 const maxAttempts = 6
 
 type sink struct {
-	handlers  sync.WaitGroup
-	mu        sync.Mutex
-	byID      map[string][]seen
-	c1        []seen
-	meters    map[string]*flightMeter
-	healthy   atomic.Bool
-	timeout   time.Duration
-	rnd       *rand.Rand
-	rndMu     sync.Mutex
-	draws     int
-	faults    map[string]int
-	requests  atomic.Int64
-	serviceNS atomic.Int64
-	stage     chan int
+	handlers    sync.WaitGroup
+	mu          sync.Mutex
+	byID        map[string][]seen
+	c1          []seen
+	meters      map[string]*flightMeter
+	faultsEnded time.Time
+	timeout     time.Duration
+	rnd         *rand.Rand
+	rndMu       sync.Mutex
+	draws       int
+	faults      map[string]int
+	requests    atomic.Int64
+	stage       chan int
 }
 
-func (s *sink) pick() string {
-	if s.healthy.Load() {
+// Compare the same arrival stamp used by the receiver ledger. A handler
+// that is delayed reading the body keeps the behaviour in force on arrival.
+func (s *sink) pick(arrived time.Time) string {
+	s.rndMu.Lock()
+	defer s.rndMu.Unlock()
+	if !s.faultsEnded.IsZero() && !arrived.Before(s.faultsEnded) {
 		return "ok"
 	}
-	s.rndMu.Lock()
-	x := s.rnd.Float64()
 	s.draws++
-	s.rndMu.Unlock()
-	return sinkBehaviour(x)
+	return sinkBehaviour(s.rnd.Float64())
+}
+
+func (s *sink) endFaults() time.Time {
+	s.rndMu.Lock()
+	defer s.rndMu.Unlock()
+	s.faultsEnded = time.Now()
+	return s.faultsEnded
 }
 
 func sinkBehaviour(x float64) string {
@@ -174,7 +180,6 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.handlers.Done()
 	arrived := time.Now()
 	s.requests.Add(1)
-	defer func() { s.serviceNS.Add(time.Since(arrived).Nanoseconds()) }()
 	if meter := s.meters[r.URL.Path]; meter != nil {
 		leave := meter.enter(arrived)
 		defer leave()
@@ -244,7 +249,7 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	switch fault := s.pick(); fault {
+	switch fault := s.pick(arrived); fault {
 	case "ok":
 		w.WriteHeader(http.StatusOK)
 		s.record(id, seen{attempt, true, fault, arrived, time.Time{}})
@@ -543,9 +548,12 @@ func run() {
 	sender := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 64}}
 	probeConfig, err := pgx.ParseConfig(scopedURL)
 	must(err)
-	witness := refusalObserver{config: probeConfig, probes: make(chan struct{}, 32)}
-	var firstUnwitnessed sync.Once
-	var witnessedRefusals atomic.Int64
+	account.Refusals = []timedRefusal{}
+	account.Probes = []timedProbe{}
+	account.Crashes = []timedCrash{}
+	account.RefusalDetails = []refusalDetail{}
+	var probeMu sync.Mutex
+	var probeRuns [][]timedProbe
 	loadStarted := time.Now()
 	var faultIntake, healthyIntake intake
 	loadCtx, stopLoad := context.WithTimeout(ctx, *duration)
@@ -564,37 +572,31 @@ func run() {
 			}
 			sent.Add(1)
 			offers.Add(1)
-			observations.Add(1)
 			go func(n int) {
-				defer observations.Done()
+				defer offers.Done()
 				req, _ := http.NewRequest("POST", ep.URL, strings.NewReader(fmt.Sprintf(`{"n":%d,"seed":%d}`, n, seed)))
 				req.Header.Set("Content-Type", "application/json")
-				offerProbe := witness.atOffer()
+				offeredAt := time.Since(loadStarted).Nanoseconds()
 				resp, err := sender.Do(req)
-				replyEpoch := witness.kill.Load()
-				status, reason := 0, ""
+				// Do returns final response headers. Reading the bounded reason can
+				// finish later without moving the observed HTTP status across recovery.
+				repliedAt := time.Since(loadStarted).Nanoseconds()
+				status, reason, stage := 0, "", int64(refusalStageUnknown)
 				if err == nil {
 					status = resp.StatusCode
-					reason = observeResponse(resp)
+					reason, stage = observeResponseDetail(resp)
 				}
+				bodyAt := time.Since(loadStarted).Nanoseconds()
 				ackMu.Lock()
 				faultIntake.record(status, reason)
 				if status >= 200 && status < 300 {
 					acked[n] = resp.Header.Get("X-Wrongendpoint-Event-Id")
 				}
-				ackMu.Unlock()
-				offers.Done()
 				if status == http.StatusServiceUnavailable && reason == "unavailable" {
-					if witness.observe(offerProbe, replyEpoch) {
-						witnessedRefusals.Add(1)
-					} else {
-						firstUnwitnessed.Do(func() {
-							fmt.Printf("first unwitnessed 503 at offer %d, elapsed %.4fs\n", n, time.Since(loadStarted).Seconds())
-						})
-					}
-				} else if offerProbe != nil {
-					<-offerProbe
+					account.Refusals = append(account.Refusals, timedRefusal{int64(n), offeredAt, repliedAt})
+					account.RefusalDetails = append(account.RefusalDetails, refusalDetail{bodyAt, stage})
 				}
+				ackMu.Unlock()
 			}(n)
 		}
 	}()
@@ -660,16 +662,32 @@ faults:
 				}
 				time.Sleep(250 * time.Millisecond)
 			}
-			witness.kill.Store(int64(faultNo))
+			epoch := int64(faultNo)
+			observations.Go(func() {
+				observationCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				probes := observeOutage(observationCtx, probeConfig, loadStarted, epoch)
+				probeMu.Lock()
+				probeRuns = append(probeRuns, probes)
+				probeMu.Unlock()
+			})
+			crash := timedCrash{0: epoch, 1: time.Since(loadStarted).Nanoseconds()}
 			if err := docker("kill", "-s", "KILL", *pgContainer); err != nil {
 				must(fmt.Errorf("docker kill %s: %w", *pgContainer, err))
 			}
+			crash[2] = time.Since(loadStarted).Nanoseconds()
 			inject("SIGKILL postgres")
+			stopped := make(chan int64, 1)
+			go func() { stopped <- observeStoppedContainer(ctx, *pgContainer, loadStarted) }()
 			time.Sleep(time.Duration(500+rnd.IntN(2000)) * time.Millisecond)
+			crash[4] = time.Since(loadStarted).Nanoseconds()
 			must(docker("start", *pgContainer))
 			lastPG = time.Now()
-			epoch := int64(faultNo)
-			observations.Go(func() { witness.waitForRecovery(ctx, epoch) })
+			crash[5] = lastPG.Sub(loadStarted).Nanoseconds()
+			if observed := <-stopped; observed < crash[4] {
+				crash[3] = observed
+			}
+			account.Crashes = append(account.Crashes, crash)
 		}
 	}
 	<-offeringDone
@@ -680,7 +698,7 @@ faults:
 	for _, p := range procs {
 		p.signal(syscall.SIGCONT)
 	}
-	sk.healthy.Store(true)
+	sinkCut := sk.endFaults()
 	fmt.Println("faults stopped; waiting for the system to settle")
 	var db *pgx.Conn
 	for i := 0; ; i++ {
@@ -700,15 +718,21 @@ faults:
 		var drained bool
 		return db.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM deliveries WHERE status='pending') AND NOT EXISTS(SELECT 1 FROM deliveries WHERE status='running')`).Scan(&drained) == nil && drained
 	}
-	atFault, read := observeBoundary(ctx, db, sk)
-	faultCut := time.Now()
+	firstSnapshot, read := observeBoundary(ctx, db)
+	snapshotAt := time.Now()
+	account.Timing = &boundaryTiming{
+		DrainOriginNS: faultsStopped.Sub(loadStarted).Nanoseconds(), SinkSwitchNS: sinkCut.Sub(loadStarted).Nanoseconds(),
+		FirstSnapshotNS: snapshotAt.Sub(loadStarted).Nanoseconds(),
+	}
 	ids := make([]string, 0, len(acked))
 	for _, id := range acked {
 		ids = append(ids, id)
 	}
-	account.finish("fault", faultCut.Sub(loadStarted), read, faultIntake, repeatedIDs(ids), tally{}, atFault)
+	admission := tally{eventTally: firstSnapshot.eventTally}
+	account.finish("fault", sinkCut.Sub(loadStarted), 0, faultIntake, repeatedIDs(ids), tally{}, admission)
+	account.finish("transition", snapshotAt.Sub(sinkCut), read, intake{}, 0, admission, firstSnapshot)
 	printDatabaseSample(ctx, db, "drain_start")
-	rep.DrainStart = atFault.Due + atFault.Delayed + atFault.Running
+	rep.DrainStart = firstSnapshot.Due + firstSnapshot.Delayed + firstSnapshot.Running
 	settled := false
 	for time.Since(faultsStopped) < 4*time.Minute {
 		if isDrained() {
@@ -723,10 +747,10 @@ faults:
 	settleTime := time.Since(faultsStopped)
 	rep.SettleSecs = settleTime.Seconds()
 	settled = settled && settleTime <= 4*time.Minute
-	atDrain, read := observeBoundary(ctx, db, sk)
+	atDrain, read := observeBoundary(ctx, db)
 	drainCut := time.Now()
 	rep.DrainEnd = atDrain.Due + atDrain.Delayed + atDrain.Running
-	account.finish("drain", drainCut.Sub(faultCut), read, intake{}, 0, atFault, atDrain)
+	account.finish("drain", drainCut.Sub(snapshotAt), read, intake{}, 0, firstSnapshot, atDrain)
 	printDatabaseSample(ctx, db, "drain_end")
 	fmt.Printf("drain: %d open at start, %d open at end, %.3f seconds\n", rep.DrainStart, rep.DrainEnd, rep.SettleSecs)
 	time.Sleep(destTimeout + 2*time.Second)
@@ -755,14 +779,20 @@ faults:
 	rep.Recovery = fmt.Sprintf("%d of %d events sent after the faults were accepted and delivered", probeOK, probes)
 	time.Sleep(time.Second)
 
-	atHealthy, read := observeBoundary(ctx, db, sk)
+	atHealthy, read := observeBoundary(ctx, db)
 	healthyCut := time.Now()
 	account.finish("healthy", healthyCut.Sub(drainCut), read, healthyIntake, repeatedIDs(probeIDs), atDrain, atHealthy)
 
 	// Probe completion cannot move the fault cutoff, extend sink faults or
 	// postpone the live drain deadline. Join after the last measured interval.
 	observations.Wait()
-	confirmed := int(witnessedRefusals.Load())
+	sort.Slice(probeRuns, func(i, j int) bool { return probeRuns[i][0][0] < probeRuns[j][0][0] })
+	for _, probes := range probeRuns {
+		account.Probes = append(account.Probes, probes...)
+	}
+	windows, err := corroboratedWindows(account.Probes, account.Crashes)
+	must(err)
+	confirmed := witnessedRefusals(account.Refusals, windows)
 	account.OutageRefusals = &confirmed
 	fmt.Printf("503/unavailable: %d observed, %d witnessed against PostgreSQL\n", faultIntake.Refused["503/unavailable"], confirmed)
 
@@ -933,7 +963,8 @@ faults:
 	defer cancel()
 	must(sinkServer.Shutdown(shutdown))
 	sk.handlers.Wait()
-	account.accountOccupancy(sk.byID, destTimeout, []time.Time{loadStarted, faultCut, drainCut, healthyCut})
+	afterIntervals := account.accountReceiver(sk.byID, destTimeout, []time.Time{loadStarted, sinkCut, snapshotAt, drainCut, healthyCut})
+	account.AfterIntervals = &afterIntervals
 	history, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	must(err)
 	defer history.Rollback(ctx) //nolint:errcheck
@@ -986,8 +1017,6 @@ faults:
 
 	total := int(sent.Load())
 	rep.Sent, rep.Acked, rep.NotAcked, rep.Stored = total, len(acked), total-len(acked), len(eventN)
-	afterIntervals := sk.requests.Load() - atHealthy.Received
-	account.AfterIntervals = &afterIntervals
 	account.SinkDraws = &sk.draws
 	rep.SinkReqs, rep.SinkFaults = sk.requests.Load(), sk.faults
 	for _, p := range procs {
