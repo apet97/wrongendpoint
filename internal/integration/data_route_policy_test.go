@@ -328,13 +328,27 @@ func TestDataPlaneCredentialBoundaryLegacy(t *testing.T) {
 		legacy.ID = ids.New()
 		legacy.Query = "we_session=" + secret
 		work := store.NewDelivery{ID: ids.New(), EventID: legacy.ID, DestinationID: dest, Trigger: "replay", MaxAttempts: 3, DeadlineAt: time.Now().Add(time.Minute)}
-		if err := f.env.App.Store.InsertEventWithDeliveries(t.Context(), &legacy, []store.NewDelivery{work}); err != nil {
+		// An unbound legacy replay must stop at claim. A reviewed replay of
+		// the same event must still hit the worker's protected-target guard.
+		reviewed := work
+		reviewed.ID = ids.New()
+		audience, err := f.env.App.Store.GetDestination(t.Context(), f.c.Workspace, dest, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviewed.DestinationVersion = &audience.DispatchVersion
+		reviewed.ReleaseOriginal = true
+		if err := f.env.App.Store.InsertEventWithDeliveries(t.Context(), &legacy, []store.NewDelivery{work, reviewed}); err != nil {
 			t.Fatal(err)
 		}
 		f.c.Get("/events/" + legacy.ID + "?reveal=true").Want(403)
 		list := f.c.Get("/events").Want(200)
 		if bytes.Contains(list.Raw, []byte(secret)) || !bytes.Contains(list.Raw, []byte("[protected]")) {
 			t.Fatal("legacy summary exposed its protected target")
+		}
+		cancelled := f.waitDeliveries("&event_id="+legacy.ID, "cancelled", 1, 10*time.Second)
+		if cancelled[0]["id"] != work.ID || cancelled[0]["attempt_count"] != float64(0) {
+			t.Fatal("unbound historical replay escaped the claim boundary")
 		}
 		dead := f.waitDeliveries("&event_id="+legacy.ID, "dead", 1, 10*time.Second)
 		if dead[0]["last_error_kind"] != "config" || dead[0]["attempt_count"] != float64(1) || sink.Count() != len(reqs) {

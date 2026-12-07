@@ -62,6 +62,7 @@ var problemHints = map[string]string{
 	"quota_exceeded":               "Free storage or ask the owner to raise the quota.",
 	"rate_limited":                 "Wait for Retry-After before sending another request.",
 	"reveal_not_permitted":         "Use a member account with the events:reveal scope.",
+	"reviewed_replay_required":     "Create a replay after reviewing the current destination and source projection.",
 	"session_expired":              "Sign in again.",
 	"session_required":             "Use a user session rather than an API token.",
 	"timeout":                      "Retry with backoff after checking the operation status.",

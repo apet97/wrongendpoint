@@ -13,10 +13,13 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-const endpointCols = `e.id, e.project_id, e.name, e.description, e.token, e.response_status, e.response_headers, e.response_body,
+var ErrActiveSecretLimit = errors.New("endpoint exceeds the active signing key limit")
+
+const endpointFields = `e.id, e.project_id, e.name, e.description, e.token, e.response_status, e.response_headers, e.response_body,
 	e.response_delay_ms, e.verification, e.reject_invalid, e.request_schema, e.redaction, e.retention_days, e.max_body_bytes,
-	e.rate_limit_per_sec,e.ip_allowlist, e.paused, e.archived_at, e.created_at, e.updated_at,
-	(SELECT count(*) FROM endpoint_secrets s WHERE s.endpoint_id = e.id AND (s.expires_at IS NULL OR s.expires_at > now()))::int AS secret_count`
+	e.rate_limit_per_sec,e.ip_allowlist, e.paused, e.archived_at, e.created_at, e.updated_at`
+
+const endpointCols = endpointFields + `, (SELECT count(*) FROM endpoint_secrets s WHERE s.endpoint_id = e.id AND coalesce(s.expires_at,'infinity') > now())::int AS secret_count`
 
 type EndpointFilter struct {
 	ProjectID       string
@@ -110,12 +113,21 @@ func (s *Store) DeleteEndpointSecret(ctx context.Context, ws, endpointID, id str
 	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM endpoint_secrets WHERE workspace_id = $1 AND endpoint_id = $2 AND id = $3`, ws, endpointID, id))
 }
 
-func (s *Store) ExpireOtherEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID, keepID string, hours int) error {
-	_, err := db.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = deadline.at
-		FROM (SELECT statement_timestamp() + make_interval(hours => $4) AS at) deadline
-		WHERE workspace_id = $1 AND endpoint_id = $2 AND id <> $3
-		AND (expires_at IS NULL OR expires_at > deadline.at)`, ws, endpointID, keepID, hours)
-	return err
+// RotateEndpointSecret retires the old keys and inserts the new key in the
+// same transaction. An immediate rotation therefore works even at capacity.
+func (s *Store) RotateEndpointSecret(ctx context.Context, tx pgx.Tx, ws, endpointID, label, value string, hours *int) (*api.EndpointSecret, error) {
+	if hours != nil {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM workspaces WHERE id=$1 FOR NO KEY UPDATE`, ws); err != nil {
+			return nil, err
+		}
+		_, err := tx.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = deadline.at
+			FROM (SELECT statement_timestamp()+make_interval(hours => $3) AS at) deadline
+			WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > deadline.at`, ws, endpointID, *hours)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.AddEndpointSecret(ctx, tx, ws, endpointID, label, value, nil)
 }
 
 func (s *Store) ActiveEndpointSecrets(ctx context.Context, ws, endpointID string) ([]signature.Secret, error) {
@@ -123,26 +135,33 @@ func (s *Store) ActiveEndpointSecrets(ctx context.Context, ws, endpointID string
 }
 
 func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID string) ([]signature.Secret, error) {
-	rows, err := db.Query(ctx, `SELECT id, ciphertext FROM endpoint_secrets
-		WHERE workspace_id = $1 AND endpoint_id = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp()) ORDER BY id DESC`, ws, endpointID)
+	// Existing installations may have exceeded the limit before overlapping
+	// rotations were bounded. Refuse admission before opening any key until
+	// the operator retires keys or performs an immediate rotation.
+	const maxActive = 5
+	type encryptedKey struct {
+		ID         string
+		Ciphertext []byte
+	}
+	keys, err := queryAll[encryptedKey](ctx, db, `SELECT id, ciphertext FROM (
+		SELECT id, ciphertext FROM endpoint_secrets
+		WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > statement_timestamp()
+		ORDER BY coalesce(expires_at,'infinity') LIMIT $3) active ORDER BY id DESC`, ws, endpointID, maxActive+1)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []signature.Secret
-	for rows.Next() {
-		var id string
-		var ct []byte
-		if err := rows.Scan(&id, &ct); err != nil {
-			return nil, err
-		}
-		plain, err := s.Box.Open(ct, secretContext(ws, endpointID))
+	if len(keys) > maxActive {
+		return nil, ErrActiveSecretLimit
+	}
+	out := make([]signature.Secret, 0, len(keys))
+	for _, key := range keys {
+		plain, err := s.Box.Open(key.Ciphertext, secretContext(ws, endpointID))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, signature.Secret{ID: id, Value: string(plain)})
+		out = append(out, signature.Secret{ID: key.ID, Value: string(plain)})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 type IngestEndpoint struct {
@@ -158,7 +177,7 @@ type IngestEndpoint struct {
 }
 
 func (s *Store) IngestEndpointByToken(ctx context.Context, token string) (*IngestEndpoint, error) {
-	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointCols+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
+	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointFields+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate, w.max_events AS ws_max_events, w.max_storage_bytes AS ws_max_storage,
 		w.retention_days AS ws_retention_days, (w.expires_at IS NOT NULL AND w.expires_at < now()) AS workspace_expired
 		FROM endpoints e JOIN workspaces w ON w.id = e.workspace_id WHERE e.token = $1`, token)

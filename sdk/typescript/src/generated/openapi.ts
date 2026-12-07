@@ -518,7 +518,7 @@ export interface paths {
         put?: never;
         /**
          * Retry a dead or cancelled delivery
-         * @description A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. This differs from a replay, which creates a new delivery.
+         * @description A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. The reviewed destination version and source representation must still be valid. A historical replay without that binding requires a newly reviewed replay.
          *
          *     Requires workspace role `member` or higher. API tokens need the `deliveries:write` scope.
          */
@@ -718,7 +718,7 @@ export interface paths {
         put?: never;
         /**
          * Add a signing secret
-         * @description During rotation several secrets are active at once; a request is valid when any of them matches.
+         * @description Up to five secrets can verify requests during rotation. At the limit, use zero hours of overlap to retire all earlier keys atomically.
          *
          *     Requires workspace role `member` or higher. API tokens need the `endpoints:write` scope.
          */
@@ -1836,7 +1836,7 @@ export interface paths {
         put?: never;
         /**
          * Run a test case
-         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Tests with a url target run only from the CLI.
+         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -2687,7 +2687,7 @@ export interface components {
             error_kind?: string;
             /**
              * Format: int64
-             * @description HTTP status of the destination, or 0 when the request failed.
+             * @description HTTP status of the destination, or 0 for a failed request or protected receiver response.
              */
             status: number;
         };
@@ -2915,6 +2915,7 @@ export interface components {
              *     quota_exceeded: Free storage or ask the owner to raise the quota.
              *     rate_limited: Wait for Retry-After before sending another request.
              *     reveal_not_permitted: Use a member account with the events:reveal scope.
+             *     reviewed_replay_required: Create a replay after reviewing the current destination and source projection.
              *     session_expired: Sign in again.
              *     session_required: Use a user session rather than an API token.
              *     timeout: Retry with backoff after checking the operation status.
@@ -2928,7 +2929,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -4101,6 +4102,8 @@ export interface components {
             /** Format: uuid */
             id: string;
             response?: components["schemas"]["TestResponse"];
+            /** @description Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown. */
+            response_protected?: boolean;
             results: components["schemas"]["AssertionResult"][] | null;
             /** @enum {string} */
             runner: "server" | "cli";
@@ -8538,7 +8541,7 @@ export interface operations {
     "get-test-case": {
         parameters: {
             query?: {
-                /** @description Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs also require diagnostics:original. Audited. */
+                /** @description Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs and protected history also require diagnostics:original. Audited. */
                 reveal?: boolean;
             };
             header?: never;

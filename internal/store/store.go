@@ -85,6 +85,9 @@ func queryOne[T any](ctx context.Context, db DBTX, sql string, args ...any) (*T,
 func mapErr(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
+		if pgErr.Code == "23514" && pgErr.ConstraintName == "endpoint_secrets_active_limit" {
+			return ErrActiveSecretLimit
+		}
 		switch pgErr.Code {
 		case "23505":
 			return ErrConflict

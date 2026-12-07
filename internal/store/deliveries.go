@@ -140,6 +140,8 @@ func (s *Store) InsertDeliveries(ctx context.Context, tx pgx.Tx, ws string, deli
 	return mapErr(tx.SendBatch(ctx, b).Close())
 }
 
+var ErrRetryRequiresReplay = errors.New("delivery requires a newly reviewed replay")
+
 func (s *Store) RetryDelivery(ctx context.Context, ws, id string) error {
 	return s.RetryReviewedDelivery(ctx, ws, id, 0, false)
 }
@@ -155,14 +157,19 @@ func (s *Store) RetryReviewedDelivery(ctx context.Context, ws, id string, versio
 		if err != nil {
 			return err
 		}
-		return affected(tx.Exec(ctx, `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
+		tag, err := tx.Exec(ctx, `UPDATE deliveries dl SET status = 'pending', next_attempt_at = now(), completed_at = NULL,
 			max_attempts = dl.attempt_count + greatest(1, coalesce((ds.retry_policy->>'max_attempts')::int, 1)),
 			deadline_at = now() + make_interval(secs => coalesce((ds.retry_policy->>'max_age_seconds')::int, 86400)),
-			destination_version=ds.dispatch_version, manual_retries = dl.manual_retries + 1, updated_at = now()
+			destination_version=coalesce(dl.destination_version,ds.dispatch_version), manual_retries = dl.manual_retries + 1, updated_at = now()
 			FROM destinations ds
 			WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND ($3::bigint=0 OR ds.dispatch_version=$3)
+            AND (dl.destination_version IS NULL OR dl.destination_version=ds.dispatch_version)
             AND (dl.trigger<>'replay' OR dl.replay_projection IS NOT NULL OR ($4 AND dl.release_original AND dl.destination_version=ds.dispatch_version))
-            AND dl.status IN ('dead', 'cancelled')`, ws, id, version, allowOriginal))
+            AND dl.status IN ('dead', 'cancelled')`, ws, id, version, allowOriginal)
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrRetryRequiresReplay
+		}
+		return err
 	})
 }
 
@@ -278,7 +285,7 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 	var claimed []ClaimedDelivery
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
 		var locked bool
-		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, hashtext($2))`, claimLockClass, destinationID).Scan(&locked); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, hashtext($2)), set_config('wrongendpoint.reviewed_claim','1',true)`, claimLockClass, destinationID).Scan(&locked, nil); err != nil {
 			return err
 		}
 		if !locked {
@@ -326,8 +333,8 @@ func (s *Store) ClaimForDestination(ctx context.Context, destinationID, workerID
 		// Reject stale reviewed targets in the same locked selection that claims
 		// work. Only runnable rows receive attempt numbers and leases.
 		claimed, err = queryAll[ClaimedDelivery](ctx, tx, `WITH candidates AS MATERIALIZED (
-            SELECT id, coalesce(destination_version=$5 AND $6, replay_id IS NULL AND manual_retries=0)
-                AND (replay_id IS NULL OR replay_projection IS NOT NULL OR release_original) AS allowed
+            SELECT id, coalesce(destination_version=$5 AND $6, trigger='route' AND manual_retries=0)
+                AND (trigger='route' OR replay_projection IS NOT NULL OR release_original) AS allowed
             FROM deliveries WHERE destination_id=$1 AND status='pending' AND next_attempt_at<=now()
             ORDER BY next_attempt_at,id LIMIT $4 FOR NO KEY UPDATE SKIP LOCKED
         ), rejected AS (

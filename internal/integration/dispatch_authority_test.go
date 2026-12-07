@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -84,7 +85,12 @@ func TestBoundApprovalQueuedVersions(t *testing.T) {
 	f.c.Patch("/destinations/"+d, map[string]any{"url": next.URL, "auth": map[string]string{"type": "bearer", "token": "fixture-rotation"}}).Want(200)
 	testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
 	f.waitDeliveries("&event_id="+id, "cancelled", 2, 6*time.Second)
-	f.waitDeliveries("&event_id="+direct, "cancelled", 1, 6*time.Second)
+	cancelled := f.waitDeliveries("&event_id="+direct, "cancelled", 1, 6*time.Second)[0]
+	limited := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "retry", "scopes": []string{"deliveries:write"}}).Want(201).Str("secret"))
+	limited.Post("/deliveries/"+cancelled["id"].(string)+"/retry", nil).Want(409)
+	if countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1 AND status='cancelled'`, direct) != 1 {
+		t.Fatal("retry replaced the reviewed audience")
+	}
 	if first.Count()+next.Count() != 0 || countRows(f, `SELECT count(*) FROM delivery_attempts`) != 0 {
 		t.Fatal("worker attempted a changed approved destination")
 	}
@@ -390,7 +396,8 @@ func TestMandatoryAuditDestinationSnapshot(t *testing.T) {
 
 func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	ctx := t.Context()
-	pool, err := db.Connect(ctx, testutil.NewDatabase(t), 3)
+	dbURL := testutil.NewDatabase(t)
+	pool, err := db.Connect(ctx, dbURL, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,8 +428,25 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	exec(`INSERT INTO test_cases(id,workspace_id,name,target,request,assertions,source_event_id) VALUES ($1,$2,'legacy','{}','{}','[{"type":"status","value":"204"}]',$3),
         ($4,$2,'plain','{}','{}','[]',NULL)`, tc, ws, ids.New(), plain)
 	exec(`INSERT INTO test_runs(id,workspace_id,test_case_id,status) VALUES($1,$2,$3,'passed')`, run, ws, tc)
+	ep, dest, event, dead, pending := ids.New(), ids.New(), ids.New(), ids.New(), ids.New()
+	sink := newSink(t)
+	exec(`UPDATE test_cases SET target=jsonb_build_object('type','destination','id',$2::text),request='{"method":"POST"}' WHERE id=$1`, plain, dest)
+	exec(`INSERT INTO endpoints(id,workspace_id,name,token,verification) VALUES($1,$2,'legacy','legacy-token','{"provider":"github"}')`, ep, ws)
+	exec(`INSERT INTO endpoint_secrets(id,workspace_id,endpoint_id,label,ciphertext)
+		SELECT gen_random_uuid(),$1,$2,'legacy','legacy' FROM generate_series(1,6)`, ws, ep)
+	exec(`INSERT INTO destinations(id,workspace_id,name,url,verification_code) VALUES($1,$2,'legacy',$3,'fixture')`, dest, ws, sink.URL)
+	exec(`INSERT INTO destination_state(destination_id,workspace_id) VALUES($1,$2)`, dest, ws)
+	exec(`INSERT INTO events(id,workspace_id,endpoint_id,source,received_at,method,path,headers,body,body_size)
+		VALUES($1,$2,$3,'endpoint',now(),'POST','/','[]','{}',2)`, event, ws, ep)
+	exec(`INSERT INTO deliveries(id,workspace_id,event_id,destination_id,trigger,status,max_attempts,next_attempt_at,deadline_at)
+		VALUES($1,$2,$3,$4,'replay','dead',1,now(),now()+interval '1 day'),
+		      ($5,$2,$3,$4,'replay','pending',1,now(),now()+interval '1 day')`, dead, ws, event, dest, pending)
+	// Older writers recorded receiver bytes and assertions without credential provenance.
+	oldReceiver := ids.New()
+	exec(`INSERT INTO test_runs(id,workspace_id,test_case_id,status,target_label,results,response,error)
+		VALUES($1,$2,$3,'passed','destination legacy','[{"actual":"historical-echo"}]','{"status":209}','historical-echo')`, oldReceiver, ws, plain)
 	applied, err := db.Migrate(ctx, pool)
-	if err != nil || len(applied) != len(migrations)-15 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" {
+	if err != nil || len(applied) != len(migrations)-15 || len(applied) < 3 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" {
 		t.Fatalf("upgrade applied %v: %v", applied, err)
 	}
 	st := &store.Store{Pool: pool}
@@ -446,6 +470,46 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	if err != nil || len(applied) != 0 {
 		t.Fatalf("reapplied on restart: %v %v", applied, err)
 	}
+	f := newFixture(t, testutil.Options{DBURL: dbURL})
+	owner := f.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"]
+	exec(`INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,'owner')`, ws, owner)
+	f.c.Workspace = ws
+	f.waitDeliveries("&event_id="+event, "cancelled", 1, 5*time.Second)
+	reviewer := invite(t, f.env, f.c, "legacy-reviewer@example.org", "admin")
+	token := f.c.Post("/tokens", map[string]any{"name": "retry", "scopes": []string{"deliveries:write"}, "approval_required": true}).Want(201)
+	actor := f.c.WithToken(token.Str("secret"))
+	for _, id := range []string{dead, pending} {
+		path := "/deliveries/" + id + "/retry"
+		actor.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, reviewer, "token", token.Str("id"), "retry-delivery", path, nil, 1)}
+		r := actor.Post(path, nil).Want(409)
+		if r.Code() != "reviewed_replay_required" {
+			t.Fatal("missing replay remediation")
+		}
+	}
+	if sink.Count() != 0 || countRows(f, `SELECT count(*) FROM delivery_attempts`) != 0 {
+		t.Fatal("unreviewed historical replay dispatched")
+	}
+	for _, path := range []string{"/test-runs/" + oldReceiver, "/test-runs?test_case_id=" + plain, "/test-cases/" + plain + "?reveal=true"} {
+		r := f.c.Get(path).Want(200)
+		if bytes.Contains(r.Raw, []byte("historical-echo")) || bytes.Contains(r.Raw, []byte(`"status":209`)) || !bytes.Contains(r.Raw, []byte("Historical receiver credentials are unknown")) {
+			t.Fatal("historical receiver result was not protected")
+		}
+	}
+	if len(f.c.Get("/test-runs?test_case_id="+plain+"&status=passed").Want(200).Items()) != 0 {
+		t.Fatal("historical status influenced the visible filter")
+	}
+	if _, err := f.env.App.Store.ActiveEndpointSecrets(ctx, ws, ep); !errors.Is(err, store.ErrActiveSecretLimit) {
+		t.Fatal("over-limit installation did not fail closed before decryption")
+	}
+	if status, id := send(t, f.env.BaseURL+"/in/legacy-token", "{}", nil); status != 503 || id != "" {
+		t.Fatal("over-limit source admitted a capture")
+	}
+	f.c.Post("/endpoints/"+ep+"/secrets", map[string]any{"secret": "new-key", "expire_others_in_hours": 0}).Want(201)
+	keys, err := f.env.App.Store.ActiveEndpointSecrets(ctx, ws, ep)
+	if err != nil || len(keys) != 1 || keys[0].Value != "new-key" {
+		t.Fatal("immediate rotation did not restore bounded verification")
+	}
+
 }
 
 func TestBoundApprovalVolatileRoutedSet(t *testing.T) {

@@ -73,6 +73,12 @@ func (s *Server) checkDestinationURL(ctx context.Context, raw string) error {
 	return nil
 }
 
+// Classify the prepared request before dispatch. The receiver can echo any
+// credential through its status, headers, body, or transport diagnostics.
+func (s *Server) protectedDestinationTest(rawURL string, headers [][2]string, auth *api.DestinationAuth) bool {
+	return auth.Type != "none" || maskURL(rawURL) != rawURL || s.store.ProtectedDispatch(rawURL, headers)
+}
+
 func hostOf(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -431,7 +437,7 @@ func (s *Server) registerRouting() {
 		}, describe("Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`; the destination must answer 2xx and return the destination's `verification_code` in the `X-WrongEndpoint-Verification` response header or in the response body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification` on the destination host. The code is never sent to the destination, so an echo service cannot pass."))
 
 	type testOut struct {
-		Status     int           `json:"status" doc:"HTTP status of the destination, or 0 when the request failed."`
+		Status     int           `json:"status" doc:"HTTP status of the destination, or 0 for a failed request or protected receiver response."`
 		DurationMs int           `json:"duration_ms"`
 		ErrorKind  string        `json:"error_kind,omitempty"`
 		Error      string        `json:"error,omitempty"`
@@ -459,9 +465,13 @@ func (s *Server) registerRouting() {
 			if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"dispatch_version": d.DispatchVersion}); err != nil {
 				return nil, err
 			}
+			protectedResponse := s.protectedDestinationTest(req.URL, send, auth)
 			start := time.Now()
 			resp, err := s.outbound.Do(ctx, outbound.Request{Method: req.Method, URL: req.URL, Headers: send, Body: body,
 				Timeout: time.Duration(d.TimeoutMs) * time.Millisecond, MaxResponseBytes: 16 << 10})
+			if protectedResponse {
+				return out(testOut{ErrorKind: "protected_response", Error: "The request used protected credentials. Receiver output is withheld.", Body: displayBody(nil, false)}), nil
+			}
 			o := testOut{DurationMs: int(time.Since(start).Milliseconds()), Body: displayBody(nil, false)}
 			if err != nil {
 				if oe, ok := err.(*outbound.Error); ok {

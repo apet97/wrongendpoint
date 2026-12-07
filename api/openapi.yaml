@@ -1125,7 +1125,7 @@ components:
         error_kind:
           type: string
         status:
-          description: HTTP status of the destination, or 0 when the request failed.
+          description: HTTP status of the destination, or 0 for a failed request or protected receiver response.
           format: int64
           type: integer
       required:
@@ -1537,6 +1537,7 @@ components:
             quota_exceeded: Free storage or ask the owner to raise the quota.
             rate_limited: Wait for Retry-After before sending another request.
             reveal_not_permitted: Use a member account with the events:reveal scope.
+            reviewed_replay_required: Create a replay after reviewing the current destination and source projection.
             session_expired: Sign in again.
             session_required: Use a user session rather than an API token.
             timeout: Retry with backoff after checking the operation status.
@@ -1602,6 +1603,7 @@ components:
             - quota_exceeded
             - rate_limited
             - reveal_not_permitted
+            - reviewed_replay_required
             - session_expired
             - session_required
             - timeout
@@ -4367,6 +4369,9 @@ components:
           type: string
         response:
           $ref: "#/components/schemas/TestResponse"
+        response_protected:
+          description: Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown.
+          type: boolean
         results:
           items:
             $ref: "#/components/schemas/AssertionResult"
@@ -6126,7 +6131,7 @@ paths:
   /deliveries/{id}/retry:
     post:
       description: |-
-        A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. This differs from a replay, which creates a new delivery.
+        A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. The reviewed destination version and source representation must still be valid. A historical replay without that binding requires a newly reviewed replay.
 
         Requires workspace role `member` or higher. API tokens need the `deliveries:write` scope.
       operationId: retry-delivery
@@ -6965,7 +6970,7 @@ paths:
       x-required-scope: endpoints:read
     post:
       description: |-
-        During rotation several secrets are active at once; a request is valid when any of them matches.
+        Up to five secrets can verify requests during rotation. At the limit, use zero hours of overlap to retire all earlier keys atomically.
 
         Requires workspace role `member` or higher. API tokens need the `endpoints:write` scope.
       operationId: add-endpoint-secret
@@ -10049,12 +10054,12 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
-        - description: Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs also require diagnostics:original. Audited.
+        - description: Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs and protected history also require diagnostics:original. Audited.
           explode: false
           in: query
           name: reveal
           schema:
-            description: Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs also require diagnostics:original. Audited.
+            description: Return the original request, assertions and latest run. Requires the member role and events:reveal. Captured sources require events:read. Original or unclassified inputs and protected history also require diagnostics:original. Audited.
             type: boolean
       responses:
         "200":
@@ -10149,7 +10154,7 @@ paths:
   /test-cases/{id}/run:
     post:
       description: |-
-        Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Tests with a url target run only from the CLI.
+        Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI.
 
         Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: run-test-case

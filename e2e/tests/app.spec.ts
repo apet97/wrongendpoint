@@ -452,6 +452,10 @@ test.describe('signed in', () => {
     await dialog.getByLabel('Token').fill('e2e-credential-token');
     await dialog.getByRole('button', { name: 'Create destination' }).click();
     await expect(page.getByRole('heading', { name: 'Auth service' })).toBeVisible();
+    await page.getByRole('button', { name: 'Send test request' }).click();
+    await expect(page.getByText('Protected response', { exact: true })).toBeVisible();
+    await expect(page.getByText('The request used protected credentials. Receiver output is withheld.')).toBeVisible();
+    await expectAccessible(page, 'protected destination test');
 
     await page.getByRole('button', { name: 'Edit' }).click();
     await expect(dialog.getByTestId('new-origin-auth')).toBeHidden();

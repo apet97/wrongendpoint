@@ -820,18 +820,19 @@ type TestResponse struct {
 }
 
 type TestRun struct {
-	ID          string            `json:"id" format:"uuid"`
-	TestCaseID  *string           `json:"test_case_id,omitempty" format:"uuid"`
-	TestName    string            `json:"test_name"`
-	Status      string            `json:"status" enum:"passed,failed,error"`
-	Runner      string            `json:"runner" enum:"server,cli"`
-	TargetLabel string            `json:"target_label"`
-	DurationMs  int               `json:"duration_ms"`
-	Results     []AssertionResult `json:"results"`
-	Response    *TestResponse     `json:"response,omitempty"`
-	Error       string            `json:"error"`
-	ActorLabel  string            `json:"actor_label"`
-	CreatedAt   time.Time         `json:"created_at"`
+	ResponseProtected bool              `json:"response_protected,omitempty" doc:"Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown."`
+	ID                string            `json:"id" format:"uuid"`
+	TestCaseID        *string           `json:"test_case_id,omitempty" format:"uuid"`
+	TestName          string            `json:"test_name"`
+	Status            string            `json:"status" enum:"passed,failed,error"`
+	Runner            string            `json:"runner" enum:"server,cli"`
+	TargetLabel       string            `json:"target_label"`
+	DurationMs        int               `json:"duration_ms"`
+	Results           []AssertionResult `json:"results"`
+	Response          *TestResponse     `json:"response,omitempty"`
+	Error             string            `json:"error"`
+	ActorLabel        string            `json:"actor_label"`
+	CreatedAt         time.Time         `json:"created_at"`
 }
 
 type TestRunReport struct {

@@ -610,7 +610,7 @@ func (s *Server) registerDeliveries() {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
 			return out(*d), nil
-		}, describe("A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. This differs from a replay, which creates a new delivery."))
+		}, describe("A retry continues the same delivery: it keeps its identifier and attempt history and receives a fresh retry budget. The reviewed destination version and source representation must still be valid. A historical replay without that binding requires a newly reviewed replay."))
 
 	regAtomic(s, http.MethodPost, "/deliveries/{id}/cancel", "cancel-delivery", tag, "Cancel a pending or running delivery", write,
 		func(ctx context.Context, in *IDIn) (*Out[api.Delivery], error) {

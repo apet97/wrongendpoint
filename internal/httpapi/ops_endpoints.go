@@ -383,9 +383,6 @@ func (s *Server) registerEndpoints() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The endpoint")
 			}
-			if e.SecretCount >= 5 && in.Body.ExpireOthersInHours == nil {
-				return nil, errLimit("An endpoint can have at most 5 active secrets. Remove one or rotate with expire_others_in_hours.")
-			}
 			if err := signature.ValidateVerificationKey(e.Verification.Provider, in.Body.Secret); err != nil {
 				return nil, errInvalid("secret", err.Error())
 			}
@@ -396,13 +393,8 @@ func (s *Server) registerEndpoints() {
 			}
 			var sec *api.EndpointSecret
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
-				if sec, err = s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, nil); err != nil {
-					return err
-				}
-				if h := in.Body.ExpireOthersInHours; h != nil {
-					return s.store.ExpireOtherEndpointSecrets(ctx, tx, p.WorkspaceID, in.ID, sec.ID, *h)
-				}
-				return nil
+				sec, err = s.store.RotateEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, in.Body.ExpireOthersInHours)
+				return err
 			})
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The secret")
@@ -412,7 +404,7 @@ func (s *Server) registerEndpoints() {
 				return nil, err
 			}
 			return out(*sec), nil
-		}, status(http.StatusCreated), describe("During rotation several secrets are active at once; a request is valid when any of them matches."))
+		}, status(http.StatusCreated), describe("Up to five secrets can verify requests during rotation. At the limit, use zero hours of overlap to retire all earlier keys atomically."))
 
 	type delSecretIn struct {
 		IDIn

@@ -39,7 +39,7 @@ function RunResult({ run }: { run: TestRun }) {
           {run.status}
         </h2>
         <span className="muted">
-          {run.runner === 'cli' ? 'run by the CLI' : 'run on the server'} · {run.target_label} · {ms(run.duration_ms)} · {ago(run.created_at)}
+          {run.runner === 'cli' ? 'run by the CLI' : 'run on the server'} · {run.target_label}{!run.response_protected && ` · ${ms(run.duration_ms)}`} · {ago(run.created_at)}
         </span>
       </div>
       {run.error && (
@@ -377,7 +377,7 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
                   </td>
                   <td><button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); setLatest(r); }}>{r.status}</button></td>
                   <td className="muted">{r.runner}</td>
-                  <td className="muted num">{ms(r.duration_ms)}</td>
+                  <td className="muted num">{r.response_protected ? 'Withheld' : ms(r.duration_ms)}</td>
                   <td className="muted">{r.actor_label}</td>
                   <td className="muted tight">{dateTime(r.created_at)}</td>
                 </tr>
@@ -431,7 +431,7 @@ function Cases({ selected, canWrite }: { selected?: string; canWrite: boolean })
         </div>
         {suite && (
           <div className={`banner ${suite.status === 'passed' ? 'blue' : 'red'}`} role="status">
-            Suite {suite.status}: {suite.passed} passed, {suite.failed} failed, {suite.errors} errors in {ms(suite.duration_ms)}
+            Suite {suite.status}: {suite.passed} passed, {suite.failed} failed, {suite.errors} errors{!suite.runs?.some((run) => run.response_protected) && ` in ${ms(suite.duration_ms)}`}
           </div>
         )}
         <div className="pane-scroll">
@@ -763,7 +763,7 @@ function Runs() {
                 </td>
                 <td className="muted">{r.target_label}</td>
                 <td className="muted">{r.runner}</td>
-                <td className="num muted">{ms(r.duration_ms)}</td>
+                <td className="num muted">{r.response_protected ? 'Withheld' : ms(r.duration_ms)}</td>
                 <td className="muted">{r.actor_label}</td>
                 <td className="muted tight">{dateTime(r.created_at)}</td>
               </tr>
