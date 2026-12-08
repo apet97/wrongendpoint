@@ -8,7 +8,7 @@ import { ago } from '../lib/format';
 import { Link, navigate, useLocation, useParams } from '../router';
 import { useWorkspace } from '../session';
 
-type Status = '' | 'pending' | 'running' | 'succeeded' | 'dead' | 'cancelled';
+type Status = '' | Delivery['status'];
 
 export default function Deliveries() {
   const { delivery } = useParams('/app/deliveries/:delivery?');
@@ -71,6 +71,7 @@ export default function Deliveries() {
             { id: 'succeeded', label: 'Delivered' },
             { id: 'dead', label: <>Dead letters {queue.data?.dead ? <span className="badge red">{queue.data.dead}</span> : null}</> },
             { id: 'cancelled', label: 'Cancelled' },
+            { id: 'held', label: 'Held' },
           ]}
         />
         <div className="toolbar">
@@ -128,7 +129,7 @@ export default function Deliveries() {
                     <tr key={d.id} className="clickable" aria-selected={d.id === delivery} onClick={() => open(d.id)}>
                       {canWrite && (
                         <td className="tight" onClick={(e) => e.stopPropagation()}>
-                          <input type="checkbox" aria-label={`Select delivery to ${d.destination_name}`} checked={checked.has(d.id)} onChange={() => toggle(d.id)} style={{ accentColor: 'var(--ink)' }} />
+                          <input type="checkbox" disabled={d.status === 'held'} aria-label={`Select delivery to ${d.destination_name}`} checked={checked.has(d.id)} onChange={() => toggle(d.id)} style={{ accentColor: 'var(--ink)' }} />
                         </td>
                       )}
                       <td className="tight">

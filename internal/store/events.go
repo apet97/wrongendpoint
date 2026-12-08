@@ -22,13 +22,20 @@ const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id
 type EventRow struct {
 	Redaction api.Redaction
 	api.Event
-	WorkspaceID   string
-	Headers       []api.Header
-	Body          []byte
-	Verification  *signature.Outcome
-	SchemaErrors  []string
-	SealedMeta    []byte
-	SealedDetails []byte
+	WorkspaceID          string
+	Headers              []api.Header
+	Body                 []byte
+	Verification         *signature.Outcome
+	SchemaErrors         []string
+	SealedMeta           []byte
+	SealedDetails        []byte
+	ActorKind            string
+	ActorID              string
+	VerificationRevision *int64
+	ExecutionRootID      string
+	ExecutionParentID    string
+	ExecutionRootOrigin  string
+	executionApproval    *string
 }
 
 // Project replaces original values and derived metadata before ad hoc evaluation.
@@ -69,6 +76,7 @@ func (e *EventRow) Input() *rules.Input {
 }
 
 type NewDelivery struct {
+	executionApproval  *string
 	DestinationVersion *int64
 	ReplayProjection   *api.Redaction
 	InheritOverride    bool
@@ -103,18 +111,20 @@ func queueEvent(b *pgx.Batch, e *EventRow, searchText string) {
 	}
 	b.Queue(`INSERT INTO events (id, workspace_id, source, endpoint_id, mock_id, mock_rule_id, origin, received_at, method, path, query,
 		headers, body, body_size, search_text, content_type, remote_addr, host, proto, tls, user_agent, request_id, verification_status,
-		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count,sealed_meta,sealed_details)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32)`,
+		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count,sealed_meta,sealed_details,initiating_actor_kind,initiating_actor_id,verification_revision,
+		execution_root_id,execution_parent_id,execution_root_origin,execution_approval)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32,$33,$34,$35,$36,$37,$38,$39)`,
 		e.ID, e.WorkspaceID, e.Source, e.EndpointID, e.MockID, e.MockRuleID, e.Origin, e.ReceivedAt, e.Method, e.Path, e.Query,
 		e.Headers, e.Body, e.BodySize, searchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
-		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount, e.SealedMeta, e.SealedDetails)
+		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount, e.SealedMeta, e.SealedDetails, nullable(e.ActorKind), nullable(e.ActorID), e.VerificationRevision,
+		nullable(e.ExecutionRootID), nullable(e.ExecutionParentID), nullable(e.ExecutionRootOrigin), e.executionApproval)
 }
 
 func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
 	const insert = `INSERT INTO deliveries (id, workspace_id, event_id, destination_id, route_id, replay_id, source_delivery_id, trigger, status,
-        max_attempts, next_attempt_at, deadline_at, transform, destination_version, replay_projection,release_original,request_override,body_override) `
-	const values = `$1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,now(),$10,$11,$12,$13,$14`
-	args := []any{d.ID, ws, d.EventID, d.DestinationID, d.RouteID, d.ReplayID, d.SourceDeliveryID, d.Trigger, d.MaxAttempts, d.DeadlineAt, d.Transform, d.DestinationVersion, d.ReplayProjection, d.ReleaseOriginal}
+        max_attempts, next_attempt_at, deadline_at, transform, destination_version, replay_projection,release_original,execution_approval,request_override,body_override) `
+	const values = `$1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,now(),$10,$11,$12,$13,$14,$15`
+	args := []any{d.ID, ws, d.EventID, d.DestinationID, d.RouteID, d.ReplayID, d.SourceDeliveryID, d.Trigger, d.MaxAttempts, d.DeadlineAt, d.Transform, d.DestinationVersion, d.ReplayProjection, d.ReleaseOriginal, d.executionApproval}
 	if d.InheritOverride {
 		// Copy large replacement bodies in PostgreSQL. A vanished source must
 		// roll back the replay instead of falling back to the capture.
@@ -122,7 +132,7 @@ func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
             WHERE workspace_id=$2 AND id=$7 AND event_id=$3 FOR SHARE`, args...).Exec(func(tag pgconn.CommandTag) error { return affected(tag, nil) })
 		return
 	}
-	b.Queue(insert+"VALUES ("+values+",$15,$16)", append(args, d.Override, d.BodyOverride)...)
+	b.Queue(insert+"VALUES ("+values+",$16,$17)", append(args, d.Override, d.BodyOverride)...)
 
 }
 
@@ -140,8 +150,13 @@ func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deli
 // protected by the event-write locks. Secret edits advance the workspace
 // revision in their transaction, so they serialize against the workspace lock.
 func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedRevision *int64,
-	decide func(CaptureVerification) []NewDelivery) error {
+	r *ReturnRequest, decide func(CaptureVerification) []NewDelivery) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
+		if r != nil {
+			if err := s.consumeReturn(ctx, tx, e, r); err != nil {
+				return err
+			}
+		}
 		p, err := eventWritePolicy(ctx, tx, e)
 		if err != nil {
 			return err
@@ -150,11 +165,12 @@ func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedR
 			return ErrConflict
 		}
 		if provider := p.verification.Policy.Provider; provider != "" && provider != signature.None {
-			p.verification.Keys, err = s.activeEndpointSecrets(ctx, tx, e.WorkspaceID, *e.EndpointID)
+			p.verification.Keys, err = s.activeEndpointSecrets(ctx, tx, e.WorkspaceID, *e.EndpointID, false)
 			if err != nil {
 				return err
 			}
 		}
+		e.VerificationRevision = &p.approvalRevision
 		deliveries := decide(p.verification)
 		return s.writeEvent(ctx, tx, e, deliveries, p.seal)
 	})
@@ -162,6 +178,9 @@ func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedR
 
 func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveries []NewDelivery, enabled bool) error {
 	row := *e
+	if row.executionApproval == nil {
+		row.executionApproval = executionApproval(ctx)
+	}
 	row.BodySize = len(row.Body)
 	searchText := s.eventSearchText(&row, enabled)
 	if enabled {
@@ -175,7 +194,7 @@ func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveri
 		QueueDelivery(b, row.WorkspaceID, d)
 	}
 	e.PayloadSealed = enabled
-	return tx.SendBatch(ctx, b).Close()
+	return mapErr(tx.SendBatch(ctx, b).Close())
 }
 
 // Every legacy projection is lowercase. The uppercase marker is neither
@@ -310,8 +329,8 @@ func (s *Store) EventSummaries(ctx context.Context, ws string, eventIDs []string
 }
 
 func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) {
-	v, err := queryOne[EventRow](ctx, s.DB(ctx), `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
-		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, id)
+	v, err := queryOne[EventRow](ctx, s.DB(ctx), `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details,coalesce(ep.redaction,'{}') AS redaction
+		FROM events ev LEFT JOIN endpoints ep ON (ep.workspace_id,ep.id)=(ev.workspace_id,ev.endpoint_id) WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, id)
 	if err != nil {
 		return nil, err
 	}
@@ -359,13 +378,18 @@ func (s *Store) ReadUsage(ctx context.Context, ws string) (count, bytes int64, e
 
 func (s *Store) AddUsage(ctx context.Context, ws string, count, bytes int64) error {
 	_, err := s.Pool.Exec(ctx, `UPDATE workspace_usage SET event_count = greatest(0, event_count + $2),
-		storage_bytes = greatest(0, storage_bytes + $3) WHERE workspace_id = $1`, ws, count, bytes)
+		storage_bytes = greatest(0, storage_bytes + $3) WHERE workspace_id = $1 AND NOT capture_budget_active()`, ws, count, bytes)
 	return err
 }
 
 func (s *Store) ReconcileUsage(ctx context.Context, ws string) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE workspace_usage u SET event_count = t.n, storage_bytes = t.b, reconciled_at = now()
-		FROM (SELECT count(*) AS n, coalesce(sum(body_size), 0) AS b FROM events WHERE workspace_id = $1) t
-		WHERE u.workspace_id = $1`, ws)
-	return err
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM workspace_usage WHERE workspace_id=$1 FOR NO KEY UPDATE`, ws); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE workspace_usage u SET event_count = t.n, storage_bytes = t.b, reconciled_at = now()
+			FROM (SELECT count(*) AS n, coalesce(sum(body_size), 0) AS b FROM events WHERE workspace_id = $1) t
+			WHERE u.workspace_id = $1`, ws)
+		return err
+	})
 }

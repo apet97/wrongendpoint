@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
@@ -21,6 +22,7 @@ import (
 type Options struct {
 	Email, Subject, Name, Algorithm, Issuer, Audience, Nonce string
 	Unverified, Expired, OtherKey                            bool
+	PublishedKey                                             bool
 }
 type approval struct {
 	nonce, challenge, redirect string
@@ -36,6 +38,13 @@ type Issuer struct {
 	other              *ecdsa.PrivateKey
 	URL                string
 	registeredRedirect string
+	discoveryCalls     atomic.Int32
+	tokenCalls         atomic.Int32
+	keyCalls           atomic.Int32
+}
+
+func (s *Issuer) Calls() (discovery, tokens, keys int32) {
+	return s.discoveryCalls.Load(), s.tokenCalls.Load(), s.keyCalls.Load()
 }
 
 func Start() (*Issuer, error) {
@@ -69,9 +78,18 @@ func (s *Issuer) serve(w http.ResponseWriter, r *http.Request) {
 	write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
+		s.discoveryCalls.Add(1)
 		write(map[string]any{"issuer": s.URL, "authorization_endpoint": s.URL + "/authorize", "token_endpoint": s.URL + "/token", "jwks_uri": s.URL + "/keys", "id_token_signing_alg_values_supported": []string{"RS256", "ES256"}})
 	case "/keys":
-		write(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &s.rsa.PublicKey, KeyID: "rsa", Use: "sig", Algorithm: "RS256"}, {Key: &s.ec.PublicKey, KeyID: "ec", Use: "sig", Algorithm: "ES256"}}})
+		s.keyCalls.Add(1)
+		s.mu.Lock()
+		publish := s.options.PublishedKey
+		s.mu.Unlock()
+		keys := []jose.JSONWebKey{{Key: &s.rsa.PublicKey, KeyID: "rsa", Use: "sig", Algorithm: "RS256"}, {Key: &s.ec.PublicKey, KeyID: "ec", Use: "sig", Algorithm: "ES256"}}
+		if publish {
+			keys = append(keys, jose.JSONWebKey{Key: &s.other.PublicKey, KeyID: "ec-next", Use: "sig", Algorithm: "ES256"})
+		}
+		write(jose.JSONWebKeySet{Keys: keys})
 	case "/authorize":
 		s.mu.Lock()
 		redirect := s.registeredRedirect
@@ -89,6 +107,7 @@ func (s *Issuer) serve(w http.ResponseWriter, r *http.Request) {
 		u.RawQuery = url.Values{"code": {code}, "state": {q.Get("state")}}.Encode()
 		http.Redirect(w, r, u.String(), 302)
 	case "/token":
+		s.tokenCalls.Add(1)
 		s.mu.Lock()
 		a, ok := s.codes[r.FormValue("code")]
 		delete(s.codes, r.FormValue("code"))
@@ -118,6 +137,9 @@ func (s *Issuer) serve(w http.ResponseWriter, r *http.Request) {
 			kid = "ec"
 			if o.OtherKey {
 				key = s.other
+			}
+			if o.PublishedKey {
+				key, kid = s.other, "ec-next"
 			}
 		}
 		if alg == jose.HS256 {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -21,6 +22,8 @@ import (
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/httpapi"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 const usage = `wrongendpoint-server — webhook engineering and API debugging platform
@@ -31,11 +34,13 @@ Usage:
 Commands:
   serve        Run the server. WE_ROLE selects all (default), api or worker.
   migrate      Apply database migrations and exit.
+  cutover      Close or activate execution using a signed operator fence.
+  rotate-keys  Activate, rewrap, inspect, or retire encryption keys.
   init         Write a .env file with freshly generated secrets.
   seed         Fill a workspace with the synthetic demo dataset.
   cleanup      Run one retention and housekeeping pass and exit.
   openapi      Print the OpenAPI 3.1 document (YAML, or JSON with -json).
-  healthcheck  Exit 0 when the local server answers /readyz (for container health checks).
+  healthcheck  Check API readiness or the detached worker health socket.
   version      Print the version.
 
 Configuration is read from WE_* environment variables. See docs/configuration.md.
@@ -53,6 +58,10 @@ func main() {
 		err = serve(args)
 	case "migrate":
 		err = migrate()
+	case "cutover":
+		err = cutover(args)
+	case "rotate-keys":
+		err = rotateKeys(args)
 	case "init":
 		err = initEnv(args)
 	case "seed":
@@ -146,6 +155,110 @@ func migrate() error {
 		fmt.Println("schema is up to date")
 	}
 	return err
+}
+
+func cutover(args []string) error {
+	fs := flag.NewFlagSet("cutover", flag.ContinueOnError)
+	proofPath := fs.String("proof", "", "Signed external fence document")
+	keyPath := fs.String("trust-key", "", "Trusted Ed25519 public key in base64")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *proofPath == "" || *keyPath == "" || fs.NArg() != 0 {
+		return errors.New("cutover requires -proof and -trust-key")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	raw, pub, err := signedProofFiles(*proofPath, *keyPath)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	conn, err := pgx.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return errors.New("cannot connect with the cutover credential")
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	return db.ApplyCutover(ctx, conn, raw, pub)
+}
+
+func signedProofFiles(proofPath, keyPath string) ([]byte, ed25519.PublicKey, error) {
+	raw, err := os.ReadFile(proofPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(key)))
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return nil, nil, errors.New("invalid Ed25519 trust key")
+	}
+	return raw, pub, nil
+}
+
+func rotateKeys(args []string) error {
+	fs := flag.NewFlagSet("rotate-keys", flag.ContinueOnError)
+	activate := fs.Bool("activate", false, "Activate the keyring's active key")
+	inventory := fs.Bool("inventory", false, "List key IDs still used by stored ciphertext")
+	retire := fs.String("retire-proof", "", "Signed inventory of recoverable backups and protected keys")
+	trust := fs.String("trust-key", "", "Trusted Ed25519 public key for the backup inventory")
+	batch := fs.Int("batch", 32, "Maximum ciphertexts to rewrap in this transaction")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || (*activate && *inventory) || ((*activate || *inventory) && *retire != "") || (*retire == "") != (*trust == "") {
+		return errors.New("choose one key operation")
+	}
+	var retirement []byte
+	var retirementKey ed25519.PublicKey
+	if *retire != "" {
+		var err error
+		retirement, retirementKey, err = signedProofFiles(*retire, *trust)
+		if err != nil {
+			return err
+		}
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	box, err := cfg.EncryptionBox()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	pool, err := db.Connect(ctx, cfg.DatabaseURL, 1)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	st := store.New(pool, box, cfg)
+	switch {
+	case *activate:
+		return st.ActivateEncryptionKey(ctx)
+	case *retire != "":
+		return st.RetireEncryptionKey(ctx, retirement, retirementKey)
+	case *inventory:
+		versions, err := st.CiphertextVersions(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Stored ciphertext key IDs: %v\n", versions)
+		return nil
+	default:
+		n, err := st.RotateCiphertexts(ctx, *batch)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Rewrapped ciphertexts: %d\n", n)
+		return nil
+	}
 }
 
 func randomBase64(n int) string {
@@ -278,6 +391,26 @@ func openapi(args []string) error {
 }
 
 func healthcheck() error {
+	if os.Getenv("WE_ROLE") == "worker" {
+		path := os.Getenv("WE_WORKER_HEALTH_SOCKET")
+		if path == "" {
+			return errors.New("worker healthcheck requires WE_WORKER_HEALTH_SOCKET")
+		}
+		conn, err := net.DialTimeout("unix", path, 2*time.Second)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var reply [1]byte
+		if _, err := conn.Read(reply[:]); err != nil {
+			return err
+		}
+		if reply[0] != 1 {
+			return errors.New("worker is not ready")
+		}
+		return nil
+	}
 	addr := os.Getenv("WE_LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"

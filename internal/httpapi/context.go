@@ -16,10 +16,11 @@ const (
 )
 
 type requestInfo struct {
-	ID        string
-	IP        string
-	UserAgent string
-	Secure    bool
+	ID             string
+	IP             string
+	UserAgent      string
+	Secure         bool
+	ReturnEnvelope []string
 }
 
 func infoFrom(ctx context.Context) *requestInfo {

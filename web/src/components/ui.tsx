@@ -364,8 +364,8 @@ export function VerificationBadge({ status, short }: { status: string; short?: b
   return <span className={`badge ${verificationTone[status] ?? ''}`}>{short ? status : (verificationLabel[status] ?? status)}</span>;
 }
 
-const deliveryTone: Record<string, string> = { succeeded: 'green', dead: 'red', pending: 'amber', running: 'blue', cancelled: '' };
-const deliveryLabel: Record<string, string> = { succeeded: 'Delivered', dead: 'Dead letter', pending: 'Pending', running: 'Sending', cancelled: 'Cancelled' };
+const deliveryTone: Record<string, string> = { succeeded: 'green', dead: 'red', pending: 'amber', running: 'blue', cancelled: '', held: 'amber' };
+const deliveryLabel: Record<string, string> = { succeeded: 'Delivered', dead: 'Dead letter', pending: 'Pending', running: 'Sending', cancelled: 'Cancelled', held: 'Held' };
 
 export function DeliveryBadge({ status }: { status: string }) {
   return <span className={`badge ${deliveryTone[status] ?? ''}`}>{deliveryLabel[status] ?? status}</span>;

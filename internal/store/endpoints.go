@@ -94,18 +94,18 @@ func (s *Store) RotateEndpointToken(ctx context.Context, ws, id, token string) (
 
 func secretContext(ws, endpointID string) string { return "endpoint_secret:" + ws + ":" + endpointID }
 
-func (s *Store) AddEndpointSecret(ctx context.Context, db DBTX, ws, endpointID, label, value string, expiresAt *time.Time) (*api.EndpointSecret, error) {
+func (s *Store) AddEndpointSecret(ctx context.Context, db DBTX, ws, endpointID, label, value, useClass string, expiresAt *time.Time) (*api.EndpointSecret, error) {
 	ct, err := s.Box.Seal([]byte(value), secretContext(ws, endpointID))
 	if err != nil {
 		return nil, err
 	}
-	return queryOne[api.EndpointSecret](ctx, db, `INSERT INTO endpoint_secrets (id, workspace_id, endpoint_id, label, ciphertext, hint, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, label, hint, created_at, expires_at`,
-		ids.New(), ws, endpointID, label, ct, secrets.Hint(value), expiresAt)
+	return queryOne[api.EndpointSecret](ctx, db, `INSERT INTO endpoint_secrets (id, workspace_id, endpoint_id, label, ciphertext, hint, expires_at,use_class)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, generation, label, hint, created_at, expires_at,use_class`,
+		ids.New(), ws, endpointID, label, ct, secrets.Hint(value), expiresAt, useClass)
 }
 
 func (s *Store) ListEndpointSecrets(ctx context.Context, ws, endpointID string) ([]api.EndpointSecret, error) {
-	return queryAll[api.EndpointSecret](ctx, s.Pool, `SELECT id, label, hint, created_at, expires_at FROM endpoint_secrets
+	return queryAll[api.EndpointSecret](ctx, s.Pool, `SELECT id, generation, label, hint, created_at, expires_at,use_class FROM endpoint_secrets
 		WHERE workspace_id = $1 AND endpoint_id = $2 ORDER BY id DESC`, ws, endpointID)
 }
 
@@ -115,38 +115,45 @@ func (s *Store) DeleteEndpointSecret(ctx context.Context, ws, endpointID, id str
 
 // RotateEndpointSecret retires the old keys and inserts the new key in the
 // same transaction. An immediate rotation therefore works even at capacity.
-func (s *Store) RotateEndpointSecret(ctx context.Context, tx pgx.Tx, ws, endpointID, label, value string, hours *int) (*api.EndpointSecret, error) {
+func (s *Store) RotateEndpointSecret(ctx context.Context, tx pgx.Tx, ws, endpointID, label, value, useClass string, hours *int) (*api.EndpointSecret, error) {
 	if hours != nil {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM workspaces WHERE id=$1 FOR NO KEY UPDATE`, ws); err != nil {
 			return nil, err
 		}
 		_, err := tx.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = deadline.at
 			FROM (SELECT statement_timestamp()+make_interval(hours => $3) AS at) deadline
-			WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > deadline.at`, ws, endpointID, *hours)
+			WHERE workspace_id=$1 AND endpoint_id=$2 AND use_class=$4 AND coalesce(expires_at,'infinity') > deadline.at`, ws, endpointID, *hours, useClass)
 		if err != nil {
 			return nil, mapErr(err)
 		}
 	}
-	return s.AddEndpointSecret(ctx, tx, ws, endpointID, label, value, nil)
+	return s.AddEndpointSecret(ctx, tx, ws, endpointID, label, value, useClass, nil)
 }
 
 func (s *Store) ActiveEndpointSecrets(ctx context.Context, ws, endpointID string) ([]signature.Secret, error) {
-	return s.activeEndpointSecrets(ctx, s.DB(ctx), ws, endpointID)
+	return s.activeEndpointSecrets(ctx, s.DB(ctx), ws, endpointID, false)
 }
 
-func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID string) ([]signature.Secret, error) {
+func (s *Store) TestSigningEndpointSecrets(ctx context.Context, ws, endpointID string) ([]signature.Secret, error) {
+	return s.activeEndpointSecrets(ctx, s.DB(ctx), ws, endpointID, true)
+}
+
+func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpointID string, testSigning bool) ([]signature.Secret, error) {
 	// Existing installations may have exceeded the limit before overlapping
 	// rotations were bounded. Refuse admission before opening any key until
 	// the operator retires keys or performs an immediate rotation.
 	const maxActive = 5
 	type encryptedKey struct {
 		ID         string
+		Generation int64
+		ExpiresAt  *time.Time
 		Ciphertext []byte
+		UseClass   string
 	}
-	keys, err := queryAll[encryptedKey](ctx, db, `SELECT id, ciphertext FROM (
-		SELECT id, ciphertext FROM endpoint_secrets
-		WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > statement_timestamp()
-		ORDER BY coalesce(expires_at,'infinity') LIMIT $3) active ORDER BY id DESC`, ws, endpointID, maxActive+1)
+	keys, err := queryAll[encryptedKey](ctx, db, `SELECT id, generation, expires_at, ciphertext,use_class FROM (
+		SELECT id, generation, expires_at, ciphertext,use_class FROM endpoint_secrets
+		WHERE workspace_id=$1 AND endpoint_id=$2 AND (NOT $4 OR use_class='test_signing') AND coalesce(expires_at,'infinity') > statement_timestamp()
+		ORDER BY coalesce(expires_at,'infinity') LIMIT $3) active ORDER BY (use_class='test_signing') DESC, id DESC`, ws, endpointID, maxActive+1, testSigning)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +166,7 @@ func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpoint
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, signature.Secret{ID: key.ID, Value: string(plain)})
+		out = append(out, signature.Secret{ID: key.ID, Value: string(plain), Generation: key.Generation, ExpiresAt: key.ExpiresAt, UseClass: key.UseClass})
 	}
 	return out, nil
 }
@@ -189,13 +196,14 @@ type IngestRoute struct {
 }
 
 type IngestDestination struct {
-	DispatchVersion int64
-	RouteID         string
-	ID              string
-	Name            string
-	URL             string
-	RetryPolicy     api.RetryPolicy
-	Usable          bool
+	DispatchVersion    int64
+	RouteID            string
+	ID                 string
+	Name               string
+	URL                string
+	RetryPolicy        api.RetryPolicy
+	Usable             bool
+	VerificationMethod string
 }
 
 func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, requireVerified bool) ([]IngestRoute, error) {
@@ -204,8 +212,8 @@ func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, require
 	if err != nil || len(routes) == 0 {
 		return routes, err
 	}
-	dests, err := queryAll[IngestDestination](ctx, s.DB(ctx), `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy, d.dispatch_version,
-		(d.archived_at IS NULL AND (NOT $3 OR d.verified_at IS NOT NULL)) AS usable
+	dests, err := queryAll[IngestDestination](ctx, s.DB(ctx), `SELECT rd.route_id, d.id, d.name, d.url, d.retry_policy, d.dispatch_version,d.verification_method,
+		(d.archived_at IS NULL AND d.verification_method<>'operator_test' AND (NOT $3 OR destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version))) AS usable
 		FROM route_destinations rd
 		JOIN routes r ON r.id = rd.route_id AND r.workspace_id = rd.workspace_id
 		JOIN destinations d ON d.id = rd.destination_id AND d.workspace_id = rd.workspace_id

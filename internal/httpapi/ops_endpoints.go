@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
@@ -179,7 +182,11 @@ func (s *Server) registerEndpoints() {
 					return err
 				}
 				if b.Secret != "" {
-					if _, err := s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, created.ID, "initial", b.Secret, nil); err != nil {
+					useClass := b.SecretUseClass
+					if useClass == "" {
+						useClass = "verification_only"
+					}
+					if _, err := s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, created.ID, "initial", b.Secret, useClass, nil); err != nil {
 						return err
 					}
 					created.SecretCount = 1
@@ -373,7 +380,8 @@ func (s *Server) registerEndpoints() {
 		Body struct {
 			Secret              string `json:"secret" minLength:"1" maxLength:"1024" doc:"Signing secret as issued by the provider. Stored encrypted; never returned."`
 			Label               string `json:"label,omitempty" maxLength:"100"`
-			ExpireOthersInHours *int   `json:"expire_others_in_hours,omitempty" minimum:"0" maximum:"8760" doc:"Rotation: expire every other secret after this many hours. 0 expires them immediately."`
+			UseClass            string `json:"use_class,omitempty" enum:"test_signing,verification_only"`
+			ExpireOthersInHours *int   `json:"expire_others_in_hours,omitempty" minimum:"0" maximum:"8760" doc:"Rotation: expire older keys of the same purpose after this many hours. 0 expires them immediately."`
 		}
 	}
 	regAtomic(s, http.MethodPost, "/endpoints/{id}/secrets", "add-endpoint-secret", tag, "Add a signing secret", write,
@@ -391,16 +399,20 @@ func (s *Server) registerEndpoints() {
 					return nil, errInvalid("secret", "Standard Webhooks secrets must be base64, usually with a whsec_ prefix.")
 				}
 			}
+			useClass := in.Body.UseClass
+			if useClass == "" {
+				useClass = "verification_only"
+			}
 			var sec *api.EndpointSecret
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
-				sec, err = s.store.RotateEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, in.Body.ExpireOthersInHours)
+				sec, err = s.store.RotateEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, useClass, in.Body.ExpireOthersInHours)
 				return err
 			})
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The secret")
 			}
 			s.editedConfig(ctx, "endpoint:"+in.ID)
-			if err := s.audit(ctx, "endpoint.secret.add", "endpoint", in.ID, map[string]any{"secret_id": sec.ID, "rotation": in.Body.ExpireOthersInHours != nil}); err != nil {
+			if err := s.audit(ctx, "endpoint.secret.add", "endpoint", in.ID, map[string]any{"secret_id": sec.ID, "use_class": useClass, "rotation": in.Body.ExpireOthersInHours != nil}); err != nil {
 				return nil, err
 			}
 			return out(*sec), nil
@@ -437,21 +449,58 @@ func (s *Server) registerEndpoints() {
 			if err != nil {
 				return nil, err
 			}
-			var check func() error
-			if _, bound := approvalBudget(ctx); bound {
-				check = func() error { return s.checkDispatchAuthority(ctx) }
-				if err := s.store.Atomic(ctx, s.consumeApproval); err != nil {
-					return nil, s.mapStoreErr(err, "approval")
-				}
+			_, bound := approvalBudget(ctx)
+			if p.ApprovalRequired && !bound {
+				return nil, newError(http.StatusForbidden, "approval_required", "A matching independent approval is required.")
 			}
-			res, err := s.ingest.CaptureAuthorized(ctx, e.Token, req, check)
+			start, named := ctx.Value(replayStartKey{}).(store.StartIdentity)
+			var result api.SendResult
+			capture := func(c context.Context) error {
+				var generation string
+				if named {
+					gen, existing, err := s.store.BeginIdempotent(c, start)
+					if err != nil {
+						return err
+					}
+					if existing != nil {
+						if !bytes.Equal(start.RequestHash, existing.RequestHash) {
+							return store.ErrEffectKeyConflict
+						}
+						return store.ErrStartInProgress
+					}
+					generation = gen
+				}
+				var check func() error
+				if bound || named {
+					req.AfterCommit = func(f func()) { afterEdit(c, func(context.Context) { f() }) }
+					check = func() error { return s.checkDispatchAuthority(c) }
+				}
+				res, err := s.ingest.CaptureAuthorized(c, e.Token, req, check)
+				if err != nil {
+					return err
+				}
+				if res.ErrorCode != "" {
+					return newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
+				}
+				result = api.SendResult{EventID: res.EventID, ResponseStatus: res.Status, VerificationStatus: res.Verification,
+					SchemaStatus: res.SchemaStatus, Accepted: res.Accepted, RouteCount: res.RouteCount}
+				if named {
+					cached, err := json.Marshal(result)
+					if err != nil {
+						return err
+					}
+					return s.store.FinishCaptureStart(c, start, generation, res.EventID, cached)
+				}
+				return nil
+			}
+			if named || bound {
+				err = s.atomic(ctx, capture)
+			} else {
+				err = capture(ctx)
+			}
 			if err != nil {
 				return nil, err
 			}
-			if res.ErrorCode != "" {
-				return nil, newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
-			}
-			return out(api.SendResult{EventID: res.EventID, ResponseStatus: res.Status, VerificationStatus: res.Verification,
-				SchemaStatus: res.SchemaStatus, Accepted: res.Accepted, RouteCount: res.RouteCount}), nil
+			return out(result), nil
 		}, maxBody(48<<20), idempotent(), describe("Runs the complete ingest pipeline in-process: verification, schema validation, routing and durable storage. The optional signing block attaches a provider signature so that verification can be tested end to end."))
 }

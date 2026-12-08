@@ -208,6 +208,8 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
   if (q.isError) return <ErrorState error={q.error} />;
   const d = q.data;
   const protectedResponse = test?.error_kind === 'protected_response';
+  const operation = test?.receiver_operation;
+  const recoverID = canAdmin && (operation?.status === 'held' || operation?.status === 'pending') ? operation.id : undefined;
   const act = async (label: string, fn: () => Promise<unknown>, done?: string) => {
     setBusy(label);
     try {
@@ -254,7 +256,12 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                   onClick={async () => {
                     setBusy('test');
                     try {
-                      setTest(await runTest());
+                      if (recoverID && test) {
+                        const receiver_operation = await call('get', '/effects/{id}', { path: { id: recoverID } });
+                        setTest({ ...test, receiver_operation });
+                      } else {
+                        setTest(await runTest());
+                      }
                     } catch (err) {
                       toastError(err);
                     } finally {
@@ -262,7 +269,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                     }
                   }}
                 >
-                  {busy === 'test' ? <Spinner /> : <Send />} Send test request
+                  {busy === 'test' ? <Spinner /> : <Send />} {recoverID ? 'Check test operation' : 'Send test request'}
                 </button>
                 <button className="btn sm" onClick={() => setEditing(true)}>
                   Edit
@@ -281,20 +288,21 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
               </span>
             </div>
           )}
-          {!d.verified && (
+          {!d.archived_at && (!d.verified || (d.verification_method !== 'built_in_sink' &&
+            (!d.verification_expires_at || Date.parse(d.verification_expires_at) <= Date.now()))) && (
             <div className="panel">
               <div className="panel-head">
                 <ShieldCheck size={15} />
                 <h2 className="grow">Verify ownership</h2>
               </div>
               <div className="panel-body col">
-                <p className="muted">This installation only forwards to destinations whose owner has proven control. Make the destination return this code, then verify:</p>
+                <p className="muted">Make the destination return this code, then verify. Proof expires after 30 days or when the URL or credentials change.</p>
                 <CodeBlock code={d.verification_code} />
                 <p className="muted">
                   Either answer the request <code>POST {new URL(d.url).pathname}</code> that carries the header <code>X-WrongEndpoint-Verification-Request: 1</code> with a 2xx response whose body or <code>X-WrongEndpoint-Verification</code> header contains the code, or
                   serve the code at <code>/.well-known/wrongendpoint-verification</code> on the same host. The code is never sent to the destination.
                 </p>
-                <div className="row">
+                {canWrite && <div className="row">
                   <button
                     className="btn primary"
                     disabled={busy !== ''}
@@ -313,7 +321,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                   >
                     {busy === 'verify' && <Spinner />} Verify now
                   </button>
-                </div>
+                </div>}
                 {verification && !verification.verified && <div className="notice red">{verification.detail}</div>}
               </div>
             </div>
@@ -322,10 +330,14 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
             <div className="panel">
               <div className="panel-head">
                 <h2 className="grow">Test request</h2>
-                {protectedResponse ? <span className="badge">Protected response</span> : test.error ? <span className="badge red">{test.error_kind}</span> : <HttpStatus code={test.status} />}
-                {!protectedResponse && <span className="muted num">{ms(test.duration_ms)}</span>}
+                {protectedResponse ? <span className="badge">Protected response</span> : test.error ? <span className="badge red">{test.error_kind}</span> : test.status > 0 && <HttpStatus code={test.status} />}
+                {test.duration_ms > 0 && !protectedResponse && <span className="muted num">{ms(test.duration_ms)}</span>}
               </div>
-              {test.error ? <div className="pad" style={{ color: protectedResponse ? undefined : 'var(--red)' }}>{test.error}</div> : <div style={{ maxHeight: 200, display: 'flex', flexDirection: 'column' }}><BodyView compact body={test.body} /></div>}
+              {operation && <div className="kv pad" role="status">
+                <div className="k">Operation ({operation.status})</div><div className="v mono" style={{ overflowWrap: 'anywhere' }}>{operation.id}</div>
+                {operation.transmission_id && <><div className="k">Transmission</div><div className="v mono" style={{ overflowWrap: 'anywhere' }}>{operation.transmission_id}</div></>}
+              </div>}
+              {test.error ? <div className="pad" style={{ color: protectedResponse ? undefined : 'var(--red)' }}>{test.error}</div> : test.status > 0 && <div style={{ maxHeight: 200, display: 'flex', flexDirection: 'column' }}><BodyView compact body={test.body} /></div>}
             </div>
           )}
           <div className="stats">
@@ -342,7 +354,9 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
             <div className="k">Rate limit</div><div className="v">{d.rate_limit_per_sec ? `${d.rate_limit_per_sec}/s` : 'unlimited'}</div>
             <div className="k">Retries</div><div className="v">{d.retry_policy.max_attempts} attempts, first retry after {ms(d.retry_policy.initial_backoff_ms)}, ×{d.retry_policy.multiplier}, at most {ms(d.retry_policy.max_backoff_ms)}, give up after {ms(d.retry_policy.max_age_seconds * 1000)}</div>
             <div className="k">Retry on</div><div className="v">{(d.retry_policy.retry_on_status ?? []).join(', ')}{d.retry_policy.retry_on_network_error ? ', network errors' : ''}</div>
-            <div className="k">Verified</div><div className="v">{d.verified_at ? `${dateTime(d.verified_at)} (${d.verification_method})` : d.verified ? 'not required' : 'no'}</div>
+            <div className="k">Ownership proof</div><div className="v">
+              {d.verification_expires_at ? `${d.verified ? 'Valid until' : 'Expired'} ${dateTime(d.verification_expires_at)}` : d.verified ? 'Optional on this installation' : 'Required'}
+            </div>
           </div>
           <div className="panel">
             <div className="panel-head">

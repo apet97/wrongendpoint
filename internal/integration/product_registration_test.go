@@ -6,7 +6,7 @@ package integration
 var rawRoutes = []string{
 	"apiMux GET /api/v1/stream", "apiMux /api/", "root /api/", "root /in/", "root /mock/",
 	"root GET /llms.txt", "root GET /healthz", "root GET /readyz", "root GET /metrics",
-	"root /demo/sink/", "root /internal/", "root /", "RouteMux.Handle pattern",
+	"root /demo/sink/", "root /internal/", "root /internal/return/{endpoint}", "root /", "RouteMux.Handle pattern",
 }
 
 var transactionalAudits = []string{
@@ -17,6 +17,18 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"create-environment environment.create",
+	"create-environment-secret environment_secret.create",
+	"rotate-environment-secret environment_secret.rotate",
+	"revoke-environment-secret environment_secret.revoke",
+	"create-auth-profile auth_profile.create",
+	"update-auth-profile auth_profile.update",
+	"revoke-auth-profile auth_profile.revoke",
+	"test-auth-profile auth_profile.test",
+	"reconcile-effect effect.reconcile",
+	"diagnose-auth-profile-effect auth_profile.receiver_diagnose",
+	"reveal-delivery-receiver delivery.receiver_reveal",
+	"diagnose-delivery delivery.receiver_diagnose",
 	"approve-agent-action approval.issue",
 	"run-test-case event.diagnose", "run-test-suite event.diagnose", "list-test-runs event.diagnose", "get-test-run event.diagnose",
 	"preview-route event.diagnose", "validate-schema event.diagnose", "verify-event event.diagnose",
@@ -43,6 +55,8 @@ var handlerAudits = []string{
 	"delete-route route.delete",
 	"download-event-body event.download",
 	"export-data workspace.export",
+	"inspect-portable-resource portable.inspect", "approve-portable-resource portable.approve", "revoke-portable-resource portable.revoke",
+	"attest-destination destination.attest", "revoke-destination-attestation destination.revoke_attestation",
 	"export-event-curl event.reveal",
 	"get-event event.reveal",
 	"get-test-case test_case.reveal",
@@ -53,24 +67,25 @@ var handlerAudits = []string{
 	"revoke-token token.revoke",
 	"rotate-endpoint-url endpoint.rotate_url",
 	"rotate-token token.rotate",
-	"test-destination destination.test", "run-test-case destination.test", "run-test-suite destination.test",
+	"test-destination destination.test", "test-destination destination.receiver_reveal", "run-test-case destination.test", "run-test-suite destination.test",
 	"update-destination destination.update",
 	"update-endpoint endpoint.update",
 	"update-mock mock.update",
 	"update-route route.update",
 	"update-workspace workspace.update",
-	"verify-destination destination.verify",
+	"verify-destination destination.verify", "verify-destination destination.verify",
 }
 
 // Fields are keyed by the store operation that seals them. An event body can
 // also hold plaintext when workspace sealing is disabled.
 var ciphertextOwners = map[string][]string{
-	"internal/store.AddEndpointSecret":   {"endpoint_secrets.ciphertext"},
-	"internal/store.sealAuth":            {"destinations.auth_ciphertext"},
-	"internal/store.sealTestCaseHeaders": {"test_cases.sensitive_ciphertext"},
-	"internal/store.BeginEnrollment":     {"user_mfa.secret"},
-	"internal/store.SaveOIDCLogin":       {"oidc_logins.verifier_secret"},
-	"internal/store.sealEvent":           {"events.sealed_meta", "events.sealed_details", "events.body"},
+	"internal/store.sealEnvironmentCredential": {"environment_secrets.ciphertext"},
+	"internal/store.AddEndpointSecret":         {"endpoint_secrets.ciphertext"},
+	"internal/store.sealAuth":                  {"destinations.auth_ciphertext"},
+	"internal/store.sealTestCaseHeaders":       {"test_cases.sensitive_ciphertext"},
+	"internal/store.BeginEnrollment":           {"user_mfa.secret"},
+	"internal/store.SaveOIDCLogin":             {"oidc_logins.verifier_secret"},
+	"internal/store.sealEvent":                 {"events.sealed_meta", "events.sealed_details", "events.body"},
 }
 
 // All other binary columns in the migrated product schema.
@@ -83,22 +98,22 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/delivery.ExecuteProfileEffect outbound.Request",
+	"internal/delivery.ExecuteProfileEffect outbound.Client.Do",
 	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
 	"internal/httpapi.registerRouting outbound.Request", "internal/httpapi.runTestCase outbound.Request",
 	// Verification can dispatch a challenge POST and a well-known GET.
 	"internal/httpapi.verifyOwnership outbound.Request", "internal/httpapi.verifyOwnership outbound.Request",
-	"internal/outbound.Do RoundTrip",
+	"internal/outbound.roundTrip RoundTrip",
 	"internal/outbound.NewClient net.Dialer", "internal/outbound.NewClient net/http.Transport",
-	"internal/cli.newForwarder net.Dialer", "internal/cli.newForwarder net/http.Transport",
-	"internal/cli.newForwarder net/http.Client", "internal/cli.runLocal net/http.Client",
-	"internal/httpapi.issuer net/http.Client", "cmd/wrongendpoint-server.healthcheck net/http.Client",
+	"internal/outbound.HTTPClient net/http.Client", "cmd/wrongendpoint-server.healthcheck net/http.Client",
 	"cmd/wrongendpoint-server.healthcheck net/http.Client.Get",
+	"cmd/wrongendpoint-server.healthcheck DialTimeout",
 	"pkg/client.New net/http.Client", "pkg/client.Stream net/http.Client",
 	"pkg/client.do net/http.Client.Do", "pkg/client.Stream net/http.Client.Do",
 	"pkg/client.AgentGuide net/http.Client.Do", "pkg/client.ExportStream net/http.Client.Do",
 	"internal/cli.forward net/http.Client.Do", "internal/cli.runLocal net/http.Client.Do",
-	"internal/delivery.send outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
-	"internal/httpapi.registerRouting outbound.Client.Do", "internal/httpapi.runTestCase outbound.Client.Do",
+	"internal/delivery.SendDestination outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
 	"internal/httpapi.verifyOwnership outbound.Client.Do", "internal/httpapi.verifyOwnership outbound.Client.Do",
 }
 

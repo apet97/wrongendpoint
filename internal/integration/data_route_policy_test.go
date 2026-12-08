@@ -674,7 +674,7 @@ func TestDataPlaneCredentialBoundaryPreviousAttemptReader(t *testing.T) {
 	if err := json.Unmarshal(f.c.Get("/deliveries/"+d).Want(200).Raw, &current); err != nil {
 		t.Fatal(err)
 	}
-	if a := current.Attempts[0]; a.ResponseBody != nil || a.ResponseStatus == nil || *a.ResponseStatus != 200 {
+	if a := current.Attempts[0]; a.Status != "succeeded" || a.ResponseBody != nil || a.ResponseStatus != nil {
 		t.Fatal("current reader lost the dispatch classification")
 	}
 }
@@ -710,7 +710,7 @@ func TestDataPlaneCredentialBoundaryProtectedObjectAttempt(t *testing.T) {
 	}
 	a := detail.Attempts[0]
 	if bytes.Contains(r.Raw, []byte(referrer)) || a.RequestURL != api.SensitiveValueMask || a.RequestBodySize != 0 ||
-		!slices.Equal(a.RequestHeaders, []api.Header{identity}) || a.ResponseStatus == nil || *a.ResponseStatus != 200 ||
+		!slices.Equal(a.RequestHeaders, []api.Header{identity}) || a.Status != "succeeded" || a.ResponseStatus != nil ||
 		len(a.ResponseHeaders) != 0 || a.ResponseBody != nil || a.ResponseTruncated || a.ErrorMessage != api.SensitiveValueMask {
 		t.Fatal("viewer received an incorrect protected object projection")
 	}

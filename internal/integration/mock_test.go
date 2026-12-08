@@ -202,7 +202,7 @@ func TestTestingTools(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
 	schema := map[string]any{"type": "object", "required": []string{"zen"}}
-	epID, epURL := f.endpoint(map[string]any{"verification": map[string]any{"provider": "github"}, "secret": "gh-secret", "request_schema": schema})
+	epID, epURL := f.endpoint(map[string]any{"verification": map[string]any{"provider": "github"}, "secret": "gh-secret", "secret_use_class": "test_signing", "request_schema": schema})
 	dest := f.destination("d", sink.URL, nil)
 	f.route(epID, []string{dest}, nil)
 
@@ -246,7 +246,7 @@ func TestTestingTools(t *testing.T) {
 	full := f.c.Post("/test-cases", map[string]any{"name": "full", "target": map[string]any{"type": "endpoint", "id": epID},
 		"request": map[string]any{"method": "POST", "path": "/hooks", "headers": []map[string]string{{"name": "X-GitHub-Event", "value": "ping"}}, "body": `{"zen":"ok"}`},
 		"signing": map[string]any{"provider": "github", "use_endpoint_policy": true},
-		"assertions": []map[string]any{{"type": "status", "value": "2xx"}, {"type": "verification"}, {"type": "schema_valid"}, {"type": "deliveries", "op": "equals", "value": "1"},
+		"assertions": []map[string]any{{"type": "status", "value": "2xx"}, {"type": "verification"}, {"type": "schema_valid"}, {"type": "deliveries", "op": "equals", "value": "0"},
 			{"type": "response_time", "value": "2000"}}}).Want(201).Str("id")
 	if r := f.c.Post("/test-cases/"+full+"/run", map[string]any{}).Want(200).Map(); r["status"] != "passed" {
 		t.Fatalf("full test: %v", r["results"])

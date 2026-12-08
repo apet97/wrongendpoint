@@ -2,13 +2,16 @@ package store
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/secrets"
 	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) SaveOIDCLogin(ctx context.Context, state, browser, nonce, verifier string) error {
-	sealed, err := s.Box.Seal([]byte(verifier), "oidc:"+state)
+	stateHash := ids.Hash(state)
+	sealed, err := s.Box.Seal([]byte(verifier), oidcVerifierContext(state, stateHash, s.Box.ActiveKey()))
 	if err != nil {
 		return err
 	}
@@ -16,7 +19,7 @@ func (s *Store) SaveOIDCLogin(ctx context.Context, state, browser, nonce, verifi
 		if _, err := tx.Exec(ctx, `delete from oidc_logins where expires_at<=now() or browser_hash=$1`, ids.Hash(browser)); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into oidc_logins(state_hash,browser_hash,nonce,verifier_secret,expires_at) values($1,$2,$3,$4,now()+interval '5 minutes')`, ids.Hash(state), ids.Hash(browser), nonce, sealed)
+		_, err := tx.Exec(ctx, `insert into oidc_logins(state_hash,browser_hash,nonce,verifier_secret,expires_at) values($1,$2,$3,$4,now()+interval '5 minutes')`, stateHash, ids.Hash(browser), nonce, sealed)
 		return err
 	})
 }
@@ -29,9 +32,20 @@ func (s *Store) TakeOIDCLogin(ctx context.Context, state, browser string) (nonce
 	if err != nil {
 		return
 	}
-	b, err := s.Box.Open(sealed, "oidc:"+state)
+	id, err := secrets.KeyID(sealed)
+	if err != nil {
+		return "", "", err
+	}
+	b, err := s.Box.Open(sealed, oidcVerifierContext(state, ids.Hash(state), id))
 	return nonce, string(b), err
 }
+func oidcVerifierContext(state string, hash []byte, id uint32) string {
+	if id == 0 {
+		return "oidc:" + state
+	}
+	return "oidc-hash:" + hex.EncodeToString(hash)
+}
+
 func (s *Store) LinkOIDC(ctx context.Context, issuer, subject, email, name string, signup bool) (string, error) {
 	var user string
 	err := s.Tx(ctx, func(tx pgx.Tx) error {

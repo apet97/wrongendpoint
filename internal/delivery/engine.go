@@ -5,12 +5,14 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -54,6 +56,7 @@ type Engine struct {
 
 	wake     chan struct{}
 	inFlight atomic.Int64
+	lastScan atomic.Int64
 	wg       sync.WaitGroup
 
 	OnAttempt         func(workspaceID, deliveryID, status string)
@@ -74,9 +77,15 @@ func (e *Engine) Wake() {
 
 func (e *Engine) InFlight() int { return int(e.inFlight.Load()) }
 
+func (e *Engine) Healthy() bool {
+	last := e.lastScan.Load()
+	return last != 0 && time.Since(time.Unix(0, last)) <= 2*max(e.cfg.PollInterval, e.cfg.ReapInterval)+time.Second
+}
+
 func (e *Engine) Run(ctx context.Context) error {
 	attemptCtx, cancelAttempts := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelAttempts()
+	defer e.lastScan.Store(0)
 
 	poll := time.NewTicker(e.cfg.PollInterval)
 	defer poll.Stop()
@@ -126,6 +135,7 @@ func (e *Engine) reap(ctx context.Context) {
 			}
 			return
 		}
+		e.lastScan.Store(time.Now().UnixNano())
 		for _, r := range reaped {
 			metrics.DeliveryLeasesReaped.Inc()
 			metrics.DeliveryAttempts.WithLabelValues("lost").Inc()
@@ -158,6 +168,7 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 		}
 		return
 	}
+	e.lastScan.Store(time.Now().UnixNano())
 	rand.Shuffle(len(dests), func(i, j int) { dests[i], dests[j] = dests[j], dests[i] })
 	perDest := free
 	if len(dests) > 1 {
@@ -242,8 +253,14 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 
 func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	log := e.log.With("delivery_id", c.ID, "workspace_id", c.WorkspaceID, "destination_id", c.Dest.ID, "attempt", c.Attempt)
+	if c.Trigger == "effect" {
+		if _, err := ExecuteProfileEffect(ctx, e.store, e.client, c, e.cfg.WorkerID); err != nil {
+			log.Warn("profile effect execution deferred", "error", err)
+		}
+		return
+	}
 	start := time.Now()
-	o := store.AttemptOutcome{Status: "failed"}
+	o := store.AttemptOutcome{Status: "failed", ProtectedRequest: c.OriginalReplay || c.Auth.Type != "none"}
 	var retryAfter time.Duration
 	status := 0
 
@@ -261,7 +278,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 		log.Error("load event for delivery", "error", err)
 		return
 	default:
-		override := c.Override
+		override, body := c.Override, c.BodyOverride
 		if c.ReplayProjection != nil {
 			live, err := e.store.CapturedTestRedaction(ctx, c.WorkspaceID, c.EventID)
 			if err != nil {
@@ -270,9 +287,17 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			}
 			ev = ProjectRequest(ev, override, c.BodyOverride, *c.ReplayProjection)
 			ev.Project(live)
-			override = nil
+			override, body = nil, nil
+		} else if c.Transform != nil && !c.OriginalReplay {
+			// A route transform can copy protected material into an ordinary
+			// field or branch on it. Evaluate the same projected input in
+			// either case, including when rendering returns an error.
+			verified := ev.VerificationStatus
+			ev = ProjectRequest(ev, override, body, ev.Redaction)
+			ev.VerificationStatus = verified
+			override, body = nil, nil
 		}
-		req, err := BuildRequest(ctx, ev, c.Transform, override, c.BodyOverride, c.Dest.URL)
+		req, err := BuildRequest(ctx, ev, c.Transform, override, body, c.Dest.URL)
 		if err == nil && c.Override != nil && c.Override.HasBody {
 			req.BodyModified = true
 		}
@@ -286,17 +311,67 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			fail("config", err.Error())
 			break
 		}
+		if c.Transform == nil && c.ReplayProjection == nil && !o.ProtectedRequest {
+			// The authorized wire body remains intact. Classify the response
+			// using the original source fields the receiver could echo.
+			_, _, bodyProtected := redact.Body(req.Body, ev.Redaction)
+			var headerProtected bool
+			for _, h := range send {
+				for _, name := range ev.Redaction.Headers {
+					if strings.EqualFold(h[0], strings.TrimSpace(name)) {
+						headerProtected = true
+						break
+					}
+				}
+				if headerProtected {
+					break
+				}
+			}
+			o.ProtectedRequest = bodyProtected || headerProtected
+		}
 		o.FilteredRequest = true
-		o.ProtectedRequest = c.OriginalReplay || e.store.ProtectedDispatch(req.URL, send)
+		o.ProtectedRequest = o.ProtectedRequest || e.store.ProtectedDispatch(req.URL, send)
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
 		if !time.Now().Before(c.SendBy) {
 			log.Warn("claim no longer has time for the request; leaving it for lease recovery")
 			return
 		}
+		reserveCtx, cancelReserve := context.WithDeadline(ctx, c.SendBy)
+		var envelope string
+		var reserved bool
+		if c.Dest.VerificationMethod == "local_enrollment" {
+			var contentType string
+			for _, h := range send {
+				if strings.EqualFold(h[0], "Content-Type") {
+					contentType = strings.TrimSpace(h[1])
+					break
+				}
+			}
+			send = [][2]string{{"Content-Type", contentType}}
+			o.ProtectedRequest = true
+			envelope, err = e.store.ReserveReturnTransmission(reserveCtx, c, e.cfg.WorkerID, req.URL, req.Method, contentType, req.Body)
+			reserved = envelope != ""
+		} else {
+			reserved, err = e.store.ReserveRenderedDeliveryTransmission(reserveCtx, c, e.cfg.WorkerID, o.ProtectedRequest, req.URL, req.Method)
+		}
+		cancelReserve()
+		if errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrRootBudget) || errors.Is(err, store.ErrDestinationBinding) || errors.Is(err, store.ErrExecutionApproval) {
+			fail("config", err.Error())
+			break
+		}
+		if err != nil {
+			log.Error("reserve delivery transmission", "error", err)
+			return
+		}
+		if !reserved {
+			// The lease may already have been reaped or the destination may
+			// have changed. Let the claim/reaper lifecycle handle either.
+			return
+		}
 		requestCtx, cancel := context.WithDeadline(ctx, c.SendBy.Add(time.Duration(c.Dest.TimeoutMs)*time.Millisecond))
 		resp, err := e.client.Do(requestCtx, outbound.Request{
 			Method: req.Method, URL: req.URL, Headers: send, Body: req.Body,
-			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: e.cfg.ResponseCapture,
+			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: e.cfg.ResponseCapture, ReturnEnvelope: envelope,
 		})
 		cancel()
 		if err != nil {
@@ -374,6 +449,9 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	lvl := slog.LevelDebug
 	if o.Status != "succeeded" {
 		lvl = slog.LevelInfo
+	}
+	if o.ProtectedRequest {
+		status = 0
 	}
 	log.Log(ctx, lvl, "delivery attempt finished", "outcome", o.Status, "next_status", d.NextStatus, "httpStatus", status,
 		"error_kind", o.ErrorKind, "duration_ms", o.Duration.Milliseconds(), "lease_held", applied)

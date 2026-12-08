@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +11,8 @@ import (
 )
 
 const replayCols = `id, kind, target, destination_id, modified, modifications, note, event_count, delivery_count, actor_type, actor_label, created_at`
+
+var ErrUpgradeDeliveryHeld = errors.New("Settle the held delivery with independent evidence before replaying it to the same receiver.")
 
 type NewReplay struct {
 	Kind          string
@@ -27,7 +30,21 @@ func (s *Store) CreateReplay(ctx context.Context, ws string, r NewReplay, delive
 	id := ids.New()
 	var out *api.Replay
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
-		var err error
+		events, destinations := make([]string, 0, len(deliveries)), make([]string, 0, len(deliveries))
+		for _, d := range deliveries {
+			events = append(events, d.EventID)
+			destinations = append(destinations, d.DestinationID)
+		}
+		var held bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM unnest($2::uuid[],$3::uuid[]) requested(event_id,destination_id)
+            JOIN deliveries d ON (d.event_id,d.destination_id)=(requested.event_id,requested.destination_id)
+            JOIN delivery_upgrade_holds h ON h.delivery_id=d.id WHERE d.workspace_id=$1)`, ws, events, destinations).Scan(&held)
+		if err != nil {
+			return err
+		}
+		if held {
+			return ErrUpgradeDeliveryHeld
+		}
 		out, err = queryOne[api.Replay](ctx, tx, `INSERT INTO replays (id, workspace_id, kind, target, destination_id, modified, modifications, note,
 			event_count, delivery_count, actor_type, actor_id, actor_label)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING `+replayCols,
@@ -39,6 +56,7 @@ func (s *Store) CreateReplay(ctx context.Context, ws string, r NewReplay, delive
 		for i := range deliveries {
 			deliveries[i].ReplayID = &id
 			deliveries[i].Trigger = "replay"
+			deliveries[i].executionApproval = executionApproval(ctx)
 		}
 		return s.InsertDeliveries(ctx, tx, ws, deliveries)
 	})

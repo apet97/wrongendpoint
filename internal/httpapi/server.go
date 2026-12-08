@@ -147,8 +147,10 @@ Collections are ordered newest first and use cursor pagination: pass ` + "`next_
 ## Idempotency
 
 POST operations that create resources or trigger deliveries accept an ` + "`Idempotency-Key`" + ` header
-(up to 200 characters). A repeated request with the same key and body returns the stored response
-for 24 hours; the same key with a different body is rejected with ` + "`409 idempotency_key_reused`" + `.
+(up to 200 characters). A repeated request with the same key and request returns the stored response
+for up to 24 hours. The same key with a different request returns ` + "`409 idempotency_key_reused`" + `.
+A replay key stays reserved while its deliveries are open and for at least 24 hours after they complete.
+If the response has expired, the reserved key returns ` + "`409 idempotency_response_unavailable`" + `.
 
 ## Limits
 
@@ -236,6 +238,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	root.Handle("/demo/sink/", publicPolicy("demo-sink"), sink)
 	root.Handle("/internal/", closedPolicy, http.NotFoundHandler())
+	root.Handle("/internal/return/{endpoint}", returnPolicy, http.HandlerFunc(s.handleSelfReturn))
 	root.Handle("/", appPolicy("spa"), s.spaHandler())
 	return s.outer(root)
 }
@@ -353,16 +356,24 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 			s.log.Log(r.Context(), level, "request", "route", pattern, "status", sw.status,
 				"duration_ms", time.Since(start).Milliseconds(), "request_id", reqID, "omitted_fields", omitted)
 		}()
-		if route == nil || !route.policy.allowsHost(s.cfg, r.Host) || route.policy.Caller == "internal-return" {
+		if route == nil || !route.policy.allowsHost(s.cfg, r.Host) || route.policy == closedPolicy {
 			http.NotFound(sw, r)
 			return
 		}
 		info := &requestInfo{ID: reqID, IP: netutil.ClientIP(r, s.cfg.TrustedProxies), Secure: netutil.ForwardedTLS(r, s.cfg.TrustedProxies)}
 		p := route.policy
+		if p == returnPolicy {
+			info.ReturnEnvelope = r.Header.Values(outbound.HeaderSelfReturn)
+			r.Header.Del(outbound.HeaderSelfReturn)
+		}
 		if p.Credentials == "strip" {
 			credentials := s.cfg.DataCredentials().WithCookies(r.Header.Values("Cookie"))
 			if credentials.ProtectedTarget(r.URL) {
 				http.Error(sw, "protected request target", http.StatusBadRequest)
+				return
+			}
+			if p.Action == "mock" && (len(r.Header.Values(outbound.HeaderSelfReturn)) != 0 || (s.requireVerified() && legacyReturn(r))) {
+				http.NotFound(sw, r)
 				return
 			}
 			if p.Action == "capture" && legacyReturn(r) {

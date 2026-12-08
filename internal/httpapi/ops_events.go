@@ -54,12 +54,15 @@ func (s *Server) resolveSigning(ctx context.Context, ws string, endpoint *api.En
 		if endpoint == nil {
 			return nil, errInvalid("signing.secret", "A signing secret is required.")
 		}
-		secrets, err := s.store.ActiveEndpointSecrets(ctx, ws, endpoint.ID)
+		if p := principalFrom(ctx); p == nil || !p.HasScope("endpoint-secrets:sign") {
+			return nil, errForbidden("Stored test signing requires endpoint-secrets:sign.")
+		}
+		secrets, err := s.store.TestSigningEndpointSecrets(ctx, ws, endpoint.ID)
 		if err != nil {
 			return nil, s.mapStoreErr(err, "secrets")
 		}
 		if len(secrets) == 0 {
-			return nil, errInvalid("signing.secret", "The endpoint has no signing secret. Add one or pass signing.secret.")
+			return nil, errInvalid("signing.secret", "Add a Test signing key to the endpoint or supply signing.secret.")
 		}
 		secret = secrets[0].Value
 	}
@@ -147,11 +150,16 @@ func (s *Server) buildSend(ctx context.Context, ws string, e *api.Endpoint, in a
 	}
 	headers = append(headers, api.Header{Name: "Content-Length", Value: strconv.Itoa(len(body))})
 	info := infoFrom(ctx)
-	return &ingest.Request{
+	req := &ingest.Request{
 		Method: method, Path: path, RawQuery: strings.TrimPrefix(in.Query, "?"), Headers: headers, Body: body,
 		RemoteAddr: info.IP, Host: s.cfg.IngestBaseURL.Host, Proto: "HTTP/1.1", TLS: s.cfg.IngestBaseURL.Scheme == "https",
 		Origin: origin, RequestID: info.ID,
-	}, nil
+	}
+	if origin == "api" || origin == "test" {
+		p := mustPrincipal(ctx)
+		req.ActorKind, req.ActorID = string(p.Kind), p.ActorID()
+	}
+	return req, nil
 }
 
 func canReveal(p *auth.Principal) bool {

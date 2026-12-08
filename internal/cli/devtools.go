@@ -9,15 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"text/tabwriter"
 	"time"
 	"unicode/utf8"
@@ -248,33 +245,21 @@ func (a *app) templatesCmd() *cobra.Command {
 	return cmd
 }
 
-func forwardTarget(raw string, allowPrivate bool) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, &exitError{ExitUsage, "--forward-to must be an http(s) URL such as http://localhost:3000/webhooks"}
+func localPolicy(raw string, allowPrivate bool) outbound.Policy {
+	mode := "local"
+	if allowPrivate {
+		mode = "local-private"
 	}
-	if u.User != nil {
-		return nil, &exitError{ExitUsage, "--forward-to must not contain credentials"}
-	}
-	addrs, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip", u.Hostname())
-	if err != nil || len(addrs) == 0 {
-		return nil, &exitError{ExitUsage, fmt.Sprintf("cannot resolve %q", u.Hostname())}
-	}
-	for _, addr := range addrs {
-		if !localAddr(addr, allowPrivate) {
-			hint := "only loopback targets are allowed"
-			if !allowPrivate {
-				hint += "; pass --allow-private-network for RFC 1918 addresses"
-			}
-			return nil, &exitError{ExitUsage, fmt.Sprintf("%s resolves to %s: %s", u.Hostname(), addr, hint)}
-		}
-	}
-	return u, nil
+	return outbound.Policy{Mode: mode, Origin: raw}
 }
 
-func localAddr(addr netip.Addr, allowPrivate bool) bool {
-	addr = addr.Unmap()
-	return addr.IsLoopback() || (allowPrivate && addr.IsPrivate())
+func forwardTarget(raw string, allowPrivate bool) (*url.URL, error) {
+	policy := localPolicy(raw, allowPrivate)
+	client := outbound.NewClient(policy, "WrongEndpoint CLI")
+	if err := client.Resolve(context.Background(), raw); err != nil {
+		return nil, &exitError{ExitUsage, "forwarding requires an approved local HTTP(S) URL: " + err.Error()}
+	}
+	return policy.CheckURL(raw)
 }
 
 type forwarder struct {
@@ -298,18 +283,8 @@ func dropMaskedQueryParams(rawQuery string) string {
 }
 
 func newForwarder(target *url.URL, forwardPath, allowPrivate bool, timeout time.Duration) *forwarder {
-	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		ap, err := netip.ParseAddrPort(address)
-		if err != nil || !localAddr(ap.Addr(), allowPrivate) {
-			return fmt.Errorf("refusing to connect to %s: not a local address", address)
-		}
-		return nil
-	}}
-	return &forwarder{target: target, forwardPath: forwardPath, slots: make(chan struct{}, 4), http: &http.Client{
-		Timeout:       timeout,
-		Transport:     &http.Transport{Proxy: nil, DialContext: dialer.DialContext, MaxIdleConnsPerHost: 4, ResponseHeaderTimeout: timeout},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	client := outbound.NewClient(localPolicy(target.String(), allowPrivate), "WrongEndpoint CLI")
+	return &forwarder{target: target, forwardPath: forwardPath, slots: make(chan struct{}, 4), http: client.HTTPClient(timeout)}
 }
 
 const maxForwardBody = 32 << 20
@@ -595,9 +570,10 @@ func failureText(run api.TestRun) string {
 func runLocal(ctx context.Context, c *client.Client, tc api.TestCase, target, secret string) api.TestRunReport {
 	rep := api.TestRunReport{TestCaseID: tc.ID, TargetLabel: target, Results: []api.AssertionResult{}}
 	fail := func(msg string) api.TestRunReport { rep.Status, rep.Error = "error", msg; return rep }
-	u, err := url.Parse(target)
-	if err != nil || u.Host == "" {
-		return fail("the target URL is not valid")
+	policy := localPolicy(target, false)
+	u, err := policy.CheckURL(target)
+	if err != nil {
+		return fail("the target must be an explicitly approved loopback HTTP(S) URL")
 	}
 	if tc.Request.Path != "" && tc.Request.Path != "/" {
 		u.Path = strings.TrimRight(u.Path, "/") + tc.Request.Path
@@ -647,7 +623,7 @@ func runLocal(ctx context.Context, c *client.Client, tc api.TestCase, target, se
 			}
 		}
 	}
-	httpClient := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	httpClient := outbound.NewClient(policy, "WrongEndpoint CLI").HTTPClient(30 * time.Second)
 	start := time.Now()
 	resp, err := httpClient.Do(req)
 	rep.DurationMs = int(time.Since(start).Milliseconds())
@@ -717,13 +693,12 @@ func (a *app) testCmd() *cobra.Command {
 		Short: "Run test cases and exit non-zero when any fails",
 		Long: `Run saved test cases.
 
-Test cases that target an endpoint, a mock or a destination run on the server. Test
-cases with a url target, and every test case when --target-url is given, run on this
-machine: the CLI sends the saved request to the URL, evaluates the assertions locally
-and reports the result to the server (disable with --no-report). This makes a captured
-production event a repeatable test of a service running on localhost or in CI.
+Test cases that target an endpoint, a mock or a destination run on the server by
+default. Use --target-url to authorize a loopback HTTP(S) origin for a local run.
+The CLI evaluates assertions locally and reports the result to the server
+(disable with --no-report). Saved URL targets require --target-url as well.
 
-Formats: text (default), json, junit. The exit code is 1 when a test fails or errors.`,
+Formats: text (default), json, junit. The exit code is 1 when a test fails, errors, or is incomplete.`,
 		Example: `  wrongendpoint test run --all --format junit > wrongendpoint.xml
   wrongendpoint test run 0192... --target-url http://localhost:3000/webhooks --secret "$STRIPE_SECRET"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -764,11 +739,17 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 				}
 			}
 			suite := api.TestSuiteResult{Status: "passed", Runs: []api.TestRun{}}
+			type incompleteCase struct{ name, detail string }
+			var incomplete []incompleteCase
 			start := time.Now()
 			for _, tc := range cases {
+				suite.Total++
 				var run api.TestRun
 				local := targetURL != "" || tc.Target.Type == "url"
 				if local {
+					if targetURL == "" {
+						return &exitError{ExitUsage, "Pass --target-url to authorize the local service. Running original requests also requires events:reveal."}
+					}
 					var prepared api.TestCase
 					if tc.CaptureInput == "projected" {
 						prepared, err = c.GetTestCase(ctx, tc.ID)
@@ -783,11 +764,7 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						return err
 					}
 					tc = prepared
-					target := targetURL
-					if target == "" {
-						target = tc.Target.URL
-					}
-					rep := runLocal(ctx, c, tc, target, secret)
+					rep := runLocal(ctx, c, tc, targetURL, secret)
 					run = api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Status: rep.Status, Runner: "cli", TargetLabel: rep.TargetLabel,
 						DurationMs: rep.DurationMs, Results: rep.Results, Response: rep.Response, Error: rep.Error, CreatedAt: time.Now()}
 					if !noReport {
@@ -798,10 +775,15 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						}
 					}
 				} else if run, err = c.RunTestCase(ctx, tc.ID, secret); err != nil {
-					return err
+					var recovery *client.TestRunRecoveryError
+					if !errors.As(err, &recovery) {
+						return err
+					}
+					suite.Recoveries = append(suite.Recoveries, recovery.TestRunRecovery)
+					incomplete = append(incomplete, incompleteCase{name: tc.Name, detail: recovery.Error()})
+					continue
 				}
 				suite.Runs = append(suite.Runs, run)
-				suite.Total++
 				switch run.Status {
 				case "passed":
 					suite.Passed++
@@ -814,6 +796,8 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 			suite.DurationMs = int(time.Since(start).Milliseconds())
 			if suite.Failed+suite.Errors > 0 {
 				suite.Status = "failed"
+			} else if len(incomplete) > 0 {
+				suite.Status = "incomplete"
 			}
 			switch format {
 			case "json":
@@ -824,9 +808,9 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 				}
 			case "junit":
 				var doc junitSuites
-				doc.Tests, doc.Failures, doc.Errors = suite.Total, suite.Failed, suite.Errors
+				doc.Tests, doc.Failures, doc.Errors = suite.Total, suite.Failed, suite.Errors+len(incomplete)
 				doc.Time = fmt.Sprintf("%.3f", float64(suite.DurationMs)/1000)
-				doc.Suite.Name, doc.Suite.Tests, doc.Suite.Failures, doc.Suite.Errors, doc.Suite.Time = "wrongendpoint", suite.Total, suite.Failed, suite.Errors, doc.Time
+				doc.Suite.Name, doc.Suite.Tests, doc.Suite.Failures, doc.Suite.Errors, doc.Suite.Time = "wrongendpoint", doc.Tests, doc.Failures, doc.Errors, doc.Time
 				for _, r := range suite.Runs {
 					jc := junitCase{Name: r.TestName, Classname: "wrongendpoint." + r.Runner, Time: fmt.Sprintf("%.3f", float64(r.DurationMs)/1000)}
 					switch r.Status {
@@ -836,6 +820,12 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						jc.Error = &junitMessage{Message: r.Error, Text: r.Error}
 					}
 					doc.Suite.Cases = append(doc.Suite.Cases, jc)
+				}
+				for _, r := range incomplete {
+					doc.Suite.Cases = append(doc.Suite.Cases, junitCase{
+						Name: r.name, Classname: "wrongendpoint.server", Time: "0.000",
+						Error: &junitMessage{Message: "test result unavailable", Text: r.detail},
+					})
 				}
 				fmt.Fprint(a.out, xml.Header)
 				enc := xml.NewEncoder(a.out)
@@ -857,7 +847,14 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						}
 					}
 				}
-				fmt.Fprintf(a.out, "\n%d passed, %d failed, %d errors in %d ms\n", suite.Passed, suite.Failed, suite.Errors, suite.DurationMs)
+				for _, r := range incomplete {
+					fmt.Fprintf(a.out, "INCOMPLETE %s\n      %s\n", r.name, r.detail)
+				}
+				fmt.Fprintf(a.out, "\n%d passed, %d failed, %d errors", suite.Passed, suite.Failed, suite.Errors)
+				if len(incomplete) > 0 {
+					fmt.Fprintf(a.out, ", %d incomplete", len(incomplete))
+				}
+				fmt.Fprintf(a.out, " in %d ms\n", suite.DurationMs)
 			}
 			if suite.Status != "passed" {
 				return &exitError{ExitFailure, ""}
@@ -867,7 +864,7 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 	}
 	rf := run.Flags()
 	rf.BoolVar(&all, "all", false, "run every test case of the workspace")
-	rf.StringVar(&targetURL, "target-url", "", "run the tests from this machine against this URL instead of their saved target")
+	rf.StringVar(&targetURL, "target-url", "", "authorize a loopback HTTP(S) target and run the tests from this machine")
 	rf.StringVar(&secret, "secret", "", "signing secret for tests that sign their request (or WRONGENDPOINT_SIGNING_SECRET)")
 	rf.StringVar(&format, "format", "text", "output format: text, json or junit")
 	rf.BoolVar(&noReport, "no-report", false, "do not record locally executed runs on the server")

@@ -104,7 +104,7 @@ export function DeliveryActions({ delivery, canWrite, onReplay }: { delivery: De
           <Ban /> Cancel
         </button>
       )}
-      {onReplay && (
+      {onReplay && delivery.status !== 'held' && (
         <button className="btn sm" onClick={() => onReplay(delivery.id)} title="Send again as a new delivery">
           <Send /> Replay
         </button>

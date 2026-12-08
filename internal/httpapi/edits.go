@@ -209,7 +209,7 @@ func (s *Server) atomic(ctx context.Context, apply func(context.Context) error) 
 		if err := s.consumeApproval(c); err != nil {
 			return err
 		}
-		return apply(context.WithValue(c, effectKey{}, &effects))
+		return apply(context.WithValue(approvedDispatchContext(c), effectKey{}, &effects))
 	})
 	if err != nil {
 		return s.mapStoreErr(err, "operation")

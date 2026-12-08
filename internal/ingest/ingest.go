@@ -147,18 +147,22 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 }
 
 type Request struct {
-	WireURI    string
-	Method     string
-	Path       string
-	RawQuery   string
-	Headers    []api.Header
-	Body       []byte
-	RemoteAddr string
-	Host       string
-	Proto      string
-	TLS        bool
-	Origin     string
-	RequestID  string
+	AfterCommit func(func())
+	WireURI     string
+	Method      string
+	Path        string
+	RawQuery    string
+	Headers     []api.Header
+	Body        []byte
+	RemoteAddr  string
+	Host        string
+	Proto       string
+	TLS         bool
+	Origin      string
+	RequestID   string
+	ActorKind   string
+	ActorID     string
+	Return      *store.ReturnRequest
 }
 
 func (r *Request) HeaderValue(name string) string { return r.header(name) }
@@ -302,7 +306,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return refuse(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted. Delete events or raise the quota.")
 	}
 
-	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body}
+	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID}
 	ev.ID = ids.New()
 	ev.Source = "endpoint"
 	ev.EndpointID = &c.ID
@@ -351,10 +355,16 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	if pinDestinations {
 		revision = &c.ApprovalRevision
 	}
-	err = s.store.AdmitEndpointCapture(ctx, ev, revision, func(verification store.CaptureVerification) []store.NewDelivery {
+	err = s.store.AdmitEndpointCapture(ctx, ev, revision, req.Return, func(verification store.CaptureVerification) []store.NewDelivery {
 		return s.planCapture(ctx, token, req, c, ev, &res, verification, pinDestinations)
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrReturnDenied) {
+			return refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
+		}
+		if errors.Is(err, store.ErrCaptureBudget) {
+			return refuse(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted. Delete events or raise the quota.")
+		}
 		if errors.Is(err, store.ErrConflict) {
 			return refuse(http.StatusConflict, "precondition_failed", "The reviewed configuration changed before capture.")
 		}
@@ -367,10 +377,17 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return r
 	}
 
-	s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))
-	s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
-	if res.RouteCount > 0 {
-		s.notifier.JobsQueued()
+	committed := func() {
+		s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))
+		s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
+		if res.RouteCount > 0 {
+			s.notifier.JobsQueued()
+		}
+	}
+	if req.AfterCommit != nil {
+		req.AfterCommit(committed)
+	} else {
+		committed()
 	}
 	return res
 }
@@ -378,6 +395,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 func (s *Service) planCapture(ctx context.Context, token string, req *Request, c *endpointConfig, ev *store.EventRow, res *Result,
 	verification store.CaptureVerification, pinDestinations bool) []store.NewDelivery {
 	ev.VerificationStatus = signature.StatusNone
+	signatureAllowsRouting := true
 	if policy := verification.Policy; policy.Provider != "" && policy.Provider != signature.None {
 		rawURL := ""
 		if signature.URLBound(policy.Provider) {
@@ -392,6 +410,11 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 		}
 		out := signature.Verify(policy, verification.Keys, signature.Request{URL: rawURL, Header: req.header, Body: req.Body}, ev.ReceivedAt)
 		ev.Verification, ev.VerificationStatus = &out, out.Status
+		// Test keys can exercise signature verification but cannot establish
+		// that a request came from a production producer.
+		if out.Status == signature.StatusValid {
+			signatureAllowsRouting = out.MatchedSecretUseClass == "verification_only" && ev.Origin == "ingest"
+		}
 		if verification.RejectInvalid && out.Status != signature.StatusValid {
 			res.Accepted = false
 			res.Status = http.StatusUnauthorized
@@ -413,7 +436,9 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 				continue
 			}
 			for _, d := range r.Destinations {
-				if !d.Usable {
+				// Server-seeded demonstrations may exercise the built-in sink.
+				// A diagnostic signature never authorizes an external receiver.
+				if !d.Usable || (!signatureAllowsRouting && !(ev.Origin == "demo" && d.VerificationMethod == "built_in_sink")) {
 					continue
 				}
 				nd := store.NewDelivery{

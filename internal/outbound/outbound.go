@@ -10,11 +10,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/apet97/wrongendpoint/internal/config"
 )
 
 type Policy struct {
@@ -25,6 +28,18 @@ type Policy struct {
 	RequireHTTPS     bool
 	AllowHosts       []string
 	AllowURLPrefixes []string
+	// Origin limits requests to one explicitly configured scheme, host and port.
+	Origin             string
+	SelfReturnEndpoint func(rawURL string) string
+	SelfReturnHost     func(host, scheme string) bool
+	SelfReturnPeers    []netip.Prefix
+}
+
+const HeaderSelfReturn = "X-Wrongendpoint-Return-Envelope"
+
+func (p *Policy) internalReturn(u *url.URL) bool {
+	return p.SelfReturnHost != nil && p.SelfReturnHost(u.Host, u.Scheme) &&
+		strings.HasPrefix(path.Clean(u.Path)+"/", config.SelfReturnPath)
 }
 
 type BlockedError struct {
@@ -96,7 +111,9 @@ var (
 )
 
 func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
-	if !a.Is6() {
+	// Native IPv6 loopback shares the deprecated IPv4-compatible prefix.
+	// Its last bytes are part of ::1 and do not identify an IPv4 peer.
+	if !a.Is6() || a.IsLoopback() || a.IsUnspecified() {
 		return netip.Addr{}, false
 	}
 	b := a.As16()
@@ -131,6 +148,10 @@ func (p *Policy) CheckAddr(addr netip.Addr) error {
 		if contains(p.DenyCIDRs, a) {
 			return &BlockedError{Reason: fmt.Sprintf("address %s is on the operator deny list", a)}
 		}
+		if (p.Mode == "local" || p.Mode == "local-private") &&
+			!a.IsLoopback() && !(p.Mode == "local-private" && a.IsPrivate()) {
+			return &BlockedError{Reason: "the address is outside the permitted local network"}
+		}
 	}
 	for _, a := range candidates {
 		if contains(p.AllowCIDRs, a) {
@@ -138,6 +159,9 @@ func (p *Policy) CheckAddr(addr netip.Addr) error {
 		}
 		if contains(metadataPrefixes, a) {
 			return &BlockedError{Reason: fmt.Sprintf("address %s is a cloud metadata service", a)}
+		}
+		if p.Mode == "local" || p.Mode == "local-private" {
+			continue
 		}
 		if p.Mode == "trusted" {
 			if a.IsUnspecified() || a.IsMulticast() {
@@ -159,7 +183,7 @@ func (p *Policy) CheckAddr(addr netip.Addr) error {
 func (p *Policy) checkPort(port int) error {
 	allowed := p.AllowPorts
 	if len(allowed) == 0 {
-		if p.Mode == "trusted" {
+		if p.Mode == "trusted" || p.Origin != "" {
 			return nil
 		}
 		allowed = []int{80, 443}
@@ -175,7 +199,7 @@ func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 	if err != nil {
 		return nil, &BlockedError{Reason: "the URL cannot be parsed"}
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, &BlockedError{Reason: "only http and https URLs are supported"}
 	}
 	if p.RequireHTTPS && u.Scheme != "https" {
@@ -190,6 +214,12 @@ func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 	}
 	if u.Fragment != "" {
 		return nil, &BlockedError{Reason: "the URL must not contain a fragment"}
+	}
+	if p.Origin != "" {
+		approved, err := url.Parse(p.Origin)
+		if err != nil || origin(u) != origin(approved) {
+			return nil, &BlockedError{Reason: "the URL is outside the approved origin"}
+		}
 	}
 	if len(p.AllowURLPrefixes) > 0 && !p.underAllowedPrefix(u) {
 		return nil, &BlockedError{Reason: "this installation only permits its built-in destinations"}
@@ -220,6 +250,26 @@ func (p *Policy) CheckURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+func OriginOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return origin(u)
+}
+
 func (p *Policy) underAllowedPrefix(u *url.URL) bool {
 	raw := strings.ToLower(u.EscapedPath())
 	if strings.Contains(raw, "..") || strings.Contains(raw, "%2e") || strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(raw, "\\") || strings.Contains(raw, "//") {
@@ -237,7 +287,9 @@ func (p *Policy) underAllowedPrefix(u *url.URL) bool {
 	return false
 }
 
-func (p *Policy) control(network, address string, _ syscall.RawConn) error {
+type returnPeerKey struct{}
+
+func (p *Policy) control(ctx context.Context, network, address string, _ syscall.RawConn) error {
 	if !strings.HasPrefix(network, "tcp") {
 		return &BlockedError{Reason: "only TCP connections are permitted"}
 	}
@@ -247,6 +299,13 @@ func (p *Policy) control(network, address string, _ syscall.RawConn) error {
 	}
 	if err := p.CheckAddr(ap.Addr()); err != nil {
 		return err
+	}
+	if host, ok := ctx.Value(returnPeerKey{}).(string); ok {
+		ip := ap.Addr().Unmap().WithZone("")
+		literal, err := netip.ParseAddr(host)
+		if (err == nil && ip != literal.Unmap().WithZone("")) || (err != nil && !contains(p.SelfReturnPeers, ip)) {
+			return &BlockedError{Reason: "the resolved peer is outside the local enrollment"}
+		}
 	}
 	return p.checkPort(int(ap.Port()))
 }
@@ -260,22 +319,16 @@ type Client struct {
 func NewClient(policy Policy, userAgent string) *Client {
 	p := &policy
 	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   p.control,
+		Timeout:        10 * time.Second,
+		ControlContext: p.control,
 	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	tr := &http.Transport{
-		Proxy:                  nil,
 		DialContext:            dialer.DialContext,
-		ForceAttemptHTTP2:      true,
+		Protocols:              protocols,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:    10 * time.Second,
-		ResponseHeaderTimeout:  0,
-		ExpectContinueTimeout:  time.Second,
-		MaxIdleConns:           256,
-		MaxIdleConnsPerHost:    8,
-		MaxConnsPerHost:        0,
-		IdleConnTimeout:        60 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10,
 		DisableCompression:     true,
 	}
@@ -286,6 +339,58 @@ func (c *Client) Policy() *Policy { return c.policy }
 
 func (c *Client) Close() { c.transport.CloseIdleConnections() }
 
+type guardedTransport struct{ client *Client }
+
+// HTTPClient supplies the same egress boundary to integrations that use
+// net/http directly. Redirect responses are returned to the calling protocol.
+func (c *Client) HTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: guardedTransport{client: c},
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func (t guardedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	_, err := t.client.policy.CheckURL(r.URL.String())
+	if err == nil && t.client.policy.internalReturn(r.URL) {
+		err = &BlockedError{Reason: "an enrolled return needs an application transmission envelope"}
+	}
+	if err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
+	}
+	r = r.Clone(r.Context())
+	r.Header.Del(HeaderSelfReturn)
+	return t.client.roundTrip(r)
+}
+
+func (c *Client) roundTrip(r *http.Request) (*http.Response, error) {
+	if (r.Host != "" && r.Host != r.URL.Host) || r.Method == http.MethodConnect {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, &BlockedError{Reason: "alternate hosts and CONNECT are not permitted"}
+	}
+	r = r.Clone(r.Context())
+	r.GetBody = nil
+	for name := range r.Header {
+		if IsHopHeader(name) {
+			delete(r.Header, name)
+		}
+	}
+	// HTTP/1 can retry a replayable request on a reused connection. Each
+	// application send owns a fresh transport, so it cannot enter that retry
+	// path even if its caller supplied an idempotency header.
+	tr := c.transport.Clone()
+	defer tr.CloseIdleConnections()
+	return tr.RoundTrip(r)
+}
+
 type Request struct {
 	Method           string
 	URL              string
@@ -293,6 +398,7 @@ type Request struct {
 	Body             []byte
 	Timeout          time.Duration
 	MaxResponseBytes int
+	ReturnEnvelope   string
 }
 
 type Response struct {
@@ -375,6 +481,10 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	if err != nil {
 		return nil, &Error{Kind: KindBlocked, Err: err}
 	}
+	if (c.policy.internalReturn(u) || req.ReturnEnvelope != "") && (req.ReturnEnvelope == "" ||
+		c.policy.SelfReturnEndpoint == nil || c.policy.SelfReturnEndpoint(req.URL) == "") {
+		return nil, &Error{Kind: KindBlocked, Err: &BlockedError{Reason: "an enrolled return needs an application transmission envelope"}}
+	}
 	timeout := req.Timeout
 	if timeout <= 0 || timeout > 2*time.Minute {
 		timeout = 30 * time.Second
@@ -393,10 +503,14 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	}
 	hreq.Header = make(http.Header, len(req.Headers)+1)
 	for _, h := range req.Headers {
-		if IsHopHeader(h[0]) {
+		if IsHopHeader(h[0]) || strings.EqualFold(h[0], HeaderSelfReturn) {
 			continue
 		}
 		hreq.Header.Add(h[0], h[1])
+	}
+	if req.ReturnEnvelope != "" {
+		hreq.Header.Set(HeaderSelfReturn, req.ReturnEnvelope)
+		ctx = context.WithValue(ctx, returnPeerKey{}, u.Hostname())
 	}
 	if hreq.Header.Get("User-Agent") == "" {
 		hreq.Header.Set("User-Agent", c.userAgent)
@@ -405,7 +519,7 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 
 	start := time.Now()
 	hreq = hreq.WithContext(withConnTrace(ctx, &remote))
-	resp, err := c.transport.RoundTrip(hreq)
+	resp, err := c.roundTrip(hreq)
 	if err != nil {
 		return nil, classify(ctx, err)
 	}

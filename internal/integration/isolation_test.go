@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
@@ -40,6 +41,26 @@ func TestWorkspaceIsolation(t *testing.T) {
 	invID := a.Post("/workspace/invitations", map[string]any{"email": "guest@example.com", "role": "member"}).Want(201).Str("id")
 	ownerA := a.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
 	sessionA := a.Get("/auth/sessions").Want(200).List()[0]["id"].(string)
+	attemptID := a.Get("/deliveries/" + delivery).Want(200).Map()["attempts"].([]any)[0].(map[string]any)["id"].(string)
+	probeAuth := map[string]string{"type": "bearer", "token": marker}
+	environmentID := a.Post("/environments", map[string]string{"name": "Isolation fixture"}).Want(201).Str("id")
+	credentialID := a.Post("/environment-secrets", map[string]any{"environment_id": environmentID, "name": "secret A", "auth": probeAuth}).Want(201).Str("id")
+	profileBinding := map[string]any{"name": "profile A", "origin": sink.URL, "environment_id": environmentID,
+		"secret_id": credentialID, "secret_revision": 1}
+	profileID := a.Post("/auth-profiles", profileBinding).Want(201).Str("id")
+	profileBinding["revision"] = 1
+	var effect *store.EffectOperation
+	if err := env.App.Store.Atomic(t.Context(), func(ctx context.Context) error {
+		d, err := env.App.Store.GetDestination(ctx, a.Workspace, destID, false)
+		if err != nil {
+			return err
+		}
+		effect, _, err = env.App.Store.CreateProfileEffect(ctx, store.StartIdentity{WorkspaceID: a.Workspace, Actor: "user:" + ownerA,
+			Key: ids.New(), RequestHash: ids.Hash("isolation fixture")}, d, profileID, 1)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
@@ -66,6 +87,10 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return secretID
 		case param == "rule_id":
 			return ruleID
+		case param == "attempt_id":
+			return attemptID
+		case param == "kind":
+			return "endpoint"
 		case param == "user_id":
 			return ownerA
 		case param == "token":
@@ -84,6 +109,14 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return delivery
 		case strings.HasPrefix(path, "/replays/"):
 			return replayID
+		case strings.HasPrefix(path, "/environment-secrets/"):
+			return credentialID
+		case strings.HasPrefix(path, "/auth-profiles/"):
+			return profileID
+		case strings.HasPrefix(path, "/effects/"):
+			return effect.ID
+		case strings.HasPrefix(path, "/portable-reviews/"):
+			return epID
 		case strings.HasPrefix(path, "/mocks/"):
 			return mockID
 		case strings.HasPrefix(path, "/test-cases/"):
@@ -111,6 +144,10 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"verify-mock-requests": map[string]any{}, "reset-mock": map[string]any{"delete_requests": true}, "update-test-case": map[string]any{"name": "pwned"},
 		"create-test-case-from-event": map[string]any{}, "run-test-case": map[string]any{}, "update-project": map[string]any{"name": "pwned"},
 		"update-member": map[string]any{"role": "viewer"}, "replace-alert-rule": alertBody,
+		"rotate-environment-secret": map[string]any{"revision": 1, "auth": probeAuth}, "revoke-environment-secret": map[string]int{"revision": 1},
+		"update-auth-profile": profileBinding, "revoke-auth-profile": map[string]int{"revision": 1},
+		"test-auth-profile": map[string]any{"destination_id": destID, "revision": 1}, "reconcile-effect": map[string]string{"evidence": "invalid"},
+		"approve-portable-resource": map[string]string{"fingerprint": strings.Repeat("0", 64)}, "attest-destination": map[string]string{"evidence": "invalid"},
 	}
 	param := regexp.MustCompile(`\{([a-z_]+)\}`)
 	attacked := 0
@@ -130,7 +167,11 @@ func TestWorkspaceIsolation(t *testing.T) {
 					body = map[string]any{}
 				}
 			}
-			resp := client.Do(op.Method, path, body)
+			requester := *client
+			if op.ID == "test-auth-profile" {
+				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-profile-fixture"}
+			}
+			resp := requester.Do(op.Method, path, body)
 			attacked++
 			if resp.Status != 404 && resp.Status != 403 {
 				t.Errorf("%s (%s %s) as %s from another workspace: status %d, want 404\n%.300s", op.ID, op.Method, path, name, resp.Status, resp.Raw)

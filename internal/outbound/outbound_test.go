@@ -2,13 +2,208 @@ package outbound
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestPhysicalSend(t *testing.T) {
+	for _, tls := range []bool{false, true} {
+		scheme := "http"
+		if tls {
+			scheme = "https"
+		}
+		for _, header := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
+			for _, body := range []string{"", "change state"} {
+				t.Run(scheme+"/"+header+"/"+body, func(t *testing.T) {
+					var mu sync.Mutex
+					var primed string
+					var sends int
+					sink := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
+						defer mu.Unlock()
+						if r.URL.Path == "/prime" {
+							primed = r.RemoteAddr
+							w.WriteHeader(http.StatusNoContent)
+							return
+						}
+						sends++
+						data, err := io.ReadAll(r.Body)
+						if err != nil || string(data) != body || r.Header.Get(header) != "caller-key" {
+							t.Errorf("received an altered request: body %q, read error %v", data, err)
+						}
+						if r.RemoteAddr == primed || r.ProtoMajor != 1 {
+							t.Error("unsafe send must use a fresh HTTP/1 connection")
+						}
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_ = conn.Close()
+					}))
+					c := NewClient(Policy{Mode: "trusted"}, "test")
+					if tls {
+						sink.EnableHTTP2 = true
+						sink.StartTLS()
+						c.transport.TLSClientConfig = sink.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+					} else {
+						sink.Start()
+					}
+					defer sink.Close()
+					if _, err := c.Do(t.Context(), Request{Method: "GET", URL: sink.URL + "/prime"}); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := c.Do(t.Context(), Request{Method: "POST", URL: sink.URL + "/write", Headers: [][2]string{{header, "caller-key"}}, Body: []byte(body)}); err == nil {
+						t.Fatal("the receiver closed the connection without acknowledging the request")
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					if sends != 1 {
+						t.Fatalf("receiver saw %d sends, want one", sends)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestPhysicalSendMeterDetectsTransportReplay(t *testing.T) {
+	var sends atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/prime" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		if sends.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sink.Close()
+	client := sink.Client()
+	resp, err := client.Get(sink.URL + "/prime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	req, err := http.NewRequestWithContext(t.Context(), "POST", sink.URL+"/write", strings.NewReader("fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Idempotency-Key", "caller-enabled-replay")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if sends.Load() != 2 {
+		t.Fatalf("the unsafe control should fail the one-send meter, got %d sends", sends.Load())
+	}
+}
+
+func TestSelfReturnEnforcesLivePeerPolicy(t *testing.T) {
+	var received atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
+		if r.Header.Get(HeaderSelfReturn) != "trusted-envelope" {
+			t.Error("receiver did not obtain the application envelope")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sink.Close()
+	target := strings.Replace(sink.URL, "127.0.0.1", "localhost", 1) + "/internal/return/target"
+	client := NewClient(Policy{Mode: "trusted", SelfReturnHost: func(host, scheme string) bool { return true },
+		SelfReturnEndpoint: func(raw string) string { return "target" }, SelfReturnPeers: mustPrefixes("127.0.0.1/32")}, "test")
+	r := Request{Method: http.MethodPost, URL: target, ReturnEnvelope: "trusted-envelope"}
+	if _, err := client.Do(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	client.Policy().SelfReturnPeers = mustPrefixes("203.0.113.0/24")
+	if _, err := client.Do(t.Context(), r); !IsBlocked(err) {
+		t.Fatalf("changed peer policy returned %v", err)
+	}
+	r.ReturnEnvelope = ""
+	r.Headers = [][2]string{{HeaderSelfReturn, "untrusted-header"}}
+	if _, err := client.Do(t.Context(), r); !IsBlocked(err) || received.Load() != 1 {
+		t.Fatal("a stale peer or untrusted header received traffic")
+	}
+}
+
+func TestPhysicalSendUsesGuardedTCPAndTLSStreamPeers(t *testing.T) {
+	var accepted, downstream atomic.Int32
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downstream.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer next.Close()
+	sink := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/discovery" {
+			http.Redirect(w, r, next.URL, http.StatusTemporaryRedirect)
+			return
+		}
+		_, _ = io.WriteString(w, "first\n")
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, "second\n")
+	}))
+	sink.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			accepted.Add(1)
+		}
+	}
+	sink.StartTLS()
+	defer sink.Close()
+	makeClient := func(policy Policy) *Client {
+		c := NewClient(policy, "test")
+		c.transport.TLSClientConfig = sink.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		return c
+	}
+	allow := makeClient(Policy{Mode: "trusted"})
+	response, err := allow.HTTPClient(time.Second).Get(sink.URL + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || string(body) != "first\nsecond\n" {
+		t.Fatalf("guarded TLS stream returned %q: %v", body, err)
+	}
+	redirect, err := allow.HTTPClient(time.Second).Get(sink.URL + "/discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect.Body.Close()
+	if redirect.StatusCode != http.StatusTemporaryRedirect || downstream.Load() != 0 {
+		t.Fatal("a discovered peer was contacted without approval")
+	}
+	deny := makeClient(Policy{Mode: "trusted", DenyCIDRs: mustPrefixes("127.0.0.0/8", "::1/128")})
+	if _, err := deny.HTTPClient(time.Second).Get(sink.URL + "/stream"); !IsBlocked(err) {
+		t.Fatalf("reconnect to a newly denied peer: %v", err)
+	}
+	if conn, err := deny.transport.DialContext(t.Context(), "tcp", sink.Listener.Addr().String()); !IsBlocked(err) {
+		if conn != nil {
+			conn.Close()
+		}
+		t.Fatalf("raw TCP dial reached a denied peer: %v", err)
+	}
+	if accepted.Load() != 2 {
+		t.Fatalf("expected two allowed connections, observed %d", accepted.Load())
+	}
+}
 
 func TestCheckAddrStrict(t *testing.T) {
 	p := &Policy{Mode: "strict"}
@@ -61,6 +256,20 @@ func TestCheckAddrTrustedAndLists(t *testing.T) {
 	for _, s := range []string{"10.20.1.7", "10.20.0.99", "169.254.169.253"} {
 		if err := p.CheckAddr(netip.MustParseAddr(s)); err == nil {
 			t.Errorf("%s must be blocked", s)
+		}
+	}
+}
+
+func TestNativeIPv6LoopbackRequiresExplicitPolicy(t *testing.T) {
+	loopback := netip.IPv6Loopback()
+	for _, p := range []Policy{
+		{Mode: "local"}, {Mode: "strict", AllowCIDRs: []netip.Prefix{netip.MustParsePrefix("::1/128")}},
+	} {
+		if err := p.CheckAddr(loopback); err != nil {
+			t.Fatalf("explicit loopback access rejected: %v", err)
+		}
+		if err := p.CheckAddr(netip.MustParseAddr("::127.0.0.1")); err == nil {
+			t.Fatal("deprecated IPv4-compatible aliases cannot inherit IPv6 loopback access")
 		}
 	}
 }

@@ -3,9 +3,10 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"github.com/apet97/wrongendpoint/internal/testutil"
 	"testing"
 	"time"
+
+	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
 func TestAlertRulesUseWorkerLockCooldownAndHistory(t *testing.T) {
@@ -78,10 +79,26 @@ func TestAlertRulesUseWorkerLockCooldownAndHistory(t *testing.T) {
 		return true
 	})
 	seen := map[string]bool{}
-	for _, r := range sink.Requests() {
-		if r.Header.Get("Authorization") != "Bearer fixture-alert-auth" || r.Header.Get("X-WrongEndpoint-Alert-Id") == "" {
-			t.Fatal("destination auth or alert id missing")
+	transmissions := map[string]map[string]any{}
+	for _, firing := range history() {
+		op, ok := firing["receiver_operation"].(map[string]any)
+		if !ok || op["id"] != firing["id"] || op["status"] != "settled" {
+			t.Fatal("the receiver operation did not settle under its firing identity")
 		}
+		transmissions[firing["id"].(string)] = op
+		if firing["response_status"] != nil {
+			t.Fatal("alert history disclosed a credential-bound receiver status")
+		}
+	}
+	for _, r := range sink.Requests() {
+		id := r.Header.Get("X-WrongEndpoint-Alert-Id")
+		op := transmissions[id]
+		if r.Header.Get("Authorization") != "Bearer fixture-alert-auth" || r.Header.Get("X-WrongEndpoint-Effect-Id") != id ||
+			op == nil || r.Header.Get("X-WrongEndpoint-Transmission-Id") != op["transmission_id"] ||
+			r.Header.Get("X-WrongEndpoint-Effect-Generation") != op["generation"] {
+			t.Fatal("alert wire identity did not match the firing and transmission in history")
+		}
+		delete(transmissions, id)
 		var obj map[string]any
 		if err := json.Unmarshal(r.Body, &obj); err != nil {
 			t.Fatal(err)

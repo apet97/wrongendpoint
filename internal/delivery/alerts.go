@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/apet97/wrongendpoint/internal/outbound"
-	"github.com/apet97/wrongendpoint/internal/rules"
-	"github.com/apet97/wrongendpoint/internal/store"
 	"log/slog"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 type Alerts struct {
@@ -39,23 +40,32 @@ func (a *Alerts) Evaluate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var wg sync.WaitGroup
+	// Each workspace's notices share an admission lock and slot budget.
+	// Submit them in sequence while independent workspaces can send in parallel.
+	groups := make(map[string][]store.AlertNotice)
 	for _, n := range notices {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			outcome, code := a.send(ctx, n)
-			if err := a.Store.FinishAlert(ctx, n, outcome, code); err != nil && ctx.Err() == nil {
-				a.Log.Error("finish alert", "id", n.ID, "error", err)
+		groups[n.WorkspaceID] = append(groups[n.WorkspaceID], n)
+	}
+	var wg sync.WaitGroup
+	for _, group := range groups {
+		wg.Go(func() {
+			for _, n := range group {
+				if outcome := a.send(ctx, n); outcome != "" {
+					if err := a.Store.FinishAlert(ctx, n, outcome); err != nil && ctx.Err() == nil {
+						a.Log.Error("finish alert", "id", n.ID, "error", err)
+					}
+				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	return nil
 }
-func (a *Alerts) send(ctx context.Context, n store.AlertNotice) (string, *int) {
+
+// send returns a fallback outcome only when no shared receiver operation started.
+func (a *Alerts) send(ctx context.Context, n store.AlertNotice) string {
 	if n.Blocked {
-		return "blocked", nil
+		return "blocked"
 	}
 	data := map[string]any{"id": n.ID, "rule_id": n.RuleID, "type": n.Kind, "observed": n.Observed, "threshold": n.Threshold, "fired_at": n.FiredAt}
 	if n.SubjectDestinationID != nil {
@@ -66,22 +76,20 @@ func (a *Alerts) send(ctx context.Context, n store.AlertNotice) (string, *int) {
 	}
 	body, err := json.Marshal(data)
 	if err != nil {
-		return "failed", nil
+		return "failed"
 	}
 	req := rules.OutRequest{Body: body, Headers: [][2]string{{"Content-Type", "application/json"}, {"X-WrongEndpoint-Alert-Id", n.ID}}}
 	headers, _, err := Finalize(&req, DeliveryIdentity{}, n.Auth, time.Now())
 	if err != nil {
-		return "blocked", nil
+		return "blocked"
 	}
-	resp, err := a.Client.Do(ctx, outbound.Request{Method: http.MethodPost, URL: n.URL, Headers: headers, Body: body, Timeout: n.Timeout, MaxResponseBytes: 1024})
-	if err != nil {
-		if e, ok := err.(*outbound.Error); ok && e.Kind == outbound.KindBlocked {
-			return "blocked", nil
-		}
-		return "failed", nil
+	protected := (n.Auth != nil && n.Auth.Type != "none") || a.Store.ProtectedDispatch(n.URL, headers)
+	_, dispatchErr := SendDestination(ctx, a.Store, a.Client, store.SynchronousStart{
+		StartIdentity: store.StartIdentity{WorkspaceID: n.WorkspaceID}, ActorKind: "system", FiringID: n.ID,
+	}, n.DestinationID, n.DispatchVersion, protected,
+		outbound.Request{Method: http.MethodPost, URL: n.URL, Headers: headers, Body: body, MaxResponseBytes: 1024})
+	if dispatchErr != nil {
+		return "blocked"
 	}
-	if resp.Status < 200 || resp.Status >= 300 {
-		return "failed", &resp.Status
-	}
-	return "sent", &resp.Status
+	return ""
 }

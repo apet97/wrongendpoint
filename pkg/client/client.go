@@ -497,8 +497,32 @@ func (c *Client) CreateTestCaseFromEvent(ctx context.Context, eventID string, in
 	return out, c.Do(ctx, http.MethodPost, "/events/"+eventID+"/test-case", nil, in, &out)
 }
 
-func (c *Client) RunTestCase(ctx context.Context, id, secret string) (out api.TestRun, err error) {
-	return out, c.Do(ctx, http.MethodPost, "/test-cases/"+id+"/run", nil, map[string]string{"secret": secret}, &out)
+// TestRunRecoveryError carries the operation returned when a saved test result
+// is unavailable to the caller. Inspect it with errors.As for reconciliation.
+type TestRunRecoveryError struct {
+	api.TestRunRecovery
+}
+
+func (e *TestRunRecoveryError) Error() string {
+	op := e.ReceiverOperation
+	return fmt.Sprintf("test result unavailable (receiver operation %s is %s)", op.ID, op.Status)
+}
+
+func (c *Client) RunTestCase(ctx context.Context, id, secret string) (api.TestRun, error) {
+	var run api.TestRun
+	if err := c.Do(ctx, http.MethodPost, "/test-cases/"+id+"/run", nil, map[string]string{"secret": secret}, &run); err != nil {
+		return api.TestRun{}, err
+	}
+	switch run.Status {
+	case "passed", "failed", "error":
+		return run, nil
+	case "":
+		op := run.ReceiverOperation
+		if run.TestCaseID != nil && strings.EqualFold(*run.TestCaseID, id) && op != nil && op.ID != "" && op.Status != "" {
+			return api.TestRun{}, &TestRunRecoveryError{TestRunRecovery: api.TestRunRecovery{TestCaseID: *run.TestCaseID, ReceiverOperation: *op}}
+		}
+	}
+	return api.TestRun{}, errors.New("invalid saved test run response")
 }
 
 func (c *Client) RunTestSuite(ctx context.Context, in api.TestSuiteInput) (out api.TestSuiteResult, err error) {

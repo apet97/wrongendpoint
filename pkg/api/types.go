@@ -190,6 +190,7 @@ type EndpointInput struct {
 	ResponseDelayMs int               `json:"response_delay_ms,omitempty" minimum:"0" maximum:"30000"`
 	Verification    *signature.Policy `json:"verification,omitempty"`
 	Secret          string            `json:"secret,omitempty" maxLength:"1024" doc:"Convenience: initial signing secret."`
+	SecretUseClass  string            `json:"secret_use_class,omitempty" enum:"verification_only,test_signing" doc:"Production verification by default. Select test_signing for a diagnostic key that cannot authorize production routing."`
 	RejectInvalid   bool              `json:"reject_invalid,omitempty"`
 	RequestSchema   any               `json:"request_schema,omitempty"`
 	Redaction       *Redaction        `json:"redaction,omitempty"`
@@ -219,11 +220,13 @@ type EndpointPatch struct {
 }
 
 type EndpointSecret struct {
-	ID        string     `json:"id" format:"uuid"`
-	Label     string     `json:"label"`
-	Hint      string     `json:"hint" doc:"Last characters of the secret."`
-	CreatedAt time.Time  `json:"created_at"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"After this time the secret is no longer used for verification."`
+	UseClass   string     `json:"use_class" enum:"test_signing,verification_only"`
+	ID         string     `json:"id" format:"uuid"`
+	Generation int64      `json:"generation" doc:"The key generation assigned when this signing credential was created."`
+	Label      string     `json:"label"`
+	Hint       string     `json:"hint" doc:"Last characters of the secret."`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty" doc:"After this time the secret is no longer used for verification."`
 }
 
 type Event struct {
@@ -233,7 +236,7 @@ type Event struct {
 	EndpointID         *string   `json:"endpoint_id,omitempty" format:"uuid"`
 	MockID             *string   `json:"mock_id,omitempty" format:"uuid"`
 	MockRuleID         *string   `json:"mock_rule_id,omitempty" format:"uuid"`
-	Origin             string    `json:"origin" enum:"ingest,api,test,demo" doc:"How the request arrived."`
+	Origin             string    `json:"origin" enum:"ingest,api,test,demo,self_return" doc:"How the request arrived."`
 	ReceivedAt         time.Time `json:"received_at"`
 	Method             string    `json:"method"`
 	Path               string    `json:"path" doc:"Path below the endpoint URL."`
@@ -351,28 +354,29 @@ type DestinationHealth struct {
 }
 
 type Destination struct {
-	DispatchVersion    int64             `json:"-"`
-	CircuitBreaker     *CircuitBreaker   `json:"circuit_breaker,omitempty"`
-	ID                 string            `json:"id" format:"uuid"`
-	ProjectID          *string           `json:"project_id,omitempty" format:"uuid"`
-	Name               string            `json:"name"`
-	Description        string            `json:"description"`
-	URL                string            `json:"url"`
-	AuthType           string            `json:"auth_type" enum:"none,bearer,basic,header,hmac"`
-	AuthHint           string            `json:"auth_hint" doc:"Non-secret description of the stored credentials."`
-	TimeoutMs          int               `json:"timeout_ms"`
-	MaxConcurrency     int               `json:"max_concurrency"`
-	RateLimitPerSec    float64           `json:"rate_limit_per_sec" doc:"0 means unlimited."`
-	RetryPolicy        RetryPolicy       `json:"retry_policy"`
-	Paused             bool              `json:"paused"`
-	Verified           bool              `json:"verified" db:"-" doc:"True when ownership is verified or this installation does not require verification."`
-	VerifiedAt         *time.Time        `json:"verified_at,omitempty"`
-	VerificationMethod string            `json:"verification_method"`
-	VerificationCode   string            `json:"verification_code" doc:"Value the destination must return to prove ownership."`
-	ArchivedAt         *time.Time        `json:"archived_at,omitempty"`
-	Health             DestinationHealth `json:"health" db:"-"`
-	CreatedAt          time.Time         `json:"created_at"`
-	UpdatedAt          time.Time         `json:"updated_at"`
+	DispatchVersion       int64             `json:"-"`
+	CircuitBreaker        *CircuitBreaker   `json:"circuit_breaker,omitempty"`
+	ID                    string            `json:"id" format:"uuid"`
+	ProjectID             *string           `json:"project_id,omitempty" format:"uuid"`
+	Name                  string            `json:"name"`
+	Description           string            `json:"description"`
+	URL                   string            `json:"url"`
+	AuthType              string            `json:"auth_type" enum:"none,bearer,basic,header,hmac"`
+	AuthHint              string            `json:"auth_hint" doc:"Non-secret description of the stored credentials."`
+	TimeoutMs             int               `json:"timeout_ms"`
+	MaxConcurrency        int               `json:"max_concurrency"`
+	RateLimitPerSec       float64           `json:"rate_limit_per_sec" doc:"0 means unlimited."`
+	RetryPolicy           RetryPolicy       `json:"retry_policy"`
+	Paused                bool              `json:"paused"`
+	Verified              bool              `json:"verified" db:"-" doc:"True when ownership is verified or this installation does not require verification."`
+	VerifiedAt            *time.Time        `json:"verified_at,omitempty"`
+	VerificationExpiresAt *time.Time        `json:"verification_expires_at,omitempty" doc:"Expiration of the proof for this destination URL and credential revision."`
+	VerificationMethod    string            `json:"verification_method"`
+	VerificationCode      string            `json:"verification_code" doc:"Value the destination must return to prove ownership."`
+	ArchivedAt            *time.Time        `json:"archived_at,omitempty"`
+	Health                DestinationHealth `json:"health" db:"-"`
+	CreatedAt             time.Time         `json:"created_at"`
+	UpdatedAt             time.Time         `json:"updated_at"`
 }
 
 type DestinationInput struct {
@@ -485,7 +489,7 @@ type Delivery struct {
 	ReplayID         *string    `json:"replay_id,omitempty" format:"uuid"`
 	SourceDeliveryID *string    `json:"source_delivery_id,omitempty" format:"uuid" doc:"Delivery this one was replayed from."`
 	Trigger          string     `json:"trigger" enum:"route,replay" doc:"route: created when the event arrived. replay: created by an explicit replay."`
-	Status           string     `json:"status" enum:"pending,running,succeeded,dead,cancelled"`
+	Status           string     `json:"status" enum:"pending,running,succeeded,dead,cancelled,held"`
 	AttemptCount     int        `json:"attempt_count"`
 	MaxAttempts      int        `json:"max_attempts"`
 	NextAttemptAt    time.Time  `json:"next_attempt_at"`
@@ -819,20 +823,36 @@ type TestResponse struct {
 	EventID    string    `json:"event_id,omitempty" doc:"Event recorded by the target endpoint or mock."`
 }
 
+// ReceiverOperation identifies a reserved request for recovery and reconciliation.
+type ReceiverOperation struct {
+	ID             string    `json:"id" format:"uuid"`
+	Action         string    `json:"action" enum:"destination.test,alert.send"`
+	Generation     string    `json:"generation" format:"uuid"`
+	TransmissionID *string   `json:"transmission_id,omitempty" format:"uuid"`
+	Status         string    `json:"status" enum:"pending,held,settled,cancelled"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 type TestRun struct {
-	ResponseProtected bool              `json:"response_protected,omitempty" doc:"Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown."`
-	ID                string            `json:"id" format:"uuid"`
-	TestCaseID        *string           `json:"test_case_id,omitempty" format:"uuid"`
-	TestName          string            `json:"test_name"`
-	Status            string            `json:"status" enum:"passed,failed,error"`
-	Runner            string            `json:"runner" enum:"server,cli"`
-	TargetLabel       string            `json:"target_label"`
-	DurationMs        int               `json:"duration_ms"`
-	Results           []AssertionResult `json:"results"`
-	Response          *TestResponse     `json:"response,omitempty"`
-	Error             string            `json:"error"`
-	ActorLabel        string            `json:"actor_label"`
-	CreatedAt         time.Time         `json:"created_at"`
+	ReceiverOperation *ReceiverOperation `json:"receiver_operation,omitempty"`
+	ResponseProtected bool               `json:"response_protected,omitempty" doc:"Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown."`
+	ID                string             `json:"id" format:"uuid"`
+	TestCaseID        *string            `json:"test_case_id,omitempty" format:"uuid"`
+	TestName          string             `json:"test_name"`
+	Status            string             `json:"status" enum:"passed,failed,error"`
+	Runner            string             `json:"runner" enum:"server,cli"`
+	TargetLabel       string             `json:"target_label"`
+	DurationMs        int                `json:"duration_ms"`
+	Results           []AssertionResult  `json:"results"`
+	Response          *TestResponse      `json:"response,omitempty"`
+	Error             string             `json:"error"`
+	ActorLabel        string             `json:"actor_label"`
+	CreatedAt         time.Time          `json:"created_at"`
+}
+
+type TestRunRecovery struct {
+	TestCaseID        string            `json:"test_case_id" format:"uuid"`
+	ReceiverOperation ReceiverOperation `json:"receiver_operation" doc:"Ledger disposition when a test result is unavailable."`
 }
 
 type TestRunReport struct {
@@ -851,13 +871,14 @@ type TestSuiteInput struct {
 }
 
 type TestSuiteResult struct {
-	Status     string    `json:"status" enum:"passed,failed"`
-	Total      int       `json:"total"`
-	Passed     int       `json:"passed"`
-	Failed     int       `json:"failed"`
-	Errors     int       `json:"errors"`
-	DurationMs int       `json:"duration_ms"`
-	Runs       []TestRun `json:"runs"`
+	Status     string            `json:"status" enum:"passed,failed,incomplete"`
+	Total      int               `json:"total"`
+	Passed     int               `json:"passed"`
+	Failed     int               `json:"failed"`
+	Errors     int               `json:"errors"`
+	DurationMs int               `json:"duration_ms"`
+	Runs       []TestRun         `json:"runs"`
+	Recoveries []TestRunRecovery `json:"recoveries,omitempty"`
 }
 
 type SchemaValidateInput struct {

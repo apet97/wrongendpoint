@@ -1,3 +1,4 @@
+import { EndpointKeyPurpose } from '../components/EndpointKeyPurpose';
 import { ArrowLeft, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { atLeast, call, errorMessage, useGet, useInvalidate, type Endpoint, type EndpointPatch } from '../api';
@@ -135,14 +136,16 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
   const [reject, setReject] = useState(endpoint.reject_invalid);
   const [hmac, setHmac] = useState(v.hmac ?? { header: 'X-Signature', algorithm: 'sha256' as const, encoding: 'hex' as const, prefix: '', timestamp_header: '', payload_template: '', secret_encoding: 'utf8' as const });
   const [secret, setSecret] = useState('');
+  const [keyPurpose, setKeyPurpose] = useState<'verification_only' | 'test_signing'>('verification_only');
   const [grace, setGrace] = useState('24');
+  const publicKeyProvider = v.provider === 'discord' || v.provider === 'sendgrid';
   const dirty = provider !== v.provider || tolerance !== (v.tolerance_seconds ?? 0) || reject !== endpoint.reject_invalid || (provider === 'hmac' && JSON.stringify(hmac) !== JSON.stringify(v.hmac ?? {}));
   const addSecret = async (rotate: boolean) => {
     try {
-      await call('post', '/endpoints/{id}/secrets', { path: { id: endpoint.id }, body: { secret, expire_others_in_hours: rotate ? Number(grace) || 0 : undefined } });
+      await call('post', '/endpoints/{id}/secrets', { path: { id: endpoint.id }, body: { secret, use_class: publicKeyProvider ? 'verification_only' : keyPurpose, expire_others_in_hours: rotate ? Number(grace) || 0 : undefined } });
       setSecret('');
       invalidate('/endpoints');
-      toast(rotate ? 'Secret added. The previous secrets expire after the grace period.' : 'Secret added.');
+      toast(rotate ? 'Secret added. Previous keys of the same purpose expire after the grace period.' : 'Secret added.');
     } catch (err) {
       toastError(err);
     }
@@ -234,7 +237,7 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
       {endpoint.verification.provider !== 'none' && (
         <div className="col">
           <h3>{provider==='discord'||provider==='sendgrid'?'Verification public keys':'Signing secrets'}</h3>
-          <p className="muted">A request is valid when its signature matches an active verification key. To rotate, add the new key and let older keys expire after a grace period. Keys are stored encrypted and are never shown. Discord and SendGrid require only the provider's public key.</p>
+          <p className="muted">A request is valid when its signature matches an active verification key. To rotate, add the new key and let older keys of the same purpose expire after a grace period. Keys are stored encrypted and are never shown. Discord and SendGrid require only the provider's public key.</p>
           <div className="panel">
             {(secrets.data ?? []).length === 0 ? (
               <div className="pad muted">No verification key yet. Requests cannot be verified until you add one.</div>
@@ -247,6 +250,7 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
                         <KeyRound size={14} />
                       </td>
                       <td className="mono">{s.hint}</td>
+                      <td>{s.use_class === 'verification_only' ? 'Production verification' : 'Test signing'}</td>
                       <td className="muted">added {ago(s.created_at)}</td>
                       <td>{s.expires_at ? <span className="badge amber">expires {ago(s.expires_at)}</span> : <span className="badge green">active</span>}</td>
                       <td className="tight">
@@ -263,6 +267,8 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
             )}
           </div>
           {canWrite && (
+            <>
+            {!publicKeyProvider && <EndpointKeyPurpose value={keyPurpose} onChange={setKeyPurpose} />}
             <div className="row wrap">
               <input className="input mono" style={{ maxWidth: 320 }} type="password" autoComplete="off" placeholder={['discord','sendgrid'].includes(provider)?'New public key':'New signing secret'} aria-label={['discord','sendgrid'].includes(provider)?'New public key':'New signing secret'} value={secret} onChange={(e) => setSecret(e.target.value)} />
               <button className="btn" disabled={!secret} onClick={() => void addSecret(false)}>
@@ -271,13 +277,14 @@ function Verification({ endpoint, canWrite }: { endpoint: Endpoint; canWrite: bo
               {(secrets.data ?? []).length > 0 && (
                 <>
                   <button className="btn" disabled={!secret} onClick={() => void addSecret(true)}>
-                    Rotate: expire others in
+                    Rotate: expire same-purpose keys in
                   </button>
                   <input className="input" style={{ width: 64 }} type="number" min={0} max={8760} aria-label="Grace period in hours" value={grace} onChange={(e) => setGrace(e.target.value)} />
                   <span className="muted">hours</span>
                 </>
               )}
             </div>
+            </>
           )}
         </div>
       )}

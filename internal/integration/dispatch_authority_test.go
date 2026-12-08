@@ -206,13 +206,18 @@ func TestProtectedComputationProjectedPolicyHistory(t *testing.T) {
 	_, id := send(t, url, `{"later":"historical-marker"}`, nil)
 	tc := f.c.Post("/events/"+id+"/test-case", map[string]any{"target": api.TestTarget{Type: "destination", ID: f.destination("echo", sink.URL, nil)}}).Want(201).Str("id")
 	reader := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "reader", "scopes": []string{"tests:read"}}).Want(201).Str("secret"))
+	runner := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "runner", "scopes": []string{"tests:read", "tests:write"}}).Want(201).Str("secret"))
+	runner.Headers = map[string]string{"Idempotency-Key": "projected-run-recovery"}
 	path := "/test-cases/" + tc
-	run := f.c.Post(path+"/run", map[string]any{}).Want(200)
+	run := runner.Post(path+"/run", map[string]any{}).Want(200)
 	if !bytes.Contains(run.Raw, []byte("historical-marker")) {
 		t.Fatal("fixture did not echo original visible value")
 	}
 	f.c.Patch("/endpoints/"+ep, map[string]any{"redaction": map[string]any{"json_fields": []string{"later"}}}).Want(200)
 	reader.Get("/test-runs/" + run.Str("id")).Want(403)
+	if recovered := runner.Post(path+"/run", map[string]any{}).Want(403); bytes.Contains(recovered.Raw, []byte("historical-marker")) || sink.Count() != 1 {
+		t.Fatal("same-key recovery bypassed the current source policy or sent a second request")
+	}
 	for _, p := range []string{"/test-runs", path, "/test-cases"} {
 		if bytes.Contains(reader.Get(p).Want(200).Raw, []byte("historical-marker")) {
 			t.Fatalf("historical result leaked on %s", p)
@@ -407,9 +412,9 @@ func TestMandatoryAuditDestinationSnapshot(t *testing.T) {
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	(<-result).Want(200)
+	(<-result).Want(409)
 	f.c.Post("/destinations/"+d+"/test", nil).Want(200)
-	if first.Count() != 1 || first.Requests()[0].Header.Get("Authorization") != "Bearer first-fixture" || next.Count() != 1 || next.Requests()[0].Header.Get("Authorization") != "" {
+	if first.Count() != 0 || next.Count() != 1 || next.Requests()[0].Header.Get("Authorization") != "" {
 		t.Fatal("mixed destination and credential versions")
 	}
 	if countRows(f, `SELECT count(DISTINCT detail->>'dispatch_version') FROM audit_log WHERE action='destination.test'`) != 2 {
@@ -480,7 +485,7 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 		t.Fatalf("missing receiver fixture: %v", err)
 	}
 	applied, err := db.Migrate(ctx, pool)
-	if err != nil || len(applied) != len(migrations)-15 || len(applied) < 4 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" || applied[3] != "0019_api_compatibility" {
+	if !errors.Is(err, db.ErrCutoverClosed) || len(applied) != 4 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" || applied[3] != "0019_api_compatibility" {
 		t.Fatalf("upgrade applied %v: %v", applied, err)
 	}
 	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || !hidden {
@@ -503,6 +508,15 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM action_approvals`).Scan(&grants); err != nil || grants != 0 {
 		t.Fatal("historical self-approval survived")
 	}
+	// The ordinary path stops at the historical boundary while the reader
+	// is live. The dedicated cutover integration test checks the executable
+	// fence. Advance this compatibility fixture explicitly so the assertions
+	// below can also inspect the current API and historical projection.
+	for _, m := range migrations[19:] {
+		exec(m.SQL)
+		exec(`INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name)
+	}
+	exec(`UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()`)
 	applied, err = db.Migrate(ctx, pool)
 	if err != nil || len(applied) != 0 {
 		t.Fatalf("reapplied on restart: %v %v", applied, err)

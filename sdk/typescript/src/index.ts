@@ -49,6 +49,7 @@ export type TestCase = S['TestCase'];
 export type TestCaseInput = S['TestCaseInput'];
 export type TestRun = S['TestRun'];
 export type TestSuiteResult = S['TestSuiteResult'];
+export type TestRunRecovery = S['TestRunRecovery'];
 export type Assertion = S['Assertion'];
 export type AssertionResult = S['AssertionResult'];
 export type Template = S['Template'];

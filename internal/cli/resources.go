@@ -46,7 +46,7 @@ func (a *app) endpointsCmd() *cobra.Command {
 	}}
 	list.Flags().BoolVar(&all, "all", false, "include archived endpoints")
 
-	var provider, secret, body string
+	var provider, secret, body, secretUseClass string
 	var status, delay int
 	create := &cobra.Command{Use: "create <name>", Short: "Create an endpoint and print its ingest URL", Args: exactArgs(1, "<name>"),
 		Example: `  wrongendpoint endpoints create "Stripe test" --provider stripe --secret whsec_...
@@ -56,7 +56,7 @@ func (a *app) endpointsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			in := api.EndpointInput{Name: args[0], ResponseStatus: status, ResponseBody: body, ResponseDelayMs: delay, Secret: secret}
+			in := api.EndpointInput{Name: args[0], ResponseStatus: status, ResponseBody: body, ResponseDelayMs: delay, Secret: secret, SecretUseClass: secretUseClass}
 			if provider != "" {
 				in.Verification = &signature.Policy{Provider: provider}
 			}
@@ -70,6 +70,7 @@ func (a *app) endpointsCmd() *cobra.Command {
 		}}
 	create.Flags().StringVar(&provider, "provider", "", "signature provider: github, stripe, shopify, standard_webhooks, slack, twilio, paddle, square, discord, sendgrid")
 	create.Flags().StringVar(&secret, "secret", "", "signing secret for verification")
+	create.Flags().StringVar(&secretUseClass, "secret-use-class", "", "Key purpose: verification_only (default) or test_signing")
 	create.Flags().IntVar(&status, "status", 0, "response status (default 200)")
 	create.Flags().StringVar(&body, "body", "", "response body")
 	create.Flags().IntVar(&delay, "delay", 0, "response delay in milliseconds")

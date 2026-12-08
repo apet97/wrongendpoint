@@ -123,7 +123,7 @@ func (s *Server) SeedSynthetic(ctx context.Context, ws, userID, origin string) e
 			return nil, err
 		}
 		if secret != "" {
-			if _, err := s.store.AddEndpointSecret(ctx, s.store.Pool, ws, e.ID, "demo", secret, nil); err != nil {
+			if _, err := s.store.AddEndpointSecret(ctx, s.store.Pool, ws, e.ID, "demo", secret, "test_signing", nil); err != nil {
 				return nil, err
 			}
 		}
@@ -171,18 +171,19 @@ func (s *Server) SeedSynthetic(ctx context.Context, ws, userID, origin string) e
 		}
 		s.ingest.Capture(ctx, e.Token, req)
 	}
-	endpointSigned := &api.SigningSpec{UseEndpointPolicy: true}
+	stripeSigned := &api.SigningSpec{UseEndpointPolicy: true, Secret: stripeSecret}
+	githubSigned := &api.SigningSpec{UseEndpointPolicy: true, Secret: githubSecret}
 	old := time.Now().Add(-2 * time.Hour)
-	send(github, "github.ping", endpointSigned)
-	send(stripe, "stripe.checkout.session.completed", endpointSigned)
+	send(github, "github.ping", githubSigned)
+	send(stripe, "stripe.checkout.session.completed", stripeSigned)
 	send(orders, "generic.xml", nil)
-	send(github, "github.pull_request.opened", endpointSigned)
+	send(github, "github.pull_request.opened", githubSigned)
 	send(stripe, "stripe.invoice.payment_failed", &api.SigningSpec{Provider: signature.Stripe, Secret: "whsec_aWrongSecretUsedToShowAnInvalidSignature"})
 	send(orders, "generic.form", nil)
-	send(stripe, "stripe.payment_intent.succeeded", &api.SigningSpec{UseEndpointPolicy: true, Timestamp: &old})
-	send(github, "github.push", endpointSigned)
+	send(stripe, "stripe.payment_intent.succeeded", &api.SigningSpec{UseEndpointPolicy: true, Secret: stripeSecret, Timestamp: &old})
+	send(github, "github.push", githubSigned)
 	send(orders, "generic.order.created", nil)
-	send(stripe, "stripe.payment_intent.succeeded", endpointSigned)
+	send(stripe, "stripe.payment_intent.succeeded", stripeSigned)
 
 	m, err := s.store.CreateMock(ctx, ws, &api.Mock{Name: "Payments API (mock)", Description: "A small programmable API.", Token: ids.Token(16), RecordRequests: true})
 	if err != nil {

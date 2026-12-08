@@ -9,6 +9,7 @@ import (
 type OIDCConfig struct {
 	Issuer, ClientID, ClientSecret string
 	AllowSignup                    bool
+	AllowCIDRs                     []netip.Prefix
 }
 
 func OIDCURLAllowed(raw string, allowLoopback bool) bool {
@@ -26,6 +27,10 @@ func loadOIDC() (OIDCConfig, error) {
 	c := OIDCConfig{Issuer: env("WE_OIDC_ISSUER", ""), ClientID: env("WE_OIDC_CLIENT_ID", ""), ClientSecret: env("WE_OIDC_CLIENT_SECRET", "")}
 	var e error
 	c.AllowSignup, e = envBool("WE_OIDC_ALLOW_SIGNUP", false)
+	if e != nil {
+		return c, e
+	}
+	c.AllowCIDRs, e = envPrefixes("WE_OIDC_ALLOW_CIDRS")
 	if e != nil {
 		return c, e
 	}

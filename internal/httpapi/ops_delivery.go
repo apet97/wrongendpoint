@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -440,6 +442,10 @@ func attemptView(a *store.AttemptRow, cfg api.Redaction, source store.AttemptSou
 	// A receiver could have echoed a protected target, referrer or credential
 	// anywhere in its response or transport diagnostic.
 	if unsafeTarget || unsafeHeaders || a.ProtectedRequest || source.Protected {
+		if a.ProtectedRequest {
+			out.ResponseStatus = nil
+			out.RemoteAddr = ""
+		}
 		out.ResponseHeaders = []api.Header{}
 		out.ResponseTruncated = false
 		if out.ErrorMessage != "" {
@@ -466,6 +472,19 @@ func attemptView(a *store.AttemptRow, cfg api.Redaction, source store.AttemptSou
 	return out
 }
 
+func receiverResultSafe(c config.DataCredentials, headers []api.Header, body []byte, diagnostic string) bool {
+	if c.ContainsOutputCredential(string(body)) || c.ContainsOutputCredential(diagnostic) {
+		return false
+	}
+	for _, h := range headers {
+		if v, ok := c.PublicHeader(h.Name, h.Value); !ok || v != h.Value ||
+			c.ContainsOutputCredential(h.Name) || c.ContainsOutputCredential(h.Value) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) registerDeliveries() {
 	const tag = "Deliveries"
 	read, write := perm(api.RoleViewer, "deliveries:read"), perm(api.RoleMember, "deliveries:write")
@@ -473,7 +492,7 @@ func (s *Server) registerDeliveries() {
 	type listIn struct {
 		PageIn
 		FieldSet
-		Status        string `query:"status" enum:"pending,running,succeeded,dead,cancelled" doc:"dead lists the dead-letter queue."`
+		Status        string `query:"status" enum:"pending,running,succeeded,dead,cancelled,held" doc:"dead lists the dead-letter queue."`
 		DestinationID string `query:"destination_id" format:"uuid"`
 		EventID       string `query:"event_id" format:"uuid"`
 		RouteID       string `query:"route_id" format:"uuid"`
@@ -537,6 +556,45 @@ func (s *Server) registerDeliveries() {
 			}
 			return out(detail), nil
 		}, describe("Each attempt records the request that was sent (masked like the event detail: credential headers, credential-like query parameters and the headers that the endpoint redacts), the response status, headers and a bounded copy of the response body, or the classified transport error."))
+
+	type receiverIn struct {
+		IDIn
+		AttemptID string `path:"attempt_id" format:"uuid"`
+	}
+	type receiverResult struct {
+		Status    *int          `json:"status,omitempty"`
+		Headers   []api.Header  `json:"headers"`
+		Body      api.EventBody `json:"body"`
+		ErrorKind string        `json:"error_kind,omitempty"`
+		Error     string        `json:"error,omitempty"`
+	}
+	reg(s, http.MethodGet, "/deliveries/{id}/attempts/{attempt_id}/receiver", "reveal-delivery-receiver", tag, "Reveal a retained receiver response", perm(api.RoleAdmin, "receiver-results:reveal"),
+		func(ctx context.Context, in *receiverIn) (*Out[receiverResult], error) {
+			p := mustPrincipal(ctx)
+			if !p.HasScope("deliveries:read") || !p.HasScope("events:read") || !canReveal(p) {
+				return nil, errForbidden("Receiver disclosure requires delivery and source-event access.")
+			}
+			if _, err := s.store.GetDelivery(ctx, p.WorkspaceID, in.ID); err != nil {
+				return nil, s.mapStoreErr(err, "delivery")
+			}
+			source, err := s.store.HistoricalAttemptSource(ctx, p.WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "source event")
+			}
+			if err := s.audit(ctx, "delivery.receiver_reveal", "delivery", in.ID, map[string]any{"attempt_id": in.AttemptID}); err != nil {
+				return nil, err
+			}
+			r, err := s.store.ReceiverEvidence(ctx, p.WorkspaceID, in.ID, in.AttemptID)
+			if err != nil || source.Protected || !receiverResultSafe(source.Credentials, r.ResponseHeaders, r.ResponseBody, r.ErrorMessage) {
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return nil, s.mapStoreErr(err, "receiver evidence")
+				}
+				return nil, newError(http.StatusConflict, "evidence_unavailable", "Receiver evidence is unavailable for disclosure.")
+			}
+			body := displayBody(r.ResponseBody, false)
+			body.Truncated = r.ResponseTruncated
+			return out(receiverResult{Status: r.ResponseStatus, Headers: r.ResponseHeaders, Body: body, ErrorKind: r.ErrorKind, Error: r.ErrorMessage}), nil
+		})
 
 	reg(s, http.MethodGet, "/deliveries/{id}/request", "preview-delivery-request", tag, "Render the request of a delivery", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.RequestPreview], error) {
@@ -680,6 +738,18 @@ func (s *Server) registerDeliveries() {
 				}
 			}
 			reviewedSet := plan.setDigest()
+			start, named := ctx.Value(replayStartKey{}).(store.StartIdentity)
+			if _, bound := approvalBudget(ctx); !bound && (p.ApprovalRequired || len(plan.deliveries) > replayConfirmThreshold) {
+				if named {
+					if err := s.store.Atomic(ctx, func(c context.Context) error { return s.store.WaitForReplayApproval(c, start) }); err != nil {
+						return nil, s.mapStoreErr(err, "replay approval")
+					}
+				}
+				if p.ApprovalRequired {
+					return nil, newError(http.StatusForbidden, "approval_required", "A matching independent approval is required.")
+				}
+				return nil, newError(http.StatusConflict, "confirmation_required", "This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
+			}
 			var r *api.Replay
 			err = s.atomic(ctx, func(ctx context.Context) error {
 				budget, bound := approvalBudget(ctx)
@@ -692,9 +762,23 @@ func (s *Server) registerDeliveries() {
 				if bound && len(plan.deliveries) > budget {
 					return errForbidden("The replay exceeds the approval budget.")
 				}
-				if len(plan.deliveries) > replayConfirmThreshold && !bound {
-					return newError(http.StatusConflict, "confirmation_required",
-						"This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
+				var generation string
+				if named {
+					var existing *store.IdempotentRequest
+					if bound {
+						generation, existing, err = s.store.ClaimApprovedReplayStart(ctx, start)
+					} else {
+						generation, existing, err = s.store.BeginIdempotent(ctx, start)
+					}
+					if err != nil {
+						return err
+					}
+					if existing != nil {
+						if !bytes.Equal(start.RequestHash, existing.RequestHash) {
+							return errConflict("idempotency_key_reused", "This Idempotency-Key was already used with a different request.")
+						}
+						return errConflict("idempotency_in_progress", "Another request acquired this Idempotency-Key. Retry to recover its result.")
+					}
 				}
 				r, err = s.store.CreateReplay(ctx, p.WorkspaceID, store.NewReplay{Kind: plan.kind, Target: plan.target, DestinationID: plan.destID,
 					Modifications: in.Body.Modifications, Note: strings.TrimSpace(in.Body.Note), EventCount: plan.eventCount,
@@ -706,6 +790,13 @@ func (s *Server) registerDeliveries() {
 				if err := s.audit(ctx, "replay.create", "replay", r.ID, map[string]any{"kind": plan.kind, "target": plan.target,
 					"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified, "release_original": in.Body.ReleaseOriginal, "destination_id": plan.destID, "set_digest": reviewedSet}); err != nil {
 					return err
+				}
+				if named {
+					response, err := json.Marshal(r)
+					if err != nil {
+						return err
+					}
+					return s.store.FinishIdempotent(ctx, start, generation, http.StatusCreated, response, r.ID)
 				}
 				return nil
 			})

@@ -2,6 +2,8 @@
 
 Choose a provider in endpoint settings. Verification uses the original body bytes. Set `reject_invalid` to reject requests that do not verify. A sample payload is not proof of origin. Each provider has a template in `/templates`. The same endpoint can have multiple active verification keys during rotation.
 
+Use **Production verification** for the provider's key. Keys from before key purposes were introduced keep verifying after upgrade and are no longer available to the built-in signer. To exercise signing, add a separate **Test signing** key. Requests that match this key can verify but cannot start production deliveries. Rotation expires older keys of the selected purpose after the grace period.
+
 | Provider | Signed input and credential | Reference |
 |---|---|---|
 | Slack | `v0:` + Unix timestamp + `:` + body. HMAC-SHA256, `v0=` hex. Default tolerance 300 s. | [Slack request verification](https://docs.slack.dev/authentication/verifying-requests-from-slack/) |

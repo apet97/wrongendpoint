@@ -97,6 +97,23 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 	}
 	steps := []func() error{
 		func() error {
+			_, err := s.Pool.Exec(ctx, `UPDATE delivery_attempts SET protected_response_status=NULL
+				WHERE protected_response_status IS NOT NULL AND finished_at<=clock_timestamp()-interval '24 hours'`)
+			return err
+		},
+		func() error {
+			if _, err := s.Pool.Exec(ctx, `DELETE FROM self_return_envelopes WHERE expires_at<=clock_timestamp()`); err != nil {
+				return err
+			}
+			_, err := s.Pool.Exec(ctx, `DELETE FROM execution_roots r WHERE NOT EXISTS(SELECT FROM events e
+				WHERE e.workspace_id=r.workspace_id AND (e.id=r.root_event_id OR e.execution_root_id=r.root_event_id))`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM oidc_logins WHERE expires_at<=clock_timestamp()`)
+			return err
+		},
+		func() error {
 			_, err := s.Pool.Exec(ctx, `DELETE FROM action_approvals WHERE expires_at<=now()`)
 			return err
 		},
@@ -105,7 +122,47 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 			return run(&c.Invitations, `DELETE FROM invitations WHERE expires_at < now() - interval '30 days'`)
 		},
 		func() error {
-			return run(&c.IdempotencyKeys, `DELETE FROM idempotency_keys WHERE actor <> '`+searchRepairActor+`' AND created_at < now() - interval '24 hours'`)
+			return s.Tx(ctx, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `UPDATE deliveries SET status='held',effect_retry_until=NULL,updated_at=clock_timestamp()
+					WHERE trigger='effect' AND status='pending' AND effect_retry_until IS NOT NULL
+					AND (effect_retry_until<=clock_timestamp() OR deadline_at<=clock_timestamp())`); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE deliveries SET status='dead',completed_at=clock_timestamp(),updated_at=clock_timestamp()
+					WHERE trigger='effect' AND status='pending' AND deadline_at<=clock_timestamp()`); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE idempotency_keys SET response=NULL WHERE (replay_id IS NOT NULL OR effect_id IS NOT NULL OR capture_event_id IS NOT NULL)
+					AND response IS NOT NULL AND finished_at < now() - interval '24 hours'`); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(ctx, `DELETE FROM idempotency_keys k WHERE actor <> '`+searchRepairActor+`'
+					AND created_at < now() - interval '24 hours'
+					AND coalesce(finished_at, created_at) < now() - interval '24 hours'
+					AND (awaiting_approval_until IS NULL OR awaiting_approval_until<=now())
+                    AND (capture_event_id IS NULL OR NOT EXISTS (
+                        SELECT FROM events e JOIN deliveries d ON (d.workspace_id,d.event_id)=(e.workspace_id,e.id)
+                        WHERE e.workspace_id=k.workspace_id AND (e.id=k.capture_event_id OR e.execution_root_id=k.capture_event_id)
+                          AND (d.completed_at IS NULL OR d.completed_at>=now()-interval '24 hours')))
+                    AND (effect_id IS NULL OR NOT EXISTS (SELECT FROM deliveries e WHERE (e.workspace_id,e.id)=(k.workspace_id,k.effect_id) AND
+						  (e.completed_at IS NULL OR e.completed_at >= now()-interval '24 hours')))
+					AND (replay_id IS NULL OR NOT EXISTS (
+						SELECT 1 FROM deliveries d WHERE d.workspace_id=k.workspace_id AND d.replay_id=k.replay_id
+						  AND (d.completed_at IS NULL OR d.completed_at >= now() - interval '24 hours')))`)
+				c.IdempotencyKeys = tag.RowsAffected()
+				if err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, `DELETE FROM deliveries e WHERE trigger IN ('effect','synchronous') AND completed_at<now()-interval '24 hours'
+				  AND NOT EXISTS (SELECT FROM idempotency_keys k WHERE (k.workspace_id,k.effect_id)=(e.workspace_id,e.id))`)
+				return err
+			})
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM execution_approvals a WHERE a.expires_at<=clock_timestamp()
+                AND NOT EXISTS(SELECT FROM events e WHERE (e.workspace_id,e.execution_approval)=(a.workspace_id,a.id))
+                AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.execution_approval)=(a.workspace_id,a.id))`)
+			return err
 		},
 		func() error {
 			return run(&c.TestRuns, `DELETE FROM test_runs WHERE created_at < now() - $1::interval`, testRunRetention.String())

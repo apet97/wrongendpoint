@@ -8,14 +8,14 @@ import (
 
 var AllScopes = []string{
 	"diagnostics:original", "events:read", "events:write", "events:reveal",
-	"endpoints:read", "endpoints:write",
-	"destinations:read", "destinations:write",
+	"endpoints:read", "endpoints:write", "endpoint-secrets:sign",
+	"destinations:read", "destinations:write", "destinations:verify", "auth-profiles:use", "effects:reconcile",
 	"routes:read", "routes:write",
-	"deliveries:read", "deliveries:write",
+	"deliveries:read", "deliveries:write", "receiver-results:reveal",
 	"replays:write", "replays:release-original",
 	"mocks:read", "mocks:write",
 	"tests:read", "tests:write",
-	"workspace:read", "workspace:admin",
+	"workspace:read", "workspace:admin", "portable:review",
 }
 
 var ReadScopes = []string{"events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}

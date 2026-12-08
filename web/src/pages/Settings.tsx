@@ -7,8 +7,9 @@ import { Link, navigate, useParams } from '../router';
 import { settingsTabs } from './Settings.navigation';
 import { useSession, useWorkspace } from '../session';
 import { AlertsTab } from './Alerts';
+import { EnvironmentsTab, SecretsTab } from '../components/EnvironmentSettings';
 
-const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'destinations:read', 'destinations:write', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin'];
+const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'endpoint-secrets:sign', 'destinations:read', 'destinations:write', 'destinations:verify', 'auth-profiles:use', 'effects:reconcile', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'receiver-results:reveal', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin', 'portable:review'];
 const READ_ONLY = SCOPES.filter((s) => s.endsWith(':read'));
 
 function WorkspaceTab() {
@@ -112,6 +113,7 @@ function WorkspaceTab() {
               ['deliveries', 'Deliveries'],
               ['audit_log', 'Audit log'],
               ['configuration', 'Configuration (no secrets)'],
+              ['portable_credentials', 'Portable credential bindings'],
             ].map(([type, label]) => (
               <a key={type} className="btn" href={`/api/v1/export?type=${type}&workspace_id=${currentWorkspaceId()}`}>
                 <Download /> {label}
@@ -764,6 +766,8 @@ export default function Settings() {
         {section === 'projects' && <ProjectsTab />}
         {section === 'audit' && admin && <AuditTab />}
         {section === 'alerts' && admin && <AlertsTab />}
+        {section === 'environments' && admin && <EnvironmentsTab key={ws.id} />}
+        {section === 'secrets' && admin && <SecretsTab key={ws.id} />}
         {section === 'account' && <AccountTab />}
       </div>
     </div>

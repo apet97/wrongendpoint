@@ -180,6 +180,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List auth profiles
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["list-auth-profiles"];
+        put?: never;
+        /**
+         * Create an auth profile
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["create-auth-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update an auth profile
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        patch: operations["update-auth-profile"];
+        trace?: never;
+    };
+    "/auth-profiles/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke an auth profile
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["revoke-auth-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth-profiles/{id}/test-destination": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a verified destination with an auth profile
+         * @description Requires workspace role `member` or higher. API tokens need the `auth-profiles:use` scope.
+         */
+        post: operations["test-auth-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/demo": {
         parameters: {
             query?: never;
@@ -445,6 +529,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/deliveries/{id}/attempts/{attempt_id}/receiver": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reveal a retained receiver response
+         * @description Requires workspace role `admin` or higher. API tokens need the `receiver-results:reveal` scope.
+         */
+        get: operations["reveal-delivery-receiver"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deliveries/{id}/cancel": {
         parameters: {
             query?: never;
@@ -585,6 +689,30 @@ export interface paths {
         patch: operations["update-destination"];
         trace?: never;
     };
+    "/destinations/{id}/operator-attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Install an operator proof for destination tests
+         * @description Requires workspace role `admin` or higher. API tokens need the `destinations:verify` scope.
+         */
+        put: operations["attest-destination"];
+        post?: never;
+        /**
+         * Revoke an operator destination proof
+         * @description Requires workspace role `admin` or higher. API tokens need the `destinations:verify` scope.
+         */
+        delete: operations["revoke-destination-attestation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/destinations/{id}/test": {
         parameters: {
             query?: never;
@@ -616,11 +744,99 @@ export interface paths {
         put?: never;
         /**
          * Verify ownership of a destination
-         * @description Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`; the destination must answer 2xx and return the destination's `verification_code` in the `X-WrongEndpoint-Verification` response header or in the response body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification` on the destination host. The code is never sent to the destination, so an echo service cannot pass.
+         * @description Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`. The destination must answer 2xx and return its verification code in the `X-WrongEndpoint-Verification` response header or body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification`. For a configured self-return origin, a workspace administrator can enroll the exact return URL of an endpoint in the same workspace. That enrollment authorizes route returns.
          *
-         *     Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.
+         *     Requires workspace role `member` or higher. API tokens need the `destinations:verify` scope.
          */
         post: operations["verify-destination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/effects/held": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List held synchronous receiver operations
+         * @description Find reconciliation identifiers for destination tests, saved destination tests, and alert firings when the initiating response is unavailable.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+         */
+        get: operations["list-held-receiver-operations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/effects/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a synchronous receiver operation
+         * @description Returns the operation and transmission identifiers for independent reconciliation.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+         */
+        get: operations["get-receiver-operation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/effects/{id}/diagnostic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a protected profile test result
+         * @description Returns the last profile test HTTP status and classification after committing a disclosure audit. Evidence expires after 24 hours.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `receiver-results:reveal` scope.
+         */
+        get: operations["diagnose-auth-profile-effect"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/effects/{id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve a held effect with independent receiver evidence
+         * @description Settle an effect or a held upgrade delivery using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+         */
+        post: operations["reconcile-effect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -765,6 +981,94 @@ export interface paths {
          *     Requires workspace role `member` or higher. API tokens need the `events:write` scope.
          */
         post: operations["send-to-endpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environment-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List credential references
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["list-environment-secrets"];
+        put?: never;
+        /**
+         * Create a credential reference
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["create-environment-secret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environment-secrets/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a credential reference
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["revoke-environment-secret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environment-secrets/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace the credential and invalidate prior profile references
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["rotate-environment-secret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List environments
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["list-environments"];
+        put?: never;
+        /**
+         * Create an environment
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["create-environment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -978,7 +1282,7 @@ export interface paths {
         };
         /**
          * Export workspace data as NDJSON
-         * @description Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The last line is {"kind": "end", "complete": true, "count": N}; after an error it is {"kind": "error", ...} followed by an end line with complete false. A file without a complete end line is incomplete. The export is written to the audit log.
+         * @description Streams one JSON object per line. `events` includes original headers and body bytes in chronological order. `configuration` is the legacy configuration export and may contain unreviewed literals. `portable_credentials` exports reviewed configuration and credential references that require material in the receiving workspace. The last line is {"kind": "end", "complete": true, "count": N}. A file without a complete end line is incomplete. The export is audited.
          *
          *     Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
          */
@@ -1316,6 +1620,34 @@ export interface paths {
          */
         post: operations["verify-mock-requests"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/portable-reviews/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect the exact bytes eligible for portable export
+         * @description Requires workspace role `admin` or higher. API tokens need the `portable:review` scope.
+         */
+        get: operations["inspect-portable-resource"];
+        /**
+         * Approve this reviewed resource revision for portable export
+         * @description Requires workspace role `admin` or higher. API tokens need the `portable:review` scope.
+         */
+        put: operations["approve-portable-resource"];
+        post?: never;
+        /**
+         * Revoke approval for a portable resource
+         * @description Requires workspace role `admin` or higher. API tokens need the `portable:review` scope.
+         */
+        delete: operations["revoke-portable-resource"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1836,7 +2168,7 @@ export interface paths {
         put?: never;
         /**
          * Run a test case
-         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI.
+         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -2213,12 +2545,14 @@ export interface components {
         AddEndpointSecretRequest: {
             /**
              * Format: int64
-             * @description Rotation: expire every other secret after this many hours. 0 expires them immediately.
+             * @description Rotation: expire older keys of the same purpose after this many hours. 0 expires them immediately.
              */
             expire_others_in_hours?: number;
             label?: string;
             /** @description Signing secret as issued by the provider. Stored encrypted; never returned. */
             secret: string;
+            /** @enum {string} */
+            use_class?: "test_signing" | "verification_only";
         };
         AlertFiring: {
             /** Format: uuid */
@@ -2232,6 +2566,7 @@ export interface components {
             observed: number;
             /** @enum {string} */
             outcome: "reserved" | "sent" | "failed" | "blocked";
+            receiver_operation?: components["schemas"]["ReceiverOperation"];
             /** Format: int64 */
             response_status?: number;
             /** Format: uuid */
@@ -2296,6 +2631,9 @@ export interface components {
             threshold: number;
             /** Format: date-time */
             updated_at: string;
+        };
+        ApprovePortableRequest: {
+            fingerprint: string;
         };
         Assertion: {
             /** @description Header name or JSON path, depending on type. */
@@ -2363,6 +2701,10 @@ export interface components {
             response_status?: number;
             status: string;
         };
+        AttestRequest: {
+            /** @description Operator-signed JSON envelope with base64 payload and signature. */
+            evidence: string;
+        };
         AuditEntry: {
             action: string;
             actor_id?: string;
@@ -2380,6 +2722,24 @@ export interface components {
             request_id: string;
             target_id: string;
             target_type: string;
+        };
+        AuthProfile: {
+            /** @enum {string} */
+            action: "destination.test";
+            /** Format: uuid */
+            environment_id: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            origin: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            revoked_at?: string;
+            /** Format: uuid */
+            secret_id: string;
+            /** Format: int64 */
+            secret_revision: number;
         };
         BeginOutBody: {
             authorization_url: string;
@@ -2491,7 +2851,7 @@ export interface components {
              */
             source_delivery_id?: string;
             /** @enum {string} */
-            status: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+            status: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
             /**
              * @description route: created when the event arrived. replay: created by an explicit replay.
              * @enum {string}
@@ -2541,7 +2901,7 @@ export interface components {
              */
             source_delivery_id?: string;
             /** @enum {string} */
-            status: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+            status: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
             /**
              * @description route: created when the event arrived. replay: created by an explicit replay.
              * @enum {string}
@@ -2583,6 +2943,11 @@ export interface components {
             url: string;
             /** @description Value the destination must return to prove ownership. */
             verification_code: string;
+            /**
+             * Format: date-time
+             * @description Expiration of the proof for this destination URL and credential revision.
+             */
+            verification_expires_at?: string;
             verification_method: string;
             /** @description True when ownership is verified or this installation does not require verification. */
             verified: boolean;
@@ -2685,6 +3050,7 @@ export interface components {
             duration_ms: number;
             error?: string;
             error_kind?: string;
+            receiver_operation?: components["schemas"]["ReceiverOperation"];
             /**
              * Format: int64
              * @description HTTP status of the destination, or 0 for a failed request or protected receiver response.
@@ -2715,6 +3081,18 @@ export interface components {
             left?: unknown;
             path: string;
             right?: unknown;
+        };
+        EffectDiagnostic: {
+            /** Format: int64 */
+            http_status: number;
+            /** @enum {string} */
+            result: "accepted" | "authentication_rejected" | "receiver_error";
+        };
+        EffectOperation: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            outcome: "pending" | "protected" | "held" | "cancelled";
         };
         Endpoint: {
             /**
@@ -2798,6 +3176,11 @@ export interface components {
             retention_days?: number;
             /** @description Convenience: initial signing secret. */
             secret?: string;
+            /**
+             * @description Production verification by default. Select test_signing for a diagnostic key that cannot authorize production routing.
+             * @enum {string}
+             */
+            secret_use_class?: "verification_only" | "test_signing";
             verification?: components["schemas"]["VerificationPolicy"];
         };
         EndpointPatch: {
@@ -2846,15 +3229,43 @@ export interface components {
              * @description After this time the secret is no longer used for verification.
              */
             expires_at?: string;
+            /**
+             * Format: int64
+             * @description The key generation assigned when this signing credential was created.
+             */
+            generation: number;
             /** @description Last characters of the secret. */
             hint: string;
             /** Format: uuid */
             id: string;
             label: string;
+            /** @enum {string} */
+            use_class: "test_signing" | "verification_only";
         };
         Enrollment: {
             qr_png_base64: string;
             secret: string;
+        };
+        Environment: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        EnvironmentRequest: {
+            name: string;
+        };
+        EnvironmentSecret: {
+            /** @enum {string} */
+            auth_type: "bearer" | "basic" | "header" | "hmac";
+            /** Format: uuid */
+            environment_id: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            revoked_at?: string;
         };
         Error: {
             /** @description Short-lived second-factor challenge. Never log or share this value. */
@@ -2883,11 +3294,13 @@ export interface components {
              *     endpoint_not_found: Check the endpoint URL.
              *     endpoint_paused: Resume the endpoint before sending requests.
              *     error: Check the request ID with the operator.
+             *     evidence_unavailable: Use independently retained receiver evidence if available.
              *     forbidden: Ask a workspace owner to review your access.
              *     fresh_session_required: Sign in again before changing account security.
              *     gone: Select a resource that is still available.
              *     idempotency_in_progress: Retry the same request after Retry-After.
              *     idempotency_key_reused: Use a new key for a different request.
+             *     idempotency_response_unavailable: Inspect the original operation before starting another one.
              *     insufficient_role: Ask an owner for a role that permits this operation.
              *     insufficient_scope: Use a token with the required scope.
              *     internal_error: Give the request ID to the operator.
@@ -2924,12 +3337,13 @@ export interface components {
              *     unavailable: Retry later with backoff.
              *     unsupported_media_type: Send a documented Content-Type.
              *     validation_failed: Correct the fields listed in the problem details.
+             *     verification_budget_exhausted: Wait five minutes before requesting another verification probe.
              *     workspace_expired: Choose an active workspace.
              *     workspace_not_found: Choose a workspace you belong to.
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -2976,7 +3390,7 @@ export interface components {
              * @description How the request arrived.
              * @enum {string}
              */
-            origin: "ingest" | "api" | "test" | "demo";
+            origin: "ingest" | "api" | "test" | "demo" | "self_return";
             /** @description Path below the endpoint URL. */
             path: string;
             payload_sealed: boolean;
@@ -3077,7 +3491,7 @@ export interface components {
              * @description How the request arrived.
              * @enum {string}
              */
-            origin: "ingest" | "api" | "test" | "demo";
+            origin: "ingest" | "api" | "test" | "demo" | "self_return";
             /** @description Path below the endpoint URL. */
             path: string;
             payload_sealed: boolean;
@@ -3541,6 +3955,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageReceiverOperation: {
+            has_more: boolean;
+            items: components["schemas"]["ReceiverOperation"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageReplay: {
             has_more: boolean;
             items: components["schemas"]["Replay"][] | null;
@@ -3572,6 +3992,21 @@ export interface components {
             /** @description Scopes granted by these credentials, before role checks. */
             scopes: string[] | null;
         };
+        PortablePreview: {
+            data: unknown;
+            fingerprint: string;
+            review_fields: string[] | null;
+        };
+        ProfileBinding: {
+            /** Format: uuid */
+            environment_id: string;
+            name: string;
+            origin: string;
+            /** Format: uuid */
+            secret_id: string;
+            /** Format: int64 */
+            secret_revision: number;
+        };
         Project: {
             /** Format: date-time */
             created_at: string;
@@ -3597,6 +4032,32 @@ export interface components {
             pending: number;
             /** Format: int64 */
             running: number;
+        };
+        ReceiverOperation: {
+            /** @enum {string} */
+            action: "destination.test" | "alert.send";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            generation: string;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "pending" | "held" | "settled" | "cancelled";
+            /** Format: uuid */
+            transmission_id?: string;
+        };
+        ReceiverResult: {
+            body: components["schemas"]["EventBody"];
+            error?: string;
+            error_kind?: string;
+            headers: components["schemas"]["Header"][] | null;
+            /** Format: int64 */
+            status?: number;
+        };
+        ReconcileRequest: {
+            /** @description Signed JSON receipt envelope with base64 payload and signature. */
+            evidence: string;
         };
         Recovery: {
             recovery_codes: string[] | null;
@@ -3794,6 +4255,15 @@ export interface components {
             /** Format: int64 */
             revision: number;
         };
+        RevisionRequest: {
+            /** Format: int64 */
+            revision: number;
+        };
+        RotateSecretRequest: {
+            auth: components["schemas"]["DestinationAuth"];
+            /** Format: int64 */
+            revision: number;
+        };
         Route: {
             /** Format: date-time */
             created_at: string;
@@ -3927,6 +4397,12 @@ export interface components {
         SchemaValidateResult: {
             errors: string[] | null;
             valid: boolean;
+        };
+        SecretRequest: {
+            auth: components["schemas"]["DestinationAuth"];
+            /** Format: uuid */
+            environment_id: string;
+            name: string;
         };
         SendInput: {
             body?: string;
@@ -4073,6 +4549,12 @@ export interface components {
             /** @description Defaults to the endpoint that captured the event. */
             target?: components["schemas"]["TestTarget"];
         };
+        TestProfileRequest: {
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: int64 */
+            revision: number;
+        };
         TestRequest: {
             body?: string;
             /** @enum {string} */
@@ -4101,6 +4583,7 @@ export interface components {
             error: string;
             /** Format: uuid */
             id: string;
+            receiver_operation?: components["schemas"]["ReceiverOperation"];
             response?: components["schemas"]["TestResponse"];
             /** @description Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown. */
             response_protected?: boolean;
@@ -4113,6 +4596,12 @@ export interface components {
             /** Format: uuid */
             test_case_id?: string;
             test_name: string;
+        };
+        TestRunRecovery: {
+            /** @description Ledger disposition when a test result is unavailable. */
+            receiver_operation: components["schemas"]["ReceiverOperation"];
+            /** Format: uuid */
+            test_case_id: string;
         };
         TestRunReport: {
             /** Format: int64 */
@@ -4141,9 +4630,10 @@ export interface components {
             failed: number;
             /** Format: int64 */
             passed: number;
+            recoveries?: components["schemas"]["TestRunRecovery"][] | null;
             runs: components["schemas"]["TestRun"][] | null;
             /** @enum {string} */
-            status: "passed" | "failed";
+            status: "passed" | "failed" | "incomplete";
             /** Format: int64 */
             total: number;
         };
@@ -4179,6 +4669,18 @@ export interface components {
         UpdateMemberRequest: {
             /** @enum {string} */
             role: "owner" | "admin" | "member" | "viewer";
+        };
+        UpdateProfileRequest: {
+            /** Format: uuid */
+            environment_id: string;
+            name: string;
+            origin: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            secret_id: string;
+            /** Format: int64 */
+            secret_revision: number;
         };
         UpdateProjectRequest: {
             description?: string;
@@ -4262,8 +4764,20 @@ export interface components {
             algorithm?: string;
             /** @description Signature header that was inspected. */
             header?: string;
+            /**
+             * Format: date-time
+             * @description Key expiry at the time of verification.
+             */
+            matched_secret_expires_at?: string;
+            /**
+             * Format: int64
+             * @description Stored key generation used at verification.
+             */
+            matched_secret_generation?: number;
             /** @description Identifier of the secret that produced a matching signature. */
             matched_secret_id?: string;
+            /** @description Capability class of the key that verified the request. */
+            matched_secret_use_class?: string;
             provider: string;
             /** @description Human-readable explanation of a non-valid outcome. */
             reason?: string;
@@ -4791,6 +5305,180 @@ export interface operations {
             };
         };
     };
+    "list-auth-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthProfile"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-auth-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileBinding"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "update-auth-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-auth-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevisionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "test-auth-profile": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectOperation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "start-demo": {
         parameters: {
             query?: never;
@@ -5213,7 +5901,7 @@ export interface operations {
                 /** @description Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json. */
                 fields?: string;
                 /** @description dead lists the dead-letter queue. */
-                status?: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+                status?: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
                 destination_id?: string;
                 event_id?: string;
                 route_id?: string;
@@ -5275,7 +5963,7 @@ export interface operations {
                              */
                             source_delivery_id?: string;
                             /** @enum {string} */
-                            status?: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+                            status?: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
                             /**
                              * @description route: created when the event arrived. replay: created by an explicit replay.
                              * @enum {string}
@@ -5323,6 +6011,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeliveryDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reveal-delivery-receiver": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                attempt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiverResult"];
                 };
             };
             /** @description Error */
@@ -5527,6 +6248,11 @@ export interface operations {
                             url?: string;
                             /** @description Value the destination must return to prove ownership. */
                             verification_code?: string;
+                            /**
+                             * Format: date-time
+                             * @description Expiration of the proof for this destination URL and credential revision.
+                             */
+                            verification_expires_at?: string;
                             verification_method?: string;
                             /** @description True when ownership is verified or this installation does not require verification. */
                             verified?: boolean;
@@ -5735,10 +6461,80 @@ export interface operations {
             };
         };
     };
-    "test-destination": {
+    "attest-destination": {
         parameters: {
             query?: never;
             header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttestRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-destination-attestation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "test-destination": {
+        parameters: {
+            query?: {
+                /** @description Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch. */
+                reveal?: boolean;
+            };
+            header?: {
+                /** @description Recovery key. Reuse it to recover the operation after response loss. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -5786,6 +6582,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DestinationVerification"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-held-receiver-operations": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageReceiverOperation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-receiver-operation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiverOperation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "diagnose-auth-profile-effect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectDiagnostic"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reconcile-effect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReconcileRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectOperation"];
                 };
             };
             /** @description Error */
@@ -6191,6 +7121,202 @@ export interface operations {
             };
         };
     };
+    "list-environment-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentSecret"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-environment-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentSecret"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-environment-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevisionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentSecret"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "rotate-environment-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateSecretRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentSecret"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-environments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-environment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnvironmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-events": {
         parameters: {
             query?: {
@@ -6254,7 +7380,7 @@ export interface operations {
                              * @description How the request arrived.
                              * @enum {string}
                              */
-                            origin?: "ingest" | "api" | "test" | "demo";
+                            origin?: "ingest" | "api" | "test" | "demo" | "self_return";
                             /** @description Path below the endpoint URL. */
                             path?: string;
                             payload_sealed?: boolean;
@@ -6605,7 +7731,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description What to export. */
-                type?: "events" | "deliveries" | "audit_log" | "configuration";
+                type?: "events" | "deliveries" | "audit_log" | "configuration" | "portable_credentials";
                 /** @description For events: only this endpoint. */
                 endpoint_id?: string;
                 /** @description For events: received at or after this time. */
@@ -7396,6 +8522,114 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MockVerifyResult"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "inspect-portable-resource": {
+        parameters: {
+            query?: {
+                /** @description Mock ID for a mock_rule. */
+                parent_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                kind: "endpoint" | "destination" | "route" | "mock" | "mock_rule" | "test_case";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortablePreview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "approve-portable-resource": {
+        parameters: {
+            query?: {
+                /** @description Mock ID for a mock_rule. */
+                parent_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                kind: "endpoint" | "destination" | "route" | "mock" | "mock_rule" | "test_case";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovePortableRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-portable-resource": {
+        parameters: {
+            query?: {
+                /** @description Mock ID for a mock_rule. */
+                parent_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                kind: "endpoint" | "destination" | "route" | "mock" | "mock_rule" | "test_case";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -8673,7 +9907,10 @@ export interface operations {
     "run-test-case": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Recovery key for a destination test. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -8686,13 +9923,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
+            /** @description A test result or the matched receiver operation when its result is missing or the owner lacks tests:read. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TestRun"];
+                    "application/json": components["schemas"]["TestRun"] | components["schemas"]["TestRunRecovery"];
                 };
             };
             /** @description Error */

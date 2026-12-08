@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -348,11 +349,17 @@ func TestPrincipalRevokedDuringEventWait(t *testing.T) {
 
 func TestPrincipalReplayResolvedRoute(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
-	ep, _ := f.endpoint(map[string]any{"verification": map[string]string{"provider": "stripe"}, "secret": "fixture-key"})
+	ep, ingress := f.endpoint(map[string]any{"verification": map[string]string{"provider": "stripe"}})
 	sink := newSink(t)
 	dest := f.destination("receiver", sink.URL, nil)
 	f.route(ep, []string{dest}, map[string]any{"filter": map[string]string{"verification": "valid"}})
-	event := f.c.Post("/endpoints/"+ep+"/send", map[string]any{"body": "{}", "signing": map[string]string{"provider": "stripe"}}).Want(200).Str("event_id")
+	const fixtureKey = "fixture-key"
+	f.c.Post("/endpoints/"+ep+"/secrets", map[string]string{"secret": fixtureKey, "use_class": "verification_only"}).Want(201)
+	headers, err := signature.Sign(signature.Policy{Provider: signature.Stripe}, fixtureKey, signature.SignInput{Body: []byte("{}"), Timestamp: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, event := send(t, ingress, "{}", headers)
 	f.waitDeliveries("&event_id="+event, "succeeded", 1, 10*time.Second)
 	// A saved signature gate can use the trusted verdict. A CEL expression
 	// still receives the projected event, even on an otherwise identical route.

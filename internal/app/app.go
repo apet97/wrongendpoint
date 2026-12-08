@@ -23,7 +23,6 @@ import (
 	"github.com/apet97/wrongendpoint/internal/live"
 	"github.com/apet97/wrongendpoint/internal/mock"
 	"github.com/apet97/wrongendpoint/internal/outbound"
-	"github.com/apet97/wrongendpoint/internal/secrets"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/web"
 )
@@ -48,7 +47,8 @@ func NewLogger(cfg *config.Config) *slog.Logger {
 func OutboundPolicy(cfg *config.Config) outbound.Policy {
 	return outbound.Policy{Mode: cfg.Outbound.Mode, AllowCIDRs: cfg.Outbound.AllowCIDRs, DenyCIDRs: cfg.Outbound.DenyCIDRs,
 		AllowPorts: cfg.Outbound.AllowPorts, RequireHTTPS: cfg.Outbound.RequireHTTPS, AllowHosts: cfg.Outbound.AllowHosts,
-		AllowURLPrefixes: cfg.Outbound.AllowURLPrefixes}
+		AllowURLPrefixes: cfg.Outbound.AllowURLPrefixes, SelfReturnHost: cfg.SelfReturnHost, SelfReturnEndpoint: cfg.SelfReturnEndpoint,
+		SelfReturnPeers: cfg.SelfReturnPeers}
 }
 
 type App struct {
@@ -78,21 +78,36 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	}
 	a := &App{Config: cfg, Log: log, Pool: pool}
 	if !opts.SkipMigrate {
-		applied, err := db.Migrate(ctx, pool)
-		if err != nil {
-			pool.Close()
-			return nil, fmt.Errorf("migrate: %w", err)
-		}
-		for _, name := range applied {
-			log.Info("applied migration", "migration", name)
+		current, expected, err := db.SchemaVersion(ctx, pool)
+		if err != nil || current != expected {
+			applied, err := db.Migrate(ctx, pool)
+			if err != nil {
+				pool.Close()
+				return nil, fmt.Errorf("migrate: %w", err)
+			}
+			for _, name := range applied {
+				log.Info("applied migration", "migration", name)
+			}
 		}
 	}
-	box, err := secrets.New(cfg.SecretKey)
+	if _, err := db.ExecutionAccess(ctx, pool, cfg.CutoverGeneration); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("check execution generation: %w", err)
+	}
+	box, err := cfg.EncryptionBox()
 	if err != nil {
 		pool.Close()
 		return nil, err
 	}
 	a.Store = store.New(pool, box, cfg)
+	if err := a.Store.LoadCaptureBudget(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("check capture budget: %w", err)
+	}
+	if err := a.Store.CheckEncryptionKeys(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("check encryption keyring: %w", err)
+	}
 	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
 		complete, err := store.SetupComplete(ctx, pool)
 		if err != nil {
@@ -163,6 +178,15 @@ func (a *App) Close() {
 }
 
 func (a *App) Run(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	if a.Config.WorkerHealthSocket != "" {
+		health, err := a.startWorkerHealth(ctx)
+		if err != nil {
+			return err
+		}
+		defer health.Close()
+	}
 	var wg sync.WaitGroup
 	errc := make(chan error, 4)
 	bg, cancelBG := context.WithCancel(context.WithoutCancel(ctx))
@@ -238,6 +262,7 @@ func (a *App) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	case runErr = <-errc:
 	}
+	stop()
 	a.Log.Info("shutting down")
 	if srv != nil {
 		sctx, cancel := context.WithTimeout(context.Background(), a.Config.ShutdownGrace)

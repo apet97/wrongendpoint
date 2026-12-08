@@ -44,6 +44,12 @@ curl -X POST -H 'Content-Type: application/json' -d '{"hello":"world"}' <endpoin
 
 The event appears in the inbox without a page reload.
 
+## Recover a test request or alert with a lost response
+
+Send an `Idempotency-Key` with destination tests or runs of saved destination tests. Reuse the same key to recover the operation without another request to the receiver. For a saved test, a caller with test history access receives the recorded result when available, including its assertions. If the result is unavailable, recovery returns the receiver operation and its disposition. The response includes the operation and transmission IDs when a transmission was reserved. Alert operations use the ID of their firing in alert history.
+
+A workspace administrator with `effects:reconcile` can find held synchronous operations at `GET /api/v1/effects/held`. The receiver gets the operation ID, transmission ID and generation in the `X-WrongEndpoint-Effect-Id`, `X-WrongEndpoint-Transmission-Id` and `X-WrongEndpoint-Effect-Generation` headers. These identify the exact send in the independent receipt for `POST /api/v1/effects/{id}/reconcile`. A hold stays open until a valid receipt establishes whether the receiver applied the request.
+
 ## TLS and a public hostname
 
 `deploy/compose.caddy.yml` adds Caddy with automatic certificates. Use two hostnames: one

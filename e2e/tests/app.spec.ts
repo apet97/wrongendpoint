@@ -110,6 +110,7 @@ test.describe('signed in', () => {
 
     await page.goto('/app/settings/tokens');
     await page.getByRole('button', { name: 'New token' }).click();
+    await expect(page.getByLabel('destinations:verify', { exact: true })).toBeVisible();
     await page.getByLabel('Name', { exact: true }).fill('Audited agent');
     await page.getByLabel('Require independent approval for writes').check();
     await page.getByRole('button', { name: 'Read only', exact: true }).click();
@@ -121,12 +122,93 @@ test.describe('signed in', () => {
     await expectAccessible(page, 'agent token settings');
   });
 
+  test('manage environments and rotate an auth profile credential', async ({ page, baseURL }) => {
+    await page.goto('/app/settings/environments');
+    await page.getByLabel('Environment name').fill('Profile staging');
+    await page.getByRole('button', { name: 'Create environment' }).click();
+    await expect(page.getByText('Profile staging', { exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Secrets' }).click();
+    await page.getByRole('button', { name: 'New credential' }).click();
+    let dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Credential name').fill('Profile credential');
+    await dialog.getByLabel('Token', { exact: true }).fill('synthetic-profile-value');
+    await dialog.getByRole('button', { name: 'Create credential' }).click();
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', { name: 'New auth profile' }).click();
+    dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Profile name').fill('Profile receiver');
+    await dialog.getByLabel('Allowed origin').fill(baseURL!);
+    await dialog.getByLabel('Credential revision').selectOption({ label: 'Profile credential · revision 1' });
+    await dialog.getByRole('button', { name: 'Save profile' }).click();
+    await expect(dialog).toBeHidden();
+    await page.reload();
+    await expect(page.getByText('Profile receiver', { exact: true })).toBeVisible();
+    await expect(page.getByText('synthetic-profile-value')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Rotate Profile credential' }).click();
+    await dialog.getByLabel('Token', { exact: true }).fill('synthetic-profile-replacement');
+    await dialog.getByRole('button', { name: 'Rotate credential', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Test Profile receiver' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Edit Profile receiver' }).click();
+    await dialog.getByRole('button', { name: 'Save profile' }).click();
+    await expect(page.getByRole('button', { name: 'Test Profile receiver' })).toBeEnabled();
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+    const create = async (path: string, data: object) => {
+      const response = await page.request.post(`/api/v1${path}`, { headers, data });
+      expect(response.status()).toBe(201);
+      return response.json();
+    };
+    const mock = await create('/mocks', { name: 'Profile proof receiver' });
+    const verified = await create('/destinations', { name: 'Paginated verified receiver', url: mock.url });
+    await create(`/mocks/${mock.id}/rules`, { name: 'Ownership proof', method: 'POST', path: '/', responses: [
+      { status: 204, headers: { 'X-Wrongendpoint-Verification': verified.verification_code } },
+    ] });
+    await page.goto(`/app/destinations/${verified.id}`);
+    await page.getByRole('button', { name: 'Verify now' }).click();
+    await expect.poll(async () => {
+      const response = await page.request.get(`/api/v1/destinations/${verified.id}`, { headers });
+      return (await response.json()).verification_method;
+    }).toBe('challenge');
+    await page.goto('/app/settings/environments');
+    await page.getByRole('tab', { name: 'Secrets' }).click();
+    const newer: string[] = [];
+    try {
+      for (let start = 0; start < 50; start += 10) {
+        const rows = await Promise.all(Array.from({ length: 10 }, (_, offset) => {
+          const i = start + offset;
+          return create('/destinations', { name: `Unverified profile picker fixture ${i}`, url: `${mock.url}/other-${i}` });
+        }));
+        newer.push(...rows.map(row => row.id));
+      }
+      await page.getByRole('button', { name: 'Test Profile receiver' }).click();
+      await expect(dialog.getByLabel('Verified destination')).toContainText('No verified destinations');
+      await dialog.getByRole('button', { name: 'Next destinations' }).click();
+      const picker = dialog.getByLabel('Verified destination');
+      await expect(picker.locator('option').filter({ hasText: 'Paginated verified receiver' })).toHaveCount(1);
+      await picker.selectOption({ label: 'Paginated verified receiver' });
+      await expect(dialog.getByRole('button', { name: 'Send test request' })).toBeEnabled();
+      await expectAccessible(page, 'paginated profile receiver picker');
+      await dialog.getByRole('button', { name: 'Send test request' }).click();
+      await dialog.getByRole('button', { name: 'Reveal test outcome' }).click();
+      await expect(dialog.getByRole('status')).toContainText('HTTP 204');
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    } finally {
+      for (let start = 0; start < newer.length; start += 10) {
+        await Promise.all(newer.slice(start, start + 10).map(id =>
+          page.request.delete(`/api/v1/destinations/${id}`, { headers, timeout: 5000 })));
+      }
+    }
+    await expectAccessible(page, 'environment secrets and auth profiles');
+  });
+
   test('create an endpoint, receive an event live and inspect it', async ({ page, request }) => {
     await page.goto('/app/inbox');
     await page.getByRole('button', { name: 'New endpoint' }).click();
     await page.getByLabel('Name').fill('GitHub staging');
     await page.getByLabel('Signature verification').selectOption('github');
     await page.getByLabel('Signing secret').fill('e2e-github-secret');
+    await page.getByLabel('Key purpose').selectOption('test_signing');
     await page.getByRole('button', { name: 'Create endpoint' }).click();
     await expect(page.getByRole('heading', { name: 'Waiting for the first request' })).toBeVisible();
     state.endpointId = page.url().split('/').pop()!;
@@ -347,6 +429,7 @@ test.describe('signed in', () => {
       await expect(page.getByRole('heading', { name })).toBeVisible();
     };
     await createDestination('Order service', `${state.mockUrl}/ok`);
+    await expect(page.getByLabel('Destination detail').getByText('Ownership proof')).toBeVisible();
     await page.getByRole('button', { name: 'Send test request' }).click();
     await expect(page.getByRole('heading', { name: 'Test request' })).toBeVisible();
     await expect(page.getByLabel('Destination detail').getByText('200').first()).toBeVisible();
@@ -973,6 +1056,66 @@ test.describe('signed in', () => {
     expect(deleted.request().postDataJSON()).toEqual({ event_ids: [ids.amber] });
     await page.goBack();
     await expectSearch('violet');
+  });
+
+  test('rotate a production verification key and keep test signing separate', async ({ page, request }) => {
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+    await page.goto('/app/inbox');
+    await page.getByRole('button', { name: 'New endpoint' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name', { exact: true }).fill('Production GitHub rotation');
+    await dialog.getByLabel('Signature verification').selectOption('github');
+    await expect(dialog.getByLabel('Key purpose')).toHaveValue('verification_only');
+    await dialog.getByLabel('Signing secret').fill('browser-production-key-1');
+    const created = page.waitForResponse(r => r.url().endsWith('/api/v1/endpoints') && r.request().method() === 'POST');
+    await dialog.getByRole('button', { name: 'Create endpoint' }).click();
+    const reply = await created;
+    expect(reply.status()).toBe(201);
+    const endpoint = await reply.json();
+    const mock = await (await page.request.post('/api/v1/mocks', { headers, data: { name: 'Provider rotation receiver' } })).json();
+    const rule = await page.request.post(`/api/v1/mocks/${mock.id}/rules`, {
+      headers, data: { name: 'Accept provider', method: 'POST', path: '/', responses: [{ status: 204 }] },
+    });
+    expect(rule.status()).toBe(201);
+    const dest = await (await page.request.post('/api/v1/destinations', { headers, data: { name: 'Provider rotation destination', url: mock.url } })).json();
+    const route = await page.request.post('/api/v1/routes', { headers, data: {
+      name: 'Provider rotation route', endpoint_id: endpoint.id, destination_ids: [dest.id], filter: { verification: 'valid' },
+    } });
+    expect(route.status()).toBe(201);
+    const send = async (key: string) => {
+      const body = '{"fixture":"github"}';
+      const signature = 'sha256=' + createHmac('sha256', key).update(body).digest('hex');
+      const response = await request.post(endpoint.url, { headers: { 'X-Hub-Signature-256': signature }, data: body });
+      expect(response.status()).toBe(200);
+      return response.headers()['x-wrongendpoint-event-id'];
+    };
+    const expectDelivery = async (event: string) => {
+      await expect.poll(async () => {
+        const rows = await (await page.request.get('/api/v1/deliveries', { headers, params: { event_id: event } })).json();
+        return rows.items.map((item: { status: string }) => item.status);
+      }).toEqual(['succeeded']);
+    };
+    await expectDelivery(await send('browser-production-key-1'));
+    await page.goto(`/app/inbox/${endpoint.id}/settings?tab=verification`);
+    const purpose = page.getByLabel('Key purpose');
+    await expect(purpose).toHaveValue('verification_only');
+    await page.getByLabel('New signing secret').fill('browser-production-key-2');
+    await page.getByLabel('Grace period in hours').fill('0');
+    const rotated = page.waitForResponse(r => r.url().endsWith('/secrets') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: /Rotate: expire same-purpose keys/ }).click();
+    expect((await rotated).status()).toBe(201);
+    await purpose.selectOption('test_signing');
+    await page.getByLabel('New signing secret').fill('browser-diagnostic-key');
+    const added = page.waitForResponse(r => r.url().endsWith('/secrets') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    expect((await added).status()).toBe(201);
+    await expect(page.getByRole('cell', { name: 'Test signing' })).toBeVisible();
+    await expectDelivery(await send('browser-production-key-2'));
+    const diagnostic = await send('browser-diagnostic-key');
+    const rows = await (await page.request.get('/api/v1/deliveries', { headers, params: { event_id: diagnostic } })).json();
+    expect(rows.items).toEqual([]);
+    await expectAccessible(page, 'endpoint key purpose and rotation');
   });
 
   test('sign out ends the session', async ({ page }) => {

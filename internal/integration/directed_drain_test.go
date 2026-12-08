@@ -161,18 +161,40 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	}
 
 	var mu sync.Mutex
+	proofs := make(map[string]string)
 	seen := make(map[string]bool, backlog)
-	var active, peak, bad, sends int
+	var active, peak, badPath, missingID, duplicateID, lateAttempt, sends int
 	var service time.Duration
 	sink := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Wrongendpoint-Verification-Request") == "1" {
+			mu.Lock()
+			code := proofs[r.URL.Path]
+			mu.Unlock()
+			if code == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("X-Wrongendpoint-Verification", code)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		started := time.Now()
 		id := r.Header.Get("X-Wrongendpoint-Delivery-Id")
 		mu.Lock()
 		active++
 		peak = max(peak, active)
 		sends++
-		if r.URL.Path != "/hook" || id == "" || seen[id] || r.Header.Get("X-Wrongendpoint-Attempt") != "1" {
-			bad++
+		if r.URL.Path != "/hook" {
+			badPath++
+		}
+		if id == "" {
+			missingID++
+		}
+		if seen[id] {
+			duplicateID++
+		}
+		if r.Header.Get("X-Wrongendpoint-Attempt") != "1" {
+			lateAttempt++
 		}
 		seen[id] = true
 		mu.Unlock()
@@ -248,11 +270,22 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	// Match the chaos destination inventory. Only /hook receives admitted
 	// work; the other two destinations are idle throughout this drain.
 	destination := func(name, path string, timeoutMS, slots int) string {
-		return f.destination(name, "http://"+receiver.Addr().String()+path, map[string]any{
+		id := f.destination(name, "http://"+receiver.Addr().String()+path, map[string]any{
 			"timeout_ms": timeoutMS, "max_concurrency": slots,
 			"retry_policy": map[string]any{"max_attempts": 6, "initial_backoff_ms": 100, "max_backoff_ms": 1000, "multiplier": 2,
 				"jitter": 0.2, "max_age_seconds": 86400, "retry_on_status": []string{"5xx", "429"}, "retry_on_network_error": true},
 		})
+		ps := "/destinations/" + id
+		d := f.c.Get(ps).Want(200)
+		if d.Map()["verified"] != true {
+			mu.Lock()
+			proofs[path] = d.Str("verification_code")
+			mu.Unlock()
+			if v := f.c.Post(ps+"/verify", nil).Want(200).Map(); v["verified"] != true || v["method"] != "challenge" {
+				t.Fatal("directed sink ownership challenge failed")
+			}
+		}
+		return id
 	}
 	dest := destination("directed receiver", "/hook", 1000, 32)
 	destination("late success", "/late", 30000, 4)
@@ -428,10 +461,10 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	}
 	cancelLive()
 	mu.Lock()
-	receiverOK := sends == backlog && len(seen) == backlog && bad == 0 && peak <= 32
+	receiverOK := sends == backlog && len(seen) == backlog && badPath+missingID+duplicateID+lateAttempt == 0 && peak <= 32
 	raw, err := json.Marshal(map[string]any{"binary_sha256": fmt.Sprintf("%x", hash.Sum(nil)),
 		"api_transport": apiSocket.Mode(), "seed": seed, "offered": backlog, "acknowledged": acked.Load(), "start": startCounts, "end": end,
-		"elapsed_seconds": elapsed.Seconds(), "last_live_sample": lastLive, "final_observation_missing": end == nil, "sink_requests": sends, "sink_peak": peak, "sink_service_seconds": service.Seconds()})
+		"elapsed_seconds": elapsed.Seconds(), "last_live_sample": lastLive, "final_observation_missing": end == nil, "sink_requests": sends, "sink_peak": peak, "sink_service_seconds": service.Seconds(), "sink_wrong_path": badPath, "sink_missing_identity": missingID, "sink_duplicate_identity": duplicateID, "sink_non_first_attempt": lateAttempt})
 	mu.Unlock()
 	if err != nil {
 		t.Fatal(err)

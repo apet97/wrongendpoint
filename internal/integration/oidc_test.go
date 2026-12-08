@@ -2,6 +2,10 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"testing"
 
@@ -9,6 +13,65 @@ import (
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/internal/testutil/oidcfixture"
 )
+
+func TestOIDCEgressRejectsDiscoveredPeer(t *testing.T) {
+	other := newSink(t)
+	issuer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		issuerURL := "http://" + r.Host
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": issuerURL, "authorization_endpoint": issuerURL + "/authorize",
+			"token_endpoint": other.URL + "/token", "jwks_uri": other.URL + "/keys",
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	}))
+	issuer.Start()
+	defer issuer.Close()
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) {
+		c.OIDC = config.OIDCConfig{Issuer: issuer.URL, ClientID: "fixture", ClientSecret: "fixture"}
+	}})
+	if code := f.env.NewClient().Post("/auth/oidc/start", nil).Want(503).Code(); code != "oidc_unavailable" {
+		t.Fatalf("discovered origin returned %s", code)
+	}
+	if other.Count() != 0 {
+		t.Fatal("unapproved identity provider received traffic")
+	}
+}
+
+func TestOIDCEgressHardDenyOverridesIssuerAllowance(t *testing.T) {
+	issuer, err := oidcfixture.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer issuer.Close()
+	loopback := netip.MustParsePrefix("127.0.0.0/8")
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) {
+		c.Outbound.DenyCIDRs = []netip.Prefix{loopback}
+		c.OIDC = config.OIDCConfig{Issuer: issuer.URL, ClientID: "fixture-client", ClientSecret: "fixture-secret", AllowCIDRs: []netip.Prefix{loopback}}
+	}})
+	f.env.NewClient().Post("/auth/oidc/start", nil).Want(503)
+	discovery, tokens, keys := issuer.Calls()
+	if discovery+tokens+keys != 0 {
+		t.Fatalf("denied issuer received %d connections", discovery+tokens+keys)
+	}
+}
+
+func TestOIDCEgressApprovedIssuerRefreshesPublishedKeys(t *testing.T) {
+	proxy := newSink(t)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	f, issuer := oidcEnv(t, false)
+	first := f.env.NewClient()
+	first.Post("/auth/oidc/complete", approveOIDC(t, first)).Want(200)
+	issuer.Set(oidcfixture.Options{Algorithm: "ES256", PublishedKey: true})
+	second := f.env.NewClient()
+	second.Post("/auth/oidc/complete", approveOIDC(t, second)).Want(200)
+	discovery, tokens, keys := issuer.Calls()
+	if discovery != 1 || tokens != 2 || keys != 2 || proxy.Count() != 0 {
+		t.Fatalf("OIDC discovery=%d token sends=%d JWKS queries=%d proxy=%d", discovery, tokens, keys, proxy.Count())
+	}
+}
 
 func oidcEnv(t *testing.T, signup bool) (*fixture, *oidcfixture.Issuer) {
 	t.Helper()
