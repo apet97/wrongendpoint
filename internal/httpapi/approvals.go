@@ -194,11 +194,24 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	switch a.operation {
+	case "create-replay", "send-to-endpoint", "test-auth-profile", "run-test-suite":
+		if err := s.store.RecordExecutionApproval(ctx, p.WorkspaceID, a.nonce, a.approverID, a.revision, a.expiresAt, a.budget); err != nil {
+			return err
+		}
+	}
 	if err := s.store.InsertAudit(ctx, db, store.AuditRecord{WorkspaceID: p.WorkspaceID, ActorID: p.ActorID(), ActorType: string(p.Kind), Action: "approval.use", TargetType: "operation", TargetID: a.operation, RequestID: infoFrom(ctx).ID, Detail: map[string]any{"approver_id": a.approverID, "budget": a.budget, "revision": rev}}); err != nil {
 		return newError(503, "audit_unavailable", "The required approval audit could not be saved.")
 	}
 	return nil
 }
+func approvedDispatchContext(ctx context.Context) context.Context {
+	if a, _ := ctx.Value(approvalKey{}).(*approvalUse); a != nil && a.approverID != "" {
+		return store.WithExecutionApproval(ctx, a.nonce)
+	}
+	return ctx
+}
+
 func approvalBudget(ctx context.Context) (int, bool) {
 	a, ok := ctx.Value(approvalKey{}).(*approvalUse)
 	if !ok {

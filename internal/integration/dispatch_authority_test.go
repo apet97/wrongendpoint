@@ -480,7 +480,7 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 		t.Fatalf("missing receiver fixture: %v", err)
 	}
 	applied, err := db.Migrate(ctx, pool)
-	if err != nil || len(applied) != len(migrations)-15 || len(applied) < 4 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" || applied[3] != "0019_api_compatibility" {
+	if !errors.Is(err, db.ErrCutoverClosed) || len(applied) != 4 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" || applied[3] != "0019_api_compatibility" {
 		t.Fatalf("upgrade applied %v: %v", applied, err)
 	}
 	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || !hidden {
@@ -503,6 +503,15 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM action_approvals`).Scan(&grants); err != nil || grants != 0 {
 		t.Fatal("historical self-approval survived")
 	}
+	// The ordinary path stops at the historical boundary while the reader
+	// is live. The dedicated cutover integration test checks the executable
+	// fence. Advance this compatibility fixture explicitly so the assertions
+	// below can also inspect the current API and historical projection.
+	for _, m := range migrations[19:] {
+		exec(m.SQL)
+		exec(`INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name)
+	}
+	exec(`UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()`)
 	applied, err = db.Migrate(ctx, pool)
 	if err != nil || len(applied) != 0 {
 		t.Fatalf("reapplied on restart: %v %v", applied, err)

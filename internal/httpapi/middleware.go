@@ -135,7 +135,8 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		return
 	}
 	write := approvalWrite(r.Method, readOnly)
-	if bound || r.Header.Get(approvalHeader) != "" || (p.ApprovalRequired && write) {
+	deferApproval := r.Header.Get("Idempotency-Key") != "" && durableIdempotencyOperation(ctx.Operation().OperationID)
+	if bound || r.Header.Get(approvalHeader) != "" || (p.ApprovalRequired && write && !deferApproval) {
 		original, _ := humago.Unwrap(ctx)
 		use, e := bindApproval(original, ctx.Operation().OperationID)
 		if e != nil {
@@ -181,9 +182,14 @@ func (c *captureContext) Unwrap() huma.Context { return c.humaContext }
 
 type replayStartKey struct{}
 
+func durableIdempotencyOperation(op string) bool {
+	return op == "create-replay" || op == "send-to-endpoint" || op == "test-auth-profile"
+}
+
 func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 	isReplay := ctx.Operation().OperationID == "create-replay"
-	if _, bound := approvalBudget(ctx.Context()); bound && !isReplay {
+	durable := durableIdempotencyOperation(ctx.Operation().OperationID)
+	if _, bound := approvalBudget(ctx.Context()); bound && !durable {
 		next(ctx)
 		return
 	}
@@ -218,12 +224,21 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 
 	c := ctx.Context()
 	start := store.StartIdentity{WorkspaceID: p.WorkspaceID, Actor: p.ActorID(), Key: key, RequestHash: hash}
+	legacyStart := start
+	if durable {
+		start.Key = "sha256:" + digest([]byte(key))
+	}
 	var (
 		stored     *store.IdempotentRequest
 		generation string
 	)
-	if isReplay {
+	if durable {
 		stored, err = s.store.LookupStart(c, start)
+		// Existing installations may still have a response bound to a raw
+		// pre-upgrade key. Honor it through its normal retention window.
+		if err == nil && stored == nil {
+			stored, err = s.store.LookupStart(c, legacyStart)
+		}
 	} else {
 		generation, stored, err = s.store.BeginIdempotent(c, start)
 	}
@@ -237,6 +252,9 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 		return
 	case stored != nil && !bytes.Equal(stored.RequestHash, hash):
 		s.writeHumaError(ctx, newError(http.StatusConflict, "idempotency_key_reused", "This Idempotency-Key was already used with a different request."))
+		return
+	case isReplay && stored != nil && stored.AwaitingApproval:
+		next(huma.WithValue(ctx, replayStartKey{}, start))
 		return
 	case stored != nil && stored.Status == nil:
 		ctx.SetHeader("Retry-After", "1")
@@ -256,6 +274,17 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 				return
 			}
 		}
+		if ctx.Operation().OperationID == "send-to-endpoint" {
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/endpoints/"), "/send")
+			if _, err := s.store.GetEndpoint(c, p.WorkspaceID, id); err != nil {
+				problem, ok := s.mapStoreErr(err, "endpoint").(*Error)
+				if !ok {
+					problem = newError(http.StatusServiceUnavailable, "", "The endpoint could not be checked.")
+				}
+				s.writeHumaError(ctx, problem)
+				return
+			}
+		}
 		if *stored.Status >= 400 {
 			ctx.SetHeader("Content-Type", "application/problem+json")
 		} else {
@@ -266,7 +295,7 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 		ctx.BodyWriter().Write(stored.Response) //nolint:errcheck
 		return
 	}
-	if isReplay {
+	if durable {
 		next(huma.WithValue(ctx, replayStartKey{}, start))
 		return
 	}

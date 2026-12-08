@@ -152,6 +152,53 @@ test.describe('signed in', () => {
     await page.getByRole('button', { name: 'Edit Profile receiver' }).click();
     await dialog.getByRole('button', { name: 'Save profile' }).click();
     await expect(page.getByRole('button', { name: 'Test Profile receiver' })).toBeEnabled();
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+    const create = async (path: string, data: object) => {
+      const response = await page.request.post(`/api/v1${path}`, { headers, data });
+      expect(response.status()).toBe(201);
+      return response.json();
+    };
+    const mock = await create('/mocks', { name: 'Profile proof receiver' });
+    const verified = await create('/destinations', { name: 'Paginated verified receiver', url: mock.url });
+    await create(`/mocks/${mock.id}/rules`, { name: 'Ownership proof', method: 'POST', path: '/', responses: [
+      { status: 204, headers: { 'X-Wrongendpoint-Verification': verified.verification_code } },
+    ] });
+    await page.goto(`/app/destinations/${verified.id}`);
+    await page.getByRole('button', { name: 'Verify now' }).click();
+    await expect.poll(async () => {
+      const response = await page.request.get(`/api/v1/destinations/${verified.id}`, { headers });
+      return (await response.json()).verification_method;
+    }).toBe('challenge');
+    await page.goto('/app/settings/environments');
+    await page.getByRole('tab', { name: 'Secrets' }).click();
+    const newer: string[] = [];
+    try {
+      for (let start = 0; start < 50; start += 10) {
+        const rows = await Promise.all(Array.from({ length: 10 }, (_, offset) => {
+          const i = start + offset;
+          return create('/destinations', { name: `Unverified profile picker fixture ${i}`, url: `${mock.url}/other-${i}` });
+        }));
+        newer.push(...rows.map(row => row.id));
+      }
+      await page.getByRole('button', { name: 'Test Profile receiver' }).click();
+      await expect(dialog.getByLabel('Verified destination')).toContainText('No verified destinations');
+      await dialog.getByRole('button', { name: 'Next destinations' }).click();
+      const picker = dialog.getByLabel('Verified destination');
+      await expect(picker.locator('option').filter({ hasText: 'Paginated verified receiver' })).toHaveCount(1);
+      await picker.selectOption({ label: 'Paginated verified receiver' });
+      await expect(dialog.getByRole('button', { name: 'Send test request' })).toBeEnabled();
+      await expectAccessible(page, 'paginated profile receiver picker');
+      await dialog.getByRole('button', { name: 'Send test request' }).click();
+      await dialog.getByRole('button', { name: 'Reveal test outcome' }).click();
+      await expect(dialog.getByRole('status')).toContainText('HTTP 204');
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    } finally {
+      for (let start = 0; start < newer.length; start += 10) {
+        await Promise.all(newer.slice(start, start + 10).map(id =>
+          page.request.delete(`/api/v1/destinations/${id}`, { headers, timeout: 5000 })));
+      }
+    }
     await expectAccessible(page, 'environment secrets and auth profiles');
   });
 

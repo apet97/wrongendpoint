@@ -119,14 +119,19 @@ These are read by `docker-compose.yml`, not by the server.
 | `WRONGENDPOINT_TOKEN` | API token |
 | `WRONGENDPOINT_SIGNING_SECRET` | Signing secret for `wrongendpoint test run` |
 
+Manual destination verification performs the ownership challenge even when
+ordinary delivery is configured to allow unverified destinations. Auth profile
+tests require a current positive proof.
+
 ### Quiesced execution cutover
 
-Fresh schemas can start profile tests immediately. Existing schemas install the
-compatible tables first and require a signed cutover before admitting the new
-execution owner. Close ingress and egress, stop the old roles and disable
+Fresh schemas provision the execution tables in one transaction. An existing
+schema can apply compatible migrations through version 19. The ordinary
+`migrate` and `serve` commands stop at that boundary until the signed cutover
+has migrated and activated the installation. Close ingress and egress, stop the old roles and disable
 automatic restart before cutover. Revoke baseline logins and terminate remaining
-connections. Transfer the application schema to a dedicated migrator. The
-migrator needs `pg_read_all_stats` and permission to execute
+connections. Transfer the application schema and its tables, sequences, and
+functions to a dedicated migrator. The migrator needs `pg_read_all_stats` and permission to execute
 `pg_control_system()`. Runtime credentials need read access to
 `execution_cutover` and `encryption_state` alongside ordinary data-plane grants.
 
@@ -140,7 +145,11 @@ base64 Ed25519 public key. Each proof is a JSON object containing base64
 bindings throughout the cutover and an expiry within 15 minutes.
 
 The migration holds previously attempted legacy work whose receiver outcome
-cannot be proved. If a phase fails after close, execution stays closed. Start
+cannot be proved. Find it under Deliveries → Held or list deliveries with
+`status=held`. Submit a signed receipt to `POST /effects/{id}/reconcile` with
+action `delivery.upgrade`, the delivery ID, its latest attempt ID, the cutover
+generation, and either `applied` or `no_effect`. Settlement preserves the
+delivery and attempt history. If a phase fails after close, execution stays closed. Start
 the new runtime using the signed generation in `WE_CUTOVER_GENERATION` after
 activation. Keep the baseline roles fenced.
 
@@ -176,6 +185,11 @@ payload and submit it with its signature in the same envelope format as the
 cutover proof. Include the workspace, effect, transmission and generation IDs,
 action, disposition and expiry. The authorized admin also needs
 `effects:reconcile` when using an API token.
+
+For a named auth profile test, an administrator with `receiver-results:reveal`
+and `destinations:read` can reveal the audited HTTP classification for 24
+hours. The classification distinguishes acceptance, credential rejection, and
+other receiver errors.
 
 For an independently registered deduplicating receiver, a signed receipt
 may specify `authorize_retry` with a `deduplication` object. The object binds

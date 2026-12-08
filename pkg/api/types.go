@@ -488,7 +488,7 @@ type Delivery struct {
 	ReplayID         *string    `json:"replay_id,omitempty" format:"uuid"`
 	SourceDeliveryID *string    `json:"source_delivery_id,omitempty" format:"uuid" doc:"Delivery this one was replayed from."`
 	Trigger          string     `json:"trigger" enum:"route,replay" doc:"route: created when the event arrived. replay: created by an explicit replay."`
-	Status           string     `json:"status" enum:"pending,running,succeeded,dead,cancelled"`
+	Status           string     `json:"status" enum:"pending,running,succeeded,dead,cancelled,held"`
 	AttemptCount     int        `json:"attempt_count"`
 	MaxAttempts      int        `json:"max_attempts"`
 	NextAttemptAt    time.Time  `json:"next_attempt_at"`

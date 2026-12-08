@@ -5,7 +5,10 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/apet97/wrongendpoint/bench/recovery"
 	"net/url"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,21 +65,54 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 		clone.User = url.UserPassword(role, password)
 		return clone.String()
 	}
-	pool, err := db.Connect(ctx, roleURL(migrator), 1)
+	move := cutoverFixtureConn(t, ctx, roleURL(migrator))
+	defer move.Close(context.Background())
+	migrations, err := db.Migrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Migrate(ctx, pool); err != nil {
-		pool.Close()
+	if _, err := move.Exec(ctx, `CREATE TABLE schema_migrations(version integer PRIMARY KEY,name text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
-	pool.Close()
-	move := cutoverFixtureConn(t, ctx, roleURL(migrator))
-	defer move.Close(context.Background())
+	for _, m := range migrations[:19] {
+		if _, err := move.Exec(ctx, m.SQL); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := move.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := move.Exec(ctx, "GRANT USAGE ON SCHEMA "+quoted(schema)+" TO "+quoted(baseline)+
+		"; GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA "+quoted(schema)+" TO "+quoted(baseline)); err != nil {
+		t.Fatal(err)
+	}
 	old := cutoverFixtureConn(t, ctx, roleURL(baseline))
 	defer old.Close(context.Background())
-	if _, err := move.Exec(ctx, "GRANT SELECT ON execution_cutover TO "+quoted(runtime)); err != nil {
-		t.Fatal(err)
+	assertBaselineAccess := func() {
+		var present int
+		if err := old.QueryRow(ctx, `SELECT count(*) FROM workspaces`).Scan(&present); err != nil {
+			t.Fatalf("live baseline role lacks application table access: %v", err)
+		}
+	}
+	assertBaselineAccess()
+	bin := filepath.Join(t.TempDir(), "wrongendpoint-server")
+	if output, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/wrongendpoint-server").CombinedOutput(); err != nil {
+		t.Fatalf("build migration entry points: %v %s", err, output)
+	}
+	for _, command := range []string{"migrate", "serve"} {
+		check, cancel := context.WithTimeout(ctx, 10*time.Second)
+		cmd := exec.CommandContext(check, bin, command)
+		cmd.Env = append(recovery.ServerEnv(roleURL(migrator), "http://127.0.0.1:8480", "8481", ids.Token(24)),
+			"WE_ROLE=api", "WE_LISTEN_ADDR=127.0.0.1:0")
+		output, err := cmd.CombinedOutput()
+		cancel()
+		if err == nil || !strings.Contains(string(output), db.ErrCutoverClosed.Error()) {
+			t.Fatalf("%s did not refuse the live baseline: %v %s", command, err, output)
+		}
+		var version int
+		if err := move.QueryRow(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&version); err != nil || version != 19 {
+			t.Fatalf("%s modified the baseline ledger: version %d, %v", command, version, err)
+		}
 	}
 	pub, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -84,7 +120,7 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	}
 	f := db.Fence{Phase: "close", Schema: schema, Generation: ids.New(), Migrator: migrator,
 		BaselineRoles: []string{baseline}, RuntimeRoles: []string{runtime}, ExpiresAt: time.Now().Add(5 * time.Minute)}
-	if err := move.QueryRow(ctx, `SELECT p.cluster_id,p.timeline,d.oid FROM execution_primary() p CROSS JOIN pg_database d WHERE d.datname=current_database()`).
+	if err := move.QueryRow(ctx, `SELECT p.system_identifier::text,left(pg_walfile_name(pg_current_wal_lsn()),8),d.oid FROM pg_control_system() p CROSS JOIN pg_database d WHERE d.datname=current_database()`).
 		Scan(&f.ClusterID, &f.Timeline, &f.DatabaseOID); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +146,7 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err == nil {
 		t.Fatal("cutover proceeded with an established baseline connection")
 	}
+	assertBaselineAccess()
 	old.Close(ctx)
 	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err != nil {
 		t.Fatalf("close after draining the roles: %v", err)
@@ -127,6 +164,9 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	}
 	f.Phase = "migrate"
 	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := move.Exec(ctx, "GRANT SELECT ON execution_cutover TO "+quoted(runtime)); err != nil {
 		t.Fatal(err)
 	}
 	f.Phase = "activate"

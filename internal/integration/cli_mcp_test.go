@@ -152,8 +152,12 @@ func TestCLI(t *testing.T) {
 	sink := newSink(t)
 	r.ok("destinations", "create", "ci-sink", sink.URL, "--max-attempts", "2")
 	r.ok("routes", "create", "GitHub CI", "--to", "ci-sink", "--filter", `headers["x-github-event"] == "push"`, "--body", `{"repo": body.repository.full_name}`)
-	var routed map[string]any
-	r.jsonOut(&routed, "send", "GitHub CI", "--template", "github.push", "--sign")
+	var diagnostic, routed map[string]any
+	r.jsonOut(&diagnostic, "send", "GitHub CI", "--template", "github.push", "--sign")
+	if diagnostic["verification_status"] != "valid" || diagnostic["route_count"] != float64(0) {
+		t.Fatal("CLI test signing did not verify without routing")
+	}
+	r.jsonOut(&routed, "send", "GitHub CI", "--template", "github.push")
 	f.waitDeliveries("&event_id="+routed["event_id"].(string), "succeeded", 1, 10*time.Second)
 	if got := string(sink.Requests()[0].Body); got != `{"repo":"acme-example/checkout-service"}` {
 		t.Fatalf("transformed delivery: %s", got)

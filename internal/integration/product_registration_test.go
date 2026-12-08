@@ -26,6 +26,7 @@ var handlerAudits = []string{
 	"revoke-auth-profile auth_profile.revoke",
 	"test-auth-profile auth_profile.test",
 	"reconcile-effect effect.reconcile",
+	"diagnose-auth-profile-effect auth_profile.receiver_diagnose",
 	"reveal-delivery-receiver delivery.receiver_reveal",
 	"diagnose-delivery delivery.receiver_diagnose",
 	"approve-agent-action approval.issue",
@@ -112,8 +113,7 @@ var transportSites = []string{
 	"pkg/client.do net/http.Client.Do", "pkg/client.Stream net/http.Client.Do",
 	"pkg/client.AgentGuide net/http.Client.Do", "pkg/client.ExportStream net/http.Client.Do",
 	"internal/cli.forward net/http.Client.Do", "internal/cli.runLocal net/http.Client.Do",
-	"internal/delivery.send outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
-	"internal/httpapi.registerRouting outbound.Client.Do", "internal/httpapi.runTestCase outbound.Client.Do",
+	"internal/delivery.SendDestination outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
 	"internal/httpapi.verifyOwnership outbound.Client.Do", "internal/httpapi.verifyOwnership outbound.Client.Do",
 }
 

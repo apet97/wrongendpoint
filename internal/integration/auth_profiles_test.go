@@ -15,7 +15,8 @@ import (
 func TestAuthProfileCredentialLifecycleAndProjection(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.DestinationVerification = "required" }})
 	var code, credential atomic.Value
-	var requests atomic.Int32
+	var requests, receiverStatus atomic.Int32
+	receiverStatus.Store(401)
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Wrongendpoint-Verification-Request") == "1" {
 			w.Header().Set("X-Wrongendpoint-Verification", code.Load().(string))
@@ -28,7 +29,7 @@ func TestAuthProfileCredentialLifecycleAndProjection(t *testing.T) {
 			t.Error("receiver did not get the pinned credential")
 		}
 		w.Header().Set("X-Echo", got)
-		w.WriteHeader(418)
+		w.WriteHeader(int(receiverStatus.Load()))
 		_, _ = w.Write([]byte(`{"detail":{"ordinary":"` + got + `"}}`))
 	}))
 	defer sink.Close()
@@ -73,6 +74,17 @@ func TestAuthProfileCredentialLifecycleAndProjection(t *testing.T) {
 	if test.Str("outcome") != "protected" || bytes.Contains(test.Raw, []byte("first-test-credential")) || test.Str("id") == "" {
 		t.Fatal("use-only actor obtained receiver output")
 	}
+	diagnosticPath := "/effects/" + test.Str("id") + "/diagnostic"
+	use.Get(diagnosticPath).Want(403)
+	sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT reject_profile_diagnostic CHECK (action<>'auth_profile.receiver_diagnose') NOT VALID`)
+	f.c.Get(diagnosticPath).Want(503)
+	sqlExec(f, `ALTER TABLE audit_log DROP CONSTRAINT reject_profile_diagnostic`)
+	if got := f.c.Get(diagnosticPath).Want(200); got.Str("result") != "authentication_rejected" || got.Map()["http_status"] != float64(401) {
+		t.Fatal("credential rejection was not classified")
+	}
+	if recovered := use.Post(path+"/test-destination", input).Want(200); recovered.Str("id") != test.Str("id") || recovered.Str("outcome") != "protected" {
+		t.Fatal("same-key recovery did not preserve the protected rejection")
+	}
 	f.c.Post("/environment-secrets/"+reference+"/rotate", map[string]any{"revision": 1, "auth": auth("replacement-test-credential")}).Want(200)
 	use.Headers["Idempotency-Key"] = "profile-fixture-request-2"
 	use.Post(path+"/test-destination", input).Want(404)
@@ -81,7 +93,14 @@ func TestAuthProfileCredentialLifecycleAndProjection(t *testing.T) {
 	f.c.Patch(path, profile).Want(200)
 	input["revision"] = 2
 	credential.Store("Bearer replacement-test-credential")
-	use.Post(path+"/test-destination", input).Want(200)
+	receiverStatus.Store(500)
+	failed := use.Post(path+"/test-destination", input).Want(200)
+	if got := f.c.Get("/effects/" + failed.Str("id") + "/diagnostic").Want(200); got.Str("result") != "receiver_error" || got.Map()["http_status"] != float64(500) {
+		t.Fatal("receiver failure was not classified")
+	}
+	if got := use.Post(path+"/test-destination", input).Want(200); got.Str("id") != failed.Str("id") {
+		t.Fatal("receiver failure recovery repeated the effect")
+	}
 	f.c.Post(path+"/revoke", map[string]int{"revision": 2}).Want(200)
 	input["revision"] = 3
 	use.Headers["Idempotency-Key"] = "profile-fixture-request-3"

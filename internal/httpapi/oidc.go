@@ -39,7 +39,7 @@ func (s *Server) issuer(ctx context.Context) (*issuerRuntime, error) {
 	if err != nil || !config.OIDCURLAllowed(cfg.Issuer, true) {
 		return nil, newError(503, "oidc_unavailable", "The configured identity provider URL is invalid.")
 	}
-	policy := outbound.Policy{Origin: cfg.Issuer, RequireHTTPS: issuerURL.Scheme == "https", AllowCIDRs: cfg.AllowCIDRs}
+	policy := outbound.Policy{Origin: cfg.Issuer, RequireHTTPS: issuerURL.Scheme == "https", AllowCIDRs: cfg.AllowCIDRs, DenyCIDRs: s.cfg.Outbound.DenyCIDRs}
 	ip, _ := netip.ParseAddr(issuerURL.Hostname())
 	if ip.IsLoopback() || issuerURL.Hostname() == "localhost" {
 		policy.Mode = "local"

@@ -95,19 +95,41 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", migrationLockKey); err != nil {
 			return err
 		}
-		var phase string
-		if err := tx.QueryRow(ctx, `SELECT phase FROM execution_cutover FOR UPDATE`).Scan(&phase); err != nil {
+		var current int
+		if err := tx.QueryRow(ctx, `SELECT coalesce(max(version),0) FROM schema_migrations`).Scan(&current); err != nil {
 			return err
+		}
+		migrations, err := Migrations()
+		if err != nil {
+			return err
+		}
+		if current < lastBaselineMigration || current > len(migrations) {
+			return ErrCutoverClosed
 		}
 		if err := checkFenceDB(ctx, tx, f); err != nil {
 			return err
 		}
-		switch {
-		case f.Phase == "close" && phase == "legacy":
-			if _, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='closed',generation=$1,cluster_id=$2,timeline=$3,
-				database_oid=$4,migrator=$5,baseline_roles=$6,runtime_roles=$7`, f.Generation, f.ClusterID, f.Timeline,
-				f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles); err != nil {
+		if current < 24 && f.Phase == "close" {
+			if _, err := tx.Exec(ctx, migrations[23].SQL); err != nil {
 				return err
+			}
+		}
+		var phase string
+		if err := tx.QueryRow(ctx, `SELECT phase FROM execution_cutover FOR UPDATE`).Scan(&phase); err != nil {
+			return err
+		}
+		switch {
+		case f.Phase == "close" && (phase == "legacy" || phase == "active"):
+			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='closed',generation=$1,cluster_id=$2,timeline=$3,
+                database_oid=$4,migrator=$5,baseline_roles=$6,runtime_roles=$7,reconciled_at=NULL
+                WHERE phase='legacy' OR (phase='active' AND migrator=$5 AND generation<>$1
+                AND runtime_roles<@$6::text[] AND coalesce(baseline_roles,'{}')<@$6::text[])`,
+				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrCutoverClosed
 			}
 		case f.Phase == "migrate" && phase == "closed":
 			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET reconciled_at=clock_timestamp()
@@ -120,10 +142,19 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 			if tag.RowsAffected() != 1 {
 				return errors.New("migration does not match a closed cutover awaiting reconciliation")
 			}
+			for _, m := range migrations[current:] {
+				if _, err := tx.Exec(ctx, m.SQL); err != nil {
+					return fmt.Errorf("migration %s: %w", m.Name, err)
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name); err != nil {
+					return err
+				}
+			}
 			// A baseline attempt has no reliable transmission boundary. Hold
 			// all executable legacy work with a previous attempt.
 			if _, err := tx.Exec(ctx, `INSERT INTO delivery_upgrade_holds(workspace_id,delivery_id,generation)
-				SELECT workspace_id,id,$1 FROM deliveries WHERE status IN ('running','pending') AND attempt_count>0`, f.Generation); err != nil {
+				SELECT workspace_id,id,$1 FROM deliveries WHERE event_id IS NOT NULL AND status IN ('running','pending') AND attempt_count>0
+                ON CONFLICT(delivery_id) DO NOTHING`, f.Generation); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `WITH observed AS(SELECT workspace_id,count(*) AS n,sum(body_size) AS bytes FROM events GROUP BY workspace_id)
@@ -132,6 +163,9 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 				return err
 			}
 		case f.Phase == "activate" && phase == "closed":
+			if current != len(migrations) {
+				return ErrCutoverClosed
+			}
 			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='active'
 				WHERE reconciled_at IS NOT NULL AND
 				(generation,cluster_id,timeline,database_oid,migrator,baseline_roles,runtime_roles)=($1,$2,$3,$4,$5,$6,$7)`,
@@ -145,7 +179,12 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 		default:
 			return ErrCutoverClosed
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO installation_audit(workspace_id,action,request_id,database_actor)
+		if current < 30 && f.Phase == "close" {
+			_, err = tx.Exec(ctx, `INSERT INTO installation_audit(workspace_id,action,request_id)
+			VALUES ('00000000-0000-0000-0000-000000000000','cutover.close',$1)`, f.Generation)
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO installation_audit(workspace_id,action,request_id,database_actor)
 			VALUES ('00000000-0000-0000-0000-000000000000',$1,$2,session_user)`, "cutover."+f.Phase, f.Generation)
 		return err
 	})
@@ -156,7 +195,8 @@ func checkFenceDB(ctx context.Context, tx pgx.Tx, f Fence) error {
 	err := tx.QueryRow(ctx, `SELECT session_user=$1 AND current_user=session_user AND current_schema()=$2
 		AND current_user=(SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname=current_schema())
 		AND pg_has_role(current_user,'pg_read_all_stats','USAGE')
-		AND d.oid=$3 AND p.cluster_id=$4 AND p.timeline=$5
+		AND d.oid=$3 AND p.system_identifier::text=$4 AND NOT pg_is_in_recovery()
+		AND left(pg_walfile_name(pg_current_wal_lsn()),8)=$5
 		AND clock_timestamp() < $6 AND $6 <= clock_timestamp()+interval '15 minutes'
 		AND NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datid=d.oid AND pid<>pg_backend_pid() AND backend_type='client backend')
 		AND NOT EXISTS(SELECT 1 FROM pg_prepared_xacts WHERE database=current_database())
@@ -166,19 +206,19 @@ func checkFenceDB(ctx context.Context, tx pgx.Tx, f Fence) error {
 			WHERE pg_has_role(runtime,baseline,'MEMBER'))
 		AND NOT EXISTS(SELECT 1 FROM unnest($8::text[]) runtime WHERE pg_has_role(runtime,$1,'MEMBER'))
 		AND NOT EXISTS(SELECT 1 FROM unnest($8::text[]) runtime WHERE
-			has_table_privilege(runtime,'execution_cutover','INSERT') OR
-			has_table_privilege(runtime,'execution_cutover','UPDATE') OR
-			has_table_privilege(runtime,'execution_cutover','DELETE') OR
-			has_table_privilege(runtime,'execution_cutover','TRUNCATE') OR
-			has_table_privilege(runtime,'encryption_state','INSERT') OR
-			has_table_privilege(runtime,'encryption_state','UPDATE') OR
-			has_table_privilege(runtime,'encryption_state','DELETE') OR
-			has_table_privilege(runtime,'encryption_state','TRUNCATE') OR
-			has_table_privilege(runtime,'encryption_key_history','INSERT') OR
-			has_table_privilege(runtime,'encryption_key_history','UPDATE') OR
-			has_table_privilege(runtime,'encryption_key_history','DELETE') OR
-			has_table_privilege(runtime,'encryption_key_history','TRUNCATE'))
-		FROM pg_database d CROSS JOIN execution_primary() p WHERE d.datname=current_database()`,
+			has_table_privilege(runtime,to_regclass('execution_cutover'),'INSERT') OR
+			has_table_privilege(runtime,to_regclass('execution_cutover'),'UPDATE') OR
+			has_table_privilege(runtime,to_regclass('execution_cutover'),'DELETE') OR
+			has_table_privilege(runtime,to_regclass('execution_cutover'),'TRUNCATE') OR
+			has_table_privilege(runtime,to_regclass('encryption_state'),'INSERT') OR
+			has_table_privilege(runtime,to_regclass('encryption_state'),'UPDATE') OR
+			has_table_privilege(runtime,to_regclass('encryption_state'),'DELETE') OR
+			has_table_privilege(runtime,to_regclass('encryption_state'),'TRUNCATE') OR
+			has_table_privilege(runtime,to_regclass('encryption_key_history'),'INSERT') OR
+			has_table_privilege(runtime,to_regclass('encryption_key_history'),'UPDATE') OR
+			has_table_privilege(runtime,to_regclass('encryption_key_history'),'DELETE') OR
+			has_table_privilege(runtime,to_regclass('encryption_key_history'),'TRUNCATE'))
+		FROM pg_database d CROSS JOIN pg_control_system() p WHERE d.datname=current_database()`,
 		f.Migrator, f.Schema, f.DatabaseOID, f.ClusterID, f.Timeline, f.ExpiresAt, f.BaselineRoles, f.RuntimeRoles).Scan(&ok)
 	if err != nil {
 		return fmt.Errorf("inspect cutover fence: %w", err)
@@ -196,7 +236,7 @@ func ExecutionAccess(ctx context.Context, conn interface {
 }, generation string) (bool, error) {
 	var active, allowed bool
 	err := conn.QueryRow(ctx, `SELECT phase='active', CASE phase
-		WHEN 'legacy' THEN $1=''
+		WHEN 'legacy' THEN $1='' AND to_jsonb(c)->>'bootstrap_generation' IS NOT NULL
 		WHEN 'closed' THEN false
 		WHEN 'active' THEN c.generation::text=$1 AND session_user=ANY(runtime_roles)
 			AND (c.cluster_id,c.timeline,c.database_oid)=(p.cluster_id,p.timeline,(SELECT oid FROM pg_database WHERE datname=current_database()))

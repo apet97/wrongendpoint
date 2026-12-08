@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"testing"
 
@@ -34,6 +35,24 @@ func TestOIDCEgressRejectsDiscoveredPeer(t *testing.T) {
 	}
 	if other.Count() != 0 {
 		t.Fatal("unapproved identity provider received traffic")
+	}
+}
+
+func TestOIDCEgressHardDenyOverridesIssuerAllowance(t *testing.T) {
+	issuer, err := oidcfixture.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer issuer.Close()
+	loopback := netip.MustParsePrefix("127.0.0.0/8")
+	f := newFixture(t, testutil.Options{Config: func(c *config.Config) {
+		c.Outbound.DenyCIDRs = []netip.Prefix{loopback}
+		c.OIDC = config.OIDCConfig{Issuer: issuer.URL, ClientID: "fixture-client", ClientSecret: "fixture-secret", AllowCIDRs: []netip.Prefix{loopback}}
+	}})
+	f.env.NewClient().Post("/auth/oidc/start", nil).Want(503)
+	discovery, tokens, keys := issuer.Calls()
+	if discovery+tokens+keys != 0 {
+		t.Fatalf("denied issuer received %d connections", discovery+tokens+keys)
 	}
 }
 

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"testing"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/testutil"
@@ -12,6 +13,8 @@ func TestSigningKeyGenerationAcrossRotation(t *testing.T) {
 	ep, ingest := f.endpoint(map[string]any{
 		"verification": map[string]string{"provider": "github"}, "reject_invalid": true,
 	})
+	sink := newSink(t)
+	f.route(ep, []string{f.destination("signed receiver", sink.URL, nil)}, nil)
 	path := "/endpoints/" + ep + "/secrets"
 	first := f.c.Post(path, map[string]any{"secret": "first-fixture-signing-key"}).Want(201)
 	second := f.c.Post(path, map[string]any{"secret": "second-fixture-signing-key", "use_class": "verification_only", "expire_others_in_hours": 1}).Want(201)
@@ -32,6 +35,15 @@ func TestSigningKeyGenerationAcrossRotation(t *testing.T) {
 	if status != 200 || event == "" {
 		t.Fatalf("overlapping key rejected with status %d", status)
 	}
+	if n := countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, event); n != 0 {
+		t.Fatal("a test-signing key authorized production delivery")
+	}
+	diagnostic := f.c.Post("/endpoints/"+ep+"/send", map[string]any{
+		"body": body, "signing": map[string]any{"provider": "github", "use_endpoint_policy": true},
+	}).Want(200)
+	if diagnostic.Str("verification_status") != "valid" || countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, diagnostic.Str("event_id")) != 0 {
+		t.Fatal("an explicitly test-signed fixture could not verify without routing")
+	}
 	ev := f.c.Get("/events/" + event).Want(200).Map()
 	result := ev["verification"].(map[string]any)
 	if result["matched_secret_id"] != first.Str("id") || result["matched_secret_generation"] != first.Map()["generation"] ||
@@ -42,10 +54,12 @@ func TestSigningKeyGenerationAcrossRotation(t *testing.T) {
 	if status, _ := capture("first-fixture-signing-key"); status == 200 {
 		t.Fatal("admission accepted the expired generation")
 	}
-	if status, _ := capture("second-fixture-signing-key"); status != 200 {
+	if status, id := capture("second-fixture-signing-key"); status != 200 {
 		t.Fatalf("admission rejected the replacement generation with status %d", status)
+	} else {
+		f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)
 	}
 	f.c.Post("/endpoints/"+ep+"/send", map[string]any{
-		"body": body, "signing": map[string]any{"use_endpoint_policy": true},
+		"body": body, "signing": map[string]any{"provider": "github", "use_endpoint_policy": true},
 	}).Want(422)
 }

@@ -782,6 +782,7 @@ components:
             - succeeded
             - dead
             - cancelled
+            - held
           type: string
         trigger:
           description: "route: created when the event arrived. replay: created by an explicit replay."
@@ -881,6 +882,7 @@ components:
             - succeeded
             - dead
             - cancelled
+            - held
           type: string
         trigger:
           description: "route: created when the event arrived. replay: created by an explicit replay."
@@ -1277,6 +1279,22 @@ components:
       required:
         - path
         - kind
+      type: object
+    EffectDiagnostic:
+      additionalProperties: false
+      properties:
+        http_status:
+          format: int64
+          type: integer
+        result:
+          enum:
+            - accepted
+            - authentication_rejected
+            - receiver_error
+          type: string
+      required:
+        - http_status
+        - result
       type: object
     EffectOperation:
       additionalProperties: false
@@ -6350,6 +6368,7 @@ paths:
               - succeeded
               - dead
               - cancelled
+              - held
             type: string
         - explode: false
           in: query
@@ -6459,6 +6478,7 @@ paths:
                             - succeeded
                             - dead
                             - cancelled
+                            - held
                           type: string
                         trigger:
                           description: "route: created when the event arrived. replay: created by an explicit replay."
@@ -7255,10 +7275,47 @@ paths:
         - Destinations
       x-required-role: member
       x-required-scope: destinations:verify
+  /effects/{id}/diagnostic:
+    get:
+      description: |-
+        Returns the last profile test HTTP status and classification after committing a disclosure audit. Evidence expires after 24 hours.
+
+        Requires workspace role `admin` or higher. API tokens need the `receiver-results:reveal` scope.
+      operationId: diagnose-auth-profile-effect
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EffectDiagnostic"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read a protected profile test result
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: receiver-results:reveal
   /effects/{id}/reconcile:
     post:
       description: |-
-        Settle an effect using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization.
+        Settle an effect or a held upgrade delivery using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization.
 
         Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
       operationId: reconcile-effect

@@ -209,6 +209,9 @@ func (s *Server) registerProfiles() {
 				return nil, s.mapStoreErr(err, "destination")
 			}
 			if op == nil {
+				if _, bound := approvalBudget(ctx); p.ApprovalRequired && !bound {
+					return nil, newError(http.StatusForbidden, "approval_required", "A matching independent approval is required.")
+				}
 				err = s.atomic(ctx, func(ctx context.Context) error {
 					if _, err := s.store.AuthProfileForDispatch(ctx, p.WorkspaceID, in.ID, in.Body.Revision, d, originOf(d.URL)); err != nil {
 						return err
@@ -251,6 +254,21 @@ func (s *Server) registerProfiles() {
 			}
 			return out(result), nil
 		})
+	regAtomic(s, http.MethodGet, "/effects/{id}/diagnostic", "diagnose-auth-profile-effect", tag, "Read a protected profile test result",
+		perm(api.RoleAdmin, "receiver-results:reveal"), func(ctx context.Context, in *IDIn) (*Out[store.EffectDiagnostic], error) {
+			p := mustPrincipal(ctx)
+			if !p.HasScope("destinations:read") {
+				return nil, errForbidden("Destination read permission is required.")
+			}
+			result, err := s.store.ProfileEffectDiagnostic(ctx, p.WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "profile test diagnostic")
+			}
+			if err = s.audit(ctx, "auth_profile.receiver_diagnose", "effect", in.ID, nil); err != nil {
+				return nil, err
+			}
+			return out(*result), nil
+		}, describe("Returns the last profile test HTTP status and classification after committing a disclosure audit. Evidence expires after 24 hours."))
 	type reconcileIn struct {
 		IDIn
 		Body struct {
@@ -266,7 +284,7 @@ func (s *Server) registerProfiles() {
 			var r store.EffectReceipt
 			err := db.VerifySignedDocument([]byte(in.Body.Evidence), s.cfg.EffectReceiptKey, &r)
 			if err != nil || r.WorkspaceID != p.WorkspaceID || r.EffectID != in.ID || !ids.Valid(r.TransmissionID) ||
-				!ids.Valid(r.Generation) || r.Action != "destination.test" {
+				!ids.Valid(r.Generation) || (r.Action != "destination.test" && r.Action != "delivery.upgrade" && r.Action != "alert.send") {
 				return nil, errInvalid("evidence", "An independent receipt for this exact effect is required.")
 			}
 			result, err := s.store.ReconcileProfileEffect(ctx, r)
@@ -277,6 +295,6 @@ func (s *Server) registerProfiles() {
 				return nil, err
 			}
 			return out(*result), nil
-		}, describe("Settle an effect using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization."))
+		}, describe("Settle an effect or a held upgrade delivery using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization."))
 
 }

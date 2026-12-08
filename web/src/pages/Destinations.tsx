@@ -281,7 +281,8 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
               </span>
             </div>
           )}
-          {!d.verified && (
+          {!d.archived_at && (!d.verified || (d.verification_method !== 'built_in_sink' &&
+            (!d.verification_expires_at || Date.parse(d.verification_expires_at) <= Date.now()))) && (
             <div className="panel">
               <div className="panel-head">
                 <ShieldCheck size={15} />
@@ -294,7 +295,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                   Either answer the request <code>POST {new URL(d.url).pathname}</code> that carries the header <code>X-WrongEndpoint-Verification-Request: 1</code> with a 2xx response whose body or <code>X-WrongEndpoint-Verification</code> header contains the code, or
                   serve the code at <code>/.well-known/wrongendpoint-verification</code> on the same host. The code is never sent to the destination.
                 </p>
-                <div className="row">
+                {canWrite && <div className="row">
                   <button
                     className="btn primary"
                     disabled={busy !== ''}
@@ -313,7 +314,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                   >
                     {busy === 'verify' && <Spinner />} Verify now
                   </button>
-                </div>
+                </div>}
                 {verification && !verification.verified && <div className="notice red">{verification.detail}</div>}
               </div>
             </div>

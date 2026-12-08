@@ -132,14 +132,19 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 					WHERE trigger='effect' AND status='pending' AND deadline_at<=clock_timestamp()`); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE idempotency_keys SET response=NULL WHERE (replay_id IS NOT NULL OR effect_id IS NOT NULL)
+				if _, err := tx.Exec(ctx, `UPDATE idempotency_keys SET response=NULL WHERE (replay_id IS NOT NULL OR effect_id IS NOT NULL OR capture_event_id IS NOT NULL)
 					AND response IS NOT NULL AND finished_at < now() - interval '24 hours'`); err != nil {
 					return err
 				}
 				tag, err := tx.Exec(ctx, `DELETE FROM idempotency_keys k WHERE actor <> '`+searchRepairActor+`'
 					AND created_at < now() - interval '24 hours'
 					AND coalesce(finished_at, created_at) < now() - interval '24 hours'
-					AND (effect_id IS NULL OR NOT EXISTS (SELECT FROM deliveries e WHERE (e.workspace_id,e.id)=(k.workspace_id,k.effect_id) AND
+					AND (awaiting_approval_until IS NULL OR awaiting_approval_until<=now())
+                    AND (capture_event_id IS NULL OR NOT EXISTS (
+                        SELECT FROM events e JOIN deliveries d ON (d.workspace_id,d.event_id)=(e.workspace_id,e.id)
+                        WHERE e.workspace_id=k.workspace_id AND (e.id=k.capture_event_id OR e.execution_root_id=k.capture_event_id)
+                          AND (d.completed_at IS NULL OR d.completed_at>=now()-interval '24 hours')))
+                    AND (effect_id IS NULL OR NOT EXISTS (SELECT FROM deliveries e WHERE (e.workspace_id,e.id)=(k.workspace_id,k.effect_id) AND
 						  (e.completed_at IS NULL OR e.completed_at >= now()-interval '24 hours')))
 					AND (replay_id IS NULL OR NOT EXISTS (
 						SELECT 1 FROM deliveries d WHERE d.workspace_id=k.workspace_id AND d.replay_id=k.replay_id
@@ -148,10 +153,16 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 				if err != nil {
 					return err
 				}
-				_, err = tx.Exec(ctx, `DELETE FROM deliveries e WHERE trigger='effect' AND completed_at<now()-interval '24 hours'
+				_, err = tx.Exec(ctx, `DELETE FROM deliveries e WHERE trigger IN ('effect','synchronous') AND completed_at<now()-interval '24 hours'
 				  AND NOT EXISTS (SELECT FROM idempotency_keys k WHERE (k.workspace_id,k.effect_id)=(e.workspace_id,e.id))`)
 				return err
 			})
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM execution_approvals a WHERE a.expires_at<=clock_timestamp()
+                AND NOT EXISTS(SELECT FROM events e WHERE (e.workspace_id,e.execution_approval)=(a.workspace_id,a.id))
+                AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.execution_approval)=(a.workspace_id,a.id))`)
+			return err
 		},
 		func() error {
 			return run(&c.TestRuns, `DELETE FROM test_runs WHERE created_at < now() - $1::interval`, testRunRetention.String())

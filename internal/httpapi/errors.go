@@ -137,6 +137,14 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return errConflict("conflict", what+" conflicts with an existing resource.")
 	case errors.Is(err, store.ErrStartInProgress):
 		return errConflict("idempotency_in_progress", "A request with this Idempotency-Key is still in progress.")
+	case errors.Is(err, store.ErrExecutionApproval):
+		return errForbidden(err.Error())
+	case errors.Is(err, store.ErrUpgradeDeliveryHeld):
+		return errConflict("conflict", err.Error())
+	case errors.Is(err, store.ErrDestinationBinding):
+		return errConflict("conflict", err.Error())
+	case errors.Is(err, store.ErrDestinationCapacity):
+		return newError(http.StatusTooManyRequests, "rate_limited", err.Error())
 	case errors.Is(err, store.ErrTransmissionBudget):
 		return newError(http.StatusTooManyRequests, "rate_limited", "The workspace transmission budget is exhausted.")
 	case errors.Is(err, store.ErrVerificationBudget):

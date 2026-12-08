@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { call, useGet, useInvalidate, type components } from '../api';
+import { useWorkspace } from '../session';
 import { Dialog, Empty, ErrorState, Field, Loading, confirm, toast, toastError } from './ui';
 
 type S = components['schemas'];
@@ -151,14 +152,18 @@ function ProfileDialog({ environments, credentials, current, close }: {
 }
 
 function ProfileTest({ profile, close }: { profile: Profile; close: () => void }) {
-  const destinations = useGet('/destinations');
+  const { role } = useWorkspace();
+  const [pages, setPages] = useState<string[]>([]);
+  const destinations = useGet('/destinations', { query: { cursor: pages.at(-1) } });
   const [selected, setSelected] = useState('');
   const [key] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState(false);
   const [operation, setOperation] = useState('');
+  const [outcome, setOutcome] = useState<S['EffectOperation']['outcome']>('pending');
+  const [diagnostic, setDiagnostic] = useState<S['EffectDiagnostic']>();
   const matches = (destinations.data?.items ?? []).filter(row =>
-    row.verified && row.verification_expires_at && !row.paused && !row.archived_at &&
+    row.verified && row.verification_expires_at && Date.parse(row.verification_expires_at) > Date.now() && row.verification_method !== 'local_enrollment' && !row.paused && !row.archived_at &&
     new URL(row.url).origin === new URL(profile.origin).origin);
 
   async function run() {
@@ -169,12 +174,18 @@ function ProfileTest({ profile, close }: { profile: Profile; close: () => void }
         path: { id: profile.id }, idempotencyKey: key, body: { destination_id: selected, revision: profile.revision },
       });
       setOperation(result.id);
-      if (result.outcome !== 'pending') {
-        close();
-        if (result.outcome === 'held') toast(`Receiver acknowledgement is uncertain. Effect ${result.id} is held.`);
-        else if (result.outcome === 'cancelled') toast('The effect was cancelled.');
-        else toast('Receiver output is protected.');
-      }
+      setOutcome(result.outcome);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revealDiagnostic() {
+    setBusy(true);
+    try {
+      setDiagnostic(await call('get', '/effects/{id}/diagnostic', { path: { id: operation } }));
     } catch (error) {
       toastError(error);
     } finally {
@@ -183,15 +194,29 @@ function ProfileTest({ profile, close }: { profile: Profile; close: () => void }
   }
 
   return <Dialog title="Test auth profile" onClose={close} footer={<>
-    <button className="btn" onClick={close}>Cancel</button>
-    <button className="btn primary" disabled={busy || !selected} onClick={() => void run()}>{started ? 'Check effect' : 'Send test request'}</button>
+    <button className="btn" onClick={close}>{outcome === 'pending' ? 'Cancel' : 'Done'}</button>
+    {outcome === 'pending' && <button className="btn primary" disabled={busy || !selected} onClick={() => void run()}>{started ? 'Check effect' : 'Send test request'}</button>}
+    {outcome === 'protected' && !diagnostic && (role === 'owner' || role === 'admin') &&
+      <button className="btn primary" disabled={busy} onClick={() => void revealDiagnostic()}>Reveal test outcome</button>}
   </>}>
     {destinations.isPending ? <Loading /> : destinations.isError ? <ErrorState error={destinations.error} />
       : <Field label="Verified destination">{id => <select id={id} className="select" value={selected} disabled={started} onChange={event => setSelected(event.target.value)}>
-        <option value="">{matches.length ? 'Choose a destination' : 'No verified destinations on this origin'}</option>
+        <option value="">{matches.length ? 'Choose a destination' : 'No verified destinations on this page'}</option>
         {matches.map(destination => <option key={destination.id} value={destination.id}>{destination.name}</option>)}
       </select>}</Field>}
-    {operation && <p role="status">Effect {operation} is pending.</p>}
+    {!started && <div className="row">
+      <button className="btn" disabled={!pages.length} onClick={() => { setSelected(''); setPages(pages.slice(0, -1)); }}>Previous destinations</button>
+      <button className="btn" disabled={!destinations.data?.next_cursor} onClick={() => {
+        const cursor = destinations.data?.next_cursor;
+        if (cursor) { setSelected(''); setPages([...pages, cursor]); }
+      }}>Next destinations</button>
+    </div>}
+    {operation && <p role="status">
+      {diagnostic ? `HTTP ${diagnostic.http_status}. ${({ accepted: 'Credentials accepted.', authentication_rejected: 'The receiver rejected the credentials.', receiver_error: 'The receiver returned an error.' })[diagnostic.result]}`
+        : outcome === 'held' ? `Receiver acknowledgement is uncertain. Effect ${operation} is held.`
+          : outcome === 'cancelled' ? 'The effect was cancelled.'
+            : outcome === 'protected' ? 'Receiver output is protected.' : `Effect ${operation} is pending.`}
+    </p>}
   </Dialog>;
 }
 

@@ -394,7 +394,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			fail(err.Error())
 			break
 		}
-		res, err := s.ingest.CaptureAuthorized(ctx, e.Token, req, authorizeDispatch)
+		res, err := s.ingest.CaptureAuthorized(approvedDispatchContext(ctx), e.Token, req, authorizeDispatch)
 		if err != nil {
 			return nil, err
 		}
@@ -468,12 +468,12 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"test_case_id": tc.ID, "dispatch_version": d.DispatchVersion}); err != nil {
 			return nil, err
 		}
-		if err := s.store.ReserveDestinationTransmission(ctx, ws, d.ID, d.DispatchVersion, "destination.test"); err != nil {
-			return nil, s.mapStoreErr(err, "destination binding")
-		}
 		run.ResponseProtected = storedHeaders || s.protectedDestinationTest(outReq.URL, sendHeaders, destAuth)
-		resp, err := s.outbound.Do(ctx, outbound.Request{Method: outReq.Method, URL: outReq.URL, Headers: sendHeaders, Body: outReq.Body,
-			Timeout: time.Duration(d.TimeoutMs) * time.Millisecond, MaxResponseBytes: s.cfg.ResponseCaptureSize})
+		resp, err, dispatchErr := delivery.SendDestination(approvedDispatchContext(ctx), s.store, s.outbound, ws, d.ID, d.DispatchVersion, "destination.test", run.ResponseProtected,
+			outbound.Request{Method: outReq.Method, URL: outReq.URL, Headers: sendHeaders, Body: outReq.Body, MaxResponseBytes: s.cfg.ResponseCaptureSize})
+		if dispatchErr != nil {
+			return nil, s.mapStoreErr(dispatchErr, "destination binding")
+		}
 		if run.ResponseProtected {
 			fail("This request used protected credentials. Receiver output and assertions are withheld.")
 			break

@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
@@ -220,7 +223,28 @@ func (s *Store) ReserveVerification(ctx context.Context, ws, id string, revision
 }
 
 func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
-	return affected(s.DB(ctx).Exec(ctx, `DELETE FROM destinations WHERE workspace_id = $1 AND id = $2`, ws, id))
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		var existing int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM destinations WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, ws, id).Scan(&existing)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var unresolved bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries d LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=d.id
+            WHERE d.workspace_id=$1 AND d.destination_id=$2 AND (h.delivery_id IS NOT NULL OR
+             (d.event_id IS NULL AND d.completed_at IS NULL AND (d.status='held' OR EXISTS(SELECT FROM delivery_attempts a
+                WHERE a.delivery_id=d.id AND a.transmission_reserved_at IS NOT NULL)))))`, ws, id).Scan(&unresolved)
+		if err != nil {
+			return err
+		}
+		if unresolved {
+			return ErrConflict
+		}
+		return affected(tx.Exec(ctx, `DELETE FROM destinations WHERE workspace_id=$1 AND id=$2`, ws, id))
+	})
 }
 
 // DestinationForDispatch reads the receiver, verification state and sealed credential
@@ -242,27 +266,70 @@ func (s *Store) DestinationForDispatch(ctx context.Context, ws, id string, requi
 	return d, auth, err
 }
 
-func (s *Store) ReserveDestinationTransmission(ctx context.Context, ws, id string, version int64, action string) error {
-	return s.Tx(ctx, func(tx pgx.Tx) error {
-		if err := s.checkExecution(ctx, tx); err != nil {
-			return err
+var ErrDestinationBinding = errors.New("the actual receiver is outside the verified destination resource")
+var ErrDestinationCapacity = errors.New("the destination or workspace has no eligible dispatch slots")
+
+// A challenge at the registered destination grants that exact resource. A
+// well-known proof explicitly represents origin-wide authority. An operator
+// test attests to exactly one POST resource, including its raw query.
+func destinationResourceAllows(bound, proof, target, method string) bool {
+	registered, err := url.Parse(bound)
+	if err != nil {
+		return false
+	}
+	actual, err := url.Parse(target)
+	if err != nil || actual.User != nil || actual.Fragment != "" {
+		return false
+	}
+	if origin := outbound.OriginOf(bound); origin == "" || origin != outbound.OriginOf(target) {
+		return false
+	}
+	switch proof {
+	case "operator_test":
+		if method != http.MethodPost {
+			return false
 		}
-		var allowed int
-		err := tx.QueryRow(ctx, `SELECT 1 FROM destinations
-			WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3 AND archived_at IS NULL
-			  AND verification_method<>'local_enrollment'
-			  AND (verification_method<>'operator_test' OR ($5='destination.test' AND operator_proof_issuer=$6))
-			  AND (NOT $4 AND verification_method<>'operator_test' OR
-			      destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at)) FOR SHARE`,
-			ws, id, version, s.requireVerified, action, s.attestationIssuer).Scan(&allowed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrConflict
-		}
+		fallthrough
+	case "challenge", "local_enrollment", "built_in_sink":
+		return registered.RequestURI() == actual.RequestURI()
+	default:
+		return true
+	}
+}
+
+// BeginDestinationTransmission gives synchronous operations the same checked
+// owner, capacity slots, rate accounting and durable attempt as workers.
+func (s *Store) BeginDestinationTransmission(ctx context.Context, ws, id string, version int64, action, target, method string, protected bool) (*ClaimedDelivery, string, error) {
+	owner, worker := ids.New(), "sync:"+ids.New()
+	var claimed *ClaimedDelivery
+	err := s.Atomic(ctx, func(ctx context.Context) error {
+		tx := s.DB(ctx)
+		tag, err := tx.Exec(ctx, `INSERT INTO deliveries(id,workspace_id,destination_id,destination_version,trigger,status,
+            max_attempts,next_attempt_at,deadline_at,synchronous_action,execution_approval)
+            SELECT $1,workspace_id,id,dispatch_version,'synchronous','pending',1,now(),now()+interval '1 minute',$5,$6
+            FROM destinations WHERE workspace_id=$2 AND id=$3 AND dispatch_version=$4 AND archived_at IS NULL`,
+			owner, ws, id, version, action, executionApproval(ctx))
 		if err != nil {
 			return err
 		}
-		return chargeWorkspaceTransmission(ctx, tx, ws)
+		if tag.RowsAffected() != 1 {
+			return ErrDestinationBinding
+		}
+		claims, err := s.claimForDestination(ctx, id, worker, 1, 10*time.Second, owner)
+		if err != nil {
+			return err
+		}
+		if len(claims) != 1 {
+			return ErrDestinationCapacity
+		}
+		claimed = &claims[0]
+		ok, err := s.ReserveRenderedDeliveryTransmission(ctx, claimed, worker, protected, target, method)
+		if err == nil && !ok {
+			return ErrDestinationBinding
+		}
+		return err
 	})
+	return claimed, worker, err
 }
 
 func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAuth, error) {

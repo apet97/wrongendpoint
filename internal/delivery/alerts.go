@@ -39,16 +39,22 @@ func (a *Alerts) Evaluate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var wg sync.WaitGroup
+	// Each workspace's notices share an admission lock and slot budget.
+	// Submit them in sequence while independent workspaces can send in parallel.
+	groups := make(map[string][]store.AlertNotice)
 	for _, n := range notices {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			outcome, code := a.send(ctx, n)
-			if err := a.Store.FinishAlert(ctx, n, outcome, code); err != nil && ctx.Err() == nil {
-				a.Log.Error("finish alert", "id", n.ID, "error", err)
+		groups[n.WorkspaceID] = append(groups[n.WorkspaceID], n)
+	}
+	var wg sync.WaitGroup
+	for _, group := range groups {
+		wg.Go(func() {
+			for _, n := range group {
+				outcome, code := a.send(ctx, n)
+				if err := a.Store.FinishAlert(ctx, n, outcome, code); err != nil && ctx.Err() == nil {
+					a.Log.Error("finish alert", "id", n.ID, "error", err)
+				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	return nil
@@ -73,10 +79,12 @@ func (a *Alerts) send(ctx context.Context, n store.AlertNotice) (string, *int) {
 	if err != nil {
 		return "blocked", nil
 	}
-	if err := a.Store.ReserveDestinationTransmission(ctx, n.WorkspaceID, n.DestinationID, n.DispatchVersion, "alert.send"); err != nil {
+	protected := (n.Auth != nil && n.Auth.Type != "none") || a.Store.ProtectedDispatch(n.URL, headers)
+	resp, err, dispatchErr := SendDestination(ctx, a.Store, a.Client, n.WorkspaceID, n.DestinationID, n.DispatchVersion, "alert.send", protected,
+		outbound.Request{Method: http.MethodPost, URL: n.URL, Headers: headers, Body: body, MaxResponseBytes: 1024})
+	if dispatchErr != nil {
 		return "blocked", nil
 	}
-	resp, err := a.Client.Do(ctx, outbound.Request{Method: http.MethodPost, URL: n.URL, Headers: headers, Body: body, Timeout: n.Timeout, MaxResponseBytes: 1024})
 	if err != nil {
 		if e, ok := err.(*outbound.Error); ok && e.Kind == outbound.KindBlocked {
 			return "blocked", nil
@@ -84,7 +92,13 @@ func (a *Alerts) send(ctx context.Context, n store.AlertNotice) (string, *int) {
 		return "failed", nil
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
+		if protected {
+			return "failed", nil
+		}
 		return "failed", &resp.Status
+	}
+	if protected {
+		return "sent", nil
 	}
 	return "sent", &resp.Status
 }

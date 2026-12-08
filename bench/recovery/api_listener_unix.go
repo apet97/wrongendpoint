@@ -36,7 +36,7 @@ type APIListener struct {
 }
 
 func NewAPIListener(bin string, file *os.File, addr string) (*APIListener, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	probe := exec.CommandContext(ctx, bin, "serve", "-h")
 	probe.Env = []string{} // No database or credentials, even for a pre-flag binary.
 	output, _ := probe.CombinedOutput()

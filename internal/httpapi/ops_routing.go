@@ -443,7 +443,7 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "destination verification")
 			}
-			if res.Verified && res.Method != "not_required" {
+			if res.Verified {
 				ok, err := s.store.MarkDestinationVerified(ctx, p.WorkspaceID, d.ID, d.URL, res.Method, d.DispatchVersion)
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The destination")
@@ -497,13 +497,13 @@ func (s *Server) registerRouting() {
 					return nil, err
 				}
 			}
-			if err := s.store.ReserveDestinationTransmission(ctx, p.WorkspaceID, d.ID, d.DispatchVersion, "destination.test"); err != nil {
-				return nil, s.mapStoreErr(err, "destination binding")
-			}
 			protectedResponse := s.protectedDestinationTest(req.URL, send, auth)
 			start := time.Now()
-			resp, err := s.outbound.Do(ctx, outbound.Request{Method: req.Method, URL: req.URL, Headers: send, Body: body,
-				Timeout: time.Duration(d.TimeoutMs) * time.Millisecond, MaxResponseBytes: 16 << 10})
+			resp, err, dispatchErr := delivery.SendDestination(ctx, s.store, s.outbound, p.WorkspaceID, d.ID, d.DispatchVersion, "destination.test", protectedResponse,
+				outbound.Request{Method: req.Method, URL: req.URL, Headers: send, Body: body, MaxResponseBytes: 16 << 10})
+			if dispatchErr != nil {
+				return nil, s.mapStoreErr(dispatchErr, "destination binding")
+			}
 			credentials := s.cfg.DataCredentials()
 			if (protectedResponse && (!in.Reveal || resp == nil)) ||
 				(resp != nil && credentials.ContainsOutputCredential(string(resp.Body))) ||
@@ -763,9 +763,6 @@ func (s *Server) registerRouting() {
 }
 
 func (s *Server) verifyOwnership(ctx context.Context, workspaceID string, d *api.Destination) (api.DestinationVerification, error) {
-	if !s.requireVerified() {
-		return api.DestinationVerification{Verified: true, Method: "not_required", Detail: "This installation does not require destination verification."}, nil
-	}
 	contains := func(resp *outbound.Response) bool {
 		for _, h := range resp.Headers {
 			if strings.EqualFold(h[0], "X-Wrongendpoint-Verification") && strings.TrimSpace(h[1]) == d.VerificationCode {

@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/signature"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
@@ -442,21 +445,58 @@ func (s *Server) registerEndpoints() {
 			if err != nil {
 				return nil, err
 			}
-			var check func() error
-			if _, bound := approvalBudget(ctx); bound {
-				check = func() error { return s.checkDispatchAuthority(ctx) }
-				if err := s.store.Atomic(ctx, s.consumeApproval); err != nil {
-					return nil, s.mapStoreErr(err, "approval")
-				}
+			_, bound := approvalBudget(ctx)
+			if p.ApprovalRequired && !bound {
+				return nil, newError(http.StatusForbidden, "approval_required", "A matching independent approval is required.")
 			}
-			res, err := s.ingest.CaptureAuthorized(ctx, e.Token, req, check)
+			start, named := ctx.Value(replayStartKey{}).(store.StartIdentity)
+			var result api.SendResult
+			capture := func(c context.Context) error {
+				var generation string
+				if named {
+					gen, existing, err := s.store.BeginIdempotent(c, start)
+					if err != nil {
+						return err
+					}
+					if existing != nil {
+						if !bytes.Equal(start.RequestHash, existing.RequestHash) {
+							return store.ErrEffectKeyConflict
+						}
+						return store.ErrStartInProgress
+					}
+					generation = gen
+				}
+				var check func() error
+				if bound || named {
+					req.AfterCommit = func(f func()) { afterEdit(c, func(context.Context) { f() }) }
+					check = func() error { return s.checkDispatchAuthority(c) }
+				}
+				res, err := s.ingest.CaptureAuthorized(c, e.Token, req, check)
+				if err != nil {
+					return err
+				}
+				if res.ErrorCode != "" {
+					return newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
+				}
+				result = api.SendResult{EventID: res.EventID, ResponseStatus: res.Status, VerificationStatus: res.Verification,
+					SchemaStatus: res.SchemaStatus, Accepted: res.Accepted, RouteCount: res.RouteCount}
+				if named {
+					cached, err := json.Marshal(result)
+					if err != nil {
+						return err
+					}
+					return s.store.FinishCaptureStart(c, start, generation, res.EventID, cached)
+				}
+				return nil
+			}
+			if named || bound {
+				err = s.atomic(ctx, capture)
+			} else {
+				err = capture(ctx)
+			}
 			if err != nil {
 				return nil, err
 			}
-			if res.ErrorCode != "" {
-				return nil, newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
-			}
-			return out(api.SendResult{EventID: res.EventID, ResponseStatus: res.Status, VerificationStatus: res.Verification,
-				SchemaStatus: res.SchemaStatus, Accepted: res.Accepted, RouteCount: res.RouteCount}), nil
+			return out(result), nil
 		}, maxBody(48<<20), idempotent(), describe("Runs the complete ingest pipeline in-process: verification, schema validation, routing and durable storage. The optional signing block attaches a provider signature so that verification can be tested end to end."))
 }

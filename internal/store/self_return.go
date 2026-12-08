@@ -44,7 +44,7 @@ func (s *Store) ReserveReturnTransmission(ctx context.Context, c *ClaimedDeliver
 		return "", ErrReturnDenied
 	}
 	r := &ReturnRequest{Endpoint: ep, Host: strings.ToLower(u.Host), Method: method, ContentType: strings.TrimSpace(contentType), Body: body, Envelope: ids.Token(32)}
-	ok, err := s.reserveDeliveryTransmission(ctx, c, workerID, true, r)
+	ok, err := s.reserveDeliveryTransmission(ctx, c, workerID, true, r, rawURL, method)
 	if err != nil || !ok {
 		return "", err
 	}
@@ -101,7 +101,7 @@ func (s *Store) consumeReturn(ctx context.Context, tx pgx.Tx, e *EventRow, r *Re
 		return err
 	}
 	err := tx.QueryRow(ctx, `SELECT coalesce(src.execution_root_id,src.id),d.id,coalesce(src.execution_root_origin,src.origin),
-		coalesce(src.initiating_actor_kind,''),coalesce(src.initiating_actor_id::text,'')
+		coalesce(src.initiating_actor_kind,''),coalesce(src.initiating_actor_id::text,''),src.execution_approval
 		FROM self_return_envelopes r JOIN destinations dest ON (dest.workspace_id,dest.id)=(r.workspace_id,r.destination_id)
 		JOIN delivery_attempts a ON a.id=r.attempt_id JOIN deliveries d ON (d.workspace_id,d.id)=(a.workspace_id,a.delivery_id)
 		JOIN events src ON (src.workspace_id,src.id)=(d.workspace_id,d.event_id) CROSS JOIN execution_cutover c
@@ -113,7 +113,7 @@ func (s *Store) consumeReturn(ctx context.Context, tx pgx.Tx, e *EventRow, r *Re
 		AND capture_actor_current(src.workspace_id,src.initiating_actor_kind,src.initiating_actor_id,
 			CASE coalesce(src.execution_root_origin,src.origin) WHEN 'test' THEN 'tests:write' ELSE 'events:write' END)
 		FOR UPDATE OF r FOR SHARE OF dest FOR KEY SHARE OF src`, hashReturn(r.Envelope), e.WorkspaceID, r.Endpoint, r.Host, r.Method, r.ContentType, hashReturn(string(r.Body))).
-		Scan(&e.ExecutionRootID, &e.ExecutionParentID, &e.ExecutionRootOrigin, &e.ActorKind, &e.ActorID)
+		Scan(&e.ExecutionRootID, &e.ExecutionParentID, &e.ExecutionRootOrigin, &e.ActorKind, &e.ActorID, &e.executionApproval)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrReturnDenied
 	}

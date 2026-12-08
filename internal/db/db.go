@@ -17,6 +17,7 @@ import (
 var migrationFS embed.FS
 
 const migrationLockKey int64 = 0x57456e64706f696e
+const lastBaselineMigration = 19
 
 func Connect(ctx context.Context, url string, maxConns int) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
@@ -122,29 +123,43 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err err
 	if current > len(migrations) {
 		return nil, fmt.Errorf("database schema version %d is newer than this binary (%d); upgrade the binary", current, len(migrations))
 	}
-	for _, m := range migrations[current:] {
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return applied, err
+	end := len(migrations)
+	if current > 0 && current <= lastBaselineMigration {
+		end = lastBaselineMigration
+		if current == end {
+			return nil, ErrCutoverClosed
 		}
-		if _, err := tx.Exec(ctx, m.SQL); err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
-			return applied, fmt.Errorf("migration %s: %w", m.Name, err)
+	}
+	if current > lastBaselineMigration && current < end {
+		if _, err := ExecutionAccess(ctx, conn, ""); err != nil {
+			return nil, err
 		}
-		if current == 0 && m.Name == "0027_non_event_effects" {
-			if _, err := tx.Exec(ctx, "UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()"); err != nil {
-				_ = tx.Rollback(ctx)
-				return applied, err
+	}
+	// Fresh provisioning is all-or-nothing. A failed install can safely
+	// retry without mistaking an intermediate schema for a live upgrade.
+	if current < end {
+		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			for _, m := range migrations[current:end] {
+				if _, err := tx.Exec(ctx, m.SQL); err != nil {
+					return fmt.Errorf("migration %s: %w", m.Name, err)
+				}
+				if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version,name) VALUES($1,$2)", m.Version, m.Name); err != nil {
+					return err
+				}
+				applied = append(applied, m.Name)
 			}
+			if current == 0 {
+				_, err := tx.Exec(ctx, "UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()")
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (version, name) VALUES ($1, $2)", m.Version, m.Name); err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
-			return applied, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return applied, err
-		}
-		applied = append(applied, m.Name)
+	}
+	if end != len(migrations) {
+		return applied, ErrCutoverClosed
 	}
 	return applied, nil
 }

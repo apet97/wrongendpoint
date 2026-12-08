@@ -34,24 +34,32 @@ func ExecuteProfileEffect(ctx context.Context, st *store.Store, client *outbound
 			[2]string{"X-Wrongendpoint-Transmission-Id", claim.AttemptID}, [2]string{"X-Wrongendpoint-Effect-Generation", claim.EffectGeneration})
 		req = outbound.Request{Method: http.MethodPost, URL: d.URL, Headers: headers, Body: body,
 			Timeout: time.Duration(claim.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: 16 << 10}
-		ok, err := st.ReserveDeliveryTransmission(ctx, claim, worker, true)
+		ok, err := st.ReserveRenderedDeliveryTransmission(ctx, claim, worker, true, req.URL, req.Method)
 		if err == nil && !ok {
 			return store.ErrConflict
 		}
 		return err
 	})
 	cancel()
-	if err != nil {
-		return store.EffectOperation{}, err
-	}
-	rctx, cancelSend := context.WithDeadline(ctx, claim.SendBy.Add(req.Timeout))
-	_, sendErr := client.Do(rctx, req)
-	cancelSend()
-	result := store.AttemptOutcome{Status: "succeeded", NextStatus: "succeeded", ProtectedRequest: true}
+	var result store.AttemptOutcome
 	outcome := "protected"
-	if sendErr != nil {
-		result.Status, result.NextStatus, result.ErrorKind = "failed", "held", "ambiguous"
-		outcome = "held"
+	switch {
+	case errors.Is(err, store.ErrExecutionApproval):
+		result = store.AttemptOutcome{Status: "failed", NextStatus: "cancelled", ErrorKind: "config", ProtectedRequest: true}
+		outcome = "cancelled"
+		if claim.AmbiguousRetry {
+			result.NextStatus, result.ErrorKind, outcome = "held", "ambiguous", "held"
+		}
+	case err != nil:
+		return store.EffectOperation{}, err
+	default:
+		rctx, cancelSend := context.WithDeadline(ctx, claim.SendBy.Add(req.Timeout))
+		resp, sendErr := client.Do(rctx, req)
+		cancelSend()
+		result = receiverOutcome(resp, sendErr, true)
+		if result.NextStatus == "held" {
+			outcome = "held"
+		}
 	}
 	settle, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelSettle()

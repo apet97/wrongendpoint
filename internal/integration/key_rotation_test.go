@@ -260,3 +260,53 @@ func signFixtureDocument(t *testing.T, key ed25519.PrivateKey, document any) []b
 	}
 	return raw
 }
+
+func TestMixedKeyRotationTailLookupUsesVersionAndOwnerIndex(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	ctx := t.Context()
+	pool := f.env.App.Pool
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	// Use the real table and index shape in an isolated planner fixture.
+	// The two synthetic envelope headers stand in for old and rotated rows.
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE rotation_tail (LIKE environment_secrets INCLUDING ALL) ON COMMIT DROP;
+		INSERT INTO rotation_tail(workspace_id,environment_id,id,name,auth_type,ciphertext)
+		SELECT gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),n::text,'bearer',
+		  CASE WHEN n=16000 THEN decode('01'||repeat('00',32),'hex') ELSE decode('0200000007'||repeat('00',28),'hex') END
+		FROM generate_series(1,16000) n;
+		ANALYZE rotation_tail`); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	err = tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+		SELECT id,workspace_id,environment_id,ciphertext FROM rotation_tail
+		WHERE ciphertext IS NOT NULL AND ciphertext_key_id(ciphertext)=$1
+		ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED`, 0, 32).Scan(&raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type node struct {
+		NodeType string  `json:"Node Type"`
+		Actual   float64 `json:"Actual Rows"`
+		Hits     int     `json:"Local Hit Blocks"`
+		Reads    int     `json:"Local Read Blocks"`
+		Plans    []node
+	}
+	var plan []struct{ Plan node }
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 || plan[0].Plan.Actual != 1 || plan[0].Plan.Hits+plan[0].Plan.Reads > 16 {
+		t.Fatalf("old-version batch did not remain bounded near the tail: %s (%v)", raw, err)
+	}
+	var indexed func(node) bool
+	indexed = func(p node) bool {
+		if p.NodeType == "Index Scan" {
+			return true
+		}
+		return slices.ContainsFunc(p.Plans, indexed)
+	}
+	if !indexed(plan[0].Plan) {
+		t.Fatalf("retiring key lookup did not use the version-and-owner index: %s", raw)
+	}
+}

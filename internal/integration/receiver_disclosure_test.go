@@ -42,9 +42,14 @@ func TestLegacyAttemptDisclosureAfterCredentialRemoval(t *testing.T) {
 	sqlExec(f, `UPDATE delivery_attempts SET transmission_reserved_at=NULL,transmission_revision=NULL,transmission_protected=NULL,
 		request_headers='[]',response_status=209,response_headers=$2,response_body=$3,error_message=$4 WHERE id=$1`, attempt,
 		`[{"name":"X-Result","value":"`+credential+`"}]`, fixtureResponse, credential)
+	sqlExec(f, `UPDATE deliveries SET last_status_code=209,last_error='the destination responded with HTTP 209' WHERE id=$1`, delivery)
 	f.c.Patch("/destinations/"+d, map[string]any{"auth": map[string]string{"type": "none"}}).Want(200)
-	if r := f.c.Get(detail).Want(200); bytes.Contains(r.Raw, []byte(credential)) || bytes.Contains(r.Raw, []byte(`"response_status":209`)) {
-		t.Fatal("default detail disclosed historical receiver evidence")
+	for _, path := range []string{detail, "/deliveries?event_id=" + ev, "/export?type=deliveries"} {
+		r := f.c.Get(path).Want(200)
+		if bytes.Contains(r.Raw, []byte(credential)) || bytes.Contains(r.Raw, []byte(`"response_status":209`)) ||
+			bytes.Contains(r.Raw, []byte(`"last_status_code":209`)) || bytes.Contains(r.Raw, []byte("HTTP 209")) {
+			t.Fatalf("default %s disclosed historical receiver evidence", path)
+		}
 	}
 	path := detail + "/attempts/" + attempt + "/receiver"
 	token := f.c.Post("/tokens", map[string]any{"name": "delivery reader", "scopes": []string{"deliveries:read", "events:read", "events:reveal"}}).Want(201).Str("secret")

@@ -755,6 +755,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/effects/{id}/diagnostic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a protected profile test result
+         * @description Returns the last profile test HTTP status and classification after committing a disclosure audit. Evidence expires after 24 hours.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `receiver-results:reveal` scope.
+         */
+        get: operations["diagnose-auth-profile-effect"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/effects/{id}/reconcile": {
         parameters: {
             query?: never;
@@ -766,7 +788,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve a held effect with independent receiver evidence
-         * @description Settle an effect using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization.
+         * @description Settle an effect or a held upgrade delivery using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization.
          *
          *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
          */
@@ -2784,7 +2806,7 @@ export interface components {
              */
             source_delivery_id?: string;
             /** @enum {string} */
-            status: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+            status: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
             /**
              * @description route: created when the event arrived. replay: created by an explicit replay.
              * @enum {string}
@@ -2834,7 +2856,7 @@ export interface components {
              */
             source_delivery_id?: string;
             /** @enum {string} */
-            status: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+            status: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
             /**
              * @description route: created when the event arrived. replay: created by an explicit replay.
              * @enum {string}
@@ -3013,6 +3035,12 @@ export interface components {
             left?: unknown;
             path: string;
             right?: unknown;
+        };
+        EffectDiagnostic: {
+            /** Format: int64 */
+            http_status: number;
+            /** @enum {string} */
+            result: "accepted" | "authentication_rejected" | "receiver_error";
         };
         EffectOperation: {
             /** Format: uuid */
@@ -5794,7 +5822,7 @@ export interface operations {
                 /** @description Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json. */
                 fields?: string;
                 /** @description dead lists the dead-letter queue. */
-                status?: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+                status?: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
                 destination_id?: string;
                 event_id?: string;
                 route_id?: string;
@@ -5856,7 +5884,7 @@ export interface operations {
                              */
                             source_delivery_id?: string;
                             /** @enum {string} */
-                            status?: "pending" | "running" | "succeeded" | "dead" | "cancelled";
+                            status?: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held";
                             /**
                              * @description route: created when the event arrived. replay: created by an explicit replay.
                              * @enum {string}
@@ -6472,6 +6500,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DestinationVerification"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "diagnose-auth-profile-effect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EffectDiagnostic"];
                 };
             };
             /** @description Error */

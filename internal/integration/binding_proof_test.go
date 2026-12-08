@@ -52,6 +52,11 @@ func TestBindingProofOperatorAttestationPermitsOnlyBoundTests(t *testing.T) {
 	attest(p, key).Want(204)
 	attest(p, key).Want(404)
 	f.c.Post(base+"/test", nil).Want(200)
+	for _, req := range []map[string]any{{"method": "POST", "path": "/altered"}, {"method": "POST", "query": "alt=1"}, {"method": "GET"}} {
+		tc := f.c.Post("/test-cases", map[string]any{"name": "outside attestation", "target": map[string]any{"type": "destination", "id": id},
+			"request": req, "assertions": []any{}}).Want(201).Str("id")
+		f.c.Post("/test-cases/"+tc+"/run", map[string]string{}).Want(409)
+	}
 	e, capture := f.endpoint(nil)
 	f.route(e, []string{id}, nil)
 	_, event := send(t, capture, "outside attested action", nil)
@@ -145,5 +150,32 @@ func TestNetworkVerificationBudgetAcrossReplicas(t *testing.T) {
 	}
 	if probes != 6 || hits.Load() != 6 {
 		t.Fatalf("charged %d probes, received %d, want 6 each", probes, hits.Load())
+	}
+}
+
+func TestNetworkVerificationCanEnrollExplicitProofWhenOptional(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.DestinationVerification = "off" }})
+	var challenge atomic.Value
+	var probes atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Wrongendpoint-Verification-Request") != "1" {
+			t.Error("unexpected dispatch during explicit verification")
+		}
+		probes.Add(1)
+		w.Header().Set("X-Wrongendpoint-Verification", challenge.Load().(string))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer sink.Close()
+	id := f.destination("positive proof in optional mode", sink.URL+"/bound", nil)
+	path := "/destinations/" + id
+	challenge.Store(f.c.Get(path).Want(200).Str("verification_code"))
+	if r := f.c.Post(path+"/verify", nil).Want(200); r.Map()["verified"] != true || r.Str("method") != "challenge" {
+		t.Fatal("explicit verification did not establish positive proof")
+	}
+	if probes.Load() != 1 || countRows(f, `SELECT sends FROM verification_usage WHERE workspace_id=$1`, f.c.Workspace) != 1 {
+		t.Fatal("explicit verification did not reserve its own probe")
+	}
+	if !f.c.Get(path).Want(200).Map()["verified"].(bool) || f.c.Get(path).Want(200).Str("verification_expires_at") == "" {
+		t.Fatal("positive proof was not persisted for the auth profile picker")
 	}
 }

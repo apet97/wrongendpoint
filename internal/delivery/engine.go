@@ -259,7 +259,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 		return
 	}
 	start := time.Now()
-	o := store.AttemptOutcome{Status: "failed"}
+	o := store.AttemptOutcome{Status: "failed", ProtectedRequest: c.OriginalReplay || c.Auth.Type != "none"}
 	var retryAfter time.Duration
 	status := 0
 
@@ -277,7 +277,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 		log.Error("load event for delivery", "error", err)
 		return
 	default:
-		override := c.Override
+		override, body := c.Override, c.BodyOverride
 		if c.ReplayProjection != nil {
 			live, err := e.store.CapturedTestRedaction(ctx, c.WorkspaceID, c.EventID)
 			if err != nil {
@@ -286,9 +286,17 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			}
 			ev = ProjectRequest(ev, override, c.BodyOverride, *c.ReplayProjection)
 			ev.Project(live)
-			override = nil
+			override, body = nil, nil
+		} else if c.Transform != nil && !c.OriginalReplay {
+			// A route transform can copy protected material into an ordinary
+			// field or branch on it. Evaluate the same projected input in
+			// either case, including when rendering returns an error.
+			verified := ev.VerificationStatus
+			ev = ProjectRequest(ev, override, body, ev.Redaction)
+			ev.VerificationStatus = verified
+			override, body = nil, nil
 		}
-		req, err := BuildRequest(ctx, ev, c.Transform, override, c.BodyOverride, c.Dest.URL)
+		req, err := BuildRequest(ctx, ev, c.Transform, override, body, c.Dest.URL)
 		if err == nil && c.Override != nil && c.Override.HasBody {
 			req.BodyModified = true
 		}
@@ -303,7 +311,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			break
 		}
 		o.FilteredRequest = true
-		o.ProtectedRequest = c.OriginalReplay || c.Auth.Type != "none" || e.store.ProtectedDispatch(req.URL, send)
+		o.ProtectedRequest = o.ProtectedRequest || e.store.ProtectedDispatch(req.URL, send)
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
 		if !time.Now().Before(c.SendBy) {
 			log.Warn("claim no longer has time for the request; leaving it for lease recovery")
@@ -325,10 +333,10 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			envelope, err = e.store.ReserveReturnTransmission(reserveCtx, c, e.cfg.WorkerID, req.URL, req.Method, contentType, req.Body)
 			reserved = envelope != ""
 		} else {
-			reserved, err = e.store.ReserveDeliveryTransmission(reserveCtx, c, e.cfg.WorkerID, o.ProtectedRequest)
+			reserved, err = e.store.ReserveRenderedDeliveryTransmission(reserveCtx, c, e.cfg.WorkerID, o.ProtectedRequest, req.URL, req.Method)
 		}
 		cancelReserve()
-		if errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrRootBudget) {
+		if errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrRootBudget) || errors.Is(err, store.ErrDestinationBinding) || errors.Is(err, store.ErrExecutionApproval) {
 			fail("config", err.Error())
 			break
 		}

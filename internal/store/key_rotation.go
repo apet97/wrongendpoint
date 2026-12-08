@@ -305,20 +305,33 @@ func (s *Store) RotateCiphertexts(ctx context.Context, limit int) (int, error) {
 		if _, err := tx.Exec(ctx, `SELECT set_config('wrongendpoint.encryption_rewrap','1',true)`); err != nil {
 			return err
 		}
+		rows, err := tx.Query(ctx, `SELECT key_id FROM encryption_key_history WHERE retired_at IS NULL AND key_id<>$1 ORDER BY key_id`, active)
+		if err != nil {
+			return err
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			return err
+		}
 		for _, o := range rotationOwners {
 			if changed == limit {
 				break
 			}
-			n, err := s.rotateOwner(ctx, tx, o, limit-changed)
-			if err != nil {
-				return err
+			for _, key := range keys {
+				if changed == limit {
+					break
+				}
+				n, err := s.rotateOwner(ctx, tx, o, key, limit-changed)
+				if err != nil {
+					return err
+				}
+				changed += n
 			}
-			changed += n
 		}
 		if changed == 0 {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO installation_audit(workspace_id,action,request_id,database_actor)
+		_, err = tx.Exec(ctx, `INSERT INTO installation_audit(workspace_id,action,request_id,database_actor)
 			VALUES ('00000000-0000-0000-0000-000000000000','encryption.rewrap',$1,session_user)`, ids.New())
 		return err
 	})
@@ -328,7 +341,7 @@ func (s *Store) RotateCiphertexts(ctx context.Context, limit int) (int, error) {
 	return changed, nil
 }
 
-func (s *Store) rotateOwner(ctx context.Context, tx pgx.Tx, o ciphertextOwner, limit int) (int, error) {
+func (s *Store) rotateOwner(ctx context.Context, tx pgx.Tx, o ciphertextOwner, key uint32, limit int) (int, error) {
 	table, column, identity := sqlIdent(o.table), sqlIdent(o.column), sqlIdent(o.identity)
 	rowID, lookup := identity+"::text", identity+"=$1"
 	filter := o.predicate()
@@ -336,7 +349,9 @@ func (s *Store) rotateOwner(ctx context.Context, tx pgx.Tx, o ciphertextOwner, l
 		rowID, lookup = "encode("+identity+",'hex')", identity+"=decode($1,'hex')"
 		// The old verifier uses an unpersisted state token as AAD. Keep it
 		// readable until the pending login is used or reaches its expiry.
-		filter += " AND ciphertext_key_id(" + column + ")<>0"
+		if key == 0 {
+			return 0, nil
+		}
 	}
 	workspace, resource := o.workspace, o.resource
 	if workspace == "" {
@@ -350,7 +365,7 @@ func (s *Store) rotateOwner(ctx context.Context, tx pgx.Tx, o ciphertextOwner, l
 		Ciphertext              []byte
 	}
 	rows, err := tx.Query(ctx, "SELECT "+rowID+","+workspace+","+resource+","+column+" FROM "+table+
-		" WHERE "+filter+" AND ciphertext_key_id("+column+") IS DISTINCT FROM $1 ORDER BY "+identity+" LIMIT $2 FOR UPDATE SKIP LOCKED", s.Box.ActiveKey(), limit)
+		" WHERE "+filter+" AND ciphertext_key_id("+column+") = $1 ORDER BY "+identity+" LIMIT $2 FOR UPDATE SKIP LOCKED", key, limit)
 	if err != nil {
 		return 0, err
 	}

@@ -32,7 +32,7 @@ func (s *Store) GetProfileEffect(ctx context.Context, start StartIdentity) (*Eff
 
 func (s *Store) RequireEffect(ctx context.Context, ws, id string) error {
 	var exists bool
-	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries WHERE workspace_id=$1 AND id=$2 AND trigger='effect')`, ws, id).Scan(&exists)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries WHERE workspace_id=$1 AND id=$2 AND (trigger IN ('effect','synchronous') OR EXISTS(SELECT FROM delivery_upgrade_holds WHERE delivery_id=$2)))`, ws, id).Scan(&exists)
 	if err == nil && !exists {
 		return ErrNotFound
 	}
@@ -42,7 +42,7 @@ func (s *Store) RequireEffect(ctx context.Context, ws, id string) error {
 func (s *Store) profileEffectByID(ctx context.Context, ws, actor, id string) (*EffectOperation, error) {
 	return queryOne[EffectOperation](ctx, s.DB(ctx), `SELECT d.id,CASE CASE WHEN status='pending' AND effect_retry_until IS NOT NULL
 		AND (effect_retry_until<=clock_timestamp() OR deadline_at<=clock_timestamp()) THEN 'held' ELSE status END
-		WHEN 'held' THEN 'held' WHEN 'succeeded' THEN 'protected'
+		WHEN 'held' THEN 'held' WHEN 'succeeded' THEN 'protected' WHEN 'dead' THEN 'protected'
 		WHEN 'pending' THEN 'pending' WHEN 'running' THEN 'pending' ELSE 'cancelled' END AS outcome
 		FROM deliveries d,execution_cutover c WHERE workspace_id=$1 AND effect_actor=$2 AND id=$3 AND trigger='effect'
 		AND effect_generation=CASE c.phase WHEN 'legacy' THEN c.bootstrap_generation WHEN 'active' THEN c.generation END`, ws, actor, id)
@@ -71,9 +71,9 @@ func (s *Store) CreateProfileEffect(ctx context.Context, start StartIdentity, d 
 	}
 	id := ids.New()
 	if _, err = tx.Exec(ctx, `INSERT INTO deliveries(id,workspace_id,destination_id,destination_version,trigger,status,
-		max_attempts,next_attempt_at,deadline_at,effect_profile_id,effect_revision,effect_actor,effect_generation)
-		VALUES($1,$2,$3,$4,'effect','pending',5,now(),now()+interval '1 day',$5,$6,$7,$8)`,
-		id, start.WorkspaceID, d.ID, d.DispatchVersion, profile, revision, start.Actor, *execution); err != nil {
+		max_attempts,next_attempt_at,deadline_at,effect_profile_id,effect_revision,effect_actor,effect_generation,execution_approval)
+		VALUES($1,$2,$3,$4,'effect','pending',5,now(),now()+interval '1 day',$5,$6,$7,$8,$9)`,
+		id, start.WorkspaceID, d.ID, d.DispatchVersion, profile, revision, start.Actor, *execution, executionApproval(ctx)); err != nil {
 		return nil, false, err
 	}
 	if err = affected(tx.Exec(ctx, `UPDATE idempotency_keys SET effect_id=$5,status=201,finished_at=clock_timestamp()
@@ -154,6 +154,15 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 	default:
 		return nil, ErrConflict
 	}
+	if receipt.Action == "delivery.upgrade" {
+		if retry != nil {
+			return nil, ErrConflict
+		}
+		return settleUpgradeHold(ctx, tx, receipt, status, outcome)
+	}
+	if receipt.Action == "alert.send" && retry != nil {
+		return nil, ErrConflict
+	}
 	var destID, target string
 	var revision int64
 	if retry != nil {
@@ -161,7 +170,9 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 	}
 	tag, err := tx.Exec(ctx, `UPDATE deliveries d SET status=$5,completed_at=CASE WHEN $5<>'pending' THEN clock_timestamp() END,
 		next_attempt_at=clock_timestamp(),updated_at=clock_timestamp(),effect_retry_until=CASE WHEN $5='pending' THEN $6::timestamptz END,
-		last_error='',last_error_kind='' WHERE d.workspace_id=$1 AND d.id=$2 AND d.effect_generation=$3 AND d.trigger='effect'
+		last_error='',last_error_kind='' WHERE d.workspace_id=$1 AND d.id=$2 AND ((d.effect_generation=$3 AND d.trigger='effect' AND $10='destination.test') OR
+            (d.trigger='synchronous' AND d.synchronous_action=$10 AND $5<>'pending'
+             AND $3=(SELECT CASE phase WHEN 'legacy' THEN bootstrap_generation WHEN 'active' THEN generation END FROM execution_cutover)))
 		AND (d.status='held' OR (d.status='pending' AND d.effect_retry_until IS NOT NULL
 			AND (d.effect_retry_until<=clock_timestamp() OR d.deadline_at<=clock_timestamp())))
 		AND clock_timestamp()<$6 AND $6<=clock_timestamp()+interval '15 minutes'
@@ -171,7 +182,7 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 			AND dest.dispatch_version=$8 AND dest.url=$9 AND NOT dest.paused AND dest.archived_at IS NULL
 			AND destination_proven(dest.verified_at,dest.verification_method,dest.proof_revision,dest.dispatch_version,dest.operator_proof_expires_at))))`,
 		receipt.WorkspaceID, receipt.EffectID, receipt.Generation, receipt.TransmissionID, status, receipt.ExpiresAt,
-		nullable(destID), revision, target)
+		nullable(destID), revision, target, receipt.Action)
 	if err != nil {
 		return nil, err
 	}
@@ -179,4 +190,52 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 		return nil, ErrConflict
 	}
 	return &EffectOperation{ID: receipt.EffectID, Outcome: outcome}, nil
+}
+
+func settleUpgradeHold(ctx context.Context, tx pgx.Tx, r EffectReceipt, status, outcome string) (*EffectOperation, error) {
+	var delivery string
+	err := tx.QueryRow(ctx, `SELECT d.id FROM deliveries d JOIN delivery_upgrade_holds h
+        ON (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)
+        WHERE d.workspace_id=$1 AND d.id=$2 AND d.event_id IS NOT NULL AND h.generation=$3
+          AND $4=(SELECT id FROM delivery_attempts WHERE workspace_id=$1 AND delivery_id=d.id ORDER BY attempt DESC LIMIT 1)
+          AND clock_timestamp()<$5 AND $5<=clock_timestamp()+interval '15 minutes'
+        FOR NO KEY UPDATE OF d FOR UPDATE OF h`, r.WorkspaceID, r.EffectID, r.Generation, r.TransmissionID, r.ExpiresAt).Scan(&delivery)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM delivery_upgrade_holds WHERE delivery_id=$1`, delivery); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE deliveries SET status=$2,lease_owner=NULL,lease_expires_at=NULL,
+        completed_at=clock_timestamp(),updated_at=clock_timestamp(),last_status_code=NULL,last_error='',last_error_kind=''
+        WHERE id=$1`, delivery, status); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE delivery_attempts SET status='lost',lease_expires_at=clock_timestamp(),
+        finished_at=coalesce(finished_at,clock_timestamp()),will_retry=FALSE
+        WHERE workspace_id=$1 AND delivery_id=$2 AND status='running'`, r.WorkspaceID, delivery); err != nil {
+		return nil, err
+	}
+	return &EffectOperation{ID: delivery, Outcome: outcome}, nil
+}
+
+// EffectDiagnostic excludes response bodies, headers and arbitrary receiver
+// text. Callers must commit the disclosure audit before returning it.
+type EffectDiagnostic struct {
+	HTTPStatus int    `json:"http_status"`
+	Result     string `json:"result" enum:"accepted,authentication_rejected,receiver_error"`
+}
+
+func (s *Store) ProfileEffectDiagnostic(ctx context.Context, ws, id string) (*EffectDiagnostic, error) {
+	return queryOne[EffectDiagnostic](ctx, s.DB(ctx), `SELECT a.protected_response_status AS http_status,
+        CASE WHEN a.protected_response_status BETWEEN 200 AND 299 THEN 'accepted'
+             WHEN a.protected_response_status IN (401,403) THEN 'authentication_rejected'
+             ELSE 'receiver_error' END AS result
+        FROM deliveries d JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id,a.id)=(d.workspace_id,d.id,d.settled_attempt_id)
+        WHERE d.workspace_id=$1 AND d.id=$2 AND d.trigger='effect'
+          AND a.transmission_reserved_at IS NOT NULL AND a.transmission_protected
+          AND a.protected_response_status IS NOT NULL AND a.finished_at>clock_timestamp()-interval '24 hours'`, ws, id)
 }

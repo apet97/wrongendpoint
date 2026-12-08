@@ -492,7 +492,7 @@ func (s *Server) registerDeliveries() {
 	type listIn struct {
 		PageIn
 		FieldSet
-		Status        string `query:"status" enum:"pending,running,succeeded,dead,cancelled" doc:"dead lists the dead-letter queue."`
+		Status        string `query:"status" enum:"pending,running,succeeded,dead,cancelled,held" doc:"dead lists the dead-letter queue."`
 		DestinationID string `query:"destination_id" format:"uuid"`
 		EventID       string `query:"event_id" format:"uuid"`
 		RouteID       string `query:"route_id" format:"uuid"`
@@ -738,6 +738,18 @@ func (s *Server) registerDeliveries() {
 				}
 			}
 			reviewedSet := plan.setDigest()
+			start, named := ctx.Value(replayStartKey{}).(store.StartIdentity)
+			if _, bound := approvalBudget(ctx); !bound && (p.ApprovalRequired || len(plan.deliveries) > replayConfirmThreshold) {
+				if named {
+					if err := s.store.Atomic(ctx, func(c context.Context) error { return s.store.WaitForReplayApproval(c, start) }); err != nil {
+						return nil, s.mapStoreErr(err, "replay approval")
+					}
+				}
+				if p.ApprovalRequired {
+					return nil, newError(http.StatusForbidden, "approval_required", "A matching independent approval is required.")
+				}
+				return nil, newError(http.StatusConflict, "confirmation_required", "This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
+			}
 			var r *api.Replay
 			err = s.atomic(ctx, func(ctx context.Context) error {
 				budget, bound := approvalBudget(ctx)
@@ -750,15 +762,14 @@ func (s *Server) registerDeliveries() {
 				if bound && len(plan.deliveries) > budget {
 					return errForbidden("The replay exceeds the approval budget.")
 				}
-				if len(plan.deliveries) > replayConfirmThreshold && !bound {
-					return newError(http.StatusConflict, "confirmation_required",
-						"This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
-				}
-				start, named := ctx.Value(replayStartKey{}).(store.StartIdentity)
 				var generation string
 				if named {
 					var existing *store.IdempotentRequest
-					generation, existing, err = s.store.BeginIdempotent(ctx, start)
+					if bound {
+						generation, existing, err = s.store.ClaimApprovedReplayStart(ctx, start)
+					} else {
+						generation, existing, err = s.store.BeginIdempotent(ctx, start)
+					}
 					if err != nil {
 						return err
 					}
