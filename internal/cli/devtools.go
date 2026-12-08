@@ -698,7 +698,7 @@ default. Use --target-url to authorize a loopback HTTP(S) origin for a local run
 The CLI evaluates assertions locally and reports the result to the server
 (disable with --no-report). Saved URL targets require --target-url as well.
 
-Formats: text (default), json, junit. The exit code is 1 when a test fails or errors.`,
+Formats: text (default), json, junit. The exit code is 1 when a test fails, errors, or is incomplete.`,
 		Example: `  wrongendpoint test run --all --format junit > wrongendpoint.xml
   wrongendpoint test run 0192... --target-url http://localhost:3000/webhooks --secret "$STRIPE_SECRET"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -739,8 +739,11 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 				}
 			}
 			suite := api.TestSuiteResult{Status: "passed", Runs: []api.TestRun{}}
+			type incompleteCase struct{ name, detail string }
+			var incomplete []incompleteCase
 			start := time.Now()
 			for _, tc := range cases {
+				suite.Total++
 				var run api.TestRun
 				local := targetURL != "" || tc.Target.Type == "url"
 				if local {
@@ -772,10 +775,15 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						}
 					}
 				} else if run, err = c.RunTestCase(ctx, tc.ID, secret); err != nil {
-					return err
+					var recovery *client.TestRunRecoveryError
+					if !errors.As(err, &recovery) {
+						return err
+					}
+					suite.Recoveries = append(suite.Recoveries, recovery.TestRunRecovery)
+					incomplete = append(incomplete, incompleteCase{name: tc.Name, detail: recovery.Error()})
+					continue
 				}
 				suite.Runs = append(suite.Runs, run)
-				suite.Total++
 				switch run.Status {
 				case "passed":
 					suite.Passed++
@@ -788,6 +796,8 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 			suite.DurationMs = int(time.Since(start).Milliseconds())
 			if suite.Failed+suite.Errors > 0 {
 				suite.Status = "failed"
+			} else if len(incomplete) > 0 {
+				suite.Status = "incomplete"
 			}
 			switch format {
 			case "json":
@@ -798,9 +808,9 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 				}
 			case "junit":
 				var doc junitSuites
-				doc.Tests, doc.Failures, doc.Errors = suite.Total, suite.Failed, suite.Errors
+				doc.Tests, doc.Failures, doc.Errors = suite.Total, suite.Failed, suite.Errors+len(incomplete)
 				doc.Time = fmt.Sprintf("%.3f", float64(suite.DurationMs)/1000)
-				doc.Suite.Name, doc.Suite.Tests, doc.Suite.Failures, doc.Suite.Errors, doc.Suite.Time = "wrongendpoint", suite.Total, suite.Failed, suite.Errors, doc.Time
+				doc.Suite.Name, doc.Suite.Tests, doc.Suite.Failures, doc.Suite.Errors, doc.Suite.Time = "wrongendpoint", doc.Tests, doc.Failures, doc.Errors, doc.Time
 				for _, r := range suite.Runs {
 					jc := junitCase{Name: r.TestName, Classname: "wrongendpoint." + r.Runner, Time: fmt.Sprintf("%.3f", float64(r.DurationMs)/1000)}
 					switch r.Status {
@@ -810,6 +820,12 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						jc.Error = &junitMessage{Message: r.Error, Text: r.Error}
 					}
 					doc.Suite.Cases = append(doc.Suite.Cases, jc)
+				}
+				for _, r := range incomplete {
+					doc.Suite.Cases = append(doc.Suite.Cases, junitCase{
+						Name: r.name, Classname: "wrongendpoint.server", Time: "0.000",
+						Error: &junitMessage{Message: "test result unavailable", Text: r.detail},
+					})
 				}
 				fmt.Fprint(a.out, xml.Header)
 				enc := xml.NewEncoder(a.out)
@@ -831,7 +847,14 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails or er
 						}
 					}
 				}
-				fmt.Fprintf(a.out, "\n%d passed, %d failed, %d errors in %d ms\n", suite.Passed, suite.Failed, suite.Errors, suite.DurationMs)
+				for _, r := range incomplete {
+					fmt.Fprintf(a.out, "INCOMPLETE %s\n      %s\n", r.name, r.detail)
+				}
+				fmt.Fprintf(a.out, "\n%d passed, %d failed, %d errors", suite.Passed, suite.Failed, suite.Errors)
+				if len(incomplete) > 0 {
+					fmt.Fprintf(a.out, ", %d incomplete", len(incomplete))
+				}
+				fmt.Fprintf(a.out, " in %d ms\n", suite.DurationMs)
 			}
 			if suite.Status != "passed" {
 				return &exitError{ExitFailure, ""}

@@ -346,12 +346,16 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
 	recoverRun := func(op *api.ReceiverOperation) (*executedTestCase, error) {
-		saved, err := s.readTestRun(ctx, op.ID)
-		if err == nil {
-			return &executedTestCase{run: saved}, nil
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return nil, s.mapStoreErr(err, "The test run")
+		// The start lookup already matched the workspace, actor and request.
+		// Skip history entirely for writers without read access.
+		if p.Allows(perm(api.RoleViewer, "tests:read")) {
+			saved, err := s.readTestRun(ctx, op.ID)
+			if err == nil {
+				return &executedTestCase{run: saved}, nil
+			}
+			if !errors.Is(err, store.ErrNotFound) {
+				return nil, s.mapStoreErr(err, "The test run")
+			}
 		}
 		return &executedTestCase{recovery: &api.TestRunRecovery{TestCaseID: tc.ID, ReceiverOperation: *op}}, nil
 	}
@@ -1015,12 +1019,12 @@ func (s *Server) registerTests() {
 				return out[any](execution.recovery), nil
 			}
 			return out[any](execution.run), nil
-		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers its saved result with tests:read, or returns the receiver operation when the result is unavailable. Tests with a url target run only from the CLI."),
+		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI."),
 		func(op *huma.Operation) {
 			schemas := s.OpenAPI().Components.Schemas
 			op.Responses = map[string]*huma.Response{
 				"200": {
-					Description: "A test result or the receiver operation when its result is unavailable.",
+					Description: "A test result or the matched receiver operation when its result is missing or the owner lacks tests:read.",
 					Content: map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{OneOf: []*huma.Schema{
 						schemas.Schema(reflect.TypeFor[api.TestRun](), true, ""),
 						schemas.Schema(reflect.TypeFor[api.TestRunRecovery](), true, ""),

@@ -163,7 +163,25 @@ func TestSynchronousIntentRecoversPersistedTestResult(t *testing.T) {
 }
 
 func TestSynchronousIntentReportsOperationWhenTestResultWasLost(t *testing.T) {
+	for _, history := range []bool{true, false} {
+		name := "write-only"
+		if history {
+			name = "with-history"
+		}
+		t.Run(name, func(t *testing.T) {
+			assertLostTestResultRecovery(t, history)
+		})
+	}
+}
+
+func assertLostTestResultRecovery(t *testing.T, history bool) {
+	t.Helper()
 	f := newFixture(t, testutil.Options{})
+	runner := f.c
+	if !history {
+		token := f.c.Post("/tokens", map[string]any{"name": "write-only runner", "scopes": []string{"tests:write"}}).Want(201).Str("secret")
+		runner = f.c.WithToken(token)
+	}
 	var sends atomic.Int32
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		sends.Add(1)
@@ -179,7 +197,7 @@ func TestSynchronousIntentReportsOperationWhenTestResultWasLost(t *testing.T) {
 	path := "/test-cases/" + tc + "/run"
 	suite := api.TestSuiteInput{TestCaseIDs: []string{tc}}
 	sqlExec(f, `ALTER TABLE stored_test_runs ADD CONSTRAINT deny_test_run_storage CHECK(false) NOT VALID`)
-	f.c.Post(path, map[string]any{}).Want(500)
+	runner.Post(path, map[string]any{}).Want(500)
 	sqlExec(f, `ALTER TABLE stored_test_runs DROP CONSTRAINT deny_test_run_storage`)
 
 	held := f.c.Get("/effects/held").Want(200).Items()
@@ -188,16 +206,49 @@ func TestSynchronousIntentReportsOperationWhenTestResultWasLost(t *testing.T) {
 	}
 	id := held[0]["id"].(string)
 	f.c.Get("/test-runs/" + id).Want(404)
-	result := f.c.Post(path, map[string]any{}).Want(200).Map()
-	if result["status"] != nil || result["results"] != nil || result["error"] != nil ||
+	if !history {
+		runner.Get("/test-runs/" + id).Want(403)
+	}
+	result := runner.Post(path, map[string]any{}).Want(200).Map()
+	if len(result) != 2 ||
 		result["test_case_id"] != tc || !reflect.DeepEqual(result["receiver_operation"], held[0]) {
 		t.Fatal("recovery must return the held operation without inventing a test result")
 	}
-	summary := f.c.Post("/test-runs", suite).Want(200).Map()
+	summary := runner.Post("/test-runs", suite).Want(200).Map()
 	recoveries, _ := summary["recoveries"].([]any)
 	if summary["status"] != "incomplete" || len(summary["runs"].([]any)) != 0 || summary["errors"] != float64(0) ||
 		len(recoveries) != 1 || !reflect.DeepEqual(recoveries[0], result) || sends.Load() != 1 {
 		t.Fatal("suite recovery treated an unavailable result as a test error or repeated the request")
+	}
+}
+
+func TestSynchronousIntentWriteOnlyRecoveryOmitsStoredResult(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	sink := newSink(t)
+	const resultMarker = "stored-receiver-output"
+	sink.setHandler(func(_ int, _ received) (int, string, time.Duration) {
+		return http.StatusOK, resultMarker, 0
+	})
+	tc := destinationCase(f, f.destination("write-only recovery", sink.URL, nil))
+	token := f.c.Post("/tokens", map[string]any{"name": "write-only runner", "scopes": []string{"tests:write"}}).Want(201).Str("secret")
+	runner := f.c.WithToken(token)
+	runner.Headers = map[string]string{"Idempotency-Key": ids.New()}
+	path := "/test-cases/" + tc + "/run"
+	body := map[string]any{}
+	fresh := runner.Post(path, body).Want(200)
+	var run api.TestRun
+	fresh.JSON(&run)
+	if run.Status != "passed" || run.ReceiverOperation == nil || !bytes.Contains(fresh.Raw, []byte(resultMarker)) {
+		t.Fatal("fixture did not persist the receiver result")
+	}
+	runner.Get("/test-runs/" + run.ID).Want(403)
+	f.c.Get("/test-runs/" + run.ID).Want(200)
+	recovered := runner.Post(path, body).Want(200)
+	var recovery api.TestRunRecovery
+	recovered.JSON(&recovery)
+	want := api.TestRunRecovery{TestCaseID: tc, ReceiverOperation: *run.ReceiverOperation}
+	if len(recovered.Map()) != 2 || !reflect.DeepEqual(recovery, want) || sink.Count() != 1 {
+		t.Fatal("write-only recovery disclosed history, changed operation, or sent another request")
 	}
 }
 

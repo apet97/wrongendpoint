@@ -2168,7 +2168,7 @@ export interface paths {
         put?: never;
         /**
          * Run a test case
-         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers its saved result with tests:read, or returns the receiver operation when the result is unavailable. Tests with a url target run only from the CLI.
+         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -9923,7 +9923,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A test result or the receiver operation when its result is unavailable. */
+            /** @description A test result or the matched receiver operation when its result is missing or the owner lacks tests:read. */
             200: {
                 headers: {
                     [name: string]: unknown;
