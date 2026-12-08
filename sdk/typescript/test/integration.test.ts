@@ -11,7 +11,10 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
     const instance = await we.instance();
     expect(instance.version).toBeTruthy();
 
-    const endpoint = await we.endpoints.create({ name: `sdk ${Date.now()}`, verification: { provider: 'github' }, secret: 'sdk-secret' }, { idempotencyKey: `sdk-${Date.now()}` });
+    const endpoint = await we.endpoints.create({
+      name: `sdk ${Date.now()}`, verification: { provider: 'github' },
+      secret: 'sdk-secret', secret_use_class: 'test_signing',
+    }, { idempotencyKey: `sdk-${Date.now()}` });
     expect(endpoint.url).toContain('/in/');
 
     const sent = await we.endpoints.send(endpoint.id, { body: '{"zen":"sdk"}', headers: [{ name: 'X-GitHub-Event', value: 'ping' }], signing: { provider: 'none', use_endpoint_policy: true } });

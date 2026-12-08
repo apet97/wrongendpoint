@@ -48,6 +48,8 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - PUT /destinations/{id}/operator-attestation (attest-destination): Install an operator proof for destination tests
 - POST /destinations/{id}/test (test-destination): Send a test request to a destination
 - POST /destinations/{id}/verify (verify-destination): Verify ownership of a destination
+- GET /effects/held (list-held-receiver-operations): List held synchronous receiver operations
+- GET /effects/{id} (get-receiver-operation): Read a synchronous receiver operation
 - GET /effects/{id}/diagnostic (diagnose-auth-profile-effect): Read a protected profile test result
 - POST /effects/{id}/reconcile (reconcile-effect): Resolve a held effect with independent receiver evidence
 - GET /endpoints (list-endpoints): List webhook endpoints

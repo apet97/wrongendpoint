@@ -16,11 +16,17 @@ func TestSigningKeyGenerationAcrossRotation(t *testing.T) {
 	sink := newSink(t)
 	f.route(ep, []string{f.destination("signed receiver", sink.URL, nil)}, nil)
 	path := "/endpoints/" + ep + "/secrets"
-	first := f.c.Post(path, map[string]any{"secret": "first-fixture-signing-key"}).Want(201)
-	second := f.c.Post(path, map[string]any{"secret": "second-fixture-signing-key", "use_class": "verification_only", "expire_others_in_hours": 1}).Want(201)
+	first := f.c.Post(path, map[string]any{"secret": "first-fixture-signing-key", "use_class": "test_signing"}).Want(201)
+	second := f.c.Post(path, map[string]any{"secret": "second-fixture-signing-key", "expire_others_in_hours": 0}).Want(201)
 	if first.Map()["generation"].(float64) >= second.Map()["generation"].(float64) {
 		t.Fatal("rotation did not allocate a new generation")
 	}
+	for _, key := range f.c.Get(path).Want(200).List() {
+		if key["expires_at"] != nil {
+			t.Fatal("a production rotation expired a separate test key")
+		}
+	}
+	newTestKey := f.c.Post(path, map[string]any{"secret": "replacement-test-key", "use_class": "test_signing", "expire_others_in_hours": 1}).Want(201)
 	other, _ := f.endpoint(nil)
 	f.c.Delete("/endpoints/" + other + "/secrets/" + first.Str("id")).Want(404)
 	const body = "fixture body"
@@ -59,6 +65,7 @@ func TestSigningKeyGenerationAcrossRotation(t *testing.T) {
 	} else {
 		f.waitDeliveries("&event_id="+id, "succeeded", 1, 10*time.Second)
 	}
+	f.c.Delete(path + "/" + newTestKey.Str("id")).Want(204)
 	f.c.Post("/endpoints/"+ep+"/send", map[string]any{
 		"body": body, "signing": map[string]any{"provider": "github", "use_endpoint_policy": true},
 	}).Want(422)

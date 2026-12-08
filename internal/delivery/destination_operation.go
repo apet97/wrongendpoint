@@ -7,44 +7,67 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
+
+type ReceiverResult struct {
+	Response  *outbound.Response
+	SendError error
+	Operation *api.ReceiverOperation
+}
 
 // SendDestination reserves and settles a synchronous operation before the
 // calling surface can use any receiver output.
-func SendDestination(ctx context.Context, st *store.Store, client *outbound.Client, ws, dest string, revision int64, action string, protected bool, req outbound.Request) (*outbound.Response, error, error) {
+func SendDestination(ctx context.Context, st *store.Store, client *outbound.Client, start store.SynchronousStart, dest string, revision int64, protected bool, req outbound.Request) (ReceiverResult, error) {
 	var claim *store.ClaimedDelivery
 	var worker string
+	var operation *api.ReceiverOperation
 	for attempt := 0; ; attempt++ {
 		var err error
-		claim, worker, err = st.BeginDestinationTransmission(ctx, ws, dest, revision, action, req.URL, req.Method, protected)
+		claim, worker, operation, err = st.BeginDestinationTransmission(ctx, start, dest, revision, req.URL, req.Method, protected)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, store.ErrDestinationCapacity) || attempt == 4 {
-			return nil, nil, err
+			return ReceiverResult{}, err
 		}
-		// A busy claim transaction can release the shared slot lock before
-		// any transmission is reserved. Retrying admission cannot repeat a send.
+		// Admission retries happen before any transmission is reserved.
 		select {
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return ReceiverResult{}, ctx.Err()
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+	if claim == nil {
+		return ReceiverResult{Operation: operation}, nil
+	}
+	req.Headers = setHeader(req.Headers, "X-Wrongendpoint-Effect-Id", operation.ID)
+	req.Headers = setHeader(req.Headers, "X-Wrongendpoint-Transmission-Id", claim.AttemptID)
+	req.Headers = setHeader(req.Headers, "X-Wrongendpoint-Effect-Generation", operation.Generation)
 	req.Timeout = time.Duration(claim.Dest.TimeoutMs) * time.Millisecond
-	wireCtx, cancel := context.WithDeadline(ctx, claim.SendBy.Add(req.Timeout))
 	started := time.Now()
-	resp, sendErr := client.Do(wireCtx, req)
-	cancel()
+	var resp *outbound.Response
+	var sendErr error
+	if !started.Before(claim.SendBy) {
+		sendErr = &outbound.Error{Kind: outbound.KindBlocked, Err: errors.New("the dispatch lease no longer covers the request")}
+	} else {
+		wireCtx, cancel := context.WithDeadline(ctx, claim.SendBy.Add(req.Timeout))
+		resp, sendErr = client.Do(wireCtx, req)
+		cancel()
+	}
 	outcome := receiverOutcome(resp, sendErr, protected)
 	outcome.Duration = time.Since(started)
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	applied, err := st.CompleteAttempt(settle, claim, worker, outcome)
 	if err != nil || !applied {
-		return nil, nil, ErrEffectSettlement
+		return ReceiverResult{Operation: operation}, nil
 	}
-	return resp, sendErr, nil
+	operation.Status = "settled"
+	if outcome.NextStatus == "held" {
+		operation.Status = "held"
+	}
+	return ReceiverResult{Response: resp, SendError: sendErr, Operation: operation}, nil
 }
 
 func receiverOutcome(resp *outbound.Response, err error, protected bool) store.AttemptOutcome {

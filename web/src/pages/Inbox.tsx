@@ -1,3 +1,4 @@
+import { EndpointKeyPurpose } from '../components/EndpointKeyPurpose';
 import { Archive, ArrowLeft, Inbox as InboxIcon, Pause, Plus, Settings2, Webhook } from 'lucide-react';
 import { useState } from 'react';
 import { atLeast, call, errorMessage, useGet, useInvalidate, type Endpoint } from '../api';
@@ -23,6 +24,8 @@ export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('');
   const [provider, setProvider] = useState<(typeof PROVIDERS)[number]['value']>('none');
   const [secret, setSecret] = useState('');
+  const [keyPurpose, setKeyPurpose] = useState<'verification_only' | 'test_signing'>('verification_only');
+  const publicKeyProvider = provider === 'discord' || provider === 'sendgrid';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const invalidate = useInvalidate();
@@ -30,7 +33,10 @@ export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError('');
     try {
-      const ep = await call('post', '/endpoints', { body: { name, verification: { provider }, secret: provider !== 'none' && secret ? secret : undefined } });
+      const ep = await call('post', '/endpoints', { body: {
+        name, verification: { provider },
+        ...(provider !== 'none' && secret ? { secret, secret_use_class: publicKeyProvider ? 'verification_only' : keyPurpose } : {}),
+      } });
       invalidate('/endpoints');
       toast('Endpoint created.');
       onClose();
@@ -77,11 +83,12 @@ export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
             </select>
           )}
         </Field>
-        {provider !== 'none' && (
+        {provider !== 'none' && (<>
           <Field label={provider==='discord'||provider==='sendgrid'?'Verification public key':'Signing secret'} hint={provider==='discord'?'Enter the 32-byte hex application public key.':provider==='sendgrid'?'Enter the base64 PKIX P-256 public key.':'Stored encrypted. It is never shown again.'}>
             {(id) => <input id={id} className="input mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={provider === 'stripe' || provider === 'standard_webhooks' ? 'whsec_…' : ''} />}
           </Field>
-        )}
+          {!publicKeyProvider && <EndpointKeyPurpose value={keyPurpose} onChange={setKeyPurpose} />}
+        </>)}
         {error && (
           <div className="notice red" role="alert">
             {error}

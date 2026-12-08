@@ -400,7 +400,7 @@ func TestInspectionTools(t *testing.T) {
 
 func TestSignatureVerificationOnIngest(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
-	id, url := f.endpoint(map[string]any{"verification": map[string]any{"provider": "stripe"}, "secret": "whsec_test_secret_for_fixture"})
+	id, url := f.endpoint(map[string]any{"verification": map[string]any{"provider": "stripe"}, "secret": "whsec_test_secret_for_fixture", "secret_use_class": "test_signing"})
 	body := `{"id":"evt_test_webhook","object":"event","type":"payment_intent.succeeded"}`
 	status := func(eventID string) (string, map[string]any) {
 		ev := f.c.Get("/events/" + eventID).Want(200).Map()
@@ -434,7 +434,7 @@ func TestSignatureVerificationOnIngest(t *testing.T) {
 		t.Fatal("re-verification must not modify the event")
 	}
 
-	f.c.Post("/endpoints/"+id+"/secrets", map[string]any{"secret": "whsec_rotated_secret", "label": "new", "expire_others_in_hours": 1}).Want(201)
+	f.c.Post("/endpoints/"+id+"/secrets", map[string]any{"secret": "whsec_rotated_secret", "use_class": "test_signing", "label": "new", "expire_others_in_hours": 1}).Want(201)
 	for _, secret := range []string{"whsec_test_secret_for_fixture", "whsec_rotated_secret"} {
 		r := f.c.Post("/endpoints/"+id+"/send", map[string]any{"body": body, "signing": map[string]any{"provider": "stripe", "secret": secret}}).Want(200).Map()
 		if r["verification_status"] != "valid" {
@@ -445,7 +445,7 @@ func TestSignatureVerificationOnIngest(t *testing.T) {
 	if strings.Contains(string(secrets.Raw), "whsec_") || len(secrets.List()) != 2 {
 		t.Fatalf("secrets must never be returned: %s", secrets.Raw)
 	}
-	f.c.Post("/endpoints/"+id+"/secrets", map[string]any{"secret": "whsec_third_secret", "expire_others_in_hours": 0}).Want(201)
+	f.c.Post("/endpoints/"+id+"/secrets", map[string]any{"secret": "whsec_third_secret", "use_class": "test_signing", "expire_others_in_hours": 0}).Want(201)
 	r := f.c.Post("/endpoints/"+id+"/send", map[string]any{"body": body, "signing": map[string]any{"provider": "stripe", "secret": "whsec_rotated_secret"}}).Want(200).Map()
 	if r["verification_status"] != "invalid" {
 		t.Fatalf("expired secret still verifies: %v", r)
@@ -488,7 +488,7 @@ func TestSignatureVerificationOnIngest(t *testing.T) {
 // it obtains the workspace lock to persist the event and its deliveries.
 func TestSignatureVerificationOnIngestAtAdmission(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
-	ep, url := f.endpoint(map[string]any{"verification": map[string]string{"provider": "stripe"}, "reject_invalid": true, "secret": "whsec_old"})
+	ep, url := f.endpoint(map[string]any{"verification": map[string]string{"provider": "stripe"}, "reject_invalid": true, "secret": "whsec_old", "secret_use_class": "test_signing"})
 	old := f.c.Get("/endpoints/" + ep + "/secrets").Want(200).List()[0]["id"].(string)
 	f.c.Post("/endpoints/"+ep+"/secrets", map[string]string{"secret": "whsec_current", "use_class": "verification_only"}).Want(201)
 	f.route(ep, []string{f.destination("receiver", newSink(t).URL, nil)}, nil)

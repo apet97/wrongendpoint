@@ -76,9 +76,7 @@ func (s *Store) CreateProfileEffect(ctx context.Context, start StartIdentity, d 
 		id, start.WorkspaceID, d.ID, d.DispatchVersion, profile, revision, start.Actor, *execution, executionApproval(ctx)); err != nil {
 		return nil, false, err
 	}
-	if err = affected(tx.Exec(ctx, `UPDATE idempotency_keys SET effect_id=$5,status=201,finished_at=clock_timestamp()
-		WHERE workspace_id=$1 AND actor=$2 AND key=$3 AND generation=$4 AND status IS NULL`,
-		start.WorkspaceID, start.Actor, start.Key, gen, id)); err != nil {
+	if err = s.LinkEffectStart(ctx, start, gen, id); err != nil {
 		return nil, false, err
 	}
 	return &EffectOperation{ID: id, Outcome: "pending"}, true, nil
@@ -172,7 +170,7 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 		next_attempt_at=clock_timestamp(),updated_at=clock_timestamp(),effect_retry_until=CASE WHEN $5='pending' THEN $6::timestamptz END,
 		last_error='',last_error_kind='' WHERE d.workspace_id=$1 AND d.id=$2 AND ((d.effect_generation=$3 AND d.trigger='effect' AND $10='destination.test') OR
             (d.trigger='synchronous' AND d.synchronous_action=$10 AND $5<>'pending'
-             AND $3=(SELECT CASE phase WHEN 'legacy' THEN bootstrap_generation WHEN 'active' THEN generation END FROM execution_cutover)))
+             AND $3=d.synchronous_generation))
 		AND (d.status='held' OR (d.status='pending' AND d.effect_retry_until IS NOT NULL
 			AND (d.effect_retry_until<=clock_timestamp() OR d.deadline_at<=clock_timestamp())))
 		AND clock_timestamp()<$6 AND $6<=clock_timestamp()+interval '15 minutes'
@@ -188,6 +186,12 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 	}
 	if tag.RowsAffected() != 1 {
 		return nil, ErrConflict
+	}
+	if receipt.Action == "alert.send" {
+		if _, err := tx.Exec(ctx, `UPDATE alert_firings SET outcome=CASE WHEN $3='succeeded' THEN 'sent' ELSE 'blocked' END
+            WHERE workspace_id=$1 AND id=$2`, receipt.WorkspaceID, receipt.EffectID, status); err != nil {
+			return nil, err
+		}
 	}
 	return &EffectOperation{ID: receipt.EffectID, Outcome: outcome}, nil
 }

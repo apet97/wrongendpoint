@@ -122,7 +122,7 @@ func (s *Store) RotateEndpointSecret(ctx context.Context, tx pgx.Tx, ws, endpoin
 		}
 		_, err := tx.Exec(ctx, `UPDATE endpoint_secrets SET expires_at = deadline.at
 			FROM (SELECT statement_timestamp()+make_interval(hours => $3) AS at) deadline
-			WHERE workspace_id=$1 AND endpoint_id=$2 AND coalesce(expires_at,'infinity') > deadline.at`, ws, endpointID, *hours)
+			WHERE workspace_id=$1 AND endpoint_id=$2 AND use_class=$4 AND coalesce(expires_at,'infinity') > deadline.at`, ws, endpointID, *hours, useClass)
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -153,7 +153,7 @@ func (s *Store) activeEndpointSecrets(ctx context.Context, db DBTX, ws, endpoint
 	keys, err := queryAll[encryptedKey](ctx, db, `SELECT id, generation, expires_at, ciphertext,use_class FROM (
 		SELECT id, generation, expires_at, ciphertext,use_class FROM endpoint_secrets
 		WHERE workspace_id=$1 AND endpoint_id=$2 AND (NOT $4 OR use_class='test_signing') AND coalesce(expires_at,'infinity') > statement_timestamp()
-		ORDER BY coalesce(expires_at,'infinity') LIMIT $3) active ORDER BY id DESC`, ws, endpointID, maxActive+1, testSigning)
+		ORDER BY coalesce(expires_at,'infinity') LIMIT $3) active ORDER BY (use_class='test_signing') DESC, id DESC`, ws, endpointID, maxActive+1, testSigning)
 	if err != nil {
 		return nil, err
 	}

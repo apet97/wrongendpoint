@@ -2,12 +2,17 @@ package integration
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestDestinationTestDisclosureIgnoresOmittedResponseHeaders(t *testing.T) {
@@ -94,5 +99,157 @@ func TestDestinationTestDisclosureRequiresSeparateGrantAndAudit(t *testing.T) {
 	}
 	if countRows(f, `SELECT count(*) FROM audit_log WHERE action='destination.receiver_reveal' AND target_id=$1`, d) != 1 {
 		t.Fatal("destination response disclosure was not audited")
+	}
+}
+
+func TestLegacyAttemptDisclosurePassThroughProtectedSource(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	sink := newSink(t)
+	const hidden = "fixture-private-customer-value"
+	const body = `{"private_customer":"` + hidden + `"}`
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) {
+		if string(r.Body) != body {
+			t.Error("pass-through changed the authorized wire body")
+		}
+		return http.StatusAccepted, `{"ordinary_field":"` + hidden + `"}`, 0
+	})
+	dest := f.destination("pass-through", sink.URL, nil)
+	ep, ingress := f.endpoint(map[string]any{"redaction": map[string]any{"json_fields": []string{"private_customer"}}})
+	f.route(ep, []string{dest}, nil)
+	_, event := send(t, ingress, body, nil)
+	d := f.waitDeliveries("&event_id="+event, "succeeded", 1, 10*time.Second)[0]["id"].(string)
+	token := f.c.Post("/tokens", map[string]any{"name": "delivery-only reader", "scopes": []string{"deliveries:read"}}).Want(201).Str("secret")
+	response := f.c.WithToken(token).Get("/deliveries/" + d).Want(200)
+	if sink.Count() != 1 || bytes.Contains(response.Raw, []byte(hidden)) || bytes.Contains(response.Raw, []byte(`"response_status":202`)) {
+		t.Fatal("delivery-only reader received protected receiver output")
+	}
+}
+
+func TestSynchronousIntentRecoversOrdinaryAndSavedTests(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.EffectReceiptKey = pub }})
+	var sends atomic.Int32
+	var wire atomic.Value
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		wire.Store(r.Header.Clone())
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = c.Close()
+	}))
+	defer sink.Close()
+	dest := f.destination("one receiver operation", sink.URL, nil)
+	tc := f.c.Post("/test-cases", map[string]any{"name": "saved synchronous test", "target": map[string]string{"type": "destination", "id": dest},
+		"request": map[string]string{"method": "POST"}, "assertions": []any{}}).Want(201).Str("id")
+	other := f.destination("other binding", sink.URL, nil)
+	for i, path := range []string{"/destinations/" + dest + "/test", "/test-cases/" + tc + "/run"} {
+		client := *f.c
+		client.Headers = map[string]string{"Idempotency-Key": ids.New()}
+		var payload any
+		if i == 1 {
+			payload = map[string]any{}
+		}
+		read := func(r *testutil.Resp) api.ReceiverOperation {
+			t.Helper()
+			var body struct {
+				ReceiverOperation api.ReceiverOperation `json:"receiver_operation"`
+			}
+			r.Want(200).JSON(&body)
+			return body.ReceiverOperation
+		}
+		op := read(client.Post(path, payload))
+		if op.Status != "held" || op.TransmissionID == nil || op.Generation == "" {
+			t.Fatal("the lost acknowledgement did not expose a held receipt identity")
+		}
+		if held := f.c.Get("/effects/held").Want(200).Items(); len(held) != 1 || held[0]["id"] != op.ID {
+			t.Fatal("an operator could not discover the hold independently of its initiating response")
+		}
+		header := wire.Load().(http.Header)
+		if header.Get("X-Wrongendpoint-Effect-Id") != op.ID || header.Get("X-Wrongendpoint-Transmission-Id") != *op.TransmissionID || header.Get("X-Wrongendpoint-Effect-Generation") != op.Generation {
+			t.Fatal("the receiver did not get the same operation identity")
+		}
+		recovered := read(client.Post(path, payload))
+		if recovered.ID != op.ID || recovered.Status != "held" || sends.Load() != int32(i+1) {
+			t.Fatal("same-key recovery sent a second request")
+		}
+		client.Post("/destinations/"+other+"/test", nil).Want(409)
+		receipt := store.EffectReceipt{WorkspaceID: f.c.Workspace, EffectID: op.ID, TransmissionID: *op.TransmissionID, Generation: op.Generation,
+			Action: op.Action, Disposition: "applied", ExpiresAt: time.Now().Add(time.Minute)}
+		reconcile := "/effects/" + op.ID + "/reconcile"
+		input := map[string]string{"evidence": string(signFixtureDocument(t, key, receipt))}
+		sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT reject_sync_settlement CHECK(action<>'effect.reconcile') NOT VALID`)
+		f.c.Post(reconcile, input).Want(503)
+		if f.c.Get("/effects/"+op.ID).Want(200).Str("status") != "held" {
+			t.Fatal("failed audit changed the hold")
+		}
+		sqlExec(f, `ALTER TABLE audit_log DROP CONSTRAINT reject_sync_settlement`)
+		f.c.Post(reconcile, input).Want(200)
+		if held := f.c.Get("/effects/held").Want(200).Items(); len(held) != 0 {
+			t.Fatal("settled operation remains in the holds list")
+		}
+		if final := read(client.Post(path, payload)); final.ID != op.ID || final.Status != "settled" || sends.Load() != int32(i+1) {
+			t.Fatal("audited reconciliation repeated or lost the original effect")
+		}
+	}
+	runSuite := func() api.ReceiverOperation {
+		var suite api.TestSuiteResult
+		f.c.Post("/test-runs", map[string][]string{"test_case_ids": {tc}}).Want(200).JSON(&suite)
+		if len(suite.Runs) != 1 || suite.Runs[0].ReceiverOperation == nil {
+			t.Fatal("the suite lost the held case's operation")
+		}
+		return *suite.Runs[0].ReceiverOperation
+	}
+	suiteOp := runSuite()
+	if recovered := runSuite(); recovered.ID != suiteOp.ID || recovered.Status != "held" || sends.Load() != 3 {
+		t.Fatal("the repeated test suite did not recover its already held destination operation")
+	}
+}
+
+func TestSynchronousIntentChecksAuthorityAfterAuditWait(t *testing.T) {
+	for _, mode := range []string{"revoked token", "required workspace MFA"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t, testutil.Options{})
+			sink := newSink(t)
+			d := f.destination("receiver must see nothing", sink.URL, nil)
+			client := f.c
+			restrict := func() {
+				sqlExec(f, `UPDATE workspaces SET require_mfa=true WHERE id=$1`, client.Workspace)
+			}
+			if mode == "revoked token" {
+				token := f.c.Post("/tokens", map[string]any{"name": "revocable tester", "scopes": []string{"destinations:write"}}).Want(201)
+				client = f.c.WithToken(token.Str("secret"))
+				restrict = func() {
+					sqlExec(f, `UPDATE api_tokens SET revoked_at=clock_timestamp() WHERE id=$1`, token.Str("id"))
+				}
+			}
+			tx, err := f.env.App.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context()) //nolint:errcheck
+			if _, err := tx.Exec(t.Context(), `LOCK TABLE audit_log IN SHARE MODE`); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan *testutil.Resp, 1)
+			go func() { done <- client.Post("/destinations/"+d+"/test", nil) }()
+			testutil.Eventually(t, 5*time.Second, "destination test waiting at mandatory audit", func() bool {
+				return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+					AND $1::int=ANY(pg_blocking_pids(pid)) AND query ILIKE '%INSERT INTO audit_log%'`, tx.Conn().PgConn().PID()) == 1
+			})
+			restrict()
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			(<-done).Want(403)
+			if sink.Count() != 0 || countRows(f, `SELECT count(*) FROM delivery_attempts WHERE transmission_reserved_at IS NOT NULL`) != 0 {
+				t.Fatal("a synchronous actor without current authority reached the receiver or consumed a send")
+			}
+		})
 	}
 }

@@ -182,7 +182,11 @@ func (s *Server) registerEndpoints() {
 					return err
 				}
 				if b.Secret != "" {
-					if _, err := s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, created.ID, "initial", b.Secret, "test_signing", nil); err != nil {
+					useClass := b.SecretUseClass
+					if useClass == "" {
+						useClass = "verification_only"
+					}
+					if _, err := s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, created.ID, "initial", b.Secret, useClass, nil); err != nil {
 						return err
 					}
 					created.SecretCount = 1
@@ -377,7 +381,7 @@ func (s *Server) registerEndpoints() {
 			Secret              string `json:"secret" minLength:"1" maxLength:"1024" doc:"Signing secret as issued by the provider. Stored encrypted; never returned."`
 			Label               string `json:"label,omitempty" maxLength:"100"`
 			UseClass            string `json:"use_class,omitempty" enum:"test_signing,verification_only"`
-			ExpireOthersInHours *int   `json:"expire_others_in_hours,omitempty" minimum:"0" maximum:"8760" doc:"Rotation: expire every other secret after this many hours. 0 expires them immediately."`
+			ExpireOthersInHours *int   `json:"expire_others_in_hours,omitempty" minimum:"0" maximum:"8760" doc:"Rotation: expire older keys of the same purpose after this many hours. 0 expires them immediately."`
 		}
 	}
 	regAtomic(s, http.MethodPost, "/endpoints/{id}/secrets", "add-endpoint-secret", tag, "Add a signing secret", write,
@@ -397,7 +401,7 @@ func (s *Server) registerEndpoints() {
 			}
 			useClass := in.Body.UseClass
 			if useClass == "" {
-				useClass = "test_signing"
+				useClass = "verification_only"
 			}
 			var sec *api.EndpointSecret
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
@@ -408,7 +412,7 @@ func (s *Server) registerEndpoints() {
 				return nil, s.mapStoreErr(err, "The secret")
 			}
 			s.editedConfig(ctx, "endpoint:"+in.ID)
-			if err := s.audit(ctx, "endpoint.secret.add", "endpoint", in.ID, map[string]any{"secret_id": sec.ID, "rotation": in.Body.ExpireOthersInHours != nil}); err != nil {
+			if err := s.audit(ctx, "endpoint.secret.add", "endpoint", in.ID, map[string]any{"secret_id": sec.ID, "use_class": useClass, "rotation": in.Body.ExpireOthersInHours != nil}); err != nil {
 				return nil, err
 			}
 			return out(*sec), nil

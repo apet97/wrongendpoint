@@ -198,6 +198,9 @@ func (s *Store) CaptureRunPolicy(ctx context.Context, ws string, tc *api.TestCas
 	return policy, err
 }
 
+const testRunReceiver = `(SELECT row_to_json(op) FROM (SELECT ` + synchronousOperationCols + synchronousOperationFrom + `
+    WHERE d.workspace_id=test_runs.workspace_id AND d.id=test_runs.id AND d.trigger='synchronous') op) AS receiver_operation`
+
 const sharedTestRun = `NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_id=test_runs.workspace_id
     AND c.id=test_runs.test_case_id AND c.source_event_id IS NOT NULL AND (c.capture_input IS DISTINCT FROM 'projected'
     OR test_runs.capture_policy IS NULL OR test_runs.capture_policy IS DISTINCT FROM test_capture_policy(c)))`
@@ -206,14 +209,18 @@ func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun, po
 	if r.Results == nil {
 		r.Results = []api.AssertionResult{}
 	}
+	id := r.ID
+	if id == "" {
+		id = ids.New()
+	}
 	return queryOne[api.TestRun](ctx, s.Pool, `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label,capture_policy,response_protected)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,$13,$14) RETURNING `+testRunCols,
-		ids.New(), ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel, policy, r.ResponseProtected)
+		id, ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel, policy, r.ResponseProtected)
 }
 
 func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams, includeProtected bool) (api.Page[api.TestRun], error) {
 	limit := p.limit()
-	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+` FROM visible_test_runs test_runs
+	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+`, `+testRunReceiver+` FROM visible_test_runs test_runs
 		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR test_case_id = $3) AND ($4 = '' OR status = $4)
 		  AND ($6 OR `+sharedTestRun+`)
 		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1, includeProtected)
@@ -233,7 +240,7 @@ func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*TestRunRecord, 
 }
 
 func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string, includeProtected bool) (map[string]*TestRunRecord, error) {
-	rows, err := queryAll[TestRunRecord](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+`, `+sharedTestRun+` AS shared FROM visible_test_runs test_runs
+	rows, err := queryAll[TestRunRecord](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+`, `+testRunReceiver+`, `+sharedTestRun+` AS shared FROM visible_test_runs test_runs
 		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) AND ($3 OR `+sharedTestRun+`) ORDER BY test_case_id, id DESC`, ws, testCaseIDs, includeProtected)
 	if err != nil {
 		return nil, err

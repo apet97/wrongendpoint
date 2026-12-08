@@ -208,6 +208,8 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
   if (q.isError) return <ErrorState error={q.error} />;
   const d = q.data;
   const protectedResponse = test?.error_kind === 'protected_response';
+  const operation = test?.receiver_operation;
+  const recoverID = canAdmin && (operation?.status === 'held' || operation?.status === 'pending') ? operation.id : undefined;
   const act = async (label: string, fn: () => Promise<unknown>, done?: string) => {
     setBusy(label);
     try {
@@ -254,7 +256,12 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                   onClick={async () => {
                     setBusy('test');
                     try {
-                      setTest(await runTest());
+                      if (recoverID && test) {
+                        const receiver_operation = await call('get', '/effects/{id}', { path: { id: recoverID } });
+                        setTest({ ...test, receiver_operation });
+                      } else {
+                        setTest(await runTest());
+                      }
                     } catch (err) {
                       toastError(err);
                     } finally {
@@ -262,7 +269,7 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
                     }
                   }}
                 >
-                  {busy === 'test' ? <Spinner /> : <Send />} Send test request
+                  {busy === 'test' ? <Spinner /> : <Send />} {recoverID ? 'Check test operation' : 'Send test request'}
                 </button>
                 <button className="btn sm" onClick={() => setEditing(true)}>
                   Edit
@@ -323,10 +330,14 @@ function Detail({ id, canWrite, canAdmin }: { id: string; canWrite: boolean; can
             <div className="panel">
               <div className="panel-head">
                 <h2 className="grow">Test request</h2>
-                {protectedResponse ? <span className="badge">Protected response</span> : test.error ? <span className="badge red">{test.error_kind}</span> : <HttpStatus code={test.status} />}
-                {!protectedResponse && <span className="muted num">{ms(test.duration_ms)}</span>}
+                {protectedResponse ? <span className="badge">Protected response</span> : test.error ? <span className="badge red">{test.error_kind}</span> : test.status > 0 && <HttpStatus code={test.status} />}
+                {test.duration_ms > 0 && !protectedResponse && <span className="muted num">{ms(test.duration_ms)}</span>}
               </div>
-              {test.error ? <div className="pad" style={{ color: protectedResponse ? undefined : 'var(--red)' }}>{test.error}</div> : <div style={{ maxHeight: 200, display: 'flex', flexDirection: 'column' }}><BodyView compact body={test.body} /></div>}
+              {operation && <div className="kv pad" role="status">
+                <div className="k">Operation ({operation.status})</div><div className="v mono" style={{ overflowWrap: 'anywhere' }}>{operation.id}</div>
+                {operation.transmission_id && <><div className="k">Transmission</div><div className="v mono" style={{ overflowWrap: 'anywhere' }}>{operation.transmission_id}</div></>}
+              </div>}
+              {test.error ? <div className="pad" style={{ color: protectedResponse ? undefined : 'var(--red)' }}>{test.error}</div> : test.status > 0 && <div style={{ maxHeight: 200, display: 'flex', flexDirection: 'column' }}><BodyView compact body={test.body} /></div>}
             </div>
           )}
           <div className="stats">

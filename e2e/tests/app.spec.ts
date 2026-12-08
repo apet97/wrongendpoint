@@ -208,6 +208,7 @@ test.describe('signed in', () => {
     await page.getByLabel('Name').fill('GitHub staging');
     await page.getByLabel('Signature verification').selectOption('github');
     await page.getByLabel('Signing secret').fill('e2e-github-secret');
+    await page.getByLabel('Key purpose').selectOption('test_signing');
     await page.getByRole('button', { name: 'Create endpoint' }).click();
     await expect(page.getByRole('heading', { name: 'Waiting for the first request' })).toBeVisible();
     state.endpointId = page.url().split('/').pop()!;
@@ -1055,6 +1056,66 @@ test.describe('signed in', () => {
     expect(deleted.request().postDataJSON()).toEqual({ event_ids: [ids.amber] });
     await page.goBack();
     await expectSearch('violet');
+  });
+
+  test('rotate a production verification key and keep test signing separate', async ({ page, request }) => {
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+    await page.goto('/app/inbox');
+    await page.getByRole('button', { name: 'New endpoint' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name', { exact: true }).fill('Production GitHub rotation');
+    await dialog.getByLabel('Signature verification').selectOption('github');
+    await expect(dialog.getByLabel('Key purpose')).toHaveValue('verification_only');
+    await dialog.getByLabel('Signing secret').fill('browser-production-key-1');
+    const created = page.waitForResponse(r => r.url().endsWith('/api/v1/endpoints') && r.request().method() === 'POST');
+    await dialog.getByRole('button', { name: 'Create endpoint' }).click();
+    const reply = await created;
+    expect(reply.status()).toBe(201);
+    const endpoint = await reply.json();
+    const mock = await (await page.request.post('/api/v1/mocks', { headers, data: { name: 'Provider rotation receiver' } })).json();
+    const rule = await page.request.post(`/api/v1/mocks/${mock.id}/rules`, {
+      headers, data: { name: 'Accept provider', method: 'POST', path: '/', responses: [{ status: 204 }] },
+    });
+    expect(rule.status()).toBe(201);
+    const dest = await (await page.request.post('/api/v1/destinations', { headers, data: { name: 'Provider rotation destination', url: mock.url } })).json();
+    const route = await page.request.post('/api/v1/routes', { headers, data: {
+      name: 'Provider rotation route', endpoint_id: endpoint.id, destination_ids: [dest.id], filter: { verification: 'valid' },
+    } });
+    expect(route.status()).toBe(201);
+    const send = async (key: string) => {
+      const body = '{"fixture":"github"}';
+      const signature = 'sha256=' + createHmac('sha256', key).update(body).digest('hex');
+      const response = await request.post(endpoint.url, { headers: { 'X-Hub-Signature-256': signature }, data: body });
+      expect(response.status()).toBe(200);
+      return response.headers()['x-wrongendpoint-event-id'];
+    };
+    const expectDelivery = async (event: string) => {
+      await expect.poll(async () => {
+        const rows = await (await page.request.get('/api/v1/deliveries', { headers, params: { event_id: event } })).json();
+        return rows.items.map((item: { status: string }) => item.status);
+      }).toEqual(['succeeded']);
+    };
+    await expectDelivery(await send('browser-production-key-1'));
+    await page.goto(`/app/inbox/${endpoint.id}/settings?tab=verification`);
+    const purpose = page.getByLabel('Key purpose');
+    await expect(purpose).toHaveValue('verification_only');
+    await page.getByLabel('New signing secret').fill('browser-production-key-2');
+    await page.getByLabel('Grace period in hours').fill('0');
+    const rotated = page.waitForResponse(r => r.url().endsWith('/secrets') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: /Rotate: expire same-purpose keys/ }).click();
+    expect((await rotated).status()).toBe(201);
+    await purpose.selectOption('test_signing');
+    await page.getByLabel('New signing secret').fill('browser-diagnostic-key');
+    const added = page.waitForResponse(r => r.url().endsWith('/secrets') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    expect((await added).status()).toBe(201);
+    await expect(page.getByRole('cell', { name: 'Test signing' })).toBeVisible();
+    await expectDelivery(await send('browser-production-key-2'));
+    const diagnostic = await send('browser-diagnostic-key');
+    const rows = await (await page.request.get('/api/v1/deliveries', { headers, params: { event_id: diagnostic } })).json();
+    expect(rows.items).toEqual([]);
+    await expectAccessible(page, 'endpoint key purpose and rotation');
   });
 
   test('sign out ends the session', async ({ page }) => {

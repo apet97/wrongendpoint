@@ -202,6 +202,7 @@ func (s *Store) RetryReviewedDelivery(ctx context.Context, ws, id string, versio
 			destination_version=coalesce(dl.destination_version,ds.dispatch_version), manual_retries = dl.manual_retries + 1, updated_at = now()
 			FROM destinations ds
 			WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND ($3::bigint=0 OR ds.dispatch_version=$3)
+			AND NOT dl.capture_start_expired
 			AND (dl.destination_version IS NULL OR dl.destination_version=ds.dispatch_version)
 			AND (dl.trigger<>'replay' OR dl.replay_projection IS NOT NULL OR ($4 AND dl.release_original AND dl.destination_version=ds.dispatch_version))`, ws, id, version, allowOriginal)
 		if err == nil && tag.RowsAffected() == 0 {
@@ -472,7 +473,8 @@ func (s *Store) ReserveRenderedDeliveryTransmission(ctx context.Context, c *Clai
 }
 
 func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDelivery, workerID string, protected bool, self *ReturnRequest, target, method string) (bool, error) {
-	var reserved bool
+	rejected := errors.New("delivery lease no longer covers the transmission timeout")
+	window := (time.Duration(c.Dest.TimeoutMs) * time.Millisecond).String()
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
 		if err := s.checkExecution(ctx, tx); err != nil {
 			return err
@@ -489,7 +491,7 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 			      destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at))
 			FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified, self != nil, (c.Trigger == "effect" || c.SynchronousAction == "destination.test"), s.attestationIssuer).Scan(&boundURL, &proof)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return rejected
 		}
 		if err != nil {
 			return err
@@ -515,9 +517,9 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 				AND capture_actor_current(workspace_id,split_part(effect_actor,':',1),split_part(effect_actor,':',2)::uuid,'auth-profiles:use')
 				AND capture_actor_current(workspace_id,split_part(effect_actor,':',1),split_part(effect_actor,':',2)::uuid,'destinations:write')))
 			FOR NO KEY UPDATE`, c.WorkspaceID, c.ID, c.Dest.ID, nullable(c.EventID), c.Attempt, workerID,
-			(time.Duration(c.Dest.TimeoutMs)*time.Millisecond).String(), nullable(c.EffectGeneration)).Scan(&approval, &actorAllowed)
+			window, nullable(c.EffectGeneration)).Scan(&approval, &actorAllowed)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return rejected
 		}
 		if err != nil {
 			return err
@@ -525,17 +527,21 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		if !actorAllowed {
 			return ErrExecutionApproval
 		}
-		if err = chargeExecutionApproval(ctx, tx, c, approval); err != nil {
-			return err
+		if c.Trigger == "synchronous" {
+			if err := synchronousActorCurrent(ctx, tx, c); err != nil {
+				return err
+			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts
-			SET transmission_reserved_at=clock_timestamp(), transmission_revision=$6, transmission_protected=$7
+		var attempt int
+		err = tx.QueryRow(ctx, `SELECT 1 FROM delivery_attempts
 			WHERE workspace_id=$1 AND delivery_id=$2 AND id=$3 AND attempt=$4
 			  AND worker_id=$5 AND status='running' AND transmission_reserved_at IS NULL
-			  AND lease_expires_at>clock_timestamp()+$8::interval`, c.WorkspaceID, c.ID, c.AttemptID, c.Attempt, workerID,
-			c.Dest.DispatchVersion, protected, (time.Duration(c.Dest.TimeoutMs) * time.Millisecond).String())
-		reserved = tag.RowsAffected() == 1
-		if err != nil || !reserved {
+			  AND lease_expires_at>clock_timestamp()+$6::interval FOR NO KEY UPDATE`,
+			c.WorkspaceID, c.ID, c.AttemptID, c.Attempt, workerID, window).Scan(&attempt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return rejected
+		}
+		if err != nil {
 			return err
 		}
 		if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID); err != nil {
@@ -544,16 +550,38 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		if err := chargeExecutionRoot(ctx, tx, c); err != nil {
 			return err
 		}
-		if self != nil {
-			return s.writeReturnEnvelope(ctx, tx, c, self)
-		}
-		if c.Trigger == "effect" {
-			_, err := tx.Exec(ctx, `UPDATE deliveries SET effect_retry_until=NULL WHERE id=$1 AND effect_retry_until IS NOT NULL`, c.ID)
+		if err := chargeExecutionApproval(ctx, tx, c, approval); err != nil {
 			return err
 		}
-		return nil
+		if self != nil {
+			if err := s.writeReturnEnvelope(ctx, tx, c, self); err != nil {
+				return err
+			}
+		}
+		if c.Trigger == "effect" {
+			if _, err := tx.Exec(ctx, `UPDATE deliveries SET effect_retry_until=NULL WHERE id=$1 AND effect_retry_until IS NOT NULL`, c.ID); err != nil {
+				return err
+			}
+		}
+		// Budget locks can outlast the dispatch window. Recheck after all
+		// potential waits so the transaction rolls back every charge together.
+		if c.Trigger == "synchronous" {
+			if err := synchronousActorCurrent(ctx, tx, c); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts
+			SET transmission_reserved_at=clock_timestamp(), transmission_revision=$3, transmission_protected=$4
+			WHERE id=$1 AND lease_expires_at>clock_timestamp()+$2::interval`, c.AttemptID, window, c.Dest.DispatchVersion, protected)
+		if err == nil && tag.RowsAffected() != 1 {
+			return rejected
+		}
+		return err
 	})
-	return reserved && err == nil, err
+	if errors.Is(err, rejected) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Classify the unmasked wire fields after transform and authentication.
@@ -699,6 +727,9 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 			if _, err := tx.Exec(ctx, supersedeAttempts+` AND a.delivery_id = $1 AND a.id <> $2`, c.ID, c.AttemptID); err != nil {
 				return err
 			}
+		}
+		if applied && c.Trigger == "synchronous" {
+			return settleSynchronousOwner(ctx, tx, c, o)
 		}
 		if c.EventID == "" {
 			return nil

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestLegacyEffectPhysicalSend(t *testing.T) {
@@ -72,4 +74,83 @@ func TestLegacyEffectPhysicalSendRejectsStaleDestination(t *testing.T) {
 	if ok, err := st.ReserveDeliveryTransmission(t.Context(), claim, worker, false); err != nil || ok {
 		t.Fatalf("stale destination reservation returned %v, %v", ok, err)
 	}
+}
+
+func TestBudgetStaleReservationLeavesApprovedAllowanceIntact(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	approver := invite(t, f.env, f.c, "stale-reservation@example.org", "admin")
+	token := f.c.Post("/tokens", map[string]any{"name": "approved sender", "approval_required": true, "scopes": []string{"events:write"}}).Want(201)
+	ep, _ := f.endpoint(nil)
+	dest := f.destination("reserved receiver", newSink(t).URL, nil)
+	f.route(ep, []string{dest}, nil)
+	path := "/endpoints/" + ep + "/send"
+	body := api.SendInput{Method: "POST", Body: "one approved transmission"}
+	actor := f.c.WithToken(token.Str("secret"))
+	actor.Headers = map[string]string{"X-WrongEndpoint-Approval": authorizeAction(t, approver, "token", token.Str("id"), "send-to-endpoint", path, body, 1)}
+	event := actor.Post(path, body).Want(200).Str("event_id")
+	st := f.env.App.Store
+	claims, err := st.ClaimForDestination(t.Context(), dest, "budget-owner", 1, time.Minute)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v, %d", err, len(claims))
+	}
+	claim := &claims[0]
+	sqlExec(f, `UPDATE delivery_attempts SET lease_expires_at=clock_timestamp() WHERE id=$1`, claim.AttemptID)
+	if ok, err := st.ReserveDeliveryTransmission(t.Context(), claim, "budget-owner", false); ok || err != nil {
+		t.Fatalf("expired attempt reservation: %t, %v", ok, err)
+	}
+	check := func(wantRemaining, wantSends int) {
+		t.Helper()
+		if remaining := countRows(f, `SELECT a.remaining FROM execution_approvals a JOIN events e ON e.workspace_id=a.workspace_id AND e.execution_approval=a.id WHERE e.id=$1`, event); remaining != wantRemaining ||
+			countRows(f, `SELECT count(*) FROM delivery_attempts WHERE id=$1 AND transmission_reserved_at IS NOT NULL`, claim.AttemptID) != wantSends ||
+			countRows(f, `SELECT coalesce(sum(transmissions),0)::int FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace) != wantSends {
+			t.Fatal("approval allowance, attempt marker, and workspace budget did not settle together")
+		}
+	}
+	check(1, 0)
+	// Admit a currently valid attempt, then hold the approval row until the
+	// attempt no longer has a full request timeout left.
+	ctx := t.Context()
+	block, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer block.Rollback(ctx) //nolint:errcheck
+	if _, err = block.Exec(ctx, `SELECT 1 FROM execution_approvals a JOIN events e ON (a.workspace_id,a.id)=(e.workspace_id,e.execution_approval)
+		WHERE e.id=$1 FOR UPDATE OF a`, event); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(f, `UPDATE delivery_attempts SET lease_expires_at=clock_timestamp()+make_interval(secs => $2::real/1000+3) WHERE id=$1`,
+		claim.AttemptID, claim.Dest.TimeoutMs)
+	done := make(chan error, 1)
+	go func() {
+		ok, err := st.ReserveDeliveryTransmission(ctx, claim, "budget-owner", false)
+		if ok && err == nil {
+			err = errors.New("the attempt reserved after its dispatch window elapsed")
+		}
+		done <- err
+	}()
+	testutil.Eventually(t, 3*time.Second, "reservation waiting on the approved allowance", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND $1::int=ANY(pg_blocking_pids(pid)) AND query ILIKE '%UPDATE execution_approvals%'`, block.Conn().PgConn().PID()) == 1
+	})
+	testutil.Eventually(t, 5*time.Second, "attempt dispatch window elapsed", func() bool {
+		return countRows(f, `SELECT count(*) FROM delivery_attempts WHERE id=$1
+			AND lease_expires_at<=clock_timestamp()+make_interval(secs => $2::real/1000)`, claim.AttemptID, claim.Dest.TimeoutMs) == 1
+	})
+	if err = block.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	check(1, 0)
+	sqlExec(f, `UPDATE delivery_attempts SET lease_expires_at=$2 WHERE id=$1`, claim.AttemptID, claim.LeaseExpiresAt)
+	if ok, err := st.ReserveDeliveryTransmission(t.Context(), claim, "budget-owner", false); !ok || err != nil {
+		t.Fatalf("live attempt reservation: %t, %v", ok, err)
+	}
+	check(0, 1)
+	if ok, err := st.ReserveDeliveryTransmission(t.Context(), claim, "budget-owner", false); ok || err != nil {
+		t.Fatalf("duplicate attempt reservation: %t, %v", ok, err)
+	}
+	check(0, 1)
 }

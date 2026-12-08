@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/apet97/wrongendpoint/internal/outbound"
-	"github.com/apet97/wrongendpoint/internal/rules"
-	"github.com/apet97/wrongendpoint/internal/store"
 	"log/slog"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/store"
 )
 
 type Alerts struct {
@@ -49,9 +50,10 @@ func (a *Alerts) Evaluate(ctx context.Context) error {
 	for _, group := range groups {
 		wg.Go(func() {
 			for _, n := range group {
-				outcome, code := a.send(ctx, n)
-				if err := a.Store.FinishAlert(ctx, n, outcome, code); err != nil && ctx.Err() == nil {
-					a.Log.Error("finish alert", "id", n.ID, "error", err)
+				if outcome := a.send(ctx, n); outcome != "" {
+					if err := a.Store.FinishAlert(ctx, n, outcome); err != nil && ctx.Err() == nil {
+						a.Log.Error("finish alert", "id", n.ID, "error", err)
+					}
 				}
 			}
 		})
@@ -59,9 +61,11 @@ func (a *Alerts) Evaluate(ctx context.Context) error {
 	wg.Wait()
 	return nil
 }
-func (a *Alerts) send(ctx context.Context, n store.AlertNotice) (string, *int) {
+
+// send returns a fallback outcome only when no shared receiver operation started.
+func (a *Alerts) send(ctx context.Context, n store.AlertNotice) string {
 	if n.Blocked {
-		return "blocked", nil
+		return "blocked"
 	}
 	data := map[string]any{"id": n.ID, "rule_id": n.RuleID, "type": n.Kind, "observed": n.Observed, "threshold": n.Threshold, "fired_at": n.FiredAt}
 	if n.SubjectDestinationID != nil {
@@ -72,33 +76,20 @@ func (a *Alerts) send(ctx context.Context, n store.AlertNotice) (string, *int) {
 	}
 	body, err := json.Marshal(data)
 	if err != nil {
-		return "failed", nil
+		return "failed"
 	}
 	req := rules.OutRequest{Body: body, Headers: [][2]string{{"Content-Type", "application/json"}, {"X-WrongEndpoint-Alert-Id", n.ID}}}
 	headers, _, err := Finalize(&req, DeliveryIdentity{}, n.Auth, time.Now())
 	if err != nil {
-		return "blocked", nil
+		return "blocked"
 	}
 	protected := (n.Auth != nil && n.Auth.Type != "none") || a.Store.ProtectedDispatch(n.URL, headers)
-	resp, err, dispatchErr := SendDestination(ctx, a.Store, a.Client, n.WorkspaceID, n.DestinationID, n.DispatchVersion, "alert.send", protected,
+	_, dispatchErr := SendDestination(ctx, a.Store, a.Client, store.SynchronousStart{
+		StartIdentity: store.StartIdentity{WorkspaceID: n.WorkspaceID}, ActorKind: "system", FiringID: n.ID,
+	}, n.DestinationID, n.DispatchVersion, protected,
 		outbound.Request{Method: http.MethodPost, URL: n.URL, Headers: headers, Body: body, MaxResponseBytes: 1024})
 	if dispatchErr != nil {
-		return "blocked", nil
+		return "blocked"
 	}
-	if err != nil {
-		if e, ok := err.(*outbound.Error); ok && e.Kind == outbound.KindBlocked {
-			return "blocked", nil
-		}
-		return "failed", nil
-	}
-	if resp.Status < 200 || resp.Status >= 300 {
-		if protected {
-			return "failed", nil
-		}
-		return "failed", &resp.Status
-	}
-	if protected {
-		return "sent", nil
-	}
-	return "sent", &resp.Status
+	return ""
 }

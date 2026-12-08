@@ -202,7 +202,7 @@ func TestTestingTools(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
 	sink := newSink(t)
 	schema := map[string]any{"type": "object", "required": []string{"zen"}}
-	epID, epURL := f.endpoint(map[string]any{"verification": map[string]any{"provider": "github"}, "secret": "gh-secret", "request_schema": schema})
+	epID, epURL := f.endpoint(map[string]any{"verification": map[string]any{"provider": "github"}, "secret": "gh-secret", "secret_use_class": "test_signing", "request_schema": schema})
 	dest := f.destination("d", sink.URL, nil)
 	f.route(epID, []string{dest}, nil)
 

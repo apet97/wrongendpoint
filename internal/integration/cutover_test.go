@@ -5,7 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"github.com/apet97/wrongendpoint/bench/recovery"
+	"net/http"
 	"net/url"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/bench/recovery"
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/jackc/pgx/v5"
 )
@@ -94,6 +96,51 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 			t.Fatalf("live baseline role lacks application table access: %v", err)
 		}
 	}
+	ws, endpoint, legacyID, captureToken := ids.New(), ids.New(), ids.New(), ids.Token(16)
+	const legacyKey = "legacy-provider-fixture"
+	const payload = `{"provider":"fixture"}`
+	policy := signature.Policy{Provider: signature.GitHub}
+	signed, err := signature.Sign(policy, legacyKey, signature.SignInput{Body: []byte(payload)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := http.Header{}
+	for k, v := range signed {
+		headers.Set(k, v)
+	}
+	box, err := testutil.BaseConfig(dbURL).EncryptionBox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aad := "endpoint_secret:" + ws + ":" + endpoint
+	ciphertext, err := box.Seal([]byte(legacyKey), aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO workspaces(id,name) VALUES($1,'legacy integrator')`, []any{ws}},
+		{`INSERT INTO workspace_usage(workspace_id) VALUES($1)`, []any{ws}},
+		{`INSERT INTO endpoints(id,workspace_id,name,token,verification,reject_invalid) VALUES($1,$2,'legacy provider',$3,$4,true)`, []any{endpoint, ws, captureToken, policy}},
+		{`INSERT INTO endpoint_secrets(id,workspace_id,endpoint_id,ciphertext) VALUES($1,$2,$3,$4)`, []any{legacyID, ws, endpoint, ciphertext}},
+	} {
+		if _, err := old.Exec(ctx, fixture.sql, fixture.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before []byte
+	if err := old.QueryRow(ctx, `SELECT ciphertext FROM endpoint_secrets WHERE endpoint_id=$1 AND id=$2`, endpoint, legacyID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	material, err := box.Open(before, aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := signature.Verify(policy, []signature.Secret{{ID: legacyID, Value: string(material)}}, signature.Request{Header: headers.Get, Body: []byte(payload)}, time.Now()); result.Status != signature.StatusValid {
+		t.Fatal("the baseline provider credential did not verify")
+	}
 	assertBaselineAccess()
 	bin := filepath.Join(t.TempDir(), "wrongendpoint-server")
 	if output, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/wrongendpoint-server").CombinedOutput(); err != nil {
@@ -169,6 +216,11 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	if _, err := move.Exec(ctx, "GRANT SELECT ON execution_cutover TO "+quoted(runtime)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := move.Exec(ctx, "GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA "+quoted(schema)+" TO "+quoted(runtime)+
+		"; GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA "+quoted(schema)+" TO "+quoted(runtime)+
+		"; REVOKE INSERT,UPDATE,DELETE ON execution_cutover,encryption_state,encryption_key_history FROM "+quoted(runtime)); err != nil {
+		t.Fatal(err)
+	}
 	f.Phase = "activate"
 	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err != nil {
 		t.Fatal(err)
@@ -183,6 +235,49 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	}
 	if _, err := db.ExecutionAccess(ctx, node, ids.New()); !errors.Is(err, db.ErrCutoverClosed) {
 		t.Fatal("a stale runtime generation was admitted")
+	}
+	env := testutil.Start(t, testutil.Options{DBURL: roleURL(runtime), Config: func(c *testutilConfig) { c.CutoverGeneration = f.Generation }})
+	client := env.Setup()
+	who := client.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"]
+	if _, err := move.Exec(ctx, `INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,'owner')`, ws, who); err != nil {
+		t.Fatal(err)
+	}
+	client.Workspace = ws
+	fixture := &fixture{t: t, env: env, c: client}
+	sink := newSink(t)
+	dest := fixture.destination("legacy provider receiver", sink.URL, nil)
+	fixture.route(endpoint, []string{dest}, nil)
+	target := env.BaseURL + "/in/" + captureToken
+	status, event := send(t, target, payload, signed)
+	if status != 200 || event == "" {
+		t.Fatalf("unchanged provider request after cutover: status %d, event ID %q", status, event)
+	}
+	fixture.waitDeliveries("&event_id="+event, "succeeded", 1, 10*time.Second)
+	if listed := client.Get("/endpoints/" + endpoint + "/secrets").Want(200).List(); len(listed) != 1 ||
+		listed[0]["id"] != legacyID || listed[0]["use_class"] != "verification_only" {
+		t.Fatal("migration changed the key identity or left it test-signable")
+	}
+	path := "/endpoints/" + endpoint
+	client.Post(path+"/send", map[string]any{"body": payload, "signing": map[string]any{"provider": "github", "use_endpoint_policy": true}}).Want(422)
+	const rotated = "rotated-provider-fixture"
+	next := client.Post(path+"/secrets", map[string]any{"secret": rotated, "expire_others_in_hours": 0}).Want(201)
+	if next.Str("use_class") != "verification_only" {
+		t.Fatal("default rotation changed the production purpose")
+	}
+	if status, _ := send(t, target, payload, signed); status != 401 {
+		t.Fatal("the previous generation still verified after immediate rotation")
+	}
+	updated, err := signature.Sign(policy, rotated, signature.SignInput{Body: []byte(payload)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, event = send(t, target, payload, updated)
+	if status != 200 {
+		t.Fatal("rotated provider key could not verify")
+	}
+	fixture.waitDeliveries("&event_id="+event, "succeeded", 1, 10*time.Second)
+	if sink.Count() != 2 {
+		t.Fatal("provider delivery did not continue across cutover and rotation")
 	}
 }
 

@@ -62,7 +62,7 @@ func (s *Server) resolveSigning(ctx context.Context, ws string, endpoint *api.En
 			return nil, s.mapStoreErr(err, "secrets")
 		}
 		if len(secrets) == 0 {
-			return nil, errInvalid("signing.secret", "The endpoint has no signing secret. Add one or pass signing.secret.")
+			return nil, errInvalid("signing.secret", "Add a Test signing key to the endpoint or supply signing.secret.")
 		}
 		secret = secrets[0].Value
 	}

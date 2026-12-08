@@ -457,21 +457,31 @@ func (s *Server) registerRouting() {
 		}, describe("Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`. The destination must answer 2xx and return its verification code in the `X-WrongEndpoint-Verification` response header or body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification`. For a configured self-return origin, a workspace administrator can enroll the exact return URL of an endpoint in the same workspace. That enrollment authorizes route returns."))
 
 	type testOut struct {
-		Status     int           `json:"status" doc:"HTTP status of the destination, or 0 for a failed request or protected receiver response."`
-		DurationMs int           `json:"duration_ms"`
-		ErrorKind  string        `json:"error_kind,omitempty"`
-		Error      string        `json:"error,omitempty"`
-		Body       api.EventBody `json:"body"`
+		ReceiverOperation *api.ReceiverOperation `json:"receiver_operation,omitempty"`
+		Status            int                    `json:"status" doc:"HTTP status of the destination, or 0 for a failed request or protected receiver response."`
+		DurationMs        int                    `json:"duration_ms"`
+		ErrorKind         string                 `json:"error_kind,omitempty"`
+		Error             string                 `json:"error,omitempty"`
+		Body              api.EventBody          `json:"body"`
 	}
 	type testDestinationIn struct {
 		IDIn
-		Reveal bool `query:"reveal" doc:"Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch."`
+		Key    string `header:"Idempotency-Key" maxLength:"200" doc:"Recovery key. Reuse it to recover the operation after response loss."`
+		Reveal bool   `query:"reveal" doc:"Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch."`
 	}
 	reg(s, http.MethodPost, "/destinations/{id}/test", "test-destination", tag, "Send a test request to a destination", write,
 		func(ctx context.Context, in *testDestinationIn) (*Out[testOut], error) {
 			p := mustPrincipal(ctx)
 			if in.Reveal && (!p.Allows(perm(api.RoleAdmin, "receiver-results:reveal")) || !p.HasScope("destinations:read")) {
 				return nil, errForbidden("Receiver disclosure requires an administrator with destination read and receiver reveal access.")
+			}
+			identity := synchronousStart(p, in.Key, "destinations:write", in.ID, in.Reveal)
+			prior, err := s.store.LookupSynchronousStart(ctx, identity.StartIdentity)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "receiver operation")
+			}
+			if prior != nil {
+				return out(testOut{ReceiverOperation: prior, Body: displayBody(nil, false)}), nil
 			}
 			d, auth, err := s.store.DestinationForDispatch(ctx, p.WorkspaceID, in.ID, s.requireVerified())
 			if err != nil {
@@ -499,18 +509,22 @@ func (s *Server) registerRouting() {
 			}
 			protectedResponse := s.protectedDestinationTest(req.URL, send, auth)
 			start := time.Now()
-			resp, err, dispatchErr := delivery.SendDestination(ctx, s.store, s.outbound, p.WorkspaceID, d.ID, d.DispatchVersion, "destination.test", protectedResponse,
+			result, dispatchErr := delivery.SendDestination(ctx, s.store, s.outbound, identity, d.ID, d.DispatchVersion, protectedResponse,
 				outbound.Request{Method: req.Method, URL: req.URL, Headers: send, Body: body, MaxResponseBytes: 16 << 10})
 			if dispatchErr != nil {
 				return nil, s.mapStoreErr(dispatchErr, "destination binding")
+			}
+			resp, err := result.Response, result.SendError
+			if resp == nil && err == nil {
+				return out(testOut{ReceiverOperation: result.Operation, Body: displayBody(nil, false)}), nil
 			}
 			credentials := s.cfg.DataCredentials()
 			if (protectedResponse && (!in.Reveal || resp == nil)) ||
 				(resp != nil && credentials.ContainsOutputCredential(string(resp.Body))) ||
 				(err != nil && credentials.ContainsOutputCredential(err.Error())) {
-				return out(testOut{ErrorKind: "protected_response", Error: "The request used protected credentials. Receiver output is withheld.", Body: displayBody(nil, false)}), nil
+				return out(testOut{ReceiverOperation: result.Operation, ErrorKind: "protected_response", Error: "The request used protected credentials. Receiver output is withheld.", Body: displayBody(nil, false)}), nil
 			}
-			o := testOut{DurationMs: int(time.Since(start).Milliseconds()), Body: displayBody(nil, false)}
+			o := testOut{ReceiverOperation: result.Operation, DurationMs: int(time.Since(start).Milliseconds()), Body: displayBody(nil, false)}
 			if err != nil {
 				if oe, ok := err.(*outbound.Error); ok {
 					o.ErrorKind, o.Error = oe.Kind, oe.Err.Error()

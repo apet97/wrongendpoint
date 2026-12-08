@@ -89,7 +89,7 @@ func TestCLI(t *testing.T) {
 	}
 
 	var ep map[string]any
-	r.jsonOut(&ep, "endpoints", "create", "GitHub CI", "--provider", "github", "--secret", "cli-secret")
+	r.jsonOut(&ep, "endpoints", "create", "GitHub CI", "--provider", "github", "--secret", "cli-secret", "--secret-use-class", "test_signing")
 	epID, epURL := ep["id"].(string), ep["url"].(string)
 	if out := r.ok("endpoints", "list"); !strings.Contains(out, "GitHub CI") || !strings.Contains(out, epURL) {
 		t.Fatalf("endpoints list: %s", out)

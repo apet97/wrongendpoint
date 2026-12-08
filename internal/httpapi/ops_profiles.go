@@ -269,6 +269,22 @@ func (s *Server) registerProfiles() {
 			}
 			return out(*result), nil
 		}, describe("Returns the last profile test HTTP status and classification after committing a disclosure audit. Evidence expires after 24 hours."))
+	reg(s, http.MethodGet, "/effects/{id}", "get-receiver-operation", tag, "Read a synchronous receiver operation",
+		perm(api.RoleAdmin, "effects:reconcile"), func(ctx context.Context, in *IDIn) (*Out[api.ReceiverOperation], error) {
+			op, err := s.store.SynchronousOperation(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "receiver operation")
+			}
+			return out(*op), nil
+		}, describe("Returns the operation and transmission identifiers for independent reconciliation."))
+	reg(s, http.MethodGet, "/effects/held", "list-held-receiver-operations", tag, "List held synchronous receiver operations",
+		perm(api.RoleAdmin, "effects:reconcile"), func(ctx context.Context, in *PageIn) (*Out[api.Page[api.ReceiverOperation]], error) {
+			ops, err := s.store.HeldSynchronousOperations(ctx, mustPrincipal(ctx).WorkspaceID, in.params())
+			if err != nil {
+				return nil, s.mapStoreErr(err, "receiver operations")
+			}
+			return out(ops), nil
+		}, describe("Find reconciliation identifiers for destination tests, saved destination tests, and alert firings when the initiating response is unavailable."))
 	type reconcileIn struct {
 		IDIn
 		Body struct {

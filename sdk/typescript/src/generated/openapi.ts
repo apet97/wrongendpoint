@@ -755,6 +755,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/effects/held": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List held synchronous receiver operations
+         * @description Find reconciliation identifiers for destination tests, saved destination tests, and alert firings when the initiating response is unavailable.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+         */
+        get: operations["list-held-receiver-operations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/effects/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a synchronous receiver operation
+         * @description Returns the operation and transmission identifiers for independent reconciliation.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+         */
+        get: operations["get-receiver-operation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/effects/{id}/diagnostic": {
         parameters: {
             query?: never;
@@ -2501,7 +2545,7 @@ export interface components {
         AddEndpointSecretRequest: {
             /**
              * Format: int64
-             * @description Rotation: expire every other secret after this many hours. 0 expires them immediately.
+             * @description Rotation: expire older keys of the same purpose after this many hours. 0 expires them immediately.
              */
             expire_others_in_hours?: number;
             label?: string;
@@ -2522,6 +2566,7 @@ export interface components {
             observed: number;
             /** @enum {string} */
             outcome: "reserved" | "sent" | "failed" | "blocked";
+            receiver_operation?: components["schemas"]["ReceiverOperation"];
             /** Format: int64 */
             response_status?: number;
             /** Format: uuid */
@@ -3005,6 +3050,7 @@ export interface components {
             duration_ms: number;
             error?: string;
             error_kind?: string;
+            receiver_operation?: components["schemas"]["ReceiverOperation"];
             /**
              * Format: int64
              * @description HTTP status of the destination, or 0 for a failed request or protected receiver response.
@@ -3130,6 +3176,11 @@ export interface components {
             retention_days?: number;
             /** @description Convenience: initial signing secret. */
             secret?: string;
+            /**
+             * @description Production verification by default. Select test_signing for a diagnostic key that cannot authorize production routing.
+             * @enum {string}
+             */
+            secret_use_class?: "verification_only" | "test_signing";
             verification?: components["schemas"]["VerificationPolicy"];
         };
         EndpointPatch: {
@@ -3904,6 +3955,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageReceiverOperation: {
+            has_more: boolean;
+            items: components["schemas"]["ReceiverOperation"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageReplay: {
             has_more: boolean;
             items: components["schemas"]["Replay"][] | null;
@@ -3975,6 +4032,20 @@ export interface components {
             pending: number;
             /** Format: int64 */
             running: number;
+        };
+        ReceiverOperation: {
+            /** @enum {string} */
+            action: "destination.test" | "alert.send";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            generation: string;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "pending" | "held" | "settled" | "cancelled";
+            /** Format: uuid */
+            transmission_id?: string;
         };
         ReceiverResult: {
             body: components["schemas"]["EventBody"];
@@ -4512,6 +4583,7 @@ export interface components {
             error: string;
             /** Format: uuid */
             id: string;
+            receiver_operation?: components["schemas"]["ReceiverOperation"];
             response?: components["schemas"]["TestResponse"];
             /** @description Receiver output, assertions and timing are withheld because the request used credentials or its credential history is unknown. */
             response_protected?: boolean;
@@ -6452,7 +6524,10 @@ export interface operations {
                 /** @description Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch. */
                 reveal?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Recovery key. Reuse it to recover the operation after response loss. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;
@@ -6500,6 +6575,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DestinationVerification"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-held-receiver-operations": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageReceiverOperation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-receiver-operation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiverOperation"];
                 };
             };
             /** @description Error */
@@ -9759,7 +9900,10 @@ export interface operations {
     "run-test-case": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Recovery key for a destination test. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Resource identifier. */
                 id: string;

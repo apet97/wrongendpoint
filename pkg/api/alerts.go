@@ -19,14 +19,15 @@ type AlertRule struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 type AlertFiring struct {
-	SubjectDestinationID *string   `json:"subject_destination_id,omitempty" format:"uuid"`
-	ID                   string    `json:"id" format:"uuid"`
-	RuleID               string    `json:"rule_id" format:"uuid"`
-	Kind                 string    `json:"kind"`
-	DestinationID        string    `json:"destination_id" format:"uuid"`
-	Observed             int64     `json:"observed"`
-	Threshold            int       `json:"threshold"`
-	FiredAt              time.Time `json:"fired_at"`
-	Outcome              string    `json:"outcome" enum:"reserved,sent,failed,blocked"`
-	ResponseStatus       *int      `json:"response_status,omitempty"`
+	ReceiverOperation    *ReceiverOperation `json:"receiver_operation,omitempty"`
+	SubjectDestinationID *string            `json:"subject_destination_id,omitempty" format:"uuid"`
+	ID                   string             `json:"id" format:"uuid"`
+	RuleID               string             `json:"rule_id" format:"uuid"`
+	Kind                 string             `json:"kind"`
+	DestinationID        string             `json:"destination_id" format:"uuid"`
+	Observed             int64              `json:"observed"`
+	Threshold            int                `json:"threshold"`
+	FiredAt              time.Time          `json:"fired_at"`
+	Outcome              string             `json:"outcome" enum:"reserved,sent,failed,blocked"`
+	ResponseStatus       *int               `json:"response_status,omitempty"`
 }

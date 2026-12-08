@@ -75,7 +75,7 @@ components:
       additionalProperties: false
       properties:
         expire_others_in_hours:
-          description: "Rotation: expire every other secret after this many hours. 0 expires them immediately."
+          description: "Rotation: expire older keys of the same purpose after this many hours. 0 expires them immediately."
           format: int64
           maximum: 8760
           minimum: 0
@@ -120,6 +120,8 @@ components:
             - failed
             - blocked
           type: string
+        receiver_operation:
+          $ref: "#/components/schemas/ReceiverOperation"
         response_status:
           format: int64
           type: integer
@@ -1193,6 +1195,8 @@ components:
           type: string
         error_kind:
           type: string
+        receiver_operation:
+          $ref: "#/components/schemas/ReceiverOperation"
         status:
           description: HTTP status of the destination, or 0 for a failed request or protected receiver response.
           format: int64
@@ -1468,6 +1472,12 @@ components:
         secret:
           description: "Convenience: initial signing secret."
           maxLength: 1024
+          type: string
+        secret_use_class:
+          description: Production verification by default. Select test_signing for a diagnostic key that cannot authorize production routing.
+          enum:
+            - verification_only
+            - test_signing
           type: string
         verification:
           $ref: "#/components/schemas/VerificationPolicy"
@@ -3248,6 +3258,24 @@ components:
         - items
         - has_more
       type: object
+    PageReceiverOperation:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/ReceiverOperation"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PageReplay:
       additionalProperties: false
       properties:
@@ -3433,6 +3461,40 @@ components:
         - due
         - running
         - dead
+      type: object
+    ReceiverOperation:
+      additionalProperties: false
+      properties:
+        action:
+          enum:
+            - destination.test
+            - alert.send
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        generation:
+          format: uuid
+          type: string
+        id:
+          format: uuid
+          type: string
+        status:
+          enum:
+            - pending
+            - held
+            - settled
+            - cancelled
+          type: string
+        transmission_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - action
+        - generation
+        - status
+        - created_at
       type: object
     ReceiverResult:
       additionalProperties: false
@@ -4672,6 +4734,8 @@ components:
         id:
           format: uuid
           type: string
+        receiver_operation:
+          $ref: "#/components/schemas/ReceiverOperation"
         response:
           $ref: "#/components/schemas/TestResponse"
         response_protected:
@@ -7210,6 +7274,13 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Recovery key. Reuse it to recover the operation after response loss.
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: Recovery key. Reuse it to recover the operation after response loss.
+            maxLength: 200
+            type: string
         - description: Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch.
           explode: false
           in: query
@@ -7275,6 +7346,91 @@ paths:
         - Destinations
       x-required-role: member
       x-required-scope: destinations:verify
+  /effects/held:
+    get:
+      description: |-
+        Find reconciliation identifiers for destination tests, saved destination tests, and alert firings when the initiating response is unavailable.
+
+        Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+      operationId: list-held-receiver-operations
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageReceiverOperation"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List held synchronous receiver operations
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: effects:reconcile
+  /effects/{id}:
+    get:
+      description: |-
+        Returns the operation and transmission identifiers for independent reconciliation.
+
+        Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+      operationId: get-receiver-operation
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiverOperation"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read a synchronous receiver operation
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: effects:reconcile
   /effects/{id}/diagnostic:
     get:
       description: |-
@@ -11264,6 +11420,13 @@ paths:
           schema:
             description: Resource identifier.
             format: uuid
+            type: string
+        - description: Recovery key for a destination test.
+          in: header
+          name: Idempotency-Key
+          schema:
+            description: Recovery key for a destination test.
+            maxLength: 200
             type: string
       requestBody:
         content:

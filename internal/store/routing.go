@@ -297,41 +297,6 @@ func destinationResourceAllows(bound, proof, target, method string) bool {
 	}
 }
 
-// BeginDestinationTransmission gives synchronous operations the same checked
-// owner, capacity slots, rate accounting and durable attempt as workers.
-func (s *Store) BeginDestinationTransmission(ctx context.Context, ws, id string, version int64, action, target, method string, protected bool) (*ClaimedDelivery, string, error) {
-	owner, worker := ids.New(), "sync:"+ids.New()
-	var claimed *ClaimedDelivery
-	err := s.Atomic(ctx, func(ctx context.Context) error {
-		tx := s.DB(ctx)
-		tag, err := tx.Exec(ctx, `INSERT INTO deliveries(id,workspace_id,destination_id,destination_version,trigger,status,
-            max_attempts,next_attempt_at,deadline_at,synchronous_action,execution_approval)
-            SELECT $1,workspace_id,id,dispatch_version,'synchronous','pending',1,now(),now()+interval '1 minute',$5,$6
-            FROM destinations WHERE workspace_id=$2 AND id=$3 AND dispatch_version=$4 AND archived_at IS NULL`,
-			owner, ws, id, version, action, executionApproval(ctx))
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return ErrDestinationBinding
-		}
-		claims, err := s.claimForDestination(ctx, id, worker, 1, 10*time.Second, owner)
-		if err != nil {
-			return err
-		}
-		if len(claims) != 1 {
-			return ErrDestinationCapacity
-		}
-		claimed = &claims[0]
-		ok, err := s.ReserveRenderedDeliveryTransmission(ctx, claimed, worker, protected, target, method)
-		if err == nil && !ok {
-			return ErrDestinationBinding
-		}
-		return err
-	})
-	return claimed, worker, err
-}
-
 func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAuth, error) {
 	if authType == "none" && len(ct) == 0 {
 		return &api.DestinationAuth{Type: "none"}, nil

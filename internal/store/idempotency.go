@@ -77,6 +77,15 @@ func (s *Store) DeleteIdempotent(ctx context.Context, start StartIdentity, gener
 		start.WorkspaceID, start.Actor, start.Key, generation))
 }
 
+func (s *Store) LinkEffectStart(ctx context.Context, start StartIdentity, generation, id string) error {
+	if _, ok := s.DB(ctx).(pgx.Tx); !ok {
+		return errors.New("effect start requires an atomic business transaction")
+	}
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE idempotency_keys SET effect_id=$5,status=201,finished_at=clock_timestamp()
+        WHERE workspace_id=$1 AND actor=$2 AND key=$3 AND generation=$4 AND status IS NULL`,
+		start.WorkspaceID, start.Actor, start.Key, generation, id))
+}
+
 func (s *Store) FinishCaptureStart(ctx context.Context, start StartIdentity, generation, event string, response []byte) error {
 	if _, ok := s.DB(ctx).(pgx.Tx); !ok {
 		return errors.New("capture start requires an atomic business transaction")

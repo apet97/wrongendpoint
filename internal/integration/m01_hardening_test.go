@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,8 @@ func TestExecutionBudgetSynchronousAndDetachedShareSlots(t *testing.T) {
 	sqlExec(f, `UPDATE workspaces SET outbound_slots=1 WHERE id=$1`, f.c.Workspace)
 	token := f.c.Post("/tokens", map[string]any{"name": "test replica", "scopes": []string{"destinations:write"}}).Want(201)
 	first, second := f.c.WithToken(token.Str("secret")), other.NewClient().WithToken(token.Str("secret"))
+	first.Headers = map[string]string{"Idempotency-Key": "first-slot-operation"}
+	second.Headers = map[string]string{"Idempotency-Key": "independent-slot-operation"}
 	second.Workspace = f.c.Workspace
 	entered, release := make(chan struct{}), make(chan struct{})
 	var hits atomic.Int32
@@ -367,5 +370,90 @@ func TestBindingProofRouteAndReplayUseRenderedResource(t *testing.T) {
 	f.waitDeliveries("&replay_id="+replay, "dead", 1, 10*time.Second)
 	if effects.Load() != 0 || probes.Load() != 1 {
 		t.Fatal("a route or replay sent bytes outside its verified resource")
+	}
+}
+
+func TestDurableStartCaptureExpirySerializesManualRetry(t *testing.T) {
+	for _, retryFirst := range []bool{true, false} {
+		name := "expiry wins"
+		if retryFirst {
+			name = "retry wins"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+			ep, _ := f.endpoint(nil)
+			dest := f.destination("retry receiver", newSink(t).URL, nil)
+			f.route(ep, []string{dest}, nil)
+			client := *f.c
+			client.Headers = map[string]string{"Idempotency-Key": "capture-expiry-race"}
+			path := "/endpoints/" + ep + "/send"
+			body := api.SendInput{Method: "POST", Body: "tracked capture"}
+			event := client.Post(path, body).Want(200).Str("event_id")
+			delivery := f.c.Get("/deliveries?event_id=" + event).Want(200).Items()[0]["id"].(string)
+			sqlExec(f, `UPDATE deliveries SET status='dead',completed_at=now()-interval '2 days' WHERE id=$1`, delivery)
+			sqlExec(f, `UPDATE idempotency_keys SET created_at=now()-interval '2 days',finished_at=now()-interval '2 days' WHERE capture_event_id=$1`, event)
+			st := f.env.App.Store
+			ctx := t.Context()
+			pid := make(chan int, 1)
+			release := make(chan struct{}, 1)
+			defer close(release)
+			locked := make(chan error, 1)
+			go func() {
+				locked <- st.Atomic(ctx, func(ctx context.Context) error {
+					if retryFirst {
+						if err := st.RetryDelivery(ctx, f.c.Workspace, delivery); err != nil {
+							return err
+						}
+					} else if _, err := st.DB(ctx).Exec(ctx, `SELECT id FROM deliveries WHERE id=$1 FOR NO KEY UPDATE`, delivery); err != nil {
+						return err
+					}
+					var backend int
+					if err := st.DB(ctx).QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&backend); err != nil {
+						return err
+					}
+					pid <- backend
+					<-release
+					return nil
+				})
+			}()
+			var backend int
+			select {
+			case err := <-locked:
+				t.Fatalf("the delivery lock was not acquired: %v", err)
+			case backend = <-pid:
+			}
+			clean := make(chan error, 1)
+			go func() {
+				_, err := st.Housekeeping(ctx, time.Hour, time.Hour)
+				clean <- err
+			}()
+			testutil.Eventually(t, 5*time.Second, "capture expiry waiting for the delivery", func() bool {
+				return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+					AND $1::int=ANY(pg_blocking_pids(pid)) AND query ILIKE '%DELETE FROM idempotency_keys%'`, backend) == 1
+			})
+			retry := make(chan *testutil.Resp, 1)
+			go func() { retry <- f.c.Post("/deliveries/"+delivery+"/retry", nil) }()
+			client.Post(path, body).Want(409)
+			release <- struct{}{}
+			if err := <-locked; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-clean; err != nil {
+				t.Fatal(err)
+			}
+			(<-retry).Want(409)
+			if retryFirst {
+				client.Post(path, body).Want(409)
+				if countRows(f, `SELECT count(*) FROM idempotency_keys WHERE capture_event_id=$1`, event) != 1 ||
+					countRows(f, `SELECT count(*) FROM deliveries WHERE id=$1 AND status='pending'`, delivery) != 1 {
+					t.Fatal("housekeeping discarded the identity of reopened work")
+				}
+			} else {
+				next := client.Post(path, body).Want(200).Str("event_id")
+				if next == event || countRows(f, `SELECT count(*) FROM deliveries WHERE status='pending'`) != 1 {
+					t.Fatal("expiry and retry admitted two sets of work")
+				}
+			}
+		})
 	}
 }

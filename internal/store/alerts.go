@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"errors"
+
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
@@ -22,7 +22,10 @@ func (s *Store) AlertRules(ctx context.Context, ws string, p PageParams) (api.Pa
 }
 func (s *Store) AlertHistory(ctx context.Context, ws string, p PageParams) (api.Page[api.AlertFiring], error) {
 	n := p.limit()
-	v, err := queryAll[api.AlertFiring](ctx, s.DB(ctx), `select `+firingCols+` from alert_firings where workspace_id=$1 and ($2::uuid is null or id<$2) order by id desc limit $3`, ws, nullable(p.Cursor), n+1)
+	v, err := queryAll[api.AlertFiring](ctx, s.DB(ctx), `SELECT `+firingCols+`,
+        (SELECT row_to_json(op) FROM (SELECT `+synchronousOperationCols+synchronousOperationFrom+`
+            WHERE d.workspace_id=f.workspace_id AND d.id=f.id AND d.trigger='synchronous') op) AS receiver_operation
+        FROM alert_firings f WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), n+1)
 	return page(v, n, func(v api.AlertFiring) string { return v.ID }), err
 }
 func (s *Store) SaveAlert(ctx context.Context, ws, id string, b api.AlertInput) (*api.AlertRule, error) {
@@ -93,7 +96,10 @@ func (s *Store) ReserveAlerts(ctx context.Context, requireVerified bool) ([]Aler
 			if err = tx.QueryRow(ctx, `insert into alert_firings(id,workspace_id,rule_id,kind,destination_id,observed,threshold,subject_destination_id) values($1,$2,$3,$4,$5,$6,$7,$8) returning fired_at`, entry.ID, r.WorkspaceID, r.ID, r.Kind, r.DestinationID, observed, r.Threshold, r.SubjectDestinationID).Scan(&entry.FiredAt); err != nil {
 				return err
 			}
-			if _, err = tx.Exec(ctx, `delete from alert_firings where workspace_id=$1 and id < (select id from alert_firings where workspace_id=$1 order by id desc offset 999 limit 1)`, r.WorkspaceID); err != nil {
+			if _, err = tx.Exec(ctx, `DELETE FROM alert_firings f WHERE f.workspace_id=$1
+				AND f.id < (SELECT id FROM alert_firings WHERE workspace_id=$1 ORDER BY id DESC OFFSET 999 LIMIT 1)
+				AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.id)=(f.workspace_id,f.id)
+					AND d.synchronous_action='alert.send' AND d.status IN ('running','held'))`, r.WorkspaceID); err != nil {
 				return err
 			}
 			var authType string
@@ -121,10 +127,8 @@ func (s *Store) ReserveAlerts(ctx context.Context, requireVerified bool) ([]Aler
 	}
 	return notices, nil
 }
-func (s *Store) FinishAlert(ctx context.Context, n AlertNotice, outcome string, status *int) error {
-	tag, err := s.Pool.Exec(ctx, `update alert_firings set outcome=$3,response_status=$4 where workspace_id=$1 and id=$2 and outcome='reserved'`, n.WorkspaceID, n.ID, outcome, status)
-	if err == nil && tag.RowsAffected() != 1 {
-		return errors.New("alert reservation not found")
-	}
+func (s *Store) FinishAlert(ctx context.Context, n AlertNotice, outcome string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE alert_firings f SET outcome=$3 WHERE f.workspace_id=$1 AND f.id=$2 AND f.outcome='reserved'
+		AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.id)=(f.workspace_id,f.id) AND d.trigger='synchronous')`, n.WorkspaceID, n.ID, outcome)
 	return err
 }

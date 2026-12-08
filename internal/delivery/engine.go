@@ -12,6 +12,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -309,6 +310,24 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 		if err != nil {
 			fail("config", err.Error())
 			break
+		}
+		if c.Transform == nil && c.ReplayProjection == nil && !o.ProtectedRequest {
+			// The authorized wire body remains intact. Classify the response
+			// using the original source fields the receiver could echo.
+			_, _, bodyProtected := redact.Body(req.Body, ev.Redaction)
+			var headerProtected bool
+			for _, h := range send {
+				for _, name := range ev.Redaction.Headers {
+					if strings.EqualFold(h[0], strings.TrimSpace(name)) {
+						headerProtected = true
+						break
+					}
+				}
+				if headerProtected {
+					break
+				}
+			}
+			o.ProtectedRequest = bodyProtected || headerProtected
 		}
 		o.FilteredRequest = true
 		o.ProtectedRequest = o.ProtectedRequest || e.store.ProtectedDispatch(req.URL, send)
