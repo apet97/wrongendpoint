@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"net"
 	"net/url"
 	"testing"
 
@@ -39,6 +40,14 @@ func TestPostgresAction(t *testing.T) {
 	f.secret(&b, api.DestinationAuth{Type: "basic", Username: "connector_writer", Password: "fixture-writer-password"})
 	f.c.Post("/connectors", f.proof(b)).Want(201)
 	input := api.ConnectorInput{Payload: textValue(`{"name":"'); DROP TABLE public.requests; --","n":1}`)}
+	// Set these after the platform pool and independent reader have started.
+	// The connector must authenticate using only its enrolled settings.
+	t.Setenv("PGSERVICE", "missing-connector-service")
+	t.Setenv("PGSERVICEFILE", "/dev/null")
+	t.Setenv("PGHOST", "wrong.invalid")
+	t.Setenv("PGUSER", "wrong-user")
+	t.Setenv("PGPASSWORD", "wrong-password")
+	t.Setenv("PGOPTIONS", "-c statement_timeout=1")
 	f.assertReceipt(b, f.invoke(b, "ordinary", input), "acknowledged")
 	var matched bool
 	if err := pg.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM public.requests WHERE body=$1::jsonb)`, *input.Payload).Scan(&matched); err != nil || !matched {
@@ -51,6 +60,12 @@ func TestPostgresAction(t *testing.T) {
 	disallowed.ID = f.binding(b.Action, b.Target).ID
 	disallowed.Target = "tcp://" + platform.Host
 	f.c.Post("/connectors", f.proof(disallowed)).Want(409)
+	disallowed.Target = "tcp://" + net.JoinHostPort(platform.Hostname(), "0"+platform.Port())
+	f.c.Post("/connectors", f.proof(disallowed)).Want(409)
+	f.invoke(disallowed, "protected-peer", input).Want(404)
+	if countRows(f.fixture, `SELECT count(*) FROM deliveries WHERE connector_id=$1`, disallowed.ID) != 0 {
+		t.Fatal("protected platform peer acquired a transmission")
+	}
 
 	// PostgreSQL sends ReadyForQuery after committing the implicit extended
 	// query transaction. Withhold both the insert result and this boundary.

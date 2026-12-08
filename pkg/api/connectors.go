@@ -16,7 +16,8 @@ type ConnectorAction struct {
 type ConnectorField struct {
 	Name     string `json:"name"`
 	Label    string `json:"label"`
-	Required bool   `json:"required"`
+	Required bool   `json:"required" doc:"The input property must be present."`
+	MinBytes int    `json:"min_bytes" minimum:"0" doc:"Minimum UTF-8 byte length when present."`
 	MaxBytes int    `json:"max_bytes"`
 }
 
@@ -47,6 +48,7 @@ type ConnectorInvocation struct {
 
 type ConnectorReceipt struct {
 	ID             string    `json:"id" format:"uuid"`
+	Generation     string    `json:"generation" format:"uuid"`
 	BindingID      string    `json:"binding_id" format:"uuid"`
 	Action         string    `json:"action"`
 	Version        int       `json:"version"`

@@ -13,19 +13,57 @@ import (
 )
 
 type pinnedPeer struct {
-	host, port string
-	ip         netip.Addr
+	host string
+	addr netip.AddrPort
 }
 type pinnedPeerKey struct{}
 
-func httpsPort(u *url.URL) string {
-	if u.Port() != "" {
-		return u.Port()
+// TCPPort canonicalizes the numeric port used by the socket and by checks
+// against protected installation listeners.
+func TCPPort(raw string) (uint16, bool) {
+	port, err := strconv.ParseUint(raw, 10, 16)
+	return uint16(port), err == nil && port != 0
+}
+
+func URLPort(u *url.URL) (uint16, bool) {
+	if port := u.Port(); port != "" {
+		return TCPPort(port)
 	}
-	if u.Scheme == "https" {
-		return "443"
+	switch u.Scheme {
+	case "http":
+		return 80, true
+	case "https":
+		return 443, true
+	default:
+		return 0, false
 	}
-	return "80"
+}
+
+func CanonicalHost(host string) string {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
+	}
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+// IsLocalPeer identifies addresses covered by a wildcard listener. On an
+// interface enumeration failure, treat the address as potentially local.
+func IsLocalPeer(peer netip.Addr) bool {
+	peer = peer.Unmap()
+	if peer.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return true
+	}
+	for _, addr := range addrs {
+		prefix, err := netip.ParsePrefix(addr.String())
+		if err == nil && prefix.Addr().Unmap() == peer {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Policy) checkPinned(u *url.URL, peer netip.Addr, encrypted bool) error {
@@ -59,7 +97,8 @@ func (c *Client) DoPinned(ctx context.Context, req Request, peer netip.Addr) (*R
 		return nil, &Error{Kind: KindBlocked, Err: err}
 	}
 	u, _ := url.Parse(req.URL)
-	ctx = context.WithValue(ctx, pinnedPeerKey{}, pinnedPeer{u.Hostname(), httpsPort(u), peer})
+	port, _ := URLPort(u)
+	ctx = context.WithValue(ctx, pinnedPeerKey{}, pinnedPeer{CanonicalHost(u.Hostname()), netip.AddrPortFrom(peer.Unmap(), port)})
 	return c.Do(ctx, req)
 }
 
@@ -82,11 +121,12 @@ func (p *Policy) CheckStream(raw string, peer netip.Addr) error {
 
 func (p *Policy) dialPinned(ctx context.Context, network, address string) (net.Conn, error) {
 	if pin, ok := ctx.Value(pinnedPeerKey{}).(pinnedPeer); ok {
-		h, port, err := net.SplitHostPort(address)
-		if err != nil || !strings.EqualFold(h, pin.host) || port != pin.port {
+		host, rawPort, err := net.SplitHostPort(address)
+		port, ok := TCPPort(rawPort)
+		if err != nil || !ok || CanonicalHost(host) != pin.host || port != pin.addr.Port() {
 			return nil, &BlockedError{Reason: "connection differs from the enrolled peer"}
 		}
-		address = net.JoinHostPort(pin.ip.String(), port)
+		address = pin.addr.String()
 	}
 	dialer := net.Dialer{Timeout: 10 * time.Second, ControlContext: p.control}
 	return dialer.DialContext(ctx, network, address)
@@ -97,9 +137,15 @@ const ConnectorResponseLimit = 256 << 10
 type connectorConn struct {
 	net.Conn
 	reader io.Reader
+	stop   func() bool
 }
 
 func (c connectorConn) Read(b []byte) (int, error) { return c.reader.Read(b) }
+
+func (c connectorConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
 
 func ConnectorTLS(host string) *tls.Config {
 	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
@@ -112,8 +158,8 @@ func (c *Client) OpenStream(ctx context.Context, raw string, peer netip.Addr, tl
 		return nil, err
 	}
 	u, _ := url.Parse(raw)
-	port, _ := strconv.Atoi(u.Port())
-	conn, err := c.policy.dialPinned(ctx, "tcp", net.JoinHostPort(peer.String(), strconv.Itoa(port)))
+	port, _ := URLPort(u)
+	conn, err := c.policy.dialPinned(ctx, "tcp", netip.AddrPortFrom(peer.Unmap(), port).String())
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +169,9 @@ func (c *Client) OpenStream(ctx context.Context, raw string, peer netip.Addr, tl
 			return nil, err
 		}
 	}
-	conn = connectorConn{Conn: conn, reader: io.LimitReader(conn, ConnectorResponseLimit)}
+	rawConn := conn
+	conn = connectorConn{Conn: rawConn, reader: io.LimitReader(rawConn, ConnectorResponseLimit),
+		stop: context.AfterFunc(ctx, func() { _ = rawConn.Close() })}
 	if tlsFirst && u.Scheme == "tls" {
 		secure := tls.Client(conn, ConnectorTLS(u.Hostname()))
 		if err := secure.HandshakeContext(ctx); err != nil {

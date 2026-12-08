@@ -97,6 +97,11 @@ test.describe('first run', () => {
       await page.setViewportSize({ width: 320, height: 740 });
       await expect(page.getByRole('button', { name: 'Invoke action' })).toBeVisible();
       await expectAccessible(page, 'mobile connector invocation');
+      await expect(page.getByLabel('Request body')).toHaveValue('');
+      await page.getByRole('button', { name: 'Invoke action' }).click();
+      const invocation = page.locator('form').filter({ has: page.getByLabel('Request body') });
+      await expect(invocation.getByRole('status')).toHaveText('Acknowledged');
+      expect(await (await page.request.get(base + '/count?empty')).json()).toBe(1);
     } finally {
       await context.close();
     }

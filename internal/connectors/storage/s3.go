@@ -36,7 +36,7 @@ func objectPath(key string) bool {
 func S3() connectors.Driver {
 	return connectors.Driver{
 		ConnectorAction: connectors.Required(connectors.Action("s3.put", "S3 put object", "The S3-compatible endpoint acknowledged PUT for the approved key.",
-			api.ConnectorField{Name: "object_key", Label: "Object key", Required: true, MaxBytes: 1024},
+			api.ConnectorField{Name: "object_key", Label: "Object key", Required: true, MinBytes: 1, MaxBytes: 1024},
 			api.ConnectorField{Name: "data_base64", Label: "Object bytes (base64)", Required: true, MaxBytes: base64.StdEncoding.EncodedLen(connectors.MaxPayload)})),
 		ValidateBinding: func(b connectors.Binding, p *outbound.Policy) bool {
 			u, err := url.Parse(b.Target)

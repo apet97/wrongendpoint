@@ -80,6 +80,12 @@ func Payload(label string, max int) api.ConnectorField {
 	return api.ConnectorField{Name: "payload", Label: label, Required: true, MaxBytes: max}
 }
 
+func NonemptyPayload(label string, max int) api.ConnectorField {
+	field := Payload(label, max)
+	field.MinBytes = 1
+	return field
+}
+
 var ErrInput = errors.New("the input does not match the action or the approved resource")
 
 func InputBytes(d api.ConnectorAction, in api.ConnectorInput) (int, error) {
@@ -97,7 +103,7 @@ func InputBytes(d api.ConnectorAction, in api.ConnectorInput) (int, error) {
 			}
 			continue
 		}
-		if len(*v) > field.MaxBytes || !utf8.ValidString(*v) {
+		if len(*v) < field.MinBytes || len(*v) > field.MaxBytes || !utf8.ValidString(*v) {
 			return 0, ErrInput
 		}
 		total += len(*v)

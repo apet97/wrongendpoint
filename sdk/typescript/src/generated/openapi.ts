@@ -575,6 +575,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/connectors/{id}/invocations/{invocation_id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Settle a held connector invocation with independent evidence
+         * @description Accepts signed applied or no-effect evidence. Settlement never authorizes a transmission.
+         *
+         *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+         */
+        post: operations["reconcile-connector-invocation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deliveries": {
         parameters: {
             query?: never;
@@ -2878,7 +2900,13 @@ export interface components {
             label: string;
             /** Format: int64 */
             max_bytes: number;
+            /**
+             * Format: int64
+             * @description Minimum UTF-8 byte length when present.
+             */
+            min_bytes: number;
             name: string;
+            /** @description The input property must be present. */
             required: boolean;
         };
         ConnectorInput: {
@@ -2904,6 +2932,8 @@ export interface components {
             binding_id: string;
             /** Format: date-time */
             created_at: string;
+            /** Format: uuid */
+            generation: string;
             /** Format: uuid */
             id: string;
             /** @enum {string} */
@@ -4213,6 +4243,10 @@ export interface components {
             headers: components["schemas"]["Header"][] | null;
             /** Format: int64 */
             status?: number;
+        };
+        ReconcileConnectorRequest: {
+            /** @description Independent signed connector.settlement evidence. */
+            evidence: string;
         };
         ReconcileRequest: {
             /** @description Signed JSON receipt envelope with base64 payload and signature. */
@@ -6223,6 +6257,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ConnectorInvocation"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorReceipt"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reconcile-connector-invocation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                invocation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReconcileConnectorRequest"];
             };
         };
         responses: {

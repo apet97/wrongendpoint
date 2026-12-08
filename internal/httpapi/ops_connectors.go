@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
-	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/connectors"
 	"github.com/apet97/wrongendpoint/internal/connectors/brokers"
 	"github.com/apet97/wrongendpoint/internal/connectors/chat"
@@ -23,17 +22,11 @@ import (
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-var connectorDrivers = []connectors.Driver{
-	connectors.HTTPAction(), connectors.PostgresAction(),
-	brokers.Kafka(), brokers.NATS(), brokers.MQTT(), brokers.AMQP(),
-	storage.S3(), mail.SMTP(),
-	chat.Slack(), chat.Pumble(), chat.Teams(), chat.Discord(),
-}
-
-func connectorDriver(action string) (connectors.Driver, bool) {
-	for _, d := range connectorDrivers {
+func (s *Server) connectorDriver(action string) (connectors.Driver, bool) {
+	for _, d := range s.connectorDrivers {
 		if d.ID == action {
 			return d, true
 		}
@@ -59,33 +52,54 @@ func (s *Server) connectorTargetAllowed(b connectors.Binding, d connectors.Drive
 	if err != nil {
 		return false
 	}
-	for _, origin := range []*url.URL{s.cfg.BaseURL, s.cfg.IngestBaseURL} {
-		if origin != nil && config.MatchesAuthority(origin, u.Host) {
+	targetPort, ok := outbound.URLPort(u)
+	if !ok {
+		return false
+	}
+	host := outbound.CanonicalHost(u.Hostname())
+	protected := func(origin *url.URL) bool {
+		if origin == nil {
+			return false
+		}
+		port, ok := outbound.URLPort(origin)
+		return ok && port == targetPort && host == outbound.CanonicalHost(origin.Hostname())
+	}
+	if protected(s.cfg.BaseURL) || protected(s.cfg.IngestBaseURL) {
+		return false
+	}
+	for _, origin := range s.cfg.SelfReturnOrigins {
+		if protected(origin) {
 			return false
 		}
 	}
-	if s.cfg.SelfReturnHost(u.Host, u.Scheme) {
+	listenHost, rawPort, err := net.SplitHostPort(s.cfg.ListenAddr)
+	listenPort, ok := outbound.TCPPort(rawPort)
+	if err != nil || !ok || targetPort != listenPort {
+		return true
+	}
+	listenHost = outbound.CanonicalHost(listenHost)
+	listener, _ := netip.ParseAddr(listenHost)
+	if host == listenHost || listener.Unmap() == peer.Unmap() {
 		return false
 	}
-	host, port, _ := net.SplitHostPort(s.cfg.ListenAddr)
-	listener, _ := netip.ParseAddr(host)
-	targetPort := u.Port()
-	if targetPort == "" {
-		switch u.Scheme {
-		case "http":
-			targetPort = "80"
-		case "https":
-			targetPort = "443"
-		}
+	if listenHost == "localhost" {
+		return !peer.IsLoopback()
 	}
-	if port != "" && targetPort == port &&
-		(listener.Unmap() == peer.Unmap() || peer.IsLoopback() && (host == "" || listener.IsUnspecified() || host == "localhost")) {
-		return false
+	if listenHost == "" || listener.IsUnspecified() {
+		return !outbound.IsLocalPeer(peer)
 	}
 	return true
 }
 
 func (s *Server) registerConnectors() {
+	s.connectorDrivers = []connectors.Driver{
+		connectors.HTTPAction(), connectors.PostgresAction(func() pgconn.Config {
+			return s.store.Pool.Config().ConnConfig.Config
+		}),
+		brokers.Kafka(), brokers.NATS(), brokers.MQTT(), brokers.AMQP(),
+		storage.S3(), mail.SMTP(),
+		chat.Slack(), chat.Pumble(), chat.Teams(), chat.Discord(),
+	}
 	const tag = "Connectors"
 	read := perm(api.RoleMember, "connectors:read")
 	manage := perm(api.RoleAdmin, "connectors:manage")
@@ -94,7 +108,7 @@ func (s *Server) registerConnectors() {
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.ConnectorAction], error) {
 			p := mustPrincipal(ctx)
 			actions := []api.ConnectorAction{}
-			for _, d := range connectorDrivers {
+			for _, d := range s.connectorDrivers {
 				if connectorMayInvoke(p, d) {
 					actions = append(actions, d.ConnectorAction)
 				}
@@ -105,7 +119,7 @@ func (s *Server) registerConnectors() {
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.ConnectorBinding], error) {
 			p := mustPrincipal(ctx)
 			allowed := []string{}
-			for _, d := range connectorDrivers {
+			for _, d := range s.connectorDrivers {
 				if connectorAllowed(p, d) {
 					allowed = append(allowed, d.ID)
 				}
@@ -133,7 +147,7 @@ func (s *Server) registerConnectors() {
 				(b.SecretID != "" && (!ids.Valid(b.SecretID) || !ids.Valid(b.EnvironmentID) || b.SecretRevision < 1)) {
 				return nil, errInvalid("evidence", "Supply an operator-signed binding for this workspace.")
 			}
-			d, ok := connectorDriver(b.Action)
+			d, ok := s.connectorDriver(b.Action)
 			if !ok || b.Version != d.Version || !connectorAllowed(p, d) || !s.connectorTargetAllowed(b, d) {
 				return nil, errInvalid("evidence", "The binding does not match a permitted action and target.")
 			}
@@ -181,6 +195,42 @@ func (s *Server) registerConnectors() {
 				auth.RoleAtLeast(p.Role, api.RoleAdmin), in.PageIn.params())
 			return out(rows), s.connectorError(err)
 		})
+	type reconcileConnectorIn struct {
+		IDIn
+		InvocationID string `path:"invocation_id" format:"uuid"`
+		Body         struct {
+			Evidence string `json:"evidence" minLength:"1" maxLength:"16384" doc:"Independent signed connector.settlement evidence."`
+		}
+	}
+	regAtomic(s, http.MethodPost, "/connectors/{id}/invocations/{invocation_id}/reconcile", "reconcile-connector-invocation", tag,
+		"Settle a held connector invocation with independent evidence", perm(api.RoleAdmin, "effects:reconcile"),
+		func(ctx context.Context, in *reconcileConnectorIn) (*Out[api.ConnectorReceipt], error) {
+			binding, err := s.connectorReadBinding(ctx, in.ID)
+			if err != nil {
+				return nil, err
+			}
+			p := mustPrincipal(ctx)
+			var r store.ConnectorSettlement
+			if db.VerifySignedDocument([]byte(in.Body.Evidence), s.cfg.EffectReceiptKey, &r) != nil ||
+				r.Purpose != "connector.settlement" || r.WorkspaceID != p.WorkspaceID || r.BindingID != binding.ID ||
+				r.InvocationID != in.InvocationID || !ids.Valid(r.TransmissionID) || !ids.Valid(r.Generation) ||
+				r.Action != binding.Action || r.Version != binding.Version ||
+				(r.Disposition != "applied" && r.Disposition != "no_effect") {
+				return nil, errInvalid("evidence", "Supply independent evidence for this exact connector invocation.")
+			}
+			receipt, err := s.store.ReconcileConnector(ctx, r)
+			if err != nil {
+				return nil, s.connectorError(err)
+			}
+			if err := s.audit(ctx, "connector.reconcile", "connector", binding.ID, map[string]any{
+				"invocation_id": r.InvocationID, "transmission_id": r.TransmissionID, "decision": r.Disposition,
+				"action": binding.Action, "version": binding.Version,
+			}); err != nil {
+				return nil, err
+			}
+			return out(*receipt), nil
+		}, maxBody(24<<10), describe("Accepts signed applied or no-effect evidence. Settlement never authorizes a transmission."))
+
 	type runIn struct {
 		IDIn
 		Key  string `header:"Idempotency-Key" required:"true" minLength:"1" maxLength:"200"`
@@ -202,7 +252,7 @@ func (s *Server) connectorReadBinding(ctx context.Context, id string) (*api.Conn
 	if err != nil {
 		return nil, s.connectorError(err)
 	}
-	d, ok := connectorDriver(row.Action)
+	d, ok := s.connectorDriver(row.Action)
 	if !ok || !p.HasScope("connectors:read") || !connectorAllowed(p, d) {
 		return nil, errNotFound("connector binding")
 	}
@@ -215,7 +265,7 @@ func (s *Server) invokeConnector(ctx context.Context, id, key string, in api.Con
 	if err != nil {
 		return nil, err
 	}
-	d, _ := connectorDriver(row.Action)
+	d, _ := s.connectorDriver(row.Action)
 	if !connectorMayInvoke(p, d) {
 		return nil, errForbidden("Connector invocation requires the action and credential-use grants.")
 	}
@@ -272,9 +322,11 @@ func (s *Server) invokeConnector(ctx context.Context, id, key string, in api.Con
 	started := time.Now()
 	result := connectors.Rejected
 	if started.Before(claim.SendBy) {
-		deadline := claim.SendBy.Add(connectors.Timeout)
-		if expires.Before(deadline) {
-			deadline = expires
+		deadline := started.Add(connectors.Timeout)
+		for _, bound := range []time.Time{claim.LeaseExpiresAt, expires} {
+			if bound.Before(deadline) {
+				deadline = bound
+			}
 		}
 		wire, cancel := context.WithDeadline(ctx, deadline)
 		result = send(wire, s.outbound, credential)

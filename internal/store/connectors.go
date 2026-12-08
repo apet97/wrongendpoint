@@ -5,14 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/connectors"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
 )
@@ -30,7 +30,7 @@ func (s *Store) CreateConnectorBinding(ctx context.Context, b connectors.Binding
 	if err := s.checkExecution(ctx, s.DB(ctx)); err != nil {
 		return nil, err
 	}
-	if err := s.profileCapacity(ctx, b.WorkspaceID, "connector_bindings"); err != nil {
+	if err := s.connectorCapacity(ctx, b); err != nil {
 		return nil, err
 	}
 	row, err := queryOne[api.ConnectorBinding](ctx, s.DB(ctx), `INSERT INTO connector_bindings
@@ -44,6 +44,30 @@ func (s *Store) CreateConnectorBinding(ctx context.Context, b connectors.Binding
 		return nil, ErrConnectorBinding
 	}
 	return row, err
+}
+
+func (s *Store) connectorCapacity(ctx context.Context, b connectors.Binding) error {
+	tx, ok := s.DB(ctx).(pgx.Tx)
+	if !ok {
+		return errors.New("connector enrollment requires a transaction")
+	}
+	if err := lockWorkspaceResource(ctx, tx, b.WorkspaceID, "connector_bindings"); err != nil {
+		return err
+	}
+	var allowed bool
+	if err := tx.QueryRow(ctx, `SELECT count(*) < 200 FROM connector_bindings b
+		WHERE b.workspace_id=$1 AND b.revoked_at IS NULL AND b.expires_at>clock_timestamp() AND b.generation=$2 AND b.issuer=$3
+		  AND (NOT (b.document ? 'secret_id') OR EXISTS (
+			SELECT FROM environment_secrets sec WHERE sec.workspace_id=b.workspace_id
+			  AND sec.id=(b.document->>'secret_id')::uuid AND sec.environment_id=(b.document->>'environment_id')::uuid
+			  AND sec.revision=(b.document->>'secret_revision')::bigint AND sec.revoked_at IS NULL))`,
+		b.WorkspaceID, b.Generation, s.attestationIssuer).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrProfileLimit
+	}
+	return nil
 }
 
 func (s *Store) RevokeConnectorBinding(ctx context.Context, ws, id string) error {
@@ -105,41 +129,37 @@ func externalDatabasePeer(conn *pgx.Conn, b connectors.Binding) bool {
 	if err != nil {
 		return false
 	}
-	port := u.Port()
-	if port == "" {
-		if u.Scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
+	port, ok := outbound.URLPort(u)
+	if !ok {
+		return false
 	}
 	cfg := conn.Config()
 	if b.Action == "postgres.insert" && b.Resource == cfg.Database {
 		return false
 	}
 	remote := conn.PgConn().Conn().RemoteAddr()
-	host, remotePort, err := net.SplitHostPort(remote.String())
-	if err == nil {
-		addr, parseErr := netip.ParseAddr(host)
-		if parseErr != nil {
-			return false
-		}
-		if remotePort == port && addr.Unmap() == b.Addr().Unmap() {
+	if remote.Network() != "unix" {
+		actual, err := netip.ParseAddrPort(remote.String())
+		if err != nil || netip.AddrPortFrom(actual.Addr().Unmap().WithZone(""), actual.Port()) == netip.AddrPortFrom(b.Addr().Unmap(), port) {
 			return false
 		}
 	}
 	// Check configured aliases and fallback hosts as well as the live peer.
 	sameHost := func(host string, p uint16) bool {
-		if port != strconv.Itoa(int(p)) {
+		if port != p {
 			return false
 		}
-		if host == "localhost" || strings.HasPrefix(host, "/") {
-			return b.Addr().IsLoopback()
+		host = outbound.CanonicalHost(host)
+		if strings.HasPrefix(host, "/") {
+			return outbound.IsLocalPeer(b.Addr())
+		}
+		if host == "localhost" {
+			return b.Addr().Unmap().IsLoopback()
 		}
 		if ip, err := netip.ParseAddr(host); err == nil {
 			return ip.Unmap() == b.Addr().Unmap()
 		}
-		return strings.EqualFold(strings.TrimSuffix(host, "."), strings.TrimSuffix(u.Hostname(), "."))
+		return host == outbound.CanonicalHost(u.Hostname())
 	}
 	if sameHost(cfg.Host, cfg.Port) {
 		return false
@@ -152,7 +172,7 @@ func externalDatabasePeer(conn *pgx.Conn, b connectors.Binding) bool {
 	return true
 }
 
-const connectorReceiptCols = `d.id, d.connector_id AS binding_id, b.action, b.version, d.created_at,
+const connectorReceiptCols = `d.id, d.connector_id AS binding_id, b.action, b.version, d.synchronous_generation AS generation, d.created_at,
 	a.id AS transmission_id, CASE d.status WHEN 'held' THEN 'held'
 	WHEN 'succeeded' THEN 'acknowledged' WHEN 'cancelled' THEN 'cancelled'
 	WHEN 'dead' THEN CASE WHEN d.last_error_kind='unroutable' THEN 'unroutable' ELSE 'rejected' END
@@ -172,6 +192,57 @@ func (s *Store) ListConnectorReceipts(ctx context.Context, ws, id, actorKind, ac
 func (s *Store) ConnectorReceipt(ctx context.Context, ws, id string) (*api.ConnectorReceipt, error) {
 	return queryOne[api.ConnectorReceipt](ctx, s.DB(ctx), `SELECT `+connectorReceiptCols+connectorReceiptFrom+
 		` WHERE d.workspace_id=$1 AND d.id=$2`, ws, id)
+}
+
+// ConnectorSettlement describes signed receiver evidence without payloads
+// or authority to acquire another lease.
+type ConnectorSettlement struct {
+	Purpose        string    `json:"purpose"`
+	WorkspaceID    string    `json:"workspace_id"`
+	BindingID      string    `json:"binding_id"`
+	InvocationID   string    `json:"invocation_id"`
+	TransmissionID string    `json:"transmission_id"`
+	Generation     string    `json:"generation"`
+	Action         string    `json:"action"`
+	Version        int       `json:"version"`
+	Disposition    string    `json:"disposition"`
+	ExpiresAt      time.Time `json:"expires_at"`
+}
+
+func (s *Store) ReconcileConnector(ctx context.Context, r ConnectorSettlement) (*api.ConnectorReceipt, error) {
+	tx, ok := s.DB(ctx).(pgx.Tx)
+	if !ok {
+		return nil, errors.New("connector reconciliation requires an audit transaction")
+	}
+	if err := s.checkExecution(ctx, tx); err != nil {
+		return nil, err
+	}
+	var next string
+	switch r.Disposition {
+	case "applied":
+		next = "succeeded"
+	case "no_effect":
+		next = "cancelled"
+	default:
+		return nil, ErrConflict
+	}
+	tag, err := tx.Exec(ctx, `UPDATE deliveries d SET status=$9, completed_at=clock_timestamp(),
+		updated_at=clock_timestamp(), last_error='', last_error_kind=''
+		FROM connector_bindings b, delivery_attempts a
+		WHERE d.workspace_id=$1 AND d.connector_id=$2 AND d.id=$3 AND d.status='held'
+		  AND d.trigger='synchronous' AND d.synchronous_action='connector.invoke' AND d.synchronous_generation=$5
+		  AND (b.workspace_id,b.id)=(d.workspace_id,d.connector_id) AND b.action=$6 AND b.version=$7
+		  AND (a.workspace_id,a.delivery_id,a.attempt)=(d.workspace_id,d.id,1)
+		  AND a.id=$4 AND a.transmission_reserved_at IS NOT NULL
+		  AND clock_timestamp()<$8 AND $8<=clock_timestamp()+interval '15 minutes'`,
+		r.WorkspaceID, r.BindingID, r.InvocationID, r.TransmissionID, r.Generation, r.Action, r.Version, r.ExpiresAt, next)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, ErrConflict
+	}
+	return s.ConnectorReceipt(ctx, r.WorkspaceID, r.InvocationID)
 }
 
 func (s *Store) GetConnectorBinding(ctx context.Context, ws, id string) (*api.ConnectorBinding, error) {

@@ -5,8 +5,10 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/connectors"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -24,13 +27,18 @@ type connectorFixture struct {
 	key ed25519.PrivateKey
 }
 
-func connectorTest(t *testing.T) *connectorFixture {
+func connectorTest(t *testing.T, configure ...func(*testutilConfig)) *connectorFixture {
 	t.Helper()
 	public, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.DestinationAttestationKey = public }})
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) {
+		c.DestinationAttestationKey = public
+		for _, fn := range configure {
+			fn(c)
+		}
+	}})
 	return &connectorFixture{f, key}
 }
 
@@ -50,13 +58,18 @@ func (f *connectorFixture) binding(action, target string) connectors.Binding {
 
 func (f *connectorFixture) proof(b connectors.Binding) map[string]string {
 	f.t.Helper()
-	raw, err := json.Marshal(b)
+	return signConnectorDocument(f.t, f.key, b)
+}
+
+func signConnectorDocument(t testing.TB, key ed25519.PrivateKey, document any) map[string]string {
+	t.Helper()
+	raw, err := json.Marshal(document)
 	if err != nil {
-		f.t.Fatal(err)
+		t.Fatal(err)
 	}
-	envelope, err := json.Marshal(map[string][]byte{"payload": raw, "signature": ed25519.Sign(f.key, raw)})
+	envelope, err := json.Marshal(map[string][]byte{"payload": raw, "signature": ed25519.Sign(key, raw)})
 	if err != nil {
-		f.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return map[string]string{"evidence": string(envelope)}
 }
@@ -214,13 +227,26 @@ func TestHTTPActionAndConnectorDisclosure(t *testing.T) {
 
 func TestConnectorWireRetryHTTPAction(t *testing.T) {
 	f := connectorTest(t)
-	var visits atomic.Int32
+	var visits, pooledVisits atomic.Int32
+	pooledPeers := make(chan string, 3)
 	peers := make(chan string, 2)
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Idempotency-Key") != "caller-can-replay" || r.Header.Get("X-Idempotency-Key") != "alternate" {
 			t.Error("receiver replayability headers missing")
 		}
 		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/pooled-control" {
+			select {
+			case pooledPeers <- r.RemoteAddr:
+			default:
+			}
+			if pooledVisits.Add(1) != 2 {
+				w.WriteHeader(204)
+				return
+			}
+			dropHTTPResponse(t, w)
+			return
+		}
 		select {
 		case peers <- r.RemoteAddr:
 		default:
@@ -229,12 +255,46 @@ func TestConnectorWireRetryHTTPAction(t *testing.T) {
 			w.WriteHeader(204)
 			return
 		}
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err == nil {
-			conn.Close()
-		}
+		dropHTTPResponse(t, w)
 	}))
 	defer sink.Close()
+
+	// A control uses a real warm HTTP/1 connection. The receiver consumes
+	// the request before dropping its response, causing net/http to resend
+	// this empty replayable POST. Production must avoid that path.
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	control := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	var reused atomic.Bool
+	for range 2 {
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			if info.Reused {
+				reused.Store(true)
+			}
+		}})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, sink.URL+"/pooled-control", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Idempotency-Key", "caller-can-replay")
+		req.Header.Set("X-Idempotency-Key", "alternate")
+		resp, err := control.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 204 {
+			t.Fatalf("unexpected control status %d", resp.StatusCode)
+		}
+	}
+	if pooledVisits.Load() != 3 || !reused.Load() {
+		t.Fatal("control did not resend after losing a response on a reused connection")
+	}
+	warm, lost, retry := <-pooledPeers, <-pooledPeers, <-pooledPeers
+	if warm != lost || lost == retry {
+		t.Fatal("control did not lose the response on the original pooled socket")
+	}
+
 	b := f.binding("http.post", sink.URL)
 	f.c.Post("/connectors", f.proof(b)).Want(201)
 	input := api.ConnectorInput{Payload: textValue(""), ReplayHeader: textValue("caller-can-replay"), XReplayHeader: textValue("alternate")}
@@ -249,5 +309,123 @@ func TestConnectorWireRetryHTTPAction(t *testing.T) {
 	}
 	if countRows(f.fixture, `SELECT transmissions::integer FROM workspace_transmission_budget WHERE workspace_id=$1 AND transmissions=2`, f.c.Workspace) != 2 {
 		t.Fatal("expected exactly two send reservations")
+	}
+}
+
+func dropHTTPResponse(t testing.TB, w http.ResponseWriter) {
+	t.Helper()
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	_ = conn.Close()
+}
+
+func TestConnectorCatalogProtectedListenerPort(t *testing.T) {
+	var visits atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		visits.Add(1)
+		w.WriteHeader(204)
+	}))
+	defer sink.Close()
+	f := connectorTest(t, func(c *testutilConfig) { c.ListenAddr = sink.Listener.Addr().String() })
+	host, port, err := net.SplitHostPort(sink.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spelling := range []string{port, "0" + port} {
+		b := f.binding("http.post", "http://"+net.JoinHostPort(host, spelling))
+		f.c.Post("/connectors", f.proof(b)).Want(422)
+		f.invoke(b, "listener-"+spelling, api.ConnectorInput{Payload: textValue("")}).Want(404)
+	}
+	if visits.Load() != 0 {
+		t.Fatal("a protected listener received connector traffic")
+	}
+}
+
+func TestConnectorCatalogRenewalAndRetention(t *testing.T) {
+	f := connectorTest(t)
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { dropHTTPResponse(t, w) }))
+	defer sink.Close()
+	b := f.binding("http.post", sink.URL)
+	f.c.Post("/connectors", f.proof(b)).Want(201)
+	sqlExec(f.fixture, `INSERT INTO connector_bindings(id,workspace_id,action,version,name,generation,issuer,document,expires_at)
+		SELECT gen_random_uuid(),workspace_id,action,version,name,generation,issuer,document,expires_at
+		FROM connector_bindings CROSS JOIN generate_series(1,199) WHERE id=$1`, b.ID)
+	replacement := f.binding("http.post", sink.URL)
+	f.c.Post("/connectors", f.proof(replacement)).Want(422)
+	f.c.Delete("/connectors/" + b.ID).Want(204)
+	f.c.Post("/connectors", f.proof(b)).Want(409)
+	f.c.Post("/connectors", f.proof(replacement)).Want(201)
+	r := f.invoke(replacement, "retained", api.ConnectorInput{Payload: textValue("")})
+	f.assertReceipt(replacement, r, "held")
+	sqlExec(f.fixture, `UPDATE connector_bindings SET expires_at=now()-interval '25 hours' WHERE id IN ($1,$2)`, b.ID, replacement.ID)
+	if _, err := f.env.App.Store.Housekeeping(t.Context(), 30*24*time.Hour, 30*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f.fixture, `SELECT count(*) FROM connector_bindings WHERE id=$1`, b.ID) != 0 ||
+		countRows(f.fixture, `SELECT count(*) FROM connector_bindings WHERE id=$1`, replacement.ID) != 1 {
+		t.Fatal("retention must remove expired unreferenced proofs and preserve held receipts")
+	}
+}
+
+func TestConnectorDisclosureSettlement(t *testing.T) {
+	public, secret, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := connectorTest(t, func(c *testutilConfig) { c.EffectReceiptKey = public })
+	var sends atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		sends.Add(1)
+		dropHTTPResponse(t, w)
+	}))
+	defer sink.Close()
+	b := f.binding("http.post", sink.URL)
+	f.c.Post("/connectors", f.proof(b)).Want(201)
+	token := func(name string, scopes ...string) *testutil.Client {
+		return f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": name, "scopes": scopes}).Want(201).Str("secret"))
+	}
+	legacy := token("legacy", "effects:reconcile")
+	wrongAction := token("unrelated connector", "effects:reconcile", "connectors:read", "connectors:s3")
+	settler := token("connector settlement", "effects:reconcile", "connectors:read", "connectors:http")
+	for _, tt := range []struct{ disposition, status string }{{"applied", "acknowledged"}, {"no_effect", "cancelled"}} {
+		input := api.ConnectorInput{Payload: textValue("")}
+		r := f.invoke(b, tt.disposition, input)
+		f.assertReceipt(b, r, "held")
+		id := r.Str("id")
+		path := invocations(b) + "/" + id + "/reconcile"
+		legacy.Get("/effects/" + id).Want(404)
+		if bytes.Contains(legacy.Get("/effects/held").Want(200).Raw, []byte(id)) {
+			t.Fatal("legacy list disclosed a connector operation")
+		}
+		evidence := store.ConnectorSettlement{Purpose: "connector.settlement", WorkspaceID: f.c.Workspace, BindingID: b.ID,
+			InvocationID: id, TransmissionID: r.Str("transmission_id"), Generation: r.Str("generation"),
+			Action: b.Action, Version: b.Version, Disposition: tt.disposition, ExpiresAt: time.Now().Add(time.Minute).UTC()}
+		doc := signConnectorDocument(t, secret, evidence)
+		legacy.Post("/effects/"+id+"/reconcile", doc).Want(404)
+		wrongAction.Post(path, doc).Want(404)
+		bad := evidence
+		bad.Disposition = "authorize_retry"
+		settler.Post(path, signConnectorDocument(t, secret, bad)).Want(422)
+		bad = evidence
+		bad.TransmissionID = ids.New()
+		settler.Post(path, signConnectorDocument(t, secret, bad)).Want(409)
+		sqlExec(f.fixture, `ALTER TABLE audit_log ADD CONSTRAINT deny_connector_settlement_test CHECK (action<>'connector.reconcile') NOT VALID`)
+		settler.Post(path, doc).Want(503)
+		sqlExec(f.fixture, `ALTER TABLE audit_log DROP CONSTRAINT deny_connector_settlement_test`)
+		f.invoke(b, tt.disposition, input).Want(200)
+		resolved := settler.Post(path, doc).Want(200)
+		if resolved.Str("status") != tt.status || resolved.Str("transmission_id") != evidence.TransmissionID ||
+			f.invoke(b, tt.disposition, input).Want(200).Str("status") != tt.status {
+			t.Fatal("settlement did not preserve the original invocation and transmission")
+		}
+		settler.Post(path, doc).Want(409)
+	}
+	if sends.Load() != 2 || countRows(f.fixture, `SELECT count(*) FROM delivery_attempts a JOIN deliveries d ON d.id=a.delivery_id WHERE d.connector_id=$1`, b.ID) != 2 ||
+		countRows(f.fixture, `SELECT count(*) FROM audit_log WHERE action='connector.reconcile' AND target_id=$1`, b.ID) != 2 {
+		t.Fatal("settlement changed transmission accounting or omitted an audit")
 	}
 }

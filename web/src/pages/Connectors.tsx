@@ -63,9 +63,12 @@ function Invoke({ binding, action }: { binding: Binding; action: Action }) {
       setBusy(true);
       setError('');
       try {
+        const values = Object.fromEntries((action.fields ?? [])
+          .filter(field => field.required || input[field.name] !== undefined)
+          .map(field => [field.name, input[field.name] ?? '']));
         const result = await call('post', '/connectors/{id}/invocations', {
           path: { id: binding.id }, idempotencyKey: key.current,
-          body: { action: action.id, version: action.version, input },
+          body: { action: action.id, version: action.version, input: values },
         });
         setReceipt(result);
         invalidate('/connectors');
@@ -79,7 +82,7 @@ function Invoke({ binding, action }: { binding: Binding; action: Action }) {
         <Field key={field.name} label={field.label} hint={`Up to ${field.max_bytes.toLocaleString()} UTF-8 bytes`}>
           {id => {
             const props = {
-              id, className: 'input', value: input[field.name] ?? '', required: field.required, disabled: busy || !!receipt,
+              id, className: 'input', value: input[field.name] ?? '', required: field.required && field.min_bytes > 0, disabled: busy || !!receipt,
               maxLength: field.max_bytes, spellCheck: false, onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
                 key.current = undefined;
                 setInput({ ...input, [field.name]: event.target.value });

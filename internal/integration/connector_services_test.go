@@ -82,6 +82,12 @@ func TestS3Action(t *testing.T) {
 	if err != nil || bytes.Count(objects, []byte("<Key>")) != 1 {
 		t.Fatalf("denied action wrote additional objects: %v", err)
 	}
+	empty := api.ConnectorInput{ObjectKey: textValue("approved/empty.bin"), DataBase64: textValue("")}
+	f.assertReceipt(b, f.invoke(b, "empty-object", empty), "acknowledged")
+	if data, err := curl("GET", bucket+"/approved/empty.bin"); err != nil || len(data) != 0 {
+		t.Fatalf("independent readback of an empty S3 object failed: %v", err)
+	}
+
 }
 
 type relayMessage struct {
@@ -90,7 +96,7 @@ type relayMessage struct {
 	err               error
 }
 
-func receiveMail(conn net.Conn, loseAck bool) (m relayMessage) {
+func receiveMail(conn net.Conn, loseAck bool, afterData func(net.Conn)) (m relayMessage) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	c := textproto.NewConn(conn)
@@ -131,6 +137,9 @@ func receiveMail(conn net.Conn, loseAck bool) (m relayMessage) {
 	}
 	m.subject = decoded.Header.Get("Subject")
 	m.data, m.err = io.ReadAll(base64.NewDecoder(base64.StdEncoding, decoded.Body))
+	if afterData != nil {
+		afterData(conn)
+	}
 	if !loseAck {
 		reply("250 accepted into relay spool")
 	}
@@ -149,7 +158,7 @@ func TestSMTPAction(t *testing.T) {
 				return
 			}
 			drop := sends.Add(1) == 2
-			go func() { observed <- receiveMail(conn, drop) }()
+			go func() { observed <- receiveMail(conn, drop, nil) }()
 		}
 	}()
 	b := f.binding("smtp.send", "tcp://"+ln.Addr().String())
@@ -176,6 +185,49 @@ func TestSMTPAction(t *testing.T) {
 	}
 	in.Subject = textValue("inject\r\nBcc: unauthorized@example.test")
 	f.invoke(b, "invalid", in).Want(422)
+}
+
+func TestSMTPActionAcknowledgementDeadline(t *testing.T) {
+	f := connectorTest(t)
+	ln := testfixture.Listen(t)
+	accepted := make(chan time.Time, 1)
+	disconnected := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		receiveMail(conn, true, func(conn net.Conn) {
+			accepted <- time.Now()
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			var byteFromSender [1]byte
+			_, err := conn.Read(byteFromSender[:])
+			disconnected <- err
+		})
+	}()
+	b := f.binding("smtp.send", "tcp://"+ln.Addr().String())
+	b.Resource, b.Qualifier = "recipient@example.test", "sender@example.test"
+	f.c.Post("/connectors", f.proof(b)).Want(201)
+	started := time.Now()
+	r := f.invoke(b, "stalled-ack", api.ConnectorInput{Payload: textValue("stalled acknowledgement"), Subject: textValue("Fixture")})
+	elapsed := time.Since(started)
+	f.assertReceipt(b, r, "held")
+	select {
+	case <-accepted:
+	default:
+		t.Fatal("relay never accepted DATA")
+	}
+	select {
+	case err := <-disconnected:
+		if err != io.EOF {
+			t.Fatalf("relay did not observe the sender close the stream: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("wire socket outlived the invocation")
+	}
+	if elapsed < 7*time.Second || elapsed >= 10*time.Second {
+		t.Fatalf("invocation duration %s does not match the eight-second wire bound", elapsed)
+	}
 }
 
 func TestSlackAction(t *testing.T) {

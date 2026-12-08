@@ -46,7 +46,7 @@ func startConnectorFixture(path string) (*connectorFixture, error) {
 		return nil, err
 	}
 	f := &connectorFixture{listener: listener, public: public, base: "http://" + listener.Addr().String(), descriptor: path}
-	var received atomic.Int64
+	var received, empty atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /proof", func(w http.ResponseWriter, r *http.Request) {
 		ws := r.URL.Query().Get("workspace")
@@ -65,15 +65,22 @@ func startConnectorFixture(path string) (*connectorFixture, error) {
 	})
 	mux.HandleFunc("POST /receive", func(w http.ResponseWriter, r *http.Request) {
 		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32))
-		if err != nil || string(b) != "Browser connector test" {
+		if err != nil || len(b) != 0 && string(b) != "Browser connector test" {
 			http.Error(w, "unexpected fixture message", http.StatusBadRequest)
 			return
+		}
+		if len(b) == 0 {
+			empty.Add(1)
 		}
 		received.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("GET /count", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(received.Load())
+	mux.HandleFunc("GET /count", func(w http.ResponseWriter, r *http.Request) {
+		count := received.Load()
+		if r.URL.Query().Has("empty") {
+			count = empty.Load()
+		}
+		_ = json.NewEncoder(w).Encode(count)
 	})
 	f.server = &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second}
 	go func() { _ = f.server.Serve(listener) }()

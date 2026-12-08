@@ -20,6 +20,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/connectors"
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/ingest"
@@ -45,12 +46,13 @@ type Server struct {
 	log      *slog.Logger
 	static   fs.FS
 
-	api          huma.API
-	ops          []OperationInfo
-	loginLimiter *netutil.KeyedLimiter
-	demoLimiter  *netutil.KeyedLimiter
-	apiLimiter   *netutil.KeyedLimiter
-	ready        func(context.Context) error
+	connectorDrivers []connectors.Driver
+	api              huma.API
+	ops              []OperationInfo
+	loginLimiter     *netutil.KeyedLimiter
+	demoLimiter      *netutil.KeyedLimiter
+	apiLimiter       *netutil.KeyedLimiter
+	ready            func(context.Context) error
 }
 
 type OperationInfo struct {

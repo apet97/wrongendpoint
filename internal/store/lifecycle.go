@@ -159,6 +159,14 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 			})
 		},
 		func() error {
+			// Keep revoked enrollment nonces until the original proof expires.
+			// A retained invocation also owns its binding through the foreign key.
+			_, err := s.Pool.Exec(ctx, `DELETE FROM connector_bindings b
+				WHERE b.expires_at<now()-interval '24 hours'
+				AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.connector_id)=(b.workspace_id,b.id))`)
+			return err
+		},
+		func() error {
 			_, err := s.Pool.Exec(ctx, `DELETE FROM execution_approvals a WHERE a.expires_at<=clock_timestamp()
                 AND NOT EXISTS(SELECT FROM events e WHERE (e.workspace_id,e.execution_approval)=(a.workspace_id,a.id))
                 AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.execution_approval)=(a.workspace_id,a.id))`)

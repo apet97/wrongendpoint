@@ -646,14 +646,21 @@ components:
         max_bytes:
           format: int64
           type: integer
+        min_bytes:
+          description: Minimum UTF-8 byte length when present.
+          format: int64
+          minimum: 0
+          type: integer
         name:
           type: string
         required:
+          description: The input property must be present.
           type: boolean
       required:
         - name
         - label
         - required
+        - min_bytes
         - max_bytes
       type: object
     ConnectorInput:
@@ -710,6 +717,9 @@ components:
         created_at:
           format: date-time
           type: string
+        generation:
+          format: uuid
+          type: string
         id:
           format: uuid
           type: string
@@ -730,6 +740,7 @@ components:
           type: integer
       required:
         - id
+        - generation
         - binding_id
         - action
         - version
@@ -3701,6 +3712,17 @@ components:
       required:
         - headers
         - body
+      type: object
+    ReconcileConnectorRequest:
+      additionalProperties: false
+      properties:
+        evidence:
+          description: Independent signed connector.settlement evidence.
+          maxLength: 16384
+          minLength: 1
+          type: string
+      required:
+        - evidence
       type: object
     ReconcileRequest:
       additionalProperties: false
@@ -6809,6 +6831,55 @@ paths:
         - Connectors
       x-required-role: member
       x-required-scope: connectors:invoke
+  /connectors/{id}/invocations/{invocation_id}/reconcile:
+    post:
+      description: |-
+        Accepts signed applied or no-effect evidence. Settlement never authorizes a transmission.
+
+        Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+      operationId: reconcile-connector-invocation
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: invocation_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReconcileConnectorRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectorReceipt"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Settle a held connector invocation with independent evidence
+      tags:
+        - Connectors
+      x-required-role: admin
+      x-required-scope: effects:reconcile
   /deliveries:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.

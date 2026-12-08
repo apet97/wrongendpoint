@@ -30,13 +30,13 @@ const synchronousOperationFrom = ` FROM deliveries d LEFT JOIN LATERAL (
 // SynchronousOperation returns the receipt identity and disposition only.
 func (s *Store) SynchronousOperation(ctx context.Context, ws, id string) (*api.ReceiverOperation, error) {
 	return queryOne[api.ReceiverOperation](ctx, s.DB(ctx), `SELECT `+synchronousOperationCols+synchronousOperationFrom+
-		` WHERE d.workspace_id=$1 AND d.id=$2 AND d.trigger='synchronous'`, ws, id)
+		` WHERE d.workspace_id=$1 AND d.id=$2 AND d.trigger='synchronous' AND d.connector_id IS NULL`, ws, id)
 }
 
 func (s *Store) HeldSynchronousOperations(ctx context.Context, ws string, params PageParams) (api.Page[api.ReceiverOperation], error) {
 	limit := params.limit()
 	rows, err := queryAll[api.ReceiverOperation](ctx, s.DB(ctx), `SELECT `+synchronousOperationCols+synchronousOperationFrom+
-		` WHERE d.workspace_id=$1 AND d.trigger='synchronous' AND d.status='held'
+		` WHERE d.workspace_id=$1 AND d.trigger='synchronous' AND d.connector_id IS NULL AND d.status='held'
 		AND ($2::uuid IS NULL OR d.id<$2) ORDER BY d.id DESC LIMIT $3`, ws, nullable(params.Cursor), limit+1)
 	return page(rows, limit, func(op api.ReceiverOperation) string { return op.ID }), err
 }
