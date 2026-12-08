@@ -13,6 +13,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -297,7 +298,20 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			ev.VerificationStatus = verified
 			override, body = nil, nil
 		}
-		req, err := BuildRequest(ctx, ev, c.Transform, override, body, c.Dest.URL)
+		render := func() (*rules.OutRequest, error) {
+			return BuildRequest(ctx, ev, c.Transform, override, body, c.Dest.URL)
+		}
+		var req *rules.OutRequest
+		var err error
+		if c.Transform != nil && rules.TransformUsesLegacyCEL(*c.Transform) {
+			req, err = e.store.PinRenderedTransform(ctx, c, e.cfg.WorkerID, ev.Redaction, render)
+			if errors.Is(err, store.ErrUpgradeDeliveryHeld) {
+				log.Warn("volatile transform held for reconciliation")
+				return
+			}
+		} else {
+			req, err = render()
+		}
 		if err == nil && c.Override != nil && c.Override.HasBody {
 			req.BodyModified = true
 		}

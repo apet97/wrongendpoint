@@ -168,10 +168,29 @@ func canReveal(p *auth.Principal) bool {
 
 func (s *Server) eventDetail(ctx context.Context, ev *store.EventRow, reveal bool) (*api.EventDetail, error) {
 	d := &api.EventDetail{Event: ev.Event, Verification: ev.Verification, SchemaErrors: ev.SchemaErrors}
+	d.Exchange.ResponseState, d.Exchange.RequestBodyState, d.Exchange.ResponseBodyState = "legacy", "legacy", "legacy"
+	d.Exchange.RequestTrailers = []api.Header{}
+	if ev.Exchange != nil && ev.ExchangeResponseState != nil {
+		d.Exchange = *ev.Exchange
+		d.Exchange.ResponseState = *ev.ExchangeResponseState
+		if d.Exchange.ResponseState == "pending" || d.Exchange.ResponseState == "unknown" {
+			d.Exchange.ResponseBodyState = d.Exchange.ResponseState
+		}
+		if !reveal || d.Exchange.ResponseState != "available" {
+			d.Exchange.ResponseHeaders, d.Exchange.ResponseBody = nil, nil
+		}
+		if !reveal && d.Exchange.ResponseState == "available" {
+			d.Exchange.ResponseState = "protected"
+			d.Exchange.ResponseBodyState = "protected"
+		}
+	}
 	if reveal {
 		d.Headers = ev.Headers
 		d.QueryParams, _ = redact.Query(ev.Query, true)
 		d.Body = displayBody(ev.Body, false)
+		if d.Body.Truncated {
+			d.Exchange.RequestBodyState = "truncated"
+		}
 		return d, nil
 	}
 	var cfg api.Redaction
@@ -189,6 +208,7 @@ func (s *Server) eventDetail(ctx context.Context, ev *store.EventRow, reveal boo
 	}
 	var fields []string
 	d.Headers, fields = redact.Headers(ev.Headers, cfg.Headers)
+	d.Exchange.RequestTrailers, _ = redact.Headers(d.Exchange.RequestTrailers, cfg.Headers)
 	var qf []string
 	d.QueryParams, qf = redact.Query(ev.Query, false)
 	fields = append(fields, qf...)
@@ -198,6 +218,11 @@ func (s *Server) eventDetail(ctx context.Context, ev *store.EventRow, reveal boo
 	body, bf, changed := redact.Body(ev.Body, cfg)
 	fields = append(fields, bf...)
 	d.Body = displayBody(body, changed)
+	if changed {
+		d.Exchange.RequestBodyState = "protected"
+	} else if d.Body.Truncated {
+		d.Exchange.RequestBodyState = "truncated"
+	}
 	d.Body.Size = len(ev.Body)
 	d.Redacted, d.RedactedFields = len(fields) > 0, fields
 	return d, nil
@@ -321,22 +346,24 @@ func (s *Server) registerEvents() {
 	type listIn struct {
 		PageIn
 		FieldSet
-		EndpointID   string    `query:"endpoint_id" format:"uuid" doc:"Only events of this endpoint."`
-		MockID       string    `query:"mock_id" format:"uuid" doc:"Only requests recorded by this mock."`
-		Source       string    `query:"source" enum:"endpoint,mock"`
-		Method       string    `query:"method" maxLength:"10"`
-		Verification string    `query:"verification" enum:"none,valid,invalid,missing,expired,error"`
-		Q            string    `query:"q" maxLength:"200" doc:"Case-insensitive substring search in body text, path, query string and headers."`
-		Since        time.Time `query:"since" doc:"Received at or after this time (RFC 3339)."`
-		Until        time.Time `query:"until" doc:"Received before this time (RFC 3339)."`
-		Accepted     string    `query:"accepted" enum:"true,false"`
-		Wait         int       `query:"wait" minimum:"0" maximum:"60" doc:"Wait up to this many seconds for a matching event. On timeout return the current page."`
-		After        string    `query:"after" format:"uuid" doc:"Return events newer than this event, oldest first. Use to catch up after a stream interruption."`
+		Origin         string    `query:"origin" enum:"ingest,api,test,demo,self_return"`
+		ResponseStatus int       `query:"response_status" minimum:"100" maximum:"599"`
+		EndpointID     string    `query:"endpoint_id" format:"uuid" doc:"Only events of this endpoint."`
+		MockID         string    `query:"mock_id" format:"uuid" doc:"Only requests recorded by this mock."`
+		Source         string    `query:"source" enum:"endpoint,mock"`
+		Method         string    `query:"method" maxLength:"10"`
+		Verification   string    `query:"verification" enum:"none,valid,invalid,missing,expired,error"`
+		Q              string    `query:"q" maxLength:"200" doc:"Case-insensitive substring search in body text, path, query string and headers."`
+		Since          time.Time `query:"since" doc:"Received at or after this time (RFC 3339)."`
+		Until          time.Time `query:"until" doc:"Received before this time (RFC 3339)."`
+		Accepted       string    `query:"accepted" enum:"true,false"`
+		Wait           int       `query:"wait" minimum:"0" maximum:"60" doc:"Wait up to this many seconds for a matching event. On timeout return the current page."`
+		After          string    `query:"after" format:"uuid" doc:"Return events newer than this event, oldest first. Use to catch up after a stream interruption."`
 	}
 	regFieldList(s, http.MethodGet, "/events", "list-events", tag, "List captured events", read,
 		func(ctx context.Context, in *listIn) (*Out[api.Page[api.Event]], error) {
 			f := store.EventFilter{EndpointID: in.EndpointID, MockID: in.MockID, Source: in.Source, Method: in.Method,
-				Verification: in.Verification, Search: in.Q, After: in.After}
+				Verification: in.Verification, Search: in.Q, After: in.After, Origin: in.Origin, ResponseStatus: in.ResponseStatus}
 			if !in.Since.IsZero() {
 				f.Since = &in.Since
 			}
@@ -371,7 +398,7 @@ func (s *Server) registerEvents() {
 			if in.Reveal && !canReveal(p) {
 				return nil, newError(http.StatusForbidden, "reveal_not_permitted", "Revealing redacted values requires the member role and the events:reveal scope.")
 			}
-			ev, err := s.store.GetEvent(ctx, p.WorkspaceID, in.ID)
+			ev, err := s.store.GetCaptureExchange(ctx, p.WorkspaceID, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The event")
 			}

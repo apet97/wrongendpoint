@@ -98,7 +98,7 @@ func TestEveryOperationDeclaresPermission(t *testing.T) {
 		p := op.Perm
 		switch {
 		case p.Public:
-			if !strings.HasPrefix(op.Path, "/auth/") && !strings.HasPrefix(op.Path, "/invitations/") && op.Path != "/instance" {
+			if !strings.HasPrefix(op.Path, "/auth/") && !strings.HasPrefix(op.Path, "/invitations/") && op.Path != "/instance" && op.ID != "get-shared-capture" {
 				t.Errorf("%s is public but is not an authentication operation", op.ID)
 			}
 		case p.Account:
@@ -114,7 +114,7 @@ func TestEveryOperationDeclaresPermission(t *testing.T) {
 				t.Errorf("%s has no scope", op.ID)
 			}
 			write := op.Method != "GET"
-			readOnlyPost := map[string]bool{"preview-route": true, "validate-schema": true, "infer-event-schema": true, "verify-mock-requests": true}
+			readOnlyPost := map[string]bool{"preview-route": true, "preview-mapping": true, "validate-schema": true, "infer-event-schema": true, "verify-mock-requests": true}
 			if write && p.Role == "viewer" && !selfService[op.ID] && !readOnlyPost[op.ID] {
 				t.Errorf("%s changes state but is open to the read-only role", op.ID)
 			}

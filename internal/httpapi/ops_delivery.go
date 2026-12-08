@@ -244,7 +244,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 							return nil, s.mapStoreErr(err, "routes")
 						}
 						for _, r := range er.routes {
-							f, ferr := rules.CompileFilter(r.Filter)
+							f, ferr := rules.CompileFilterProfile(r.Filter, r.CELMode)
 							if ferr != nil {
 								f = nil
 							}

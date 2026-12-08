@@ -75,6 +75,9 @@ func (j *Janitor) pass(ctx context.Context, log *slog.Logger) {
 
 func (j *Janitor) Once(ctx context.Context) error {
 	log := j.Log.With("component", "janitor")
+	if err := j.Store.ConsumeCaptureObservations(ctx); err != nil {
+		return err
+	}
 	targets, err := j.Store.RetentionTargets(ctx)
 	if err != nil {
 		return err

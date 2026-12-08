@@ -43,6 +43,10 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, searchStat
   const [debounced, setDebounced] = useState(search.trim());
   const [method, setMethod] = useState('');
   const [verification, setVerification] = useState('');
+  const [origin, setOrigin] = useState<Event['origin'] | ''>('');
+  const [accepted, setAccepted] = useState<'true' | 'false' | ''>('');
+  const [status, setStatus] = useState('');
+  const responseStatus = /^[1-5][0-9]{2}$/.test(status) ? Number(status) : undefined;
   const [paused, setPaused] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [fresh, setFresh] = useState<Set<string>>(new Set());
@@ -68,13 +72,13 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, searchStat
     return () => clearTimeout(t);
   }, [search]);
   const workspaceId = currentWorkspaceId() ?? '';
-  useLayoutEffect(() => setChecked(new Set()), [workspaceId, endpointId, mockId, search, method, verification]);
+  useLayoutEffect(() => setChecked(new Set()), [workspaceId, endpointId, mockId, search, method, verification, origin, accepted, responseStatus]);
 
   const filters = useMemo(
-    () => ({ endpoint_id: endpointId, mock_id: mockId, source: mockId ? ('mock' as const) : endpointId ? ('endpoint' as const) : undefined, q: debounced || undefined, method: method || undefined, verification: (verification || undefined) as Event['verification_status'] | undefined }),
-    [endpointId, mockId, debounced, method, verification],
+    () => ({ endpoint_id: endpointId, mock_id: mockId, source: mockId ? ('mock' as const) : endpointId ? ('endpoint' as const) : undefined, q: debounced || undefined, method: method || undefined, origin: origin || undefined, accepted: accepted || undefined, response_status: responseStatus, verification: (verification || undefined) as Event['verification_status'] | undefined }),
+    [endpointId, mockId, debounced, method, verification, origin, accepted, responseStatus],
   );
-  const filtered = Boolean(debounced || method || verification);
+  const filtered = Boolean(debounced || method || verification || origin || accepted || responseStatus);
   const queryKey = useMemo(() => [workspaceId, '/events#list', filters], [workspaceId, filters]);
 
   const query = useInfiniteQuery({
@@ -199,8 +203,23 @@ export function EventList({ endpointId, mockId, selectedId, onSelect, searchStat
             ))}
           </select>
         )}
+        <details>
+          <summary>More filters</summary>
+          <div className="row wrap gap-8">
+            <select className="select" aria-label="Filter by origin" value={origin} onChange={e => setOrigin(e.target.value as typeof origin)}>
+              <option value="">All origins</option>
+              <option value="ingest">Public ingress</option><option value="api">API send</option>
+              <option value="test">Saved test</option><option value="self_return">Self-return</option><option value="demo">Demo</option>
+            </select>
+            <select className="select" aria-label="Filter by acceptance" value={accepted} onChange={e => setAccepted(e.target.value as typeof accepted)}>
+              <option value="">All dispositions</option><option value="true">Accepted</option><option value="false">Rejected</option>
+            </select>
+            <input className="input" style={{ maxWidth: 115 }} aria-label="Filter by response status" placeholder="HTTP status" inputMode="numeric"
+              value={status} maxLength={3} onChange={e => setStatus(e.target.value)} />
+          </div>
+        </details>
         {filtered && (
-          <button className="btn ghost sm" onClick={() => { setSearch(''); setMethod(''); setVerification(''); }}>
+          <button className="btn ghost sm" onClick={() => { setSearch(''); setMethod(''); setVerification(''); setOrigin(''); setAccepted(''); setStatus(''); }}>
             <X /> Clear
           </button>
         )}

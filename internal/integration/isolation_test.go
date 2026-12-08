@@ -12,6 +12,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestWorkspaceIsolation(t *testing.T) {
@@ -62,6 +63,23 @@ func TestWorkspaceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	collectionID := a.Post("/http-client/collections", map[string]string{"name": "Isolation collection"}).Want(201).Str("id")
+	proof := a.Get("/destinations/" + destID).Want(200).Str("verification_code")
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) {
+		if r.Header.Get("X-Wrongendpoint-Verification-Request") == "1" {
+			return 200, proof, 0
+		}
+		return 200, `{"private":"` + marker + `"}`, 0
+	})
+	a.Post("/destinations/"+destID+"/verify", nil).Want(200)
+	clientDefinition := api.ClientRequestInput{Name: "Isolation request", Method: "GET", Protocol: "rest", DestinationID: destID}
+	clientRequestID := saveClientRequest(fa, collectionID, clientDefinition)
+	clientRunID := runClient(fa, a, clientRequestID, ids.New(), api.ClientRunInput{Revision: 1}, 200).Str("id")
+	mappingBody := map[string]any{"name": "Isolation mapping", "definition": map[string]string{"input_format": "json", "output_format": "json", "expression": "body"}}
+	mappingID := a.Post("/mapping-profiles", mappingBody).Want(201).Str("id")
+	mappingBody["revision"] = 1
+	shareID := a.Post("/events/"+eventID+"/shares", map[string]int{"lifetime_seconds": 600}).Want(201).Str("id")
+
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
 	b.Workspace = me["workspaces"].([]any)[0].(map[string]any)["id"].(string)
@@ -101,6 +119,18 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return epID
 		case strings.HasPrefix(path, "/events/"):
 			return eventID
+		case strings.HasPrefix(path, "/event-shares/"):
+			return shareID
+		case strings.HasPrefix(path, "/mapping-profiles/"):
+			return mappingID
+		case strings.HasPrefix(path, "/http-client/collections/"):
+			return collectionID
+		case strings.HasPrefix(path, "/http-client/requests/"):
+			return clientRequestID
+		case strings.HasPrefix(path, "/http-client/runs/"):
+			return clientRunID
+		case strings.HasPrefix(path, "/environments/"):
+			return environmentID
 		case strings.HasPrefix(path, "/destinations/"):
 			return destID
 		case strings.HasPrefix(path, "/routes/"):
@@ -136,7 +166,12 @@ func TestWorkspaceIsolation(t *testing.T) {
 		return ""
 	}
 	bodies := map[string]any{
-		"update-endpoint": map[string]any{"name": "pwned"}, "add-endpoint-secret": map[string]any{"secret": "x"},
+		"create-capture-share": map[string]int{"lifetime_seconds": 60}, "revise-mapping-profile": mappingBody,
+		"create-client-request": clientDefinition, "update-client-request": map[string]any{"revision": 1, "name": "Other", "destination_id": destID, "method": "GET", "protocol": "rest"},
+		"run-client-request": api.ClientRunInput{Revision: 1}, "export-client-request": map[string]any{"revision": 1, "format": "curl", "reviewed": true},
+		"set-client-environment-variables": map[string]any{"revision": 1, "variables": map[string]string{"example": "value"}},
+		"export-postman-environment":       map[string]any{"revision": 1, "reviewed": true},
+		"update-endpoint":                  map[string]any{"name": "pwned"}, "add-endpoint-secret": map[string]any{"secret": "x"},
 		"send-to-endpoint": map[string]any{"body": "{}"}, "verify-event": map[string]any{}, "update-destination": map[string]any{"name": "pwned"},
 		"update-route": map[string]any{"name": "pwned"}, "update-mock": map[string]any{"name": "pwned"},
 		"create-mock-rule": map[string]any{"path": "/p", "responses": []map[string]any{{"status": 200}}},
@@ -168,7 +203,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 				}
 			}
 			requester := *client
-			if op.ID == "test-auth-profile" {
+			if op.ID == "test-auth-profile" || op.ID == "run-client-request" {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-profile-fixture"}
 			}
 			resp := requester.Do(op.Method, path, body)
@@ -195,6 +230,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 	b.Post("/test-runs", map[string]any{"test_case_ids": []string{testID}}).Want(404)
 	b.Post("/test-runs/report", map[string]any{"test_case_id": testID, "status": "passed", "duration_ms": 1, "results": []any{}}).Want(404)
 	b.Post("/routes/preview", map[string]any{"event_id": eventID}).Want(404)
+	b.Post("/previews/mapping", map[string]any{"event_id": eventID, "definition": mappingBody["definition"]}).Want(404)
+	b.Post("/capture-observers", map[string]any{"endpoint_id": epID, "name": "Other observer", "enabled": true, "allow_unsigned": false}).Want(404)
+
 	b.Post("/schema/validate", map[string]any{"schema": map[string]any{}, "event_id": eventID}).Want(404)
 	b.Post("/endpoints", map[string]any{"name": "x", "project_id": project}).Want(422)
 	b.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github", "secret": "s"}, "endpoint_id": epID, "body": "x"}).Want(404)

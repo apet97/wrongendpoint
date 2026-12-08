@@ -16,6 +16,8 @@ type SynchronousStart struct {
 	ActorKind, ActorID, SessionID, Scope string
 	FiringID                             string
 	Reveal                               bool
+	// Prepare runs inside the start transaction before the claim is reserved.
+	Prepare func(context.Context, string) (context.Context, error)
 }
 
 const synchronousOperationCols = `d.id, d.synchronous_action AS action, d.synchronous_generation AS generation, d.created_at,
@@ -57,6 +59,9 @@ func (s *Store) LookupSynchronousStart(ctx context.Context, start StartIdentity)
 func (s *Store) BeginDestinationTransmission(ctx context.Context, start SynchronousStart, id string, version int64, target, method string, protected bool) (*ClaimedDelivery, string, *api.ReceiverOperation, error) {
 	owner, worker := ids.New(), "sync:"+ids.New()
 	action := "destination.test"
+	if start.Scope == "http-client:run" {
+		action = "http_client.run"
+	}
 	if start.FiringID != "" {
 		owner, action = start.FiringID, "alert.send"
 	}
@@ -78,6 +83,13 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 				return err
 			}
 			startGeneration = gen
+		}
+		if start.Prepare != nil {
+			var err error
+			ctx, err = start.Prepare(ctx, owner)
+			if err != nil {
+				return err
+			}
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO deliveries(id,workspace_id,destination_id,destination_version,trigger,status,
 			max_attempts,next_attempt_at,deadline_at,synchronous_action,execution_approval,
@@ -152,7 +164,12 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		      AND (NOT t.approval_required OR d.execution_approval IS NOT NULL)
 		      AND (NOT d.synchronous_reveal OR m.role IN ('admin','owner')
 		        AND (ARRAY['destinations:read','receiver-results:reveal']::text[] <@ t.scopes OR '*'=ANY(t.scopes)))
-		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes)) FOR SHARE OF t,u,m)
+		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes))
+		      AND (d.synchronous_action<>'http_client.run' OR '*'=ANY(t.scopes) OR
+		          ARRAY['destinations:read','http-client:read']::text[] <@ t.scopes
+		          AND (NOT EXISTS(SELECT FROM client_runs cr WHERE (cr.workspace_id,cr.id)=(d.workspace_id,d.id)
+		              AND cr.profile_id IS NOT NULL) OR 'auth-profiles:use'=ANY(t.scopes)))
+		      FOR SHARE OF t,u,m)
 		  WHEN 'system' THEN d.synchronous_action='alert.send' AND EXISTS(SELECT FROM alert_firings a
 		    JOIN alert_rules r ON (r.workspace_id,r.id)=(a.workspace_id,a.rule_id)
 		    WHERE (a.workspace_id,a.id,a.destination_id)=(d.workspace_id,d.id,d.destination_id)

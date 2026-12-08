@@ -17,17 +17,22 @@ import (
 const MaxResponseDelay = 30 * time.Second
 
 func HeadersFromRequest(r *http.Request) []api.Header {
-	names := make([]string, 0, len(r.Header))
-	for name := range r.Header {
+	out := flattenHeaders(r.Header)
+	if r.Host != "" {
+		out = append([]api.Header{{Name: "Host", Value: r.Host}}, out...)
+	}
+	return out
+}
+
+func flattenHeaders(headers http.Header) []api.Header {
+	names := make([]string, 0, len(headers))
+	for name := range headers {
 		names = append(names, name)
 	}
 	sortStrings(names)
-	out := make([]api.Header, 0, len(names)+1)
-	if r.Host != "" {
-		out = append(out, api.Header{Name: "Host", Value: r.Host})
-	}
+	out := make([]api.Header, 0, len(names))
 	for _, name := range names {
-		for _, v := range r.Header[name] {
+		for _, v := range headers[name] {
 			out = append(out, api.Header{Name: name, Value: v})
 		}
 	}
@@ -53,7 +58,7 @@ func SplitTokenPath(escapedPath, prefix string) (token, rest string) {
 	return token, rest
 }
 
-func (s *Service) Handler(transport func(context.Context) (string, bool)) http.Handler {
+func (s *Service) Handler(transport func(context.Context) (string, bool), cleanTrailers func(context.Context, http.Header) int) http.Handler {
 	scanLimiter := netutil.NewKeyedLimiter(2, 20, 100_000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, rest := SplitTokenPath(r.URL.EscapedPath(), "/in/")
@@ -66,7 +71,7 @@ func (s *Service) Handler(transport func(context.Context) (string, bool)) http.H
 			if res.RetryAfter > 0 {
 				extra["Retry-After"] = strconv.Itoa(res.RetryAfter)
 			}
-			WriteUntrusted(w, res.Status, res.Headers, []byte(res.Body), extra)
+			s.recordResponse(r.Context(), res, WriteUntrusted(w, res.Status, res.Headers, []byte(res.Body), extra))
 		}
 		if len(token) < 8 || len(token) > 64 {
 			write(refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL."))
@@ -99,13 +104,15 @@ func (s *Service) Handler(transport func(context.Context) (string, bool)) http.H
 		res := s.Capture(r.Context(), token, &Request{
 			WireURI: r.URL.RequestURI(), Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: HeadersFromRequest(r), Body: body,
 			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: secure,
-			Origin: "ingest", RequestID: w.Header().Get("X-Request-Id"),
+			Origin: "ingest", PublicResponse: true, ForceQuery: r.URL.ForceQuery, HasBody: r.Body != http.NoBody || r.Header.Get("Content-Length") != "",
+			OmittedFields: cleanTrailers(r.Context(), r.Trailer), Trailers: flattenHeaders(r.Trailer), RequestID: w.Header().Get("X-Request-Id"),
 		})
 		if res.DelayMs > 0 && res.ErrorCode == "" {
 			delay := min(time.Duration(res.DelayMs)*time.Millisecond, MaxResponseDelay)
 			select {
 			case <-time.After(delay):
 			case <-r.Context().Done():
+				s.recordResponse(r.Context(), res, false)
 				return
 			}
 		}

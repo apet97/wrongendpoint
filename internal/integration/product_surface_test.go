@@ -196,6 +196,8 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 				_, returned := stack[len(stack)-1].(*ast.ReturnStmt)
 				if returned && len(v.Args) == 3 && types.TypeString(info.TypeOf(v.Args[1]), nil) == "github.com/jackc/pgx/v5.Tx" {
 					recordAudit(stack, auditAction(v.Args[2]), true)
+				} else if dir == "internal/httpapi" && len(v.Args) == 3 && auditAction(v.Args[2]) != "" && registeredOperation(stack) != "" {
+					recordAudit(stack, auditAction(v.Args[2]), false)
 				}
 			case "audit":
 				if dir == "internal/httpapi" {

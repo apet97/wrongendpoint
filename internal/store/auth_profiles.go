@@ -12,8 +12,10 @@ import (
 )
 
 type Environment struct {
-	ID   string `json:"id" format:"uuid"`
-	Name string `json:"name"`
+	ClientVariablesRevision int64          `json:"client_variables_revision"`
+	ClientVariables         map[string]any `json:"client_variables"`
+	ID                      string         `json:"id" format:"uuid"`
+	Name                    string         `json:"name"`
 }
 
 type EnvironmentSecret struct {
@@ -33,7 +35,7 @@ type AuthProfile struct {
 	SecretID       string     `json:"secret_id" format:"uuid"`
 	SecretRevision int64      `json:"secret_revision"`
 	Origin         string     `json:"origin"`
-	Action         string     `json:"action" enum:"destination.test"`
+	Action         string     `json:"action" enum:"destination.test,http_client.run"`
 	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
 }
 
@@ -41,7 +43,7 @@ const secretCols = "id,environment_id,name,revision,auth_type,revoked_at"
 const profileCols = "id,environment_id,name,revision,secret_id,secret_revision,origin,action,revoked_at"
 
 func (s *Store) ListEnvironments(ctx context.Context, ws string) ([]Environment, error) {
-	return queryAll[Environment](ctx, s.DB(ctx), `SELECT id,name FROM environments WHERE workspace_id=$1 ORDER BY name,id`, ws)
+	return queryAll[Environment](ctx, s.DB(ctx), `SELECT id,name,client_variables_revision,client_variables FROM environments WHERE workspace_id=$1 ORDER BY name,id`, ws)
 }
 
 func (s *Store) ListEnvironmentSecrets(ctx context.Context, ws string) ([]EnvironmentSecret, error) {
@@ -76,7 +78,7 @@ func (s *Store) CreateEnvironment(ctx context.Context, ws, name string) (*Enviro
 	if err := s.profileCapacity(ctx, ws, "environments"); err != nil {
 		return nil, err
 	}
-	return queryOne[Environment](ctx, s.DB(ctx), `INSERT INTO environments(id,workspace_id,name) VALUES($1,$2,$3) RETURNING id,name`, ids.New(), ws, name)
+	return queryOne[Environment](ctx, s.DB(ctx), `INSERT INTO environments(id,workspace_id,name) VALUES($1,$2,$3) RETURNING id,name,client_variables_revision,client_variables`, ids.New(), ws, name)
 }
 
 func environmentSecretContext(ws, id string) string { return "environment_secret:" + ws + ":" + id }
@@ -121,10 +123,13 @@ func (s *Store) CreateAuthProfile(ctx context.Context, ws string, p AuthProfile)
 	if err := s.profileCapacity(ctx, ws, "auth_profiles"); err != nil {
 		return nil, err
 	}
+	if p.Action == "" {
+		p.Action = "destination.test"
+	}
 	return queryOne[AuthProfile](ctx, s.DB(ctx), `INSERT INTO auth_profiles(id,workspace_id,environment_id,name,secret_id,secret_revision,origin,action)
-		SELECT $2,workspace_id,environment_id,$3,id,revision,$7,'destination.test' FROM environment_secrets
+		SELECT $2,workspace_id,environment_id,$3,id,revision,$7,$8 FROM environment_secrets
 		WHERE workspace_id=$1 AND environment_id=$4 AND id=$5 AND revision=$6 AND revoked_at IS NULL
-		FOR SHARE RETURNING `+profileCols, ws, ids.New(), p.Name, p.EnvironmentID, p.SecretID, p.SecretRevision, p.Origin)
+		FOR SHARE RETURNING `+profileCols, ws, ids.New(), p.Name, p.EnvironmentID, p.SecretID, p.SecretRevision, p.Origin, p.Action)
 }
 
 func (s *Store) UpdateAuthProfile(ctx context.Context, ws string, p AuthProfile) (*AuthProfile, error) {
@@ -132,8 +137,8 @@ func (s *Store) UpdateAuthProfile(ctx context.Context, ws string, p AuthProfile)
 		SELECT id FROM environment_secrets WHERE workspace_id=$1 AND environment_id=$5 AND id=$6 AND revision=$7 AND revoked_at IS NULL FOR SHARE
 	)
 	UPDATE auth_profiles SET name=$4,environment_id=$5,secret_id=$6,secret_revision=$7,origin=$8,revision=revision+1
-		WHERE workspace_id=$1 AND id=$2 AND revision=$3 AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM bound)
-		RETURNING `+profileCols, ws, p.ID, p.Revision, p.Name, p.EnvironmentID, p.SecretID, p.SecretRevision, p.Origin)
+		WHERE workspace_id=$1 AND id=$2 AND revision=$3 AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM bound) AND ($9='' OR action=$9)
+		RETURNING `+profileCols, ws, p.ID, p.Revision, p.Name, p.EnvironmentID, p.SecretID, p.SecretRevision, p.Origin, p.Action)
 }
 
 func (s *Store) RevokeAuthProfile(ctx context.Context, ws, id string, revision int64) (*AuthProfile, error) {
@@ -144,6 +149,10 @@ func (s *Store) RevokeAuthProfile(ctx context.Context, ws, id string, revision i
 // AuthProfileForDispatch opens a credential only after the owned profile,
 // environment, revision, origin, action and destination proof agree.
 func (s *Store) AuthProfileForDispatch(ctx context.Context, ws, profileID string, rev int64, d *api.Destination, origin string) (*api.DestinationAuth, error) {
+	return s.authProfileForDispatch(ctx, ws, profileID, rev, d, origin, "destination.test")
+}
+
+func (s *Store) authProfileForDispatch(ctx context.Context, ws, profileID string, rev int64, d *api.Destination, origin, action string) (*api.DestinationAuth, error) {
 	if err := s.checkExecution(ctx, s.DB(ctx)); err != nil {
 		return nil, err
 	}
@@ -153,11 +162,11 @@ func (s *Store) AuthProfileForDispatch(ctx context.Context, ws, profileID string
 	FROM auth_profiles p
 	JOIN environment_secrets sec ON (sec.workspace_id,sec.environment_id,sec.id,sec.revision)=(p.workspace_id,p.environment_id,p.secret_id,p.secret_revision)
 	JOIN destinations d ON d.workspace_id=p.workspace_id AND d.id=$4 AND d.dispatch_version=$5
-	WHERE p.workspace_id=$1 AND p.id=$2 AND p.revision=$3 AND p.origin=$6 AND p.action='destination.test'
+	WHERE p.workspace_id=$1 AND p.id=$2 AND p.revision=$3 AND p.origin=$6 AND p.action=$7
 		AND p.revoked_at IS NULL AND sec.revoked_at IS NULL AND NOT d.paused AND d.archived_at IS NULL
 	AND d.verification_method<>'local_enrollment'
 	AND destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version,d.operator_proof_expires_at)
-	FOR SHARE OF p,sec,d`, ws, profileID, rev, d.ID, d.DispatchVersion, origin).Scan(&secretID, &authType, &ciphertext)
+	FOR SHARE OF p,sec,d`, ws, profileID, rev, d.ID, d.DispatchVersion, origin, action).Scan(&secretID, &authType, &ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

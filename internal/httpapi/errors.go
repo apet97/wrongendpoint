@@ -145,6 +145,8 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return errConflict("conflict", err.Error())
 	case errors.Is(err, store.ErrDestinationCapacity):
 		return newError(http.StatusTooManyRequests, "rate_limited", err.Error())
+	case errors.Is(err, store.ErrCaptureBudget):
+		return newError(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted.")
 	case errors.Is(err, store.ErrTransmissionBudget):
 		return newError(http.StatusTooManyRequests, "rate_limited", "The workspace transmission budget is exhausted.")
 	case errors.Is(err, store.ErrVerificationBudget):

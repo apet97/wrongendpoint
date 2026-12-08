@@ -13,11 +13,13 @@ import (
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 type ProfileBinding struct {
+	Action         string `json:"action,omitempty" enum:"destination.test,http_client.run"`
 	Name           string `json:"name" minLength:"1" maxLength:"100"`
 	EnvironmentID  string `json:"environment_id" format:"uuid"`
 	SecretID       string `json:"secret_id" format:"uuid"`
@@ -31,7 +33,7 @@ func (s *Server) profileInput(b ProfileBinding) (store.AuthProfile, error) {
 		return store.AuthProfile{}, errInvalid("origin", "Enter a permitted HTTP or HTTPS origin without a path or query.")
 	}
 	return store.AuthProfile{Name: strings.TrimSpace(b.Name), EnvironmentID: b.EnvironmentID, SecretID: b.SecretID,
-		SecretRevision: b.SecretRevision, Origin: outbound.OriginOf(u.String())}, nil
+		SecretRevision: b.SecretRevision, Origin: outbound.OriginOf(u.String()), Action: b.Action}, nil
 }
 
 func profileAuth(a *api.DestinationAuth) error {
@@ -70,6 +72,35 @@ func (s *Server) registerProfiles() {
 		rows, err := s.store.ListEnvironmentSecrets(ctx, mustPrincipal(ctx).WorkspaceID)
 		return out(rows), s.mapStoreErr(err, "environment secrets")
 	})
+	type clientEnvIn struct {
+		IDIn
+		Body struct {
+			Revision  int64          `json:"revision" minimum:"1"`
+			Variables map[string]any `json:"variables"`
+		}
+	}
+	regAtomic(s, http.MethodPut, "/environments/{id}/client-variables", "set-client-environment-variables", tag, "Save non-secret HTTP Client variables", admin,
+		func(ctx context.Context, in *clientEnvIn) (*Out[store.Environment], error) {
+			if len(in.Body.Variables) > 100 {
+				return nil, errInvalid("variables", "Provide at most 100 variables.")
+			}
+			if _, err := schema.EncodeFormat("json", in.Body.Variables); err != nil {
+				return nil, errInvalid("variables", err.Error())
+			}
+			for name := range in.Body.Variables {
+				if len(name) == 0 || len(name) > 128 || delivery.IsSensitiveHeader(name) {
+					return nil, errInvalid("variables", "Use bounded variable names and store credentials as secret references.")
+				}
+			}
+			e, err := s.store.UpdateClientEnvironment(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.Body.Revision, in.Body.Variables)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "environment variables revision")
+			}
+			if err := s.audit(ctx, "environment.client_variables_save", "environment", e.ID, map[string]any{"revision": e.ClientVariablesRevision}); err != nil {
+				return nil, err
+			}
+			return out(*e), nil
+		})
 	type secretIn struct {
 		Body struct {
 			EnvironmentID string              `json:"environment_id" format:"uuid"`

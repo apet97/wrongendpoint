@@ -107,7 +107,7 @@ func queryOne[T any](ctx context.Context, db DBTX, sql string, args ...any) (*T,
 func mapErr(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		if pgErr.Code == "23514" && pgErr.ConstraintName == "capture_budget" {
+		if pgErr.Code == "23514" && (pgErr.ConstraintName == "capture_budget" || pgErr.ConstraintName == "client_result_budget") {
 			return ErrCaptureBudget
 		}
 		if pgErr.Code == "23514" && (pgErr.ConstraintName == "verification_key_generation" || pgErr.ConstraintName == "effect_generation") {

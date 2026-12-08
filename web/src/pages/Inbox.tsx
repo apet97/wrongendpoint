@@ -8,6 +8,7 @@ import { ReplayDialog } from '../components/ReplayDialog';
 import { CodeBlock, CopyButton, Dialog, Empty, ErrorState, Field, Loading, Spinner, toast } from '../components/ui';
 import { Link, navigate, useLocation, useParams } from '../router';
 import { useWorkspace } from '../session';
+import { dateTime } from '../lib/format';
 import EndpointSettings from './EndpointSettings';
 
 const PROVIDERS = [
@@ -22,6 +23,7 @@ const PROVIDERS = [
 
 export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('');
+  const [lifetime, setLifetime] = useState('');
   const [provider, setProvider] = useState<(typeof PROVIDERS)[number]['value']>('none');
   const [secret, setSecret] = useState('');
   const [keyPurpose, setKeyPurpose] = useState<'verification_only' | 'test_signing'>('verification_only');
@@ -34,7 +36,7 @@ export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
     setError('');
     try {
       const ep = await call('post', '/endpoints', { body: {
-        name, verification: { provider },
+        name, verification: { provider }, lifetime_seconds: lifetime ? Number(lifetime) : undefined,
         ...(provider !== 'none' && secret ? { secret, secret_use_class: publicKeyProvider ? 'verification_only' : keyPurpose } : {}),
       } });
       invalidate('/endpoints');
@@ -71,6 +73,11 @@ export function CreateEndpointDialog({ onClose }: { onClose: () => void }) {
       >
         <Field label="Name" hint="For example the provider and environment: Stripe test, GitHub staging.">
           {(id) => <input id={id} className="input" autoFocus required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />}
+        </Field>
+        <Field label="Endpoint lifetime">
+          {id => <select id={id} className="select" value={lifetime} onChange={e => setLifetime(e.target.value)}>
+            <option value="">Permanent</option><option value="3600">1 hour</option><option value="86400">24 hours</option><option value="604800">7 days</option>
+          </select>}
         </Field>
         <Field label="Signature verification" hint="Checks every request against the provider's signing scheme. You can change this later.">
           {(id) => (
@@ -267,6 +274,7 @@ export default function Inbox() {
               </Link>
               <div className="col grow" style={{ gap: 0 }}>
                 <h2 className="truncate">{selected?.name ?? 'All endpoints'}</h2>
+                {selected?.expires_at && <span className="muted">{Date.parse(selected.expires_at) <= Date.now() ? 'Expired' : `Expires ${dateTime(selected.expires_at)}`}</span>}
                 {selected && (
                   <span className="row gap-4 faint" style={{ fontSize: 11 }}>
                     <span className="mono truncate" title={selected.url}>

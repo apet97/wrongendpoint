@@ -79,8 +79,8 @@ func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string
 	err = tx.QueryRow(ctx, `WITH del AS (
 			DELETE FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[])
 			AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id = ev.id AND d.status IN ('pending', 'running'))
-			RETURNING ev.body_size)
-		SELECT count(*)::int, coalesce(sum(body_size), 0)::bigint FROM del`, ws, eventIDs).Scan(&deleted, &bytes)
+			RETURNING ev.body_size::bigint+ev.exchange_bytes AS storage_size)
+		SELECT count(*)::int, coalesce(sum(storage_size), 0)::bigint FROM del`, ws, eventIDs).Scan(&deleted, &bytes)
 	return deleted, bytes, err
 }
 
@@ -96,6 +96,19 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 		return err
 	}
 	steps := []func() error{
+		func() error {
+			_, err := s.Pool.Exec(ctx, `UPDATE client_runs SET result_ciphertext=NULL,retained_bytes=0
+				WHERE retained_bytes>0 AND result_expires_at<=clock_timestamp()`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM capture_observations WHERE observed_at<=clock_timestamp()-interval '30 days'`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM capture_shares WHERE expires_at<=clock_timestamp()`)
+			return err
+		},
 		func() error {
 			_, err := s.Pool.Exec(ctx, `UPDATE delivery_attempts SET protected_response_status=NULL
 				WHERE protected_response_status IS NOT NULL AND finished_at<=clock_timestamp()-interval '24 hours'`)
@@ -154,6 +167,7 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 					return err
 				}
 				_, err = tx.Exec(ctx, `DELETE FROM deliveries e WHERE trigger IN ('effect','synchronous') AND completed_at<now()-interval '24 hours'
+				  AND (e.synchronous_action IS DISTINCT FROM 'http_client.run' OR e.completed_at<now()-interval '30 days')
 				  AND NOT EXISTS (SELECT FROM idempotency_keys k WHERE (k.workspace_id,k.effect_id)=(e.workspace_id,e.id))`)
 				return err
 			})

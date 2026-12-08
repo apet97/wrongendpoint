@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { call, useGet, useInvalidate, type components } from '../api';
 import { useWorkspace } from '../session';
-import { Dialog, Empty, ErrorState, Field, Loading, confirm, toast, toastError } from './ui';
+import { CopyButton, Dialog, Empty, ErrorState, Field, Loading, confirm, toast, toastError } from './ui';
 
 type S = components['schemas'];
 type Credential = S['EnvironmentSecret'];
@@ -13,6 +13,8 @@ export function EnvironmentsTab() {
   const environments = useGet('/environments');
   const invalidate = useInvalidate();
   const [name, setName] = useState('');
+  const [editor,setEditor] = useState<Environment>();
+  const [importing,setImporting] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -31,15 +33,91 @@ export function EnvironmentsTab() {
   }
 
   return <div className="content col">
-    <h2>Environments</h2>
+    <div className="row wrap">
+      <h2 className="grow">Environments</h2>
+      <button className="btn" onClick={() => setImporting(true)}>Import Postman environment</button>
+    </div>
     <form className="row wrap" onSubmit={(event) => void submit(event)}>
       <Field label="Environment name">{id => <input id={id} className="input" value={name} onChange={event => setName(event.target.value)} maxLength={100} required />}</Field>
       <button className="btn primary" disabled={busy || !name.trim()}>Create environment</button>
     </form>
     {environments.isPending ? <Loading /> : environments.isError ? <ErrorState error={environments.error} />
       : !environments.data?.length ? <Empty title="No environments">Create an environment to group its credentials.</Empty>
-        : <ul>{environments.data.map(environment => <li key={environment.id}>{environment.name}</li>)}</ul>}
+        : <ul className="col gap-8">{environments.data.map(environment => <li key={environment.id} className="row wrap">
+          <span className="grow">{environment.name}</span>
+          <button className="btn" onClick={() => setEditor(environment)} aria-label={`Edit client variables for ${environment.name}`}>Edit client variables</button>
+        </li>)}</ul>}
+    {importing && <PostmanEnvironmentImport close={() => setImporting(false)} />}
+    {editor && <EnvironmentVariables current={editor} close={() => setEditor(undefined)} />}
   </div>;
+}
+
+function PostmanEnvironmentImport({ close }: { close: () => void }) {
+  const [document,setDocument] = useState('');
+  const [reviewed,setReviewed] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [result,setResult] = useState<S['PostmanEnvironmentImported']>();
+  const invalidate = useInvalidate();
+  async function importVariables() {
+    setBusy(true);
+    try {
+      setResult(await call('post','/environments/import-postman',{ body: { document, reviewed } }));
+      invalidate('/environments');
+    } catch (error) { toastError(error); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title="Import Postman environment" onClose={close} footer={<>
+    <button className="btn" onClick={close}>{result ? 'Done' : 'Cancel'}</button>
+    {!result && <button className="btn primary" disabled={busy || !reviewed || !document.trim()} onClick={() => void importVariables()}>Import environment</button>}
+  </>}>
+    {result ? <><p>Imported {result.environment.name}.</p>{(result.losses ?? []).map((loss,i) => <p key={i}>{loss}</p>)}</> : <>
+      <Field label="Environment JSON">{id => <textarea id={id} className="input mono" rows={8} value={document} onChange={e => setDocument(e.target.value)} />}</Field>
+      <label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed these values for credential literals.</label>
+    </>}
+  </Dialog>;
+}
+
+function EnvironmentVariables({ current, close }: { current: Environment; close: () => void }) {
+  const baseline = JSON.stringify(current.client_variables ?? {},null,2);
+  const [variables,setVariables] = useState(baseline);
+  const [reviewed,setReviewed] = useState(false);
+  const [exported,setExported] = useState<S['PostmanExport']>();
+  const [busy,setBusy] = useState(false);
+  const invalidate = useInvalidate();
+  async function save() {
+    setBusy(true);
+    try {
+      await call('put','/environments/{id}/client-variables',{ path: { id: current.id },
+        body: { revision: current.client_variables_revision, variables: JSON.parse(variables) } });
+      invalidate('/environments');
+      toast('HTTP Client variables saved.');
+      close();
+    } catch (error) { toastError(error); }
+    finally { setBusy(false); }
+  }
+  async function exportVariables() {
+    setBusy(true);
+    try {
+      setExported(await call('post','/environments/{id}/export-postman',{ path: { id: current.id },
+        body: { revision: current.client_variables_revision, reviewed } }));
+    } catch (error) { toastError(error); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title={`HTTP Client variables for ${current.name}`} onClose={close} footer={<>
+    <button className="btn" onClick={close}>Cancel</button>
+    <button className="btn primary" disabled={busy} onClick={() => void save()}>Save variables</button>
+  </>}>
+    <Field label="Variables (JSON object)" hint="These values are for non-secret configuration. Store credentials in Secrets.">{id =>
+      <textarea id={id} className="input mono" rows={8} value={variables} onChange={e => { setVariables(e.target.value); setExported(undefined); setReviewed(false); }} />}</Field>
+    {variables === baseline && <div className="col gap-8">
+      <label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed these saved values for credential literals.</label>
+      <div className="row wrap">
+        <button className="btn" disabled={busy || !reviewed} onClick={() => void exportVariables()}>Export Postman environment</button>
+        {exported && <CopyButton text={exported.document} label="Copy environment JSON" />}
+      </div>
+      {exported?.losses?.map((loss,i) => <p key={i}>{loss}</p>)}
+    </div>}
+  </Dialog>;
 }
 
 function CredentialDialog({ environments, current, close }: { environments: Environment[]; current?: Credential; close: () => void }) {
@@ -108,6 +186,7 @@ function ProfileDialog({ environments, credentials, current, close }: {
   const [secret, setSecret] = useState(current?.secret_id ?? '');
   const [name, setName] = useState(current?.name ?? '');
   const [origin, setOrigin] = useState(current?.origin ?? '');
+  const [action, setAction] = useState<Profile['action']>(current?.action ?? 'destination.test');
   const [busy, setBusy] = useState(false);
   const choices = credentials.filter(row => row.environment_id === env && !row.revoked_at);
   const picked = choices.find(row => row.id === secret);
@@ -116,7 +195,7 @@ function ProfileDialog({ environments, credentials, current, close }: {
     if (!picked) return;
     setBusy(true);
     try {
-      const body = { name: name.trim(), environment_id: env, origin: origin.trim(), secret_id: picked.id, secret_revision: picked.revision };
+      const body = { name: name.trim(), environment_id: env, origin: origin.trim(), action, secret_id: picked.id, secret_revision: picked.revision };
       if (current) {
         await call('patch', '/auth-profiles/{id}', { path: { id: current.id }, body: { ...body, revision: current.revision } });
       } else {
@@ -147,7 +226,9 @@ function ProfileDialog({ environments, credentials, current, close }: {
         {choices.map(row => <option key={row.id} value={row.id}>{row.name} · revision {row.revision}</option>)}
       </select>}</Field>
     </div>
-    <p className="muted">This profile authorizes tests of verified destinations on the allowed origin.</p>
+    <Field label="Allowed action">{id => <select id={id} className="select" disabled={!!current} value={action} onChange={e => setAction(e.target.value as Profile['action'])}>
+      <option value="destination.test">Destination test</option><option value="http_client.run">HTTP Client run</option>
+    </select>}</Field>
   </Dialog>;
 }
 
@@ -266,7 +347,7 @@ export function SecretsTab() {
           <span className="grow"><strong>{row.name}</strong> · {row.origin} · {current?.name ?? 'Credential revision unavailable'}{row.revoked_at && ' · Revoked'}</span>
           {!row.revoked_at && <>
             <button className="btn ghost" aria-label={`Edit ${row.name}`} onClick={() => setEditor({ kind: 'profile', current: row })}>Edit</button>
-            <button className="btn ghost" disabled={!current} aria-label={`Test ${row.name}`} onClick={() => setEditor({ kind: 'test', current: row })}>Test</button>
+            {row.action === 'destination.test' && <button className="btn ghost" disabled={!current} aria-label={`Test ${row.name}`} onClick={() => setEditor({ kind: 'test', current: row })}>Test</button>}
             <button className="btn ghost" aria-label={`Revoke ${row.name}`} onClick={() => void revoke(row)}>Revoke</button>
           </>}
         </li>;

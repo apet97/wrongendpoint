@@ -484,5 +484,5 @@ func compileOptional(c *rules.Conditions) (*rules.CompiledConditions, error) {
 	if c == nil {
 		return nil, nil
 	}
-	return rules.CompileConditions(*c)
+	return rules.CompileConditionsProfile(*c, rules.DynamicMockCEL)
 }

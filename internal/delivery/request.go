@@ -90,7 +90,7 @@ func BuildRequest(ctx context.Context, ev *store.EventRow, transform *rules.Tran
 	if transform != nil {
 		t = *transform
 	}
-	compiled, err := rules.CompileTransform(t)
+	compiled, err := rules.CompileTransformProfile(t, rules.LegacyRouteCEL)
 	if err != nil {
 		return nil, err
 	}

@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 type FieldMatch struct {
@@ -55,20 +54,14 @@ type MatchStep struct {
 
 const maxRegexLength = 512
 
-var regexCache sync.Map
-
 func compileRegex(pattern string) (*regexp.Regexp, error) {
 	if len(pattern) > maxRegexLength {
 		return nil, fmt.Errorf("regular expression is longer than %d characters", maxRegexLength)
-	}
-	if v, ok := regexCache.Load(pattern); ok {
-		return v.(*regexp.Regexp), nil
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return nil, fmt.Errorf("invalid regular expression: %w", err)
 	}
-	regexCache.Store(pattern, re)
 	return re, nil
 }
 
@@ -288,6 +281,10 @@ type CompiledConditions struct {
 }
 
 func CompileConditions(c Conditions) (*CompiledConditions, error) {
+	return CompileConditionsProfile(c, StrictCEL)
+}
+
+func CompileConditionsProfile(c Conditions, profile CELProfile) (*CompiledConditions, error) {
 	out := &CompiledConditions{}
 	for kind, list := range map[fieldKind][]FieldMatch{kindHeader: c.Headers, kindQuery: c.Query, kindBody: c.Body} {
 		for _, f := range list {
@@ -300,7 +297,7 @@ func CompileConditions(c Conditions) (*CompiledConditions, error) {
 	}
 	sortFields(out.fields)
 	if strings.TrimSpace(c.Expression) != "" {
-		e, err := CompileExpression(c.Expression, true)
+		e, err := CompileExpressionProfile(c.Expression, true, profile)
 		if err != nil {
 			return nil, err
 		}
@@ -367,6 +364,10 @@ type CompiledFilter struct {
 }
 
 func CompileFilter(f Filter) (*CompiledFilter, error) {
+	return CompileFilterProfile(f, StrictCEL)
+}
+
+func CompileFilterProfile(f Filter, profile CELProfile) (*CompiledFilter, error) {
 	out := &CompiledFilter{verification: f.Verification}
 	if len(f.Methods) > 0 {
 		out.methods = map[string]bool{}
@@ -390,7 +391,7 @@ func CompileFilter(f Filter) (*CompiledFilter, error) {
 	default:
 		return nil, fmt.Errorf("verification %q must be any or valid", f.Verification)
 	}
-	conds, err := CompileConditions(Conditions{Headers: f.Headers, Query: f.Query, Body: f.Body, Expression: f.Expression})
+	conds, err := CompileConditionsProfile(Conditions{Headers: f.Headers, Query: f.Query, Body: f.Body, Expression: f.Expression}, profile)
 	if err != nil {
 		return nil, err
 	}

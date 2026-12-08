@@ -61,7 +61,7 @@ func approvedPath(template, path string) bool {
 }
 func approvable(id string) bool {
 	switch id {
-	case "create-endpoint", "send-to-endpoint", "retry-delivery", "create-replay", "create-mock", "create-mock-rule", "run-test-suite", "create-destination", "update-destination", "create-route", "update-route", "create-test-case", "test-auth-profile":
+	case "create-endpoint", "send-to-endpoint", "retry-delivery", "create-replay", "create-mock", "create-mock-rule", "run-test-suite", "create-destination", "update-destination", "create-route", "update-route", "create-test-case", "test-auth-profile", "run-client-request":
 		return true
 	}
 	return false
@@ -195,7 +195,7 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 		return err
 	}
 	switch a.operation {
-	case "create-replay", "send-to-endpoint", "test-auth-profile", "run-test-suite":
+	case "create-replay", "send-to-endpoint", "test-auth-profile", "run-test-suite", "run-client-request":
 		if err := s.store.RecordExecutionApproval(ctx, p.WorkspaceID, a.nonce, a.approverID, a.revision, a.expiresAt, a.budget); err != nil {
 			return err
 		}

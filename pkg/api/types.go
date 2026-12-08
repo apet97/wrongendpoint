@@ -154,6 +154,7 @@ type Redaction struct {
 }
 
 type Endpoint struct {
+	ExpiresAt       *time.Time        `json:"expires_at,omitempty"`
 	IPAllowlist     []string          `json:"ip_allowlist" doc:"Allowed client IP ranges; empty allows any address."`
 	ID              string            `json:"id" format:"uuid"`
 	ProjectID       *string           `json:"project_id,omitempty" format:"uuid"`
@@ -180,6 +181,7 @@ type Endpoint struct {
 }
 
 type EndpointInput struct {
+	LifetimeSeconds *int              `json:"lifetime_seconds,omitempty" minimum:"60" maximum:"604800" doc:"Create a disposable endpoint which stops accepting requests after this interval."`
 	IPAllowlist     []string          `json:"ip_allowlist,omitempty" maxItems:"128" doc:"Optional IPv4 or IPv6 CIDR ranges. Administrator only."`
 	Name            string            `json:"name" minLength:"1" maxLength:"100"`
 	Description     string            `json:"description,omitempty" maxLength:"1000"`
@@ -265,7 +267,19 @@ type EventBody struct {
 	Redacted  bool   `json:"redacted" doc:"True when data differs from the original bytes because of redaction."`
 }
 
+type CaptureExchange struct {
+	RequestBodyState  string     `json:"request_body_state" enum:"available,missing,truncated,protected,legacy"`
+	ResponseBodyState string     `json:"response_body_state" enum:"available,missing,truncated,protected,pending,unknown,legacy"`
+	RequestTrailers   []Header   `json:"request_trailers"`
+	OmittedFields     int        `json:"omitted_fields"`
+	ForceQuery        bool       `json:"force_query"`
+	ResponseState     string     `json:"response_state" enum:"available,pending,unknown,missing,protected,legacy"`
+	ResponseHeaders   []Header   `json:"response_headers,omitempty"`
+	ResponseBody      *EventBody `json:"response_body,omitempty"`
+}
+
 type EventDetail struct {
+	Exchange CaptureExchange `json:"exchange"`
 	Event
 	Headers        []Header           `json:"headers"`
 	QueryParams    []Header           `json:"query_params"`
@@ -415,19 +429,22 @@ type DestinationVerification struct {
 }
 
 type Route struct {
-	ID             string          `json:"id" format:"uuid"`
-	EndpointID     string          `json:"endpoint_id" format:"uuid"`
-	Name           string          `json:"name"`
-	Enabled        bool            `json:"enabled"`
-	Position       int             `json:"position" doc:"Evaluation order within the endpoint (ascending). Every matching route delivers."`
-	Filter         rules.Filter    `json:"filter"`
-	Transform      rules.Transform `json:"transform"`
-	DestinationIDs []string        `json:"destination_ids"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+	CELMode        rules.CELProfile `json:"cel_mode" enum:"strict-v1,legacy-route-v1"`
+	CELProfile     string           `json:"cel_profile" enum:"strict-v1,legacy-route-v1,invalid" db:"-"`
+	ID             string           `json:"id" format:"uuid"`
+	EndpointID     string           `json:"endpoint_id" format:"uuid"`
+	Name           string           `json:"name"`
+	Enabled        bool             `json:"enabled"`
+	Position       int              `json:"position" doc:"Evaluation order within the endpoint (ascending). Every matching route delivers."`
+	Filter         rules.Filter     `json:"filter"`
+	Transform      rules.Transform  `json:"transform"`
+	DestinationIDs []string         `json:"destination_ids"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
 }
 
 type RouteInput struct {
+	CELMode        rules.CELProfile `json:"cel_mode,omitempty" enum:"strict-v1,legacy-route-v1" doc:"Choose strict CEL for deterministic expressions. Omission preserves the legacy API profile."`
 	EndpointID     string           `json:"endpoint_id" format:"uuid"`
 	Name           string           `json:"name" minLength:"1" maxLength:"100"`
 	Enabled        *bool            `json:"enabled,omitempty" doc:"Defaults to true."`
@@ -438,12 +455,13 @@ type RouteInput struct {
 }
 
 type RoutePatch struct {
-	Name           *string          `json:"name,omitempty" minLength:"1" maxLength:"100"`
-	Enabled        *bool            `json:"enabled,omitempty"`
-	Position       *int             `json:"position,omitempty" minimum:"0" maximum:"10000"`
-	Filter         *rules.Filter    `json:"filter,omitempty"`
-	Transform      *rules.Transform `json:"transform,omitempty"`
-	DestinationIDs *[]string        `json:"destination_ids,omitempty" maxItems:"20"`
+	CELMode        *rules.CELProfile `json:"cel_mode,omitempty" enum:"strict-v1,legacy-route-v1"`
+	Name           *string           `json:"name,omitempty" minLength:"1" maxLength:"100"`
+	Enabled        *bool             `json:"enabled,omitempty"`
+	Position       *int              `json:"position,omitempty" minimum:"0" maximum:"10000"`
+	Filter         *rules.Filter     `json:"filter,omitempty"`
+	Transform      *rules.Transform  `json:"transform,omitempty"`
+	DestinationIDs *[]string         `json:"destination_ids,omitempty" maxItems:"20"`
 }
 
 type RequestPreview struct {

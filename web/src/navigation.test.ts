@@ -10,7 +10,7 @@ const manifests = import.meta.glob<string>('./pages/**/*.navigation.ts', { eager
 
 // Public/account routes are mounted outside the workspace shell. Alerts and
 // EndpointSettings are child panels mounted by their parent pages.
-const outsideShellRouter = new Set(['Landing', 'Auth', 'MFA', 'PasswordReset', 'Alerts', 'EndpointSettings'].map(n => './pages/' + n + '.tsx'));
+const outsideShellRouter = new Set(['Landing', 'Auth', 'MFA', 'PasswordReset', 'SharedCapture', 'Alerts', 'EndpointSettings'].map(n => './pages/' + n + '.tsx'));
 function unmountedPages(registrations: Record<string, string>) {
   const mounted = new Set<string>();
   for (const [file, source] of Object.entries(registrations)) {
@@ -61,8 +61,8 @@ describe('product navigation', () => {
   it('registers existing destinations in the five product sections', () => {
     expect(sections).toEqual(['Develop', 'Automate', 'Verify', 'Operate', 'Manage']);
     const expected = {
-      Develop: ['Inbox', 'Mocks', 'API reference'],
-      Automate: ['Routes', 'Destinations'],
+      Develop: ['Inbox', 'HTTP Client', 'Mocks', 'API reference'],
+      Automate: ['Routes', 'Destinations', 'Mappings'],
       Verify: ['Tests', 'Replays'],
       Operate: ['Operations', 'Deliveries'],
       Manage: ['Settings'],

@@ -17,6 +17,14 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"import-postman-environment environment.postman_import", "export-postman-environment environment.postman_export",
+	"set-client-environment-variables environment.client_variables_save",
+	"create-capture-share event.share", "revoke-capture-share event.share_revoke", "get-shared-capture event.share_read",
+	"save-capture-observer capture_observer.save",
+	"create-mapping-profile mapping.save", "revise-mapping-profile mapping.save", "preview-mapping event.diagnose",
+	"create-client-collection http_client.collection_create", "create-client-request http_client.request_save",
+	"update-client-request http_client.request_save", "run-client-request http_client.run", "run-client-request http_client.chain",
+	"reveal-client-result http_client.result_reveal", "import-client-collection http_client.import", "export-client-request http_client.export",
 	"create-environment environment.create",
 	"create-environment-secret environment_secret.create",
 	"rotate-environment-secret environment_secret.rotate",
@@ -79,6 +87,8 @@ var handlerAudits = []string{
 // Fields are keyed by the store operation that seals them. An event body can
 // also hold plaintext when workspace sealing is disabled.
 var ciphertextOwners = map[string][]string{
+	"internal/store.PinRenderedTransform":      {"deliveries.rendered_transform"},
+	"internal/store.SaveClientResult":          {"client_runs.result_ciphertext"},
 	"internal/store.sealEnvironmentCredential": {"environment_secrets.ciphertext"},
 	"internal/store.AddEndpointSecret":         {"endpoint_secrets.ciphertext"},
 	"internal/store.sealAuth":                  {"destinations.auth_ciphertext"},
@@ -90,6 +100,7 @@ var ciphertextOwners = map[string][]string{
 
 // All other binary columns in the migrated product schema.
 var otherBinaryFields = []string{
+	"capture_shares.token_hash",
 	"sessions.token_hash", "invitations.token_hash", "api_tokens.token_hash",
 	"idempotency_keys.request_hash", "idempotency_keys.response",
 	"deliveries.body_override", "delivery_attempts.response_body",
@@ -98,6 +109,8 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/httpapi.clientWire outbound.Request", "internal/httpapi.runClientRequest outbound.Request",
+	"internal/outbound.webSocket Dial", "internal/outbound.webSocket net/http.Client",
 	"internal/delivery.ExecuteProfileEffect outbound.Request",
 	"internal/delivery.ExecuteProfileEffect outbound.Client.Do",
 	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
@@ -113,7 +126,7 @@ var transportSites = []string{
 	"pkg/client.do net/http.Client.Do", "pkg/client.Stream net/http.Client.Do",
 	"pkg/client.AgentGuide net/http.Client.Do", "pkg/client.ExportStream net/http.Client.Do",
 	"internal/cli.forward net/http.Client.Do", "internal/cli.runLocal net/http.Client.Do",
-	"internal/delivery.SendDestination outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
+	"internal/delivery.SendPreparedDestination outbound.Client.Do", "internal/delivery.execute outbound.Client.Do",
 	"internal/httpapi.verifyOwnership outbound.Client.Do", "internal/httpapi.verifyOwnership outbound.Client.Do",
 }
 

@@ -17,7 +17,7 @@ var ErrActiveSecretLimit = errors.New("endpoint exceeds the active signing key l
 
 const endpointFields = `e.id, e.project_id, e.name, e.description, e.token, e.response_status, e.response_headers, e.response_body,
 	e.response_delay_ms, e.verification, e.reject_invalid, e.request_schema, e.redaction, e.retention_days, e.max_body_bytes,
-	e.rate_limit_per_sec,e.ip_allowlist, e.paused, e.archived_at, e.created_at, e.updated_at`
+	e.rate_limit_per_sec,e.ip_allowlist, e.paused, e.archived_at, e.created_at, e.updated_at,e.expires_at`
 
 const endpointCols = endpointFields + `, (SELECT count(*) FROM endpoint_secrets s WHERE s.endpoint_id = e.id AND coalesce(s.expires_at,'infinity') > now())::int AS secret_count`
 
@@ -53,10 +53,10 @@ func (s *Store) CreateEndpoint(ctx context.Context, db DBTX, ws, createdBy strin
 	}
 	return queryOne[api.Endpoint](ctx, db, `INSERT INTO endpoints AS e (id, workspace_id, project_id, name, description, token, response_status,
 		response_headers, response_body, response_delay_ms, verification, reject_invalid, request_schema, redaction, retention_days,
-		max_body_bytes, rate_limit_per_sec, created_by,ip_allowlist)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,coalesce($19,'{}'::text[])) RETURNING `+endpointCols,
+		max_body_bytes, rate_limit_per_sec, created_by,ip_allowlist,expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,coalesce($19,'{}'::text[]),$20) RETURNING `+endpointCols,
 		ids.New(), ws, e.ProjectID, e.Name, e.Description, e.Token, e.ResponseStatus, e.ResponseHeaders, e.ResponseBody, e.ResponseDelayMs,
-		e.Verification, e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, nullable(createdBy), e.IPAllowlist)
+		e.Verification, e.RejectInvalid, e.RequestSchema, e.Redaction, e.RetentionDays, e.MaxBodyBytes, e.RateLimitPerSec, nullable(createdBy), e.IPAllowlist, e.ExpiresAt)
 }
 
 func (s *Store) UpdateEndpoint(ctx context.Context, ws string, e *api.Endpoint, b api.EndpointPatch) (*api.Endpoint, error) {
@@ -207,7 +207,7 @@ type IngestDestination struct {
 }
 
 func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, requireVerified bool) ([]IngestRoute, error) {
-	routes, err := queryAll[IngestRoute](ctx, s.DB(ctx), `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.created_at, r.updated_at
+	routes, err := queryAll[IngestRoute](ctx, s.DB(ctx), `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.cel_mode, r.created_at, r.updated_at
 		FROM routes r WHERE r.workspace_id = $1 AND r.endpoint_id = $2 AND r.enabled ORDER BY r.position, r.id`, ws, endpointID)
 	if err != nil || len(routes) == 0 {
 		return routes, err

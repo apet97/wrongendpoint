@@ -5,11 +5,12 @@ import { ago, clock, dateTime, ms } from '../lib/format';
 import { Link, navigate } from '../router';
 import { useWorkspace } from '../session';
 import { BodyView } from './BodyView';
+import { CaptureShares } from './CaptureShares';
 import { DeliveryActions, DeliveryDetail } from './DeliveryDetail';
 import { ReplayDialog, type ReplayRequest } from './ReplayDialog';
 import { ConfirmDialog, CopyButton, DeliveryBadge, Dialog, Empty, ErrorState, Field, HttpStatus, Loading, Menu, Method, Spinner, Tabs, VerificationBadge, toast, toastError } from './ui';
 
-type Tab = 'payload' | 'headers' | 'query' | 'verification' | 'deliveries' | 'timeline';
+type Tab = 'payload' | 'headers' | 'query' | 'response' | 'verification' | 'deliveries' | 'timeline';
 
 function KV({ rows }: { rows: Array<{ name: string; value: string }> }) {
   if (rows.length === 0) return <Empty title="Nothing here" />;
@@ -271,7 +272,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
   const [reveal, setReveal] = useState(false);
   const [tab, setTab] = useState<Tab>('payload');
   const [replay, setReplay] = useState<ReplayRequest | null>(null);
-  const [dialog, setDialog] = useState<'compare' | 'delete' | null>(null);
+  const [dialog, setDialog] = useState<'compare' | 'delete' | 'share' | null>(null);
   const invalidate = useInvalidate();
   const q = useGet('/events/{id}', { path: { id: eventId }, query: { reveal: reveal || undefined } });
   const deliveries = useGet('/deliveries', { query: { event_id: eventId, limit: 100 } });
@@ -305,6 +306,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
     { id: 'payload', label: 'Payload' },
     { id: 'headers', label: <>Headers <span className="faint num">{ev.headers?.length ?? 0}</span></> },
     { id: 'query', label: <>Query <span className="faint num">{ev.query_params?.length ?? 0}</span></> },
+    { id: 'response', label: 'Response' },
     ...(isMock ? [] : [{ id: 'verification' as Tab, label: <>Verification {ev.verification_status !== 'none' && <span className={`dot ${ev.verification_status === 'valid' ? 'green' : 'red'}`} />}</> }]),
     ...(isMock ? [] : [{ id: 'deliveries' as Tab, label: <>Deliveries <span className="faint num">{deliveries.data?.items?.length ?? 0}</span></> }]),
     { id: 'timeline', label: 'Timeline' },
@@ -323,7 +325,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
           <Method method={ev.method} />
           <span className="inspector-title grow">
             {ev.path}
-            {ev.query && <span className="faint">?{ev.query}</span>}
+            {(ev.query || ev.exchange?.force_query) && <span className="faint">?{ev.query}</span>}
           </span>
         </div>
         <div className="row wrap">
@@ -373,6 +375,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
                 {canWrite && (
                   <>
                     <hr />
+                    {!ws.is_demo && <button role="menuitem" onClick={() => { close(); setDialog('share'); }}><Link2 /> Manage shares</button>}
                     <button role="menuitem" onClick={() => { close(); void copyCurl(true); }}>
                       <Terminal /> Copy cURL with credentials
                     </button>
@@ -404,7 +407,17 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
       <Tabs label="Event details" value={active} onChange={setTab} tabs={tabs} />
       <div role="tabpanel" aria-label={active} tabIndex={active === 'payload' ? undefined : 0} className="col grow" style={{ gap: 0, minHeight: 0, overflow: active === 'payload' ? 'hidden' : 'auto' }}>
         {active === 'payload' && <BodyView body={ev.body} contentType={ev.content_type} />}
-        {active === 'headers' && <KV rows={ev.headers ?? []} />}
+        {active === 'headers' && <>
+          <KV rows={ev.headers ?? []} />
+          {!!ev.exchange?.request_trailers?.length && <section className="pad"><h3>Request trailers</h3><KV rows={ev.exchange.request_trailers} /></section>}
+          {!!ev.exchange?.omitted_fields && <p className="pad muted">{ev.exchange.omitted_fields} credential fields omitted</p>}
+        </>}
+        {active === 'response' && <section className="pad col gap-8">
+          <div className="row"><HttpStatus code={ev.response_status} /><span>{ev.exchange?.response_state ?? 'legacy'}</span></div>
+          {ev.exchange?.response_state === 'protected' && canWrite && <button className="btn" onClick={() => setReveal(true)}>Reveal response</button>}
+          {!!ev.exchange?.response_headers?.length && <KV rows={ev.exchange.response_headers} />}
+          {ev.exchange?.response_body && <BodyView body={ev.exchange.response_body} compact />}
+        </section>}
         {active === 'query' && ((ev.query_params ?? []).length ? <KV rows={ev.query_params ?? []} /> : <Empty title="No query parameters" />)}
         {active === 'verification' && <VerificationPanel event={ev} />}
         {active === 'deliveries' && <DeliveriesPanel event={ev} canWrite={canWrite} onReplay={setReplay} />}
@@ -418,6 +431,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
       </div>
       {replay && <ReplayDialog request={replay} onClose={() => setReplay(null)} />}
       {dialog === 'compare' && <CompareWithDialog event={ev} onClose={() => setDialog(null)} />}
+      {dialog === 'share' && <CaptureShares eventId={ev.id} close={() => setDialog(null)} />}
       {dialog === 'delete' && (
         <ConfirmDialog
           title="Delete this event?"

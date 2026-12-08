@@ -7,10 +7,10 @@ import (
 )
 
 var AllScopes = []string{
-	"diagnostics:original", "events:read", "events:write", "events:reveal",
+	"diagnostics:original", "events:read", "events:write", "events:reveal", "events:share",
 	"endpoints:read", "endpoints:write", "endpoint-secrets:sign",
 	"destinations:read", "destinations:write", "destinations:verify", "auth-profiles:use", "effects:reconcile",
-	"routes:read", "routes:write",
+	"routes:read", "routes:write", "http-client:read", "http-client:write", "http-client:run",
 	"deliveries:read", "deliveries:write", "receiver-results:reveal",
 	"replays:write", "replays:release-original",
 	"mocks:read", "mocks:write",
@@ -18,7 +18,7 @@ var AllScopes = []string{
 	"workspace:read", "workspace:admin", "portable:review",
 }
 
-var ReadScopes = []string{"events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}
+var ReadScopes = []string{"events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "http-client:read", "workspace:read"}
 
 func ValidScope(s string) bool { return s == "*" || slices.Contains(AllScopes, s) }
 

@@ -213,7 +213,10 @@ func (s *Server) Handler() http.Handler {
 		_, _ = io.WriteString(w, guide)
 	}))
 	root.Handle("/api/", appPolicy("api"), apiHandler)
-	root.Handle("/in/", publicPolicy("capture"), s.ingest.Handler(requestTransport))
+	root.Handle("/in/", publicPolicy("capture"), s.ingest.Handler(requestTransport, func(ctx context.Context, trailer http.Header) int {
+		info := infoFrom(ctx)
+		return info.OmittedHeaders + stripPlatformHeaders(info.DataCredentials.WithCookies(trailer.Values("Cookie")), trailer)
+	}))
 	root.Handle("/mock/", publicPolicy("mock"), s.mocks.Handler(requestTransport))
 	root.Handle("GET /healthz", probePolicy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -381,6 +384,7 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 				return
 			}
 			omitted = stripPlatformHeaders(credentials, r.Header)
+			info.DataCredentials, info.OmittedHeaders = credentials, omitted
 		}
 		sw.sandbox = p.Response == "sandbox"
 		info.UserAgent = r.UserAgent()

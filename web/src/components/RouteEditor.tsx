@@ -67,6 +67,7 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
   const [body, setBody] = useState<FieldMatch[]>(f0.body ?? []);
   const [expression, setExpression] = useState(f0.expression ?? '');
   const [validOnly, setValidOnly] = useState(f0.verification === 'valid');
+  const [celMode, setCELMode] = useState(route?.cel_mode ?? 'strict-v1');
   const [tMethod, setTMethod] = useState(t0.method ?? '');
   const [tPath, setTPath] = useState(t0.path ?? '');
   const [forwardPath, setForwardPath] = useState(t0.forward_path ?? false);
@@ -126,8 +127,8 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
     setError('');
     try {
       const { filter, transform } = build();
-      if (route) await call('patch', '/routes/{id}', { baseline: route, path: { id: route.id }, body: { name, enabled, filter, transform, destination_ids: destIds } });
-      else await call('post', '/routes', { body: { endpoint_id: endpointId, name, enabled, filter, transform, destination_ids: destIds } });
+      if (route) await call('patch', '/routes/{id}', { baseline: route, path: { id: route.id }, body: { name, enabled, cel_mode: celMode, filter, transform, destination_ids: destIds } });
+      else await call('post', '/routes', { body: { endpoint_id: endpointId, name, enabled, cel_mode: celMode, filter, transform, destination_ids: destIds } });
       invalidate('/routes');
       toast(route ? 'Route saved.' : 'Route created.');
       onClose();
@@ -290,6 +291,11 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
           Run
         </button>
       </div>
+      {route?.cel_mode === 'legacy-route-v1' && <Field label="CEL profile">
+        {id => <select id={id} className="select" value={celMode} onChange={e => setCELMode(e.target.value as typeof celMode)}>
+          <option value="legacy-route-v1">Legacy routing</option><option value="strict-v1">Strict CEL</option>
+        </select>}
+      </Field>}
       {error && (
         <div className="notice red" role="alert">
           {error}
@@ -428,6 +434,8 @@ export function RouteList({ endpointId, canWrite }: { endpointId?: string; canWr
                   <td>
                     {canWrite ? <button className="btn ghost sm" aria-label={`Edit route ${r.name}`} onClick={(e) => { e.stopPropagation(); setEditing(r); }}>{r.name}</button> : <strong>{r.name}</strong>}
                     {!r.transform || Object.keys(r.transform).length === 0 ? null : <span className="badge violet" style={{ marginLeft: 6 }}>transforms</span>}
+                    {r.cel_profile === 'legacy-route-v1' && <span className="badge amber">Legacy CEL</span>}
+                    {r.cel_profile === 'invalid' && <span className="badge red">Invalid CEL or transform</span>}
                   </td>
                   {!endpointId && <td className="muted">{epName(r.endpoint_id)}</td>}
                   <td className="mono muted truncate" style={{ maxWidth: 320 }} title={describe(r.filter)}>

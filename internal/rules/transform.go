@@ -86,6 +86,10 @@ func ValidHeaderValue(v string) bool {
 }
 
 func CompileTransform(t Transform) (*CompiledTransform, error) {
+	return CompileTransformProfile(t, StrictCEL)
+}
+
+func CompileTransformProfile(t Transform, profile CELProfile) (*CompiledTransform, error) {
 	c := &CompiledTransform{spec: t, remove: map[string]bool{}}
 	switch t.Method {
 	case "", "GET", "POST", "PUT", "PATCH", "DELETE":
@@ -93,7 +97,7 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 		return nil, fmt.Errorf("method %q is not supported", t.Method)
 	}
 	if t.Path != "" {
-		tpl, err := CompileTemplate(t.Path)
+		tpl, err := CompileTemplateProfile(t.Path, profile)
 		if err != nil {
 			return nil, fmt.Errorf("path: %w", err)
 		}
@@ -109,7 +113,7 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 		if forbiddenSetHeaders[http.CanonicalHeaderKey(name)] {
 			return nil, fmt.Errorf("set_headers: %s is managed by the delivery engine and cannot be set", name)
 		}
-		tpl, err := CompileTemplate(value)
+		tpl, err := CompileTemplateProfile(value, profile)
 		if err != nil {
 			return nil, fmt.Errorf("set_headers %s: %w", name, err)
 		}
@@ -126,14 +130,14 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 		return nil, errors.New("body_expression and body_template are mutually exclusive")
 	}
 	if t.BodyExpression != "" {
-		e, err := CompileExpression(t.BodyExpression, false)
+		e, err := CompileExpressionProfile(t.BodyExpression, false, profile)
 		if err != nil {
 			return nil, fmt.Errorf("body_expression: %w", err)
 		}
 		c.bodyExpr = e
 	}
 	if t.BodyTemplate != nil {
-		tpl, err := CompileJSONTemplate(t.BodyTemplate)
+		tpl, err := CompileJSONTemplateProfile(t.BodyTemplate, profile)
 		if err != nil {
 			return nil, fmt.Errorf("body_template: %w", err)
 		}
@@ -262,4 +266,14 @@ func marshalBody(v any) ([]byte, error) {
 		return nil, fmt.Errorf("the transformed body is larger than %d bytes", MaxTransformedBody)
 	}
 	return b, nil
+}
+
+// TransformUsesLegacyCEL identifies transforms that compile only with the
+// legacy declarations. Invalid definitions keep their ordinary diagnostics.
+func TransformUsesLegacyCEL(t Transform) bool {
+	if _, err := CompileTransform(t); err == nil {
+		return false
+	}
+	_, err := CompileTransformProfile(t, LegacyRouteCEL)
+	return err == nil
 }

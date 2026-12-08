@@ -550,14 +550,17 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "routes")
 			}
+			for i := range pg.Items {
+				classifyRoute(&pg.Items[i])
+			}
 			return out(pg), nil
 		})
 
-	validateRoute := func(ctx context.Context, ws string, r *api.Route, dry *DryRun) error {
-		if _, err := rules.CompileFilter(r.Filter); err != nil {
+	validateRoute := func(ctx context.Context, ws string, r *api.Route, dry *DryRun, profile rules.CELProfile) error {
+		if _, err := rules.CompileFilterProfile(r.Filter, profile); err != nil {
 			return errInvalid("filter", err.Error())
 		}
-		if _, err := rules.CompileTransform(r.Transform); err != nil {
+		if _, err := rules.CompileTransformProfile(r.Transform, profile); err != nil {
 			return errInvalid("transform", err.Error())
 		}
 		if len(r.DestinationIDs) == 0 {
@@ -617,7 +620,11 @@ func (s *Server) registerRouting() {
 			if b.Transform != nil {
 				r.Transform = *b.Transform
 			}
-			if err := validateRoute(ctx, p.WorkspaceID, r, &in.DryRun); err != nil {
+			r.CELMode = b.CELMode
+			if r.CELMode == "" {
+				r.CELMode = rules.LegacyRouteCEL
+			}
+			if err := validateRoute(ctx, p.WorkspaceID, r, &in.DryRun, r.CELMode); err != nil {
 				return nil, err
 			}
 			if in.ValidateOnly {
@@ -635,6 +642,7 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The route")
 			}
+			classifyRoute(created)
 			return out(*created), nil
 		}, status(http.StatusCreated), idempotent(), describe("Every enabled route whose filter matches an event creates one delivery per destination. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O."))
 
@@ -644,6 +652,7 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The route")
 			}
+			classifyRoute(r)
 			return out(*r), nil
 		})
 
@@ -678,7 +687,10 @@ func (s *Server) registerRouting() {
 			if b.DestinationIDs != nil {
 				r.DestinationIDs = *b.DestinationIDs
 			}
-			if err := validateRoute(ctx, p.WorkspaceID, r, &in.DryRun); err != nil {
+			if b.CELMode != nil {
+				r.CELMode = *b.CELMode
+			}
+			if err := validateRoute(ctx, p.WorkspaceID, r, &in.DryRun, r.CELMode); err != nil {
 				return nil, err
 			}
 			if in.ValidateOnly {
@@ -695,6 +707,7 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The route")
 			}
+			classifyRoute(updated)
 			return out(*updated), nil
 		}, describe("Deliveries that are already scheduled keep the transformation they were created with."))
 
@@ -816,4 +829,24 @@ func (s *Server) verifyOwnership(ctx context.Context, workspaceID string, d *api
 		}
 	}
 	return api.DestinationVerification{Verified: false, Detail: strings.Join(notes, "; ")}, nil
+}
+
+func classifyRoute(route *api.Route) {
+	route.CELProfile = string(rules.StrictCEL)
+	_, filterErr := rules.CompileFilter(route.Filter)
+	_, transformErr := rules.CompileTransform(route.Transform)
+	if filterErr == nil && transformErr == nil {
+		return
+	}
+	if route.CELMode == rules.StrictCEL {
+		route.CELProfile = "invalid"
+		return
+	}
+	_, filterErr = rules.CompileFilterProfile(route.Filter, rules.LegacyRouteCEL)
+	_, transformErr = rules.CompileTransformProfile(route.Transform, rules.LegacyRouteCEL)
+	if filterErr == nil && transformErr == nil {
+		route.CELProfile = string(rules.LegacyRouteCEL)
+	} else {
+		route.CELProfile = "invalid"
+	}
 }
