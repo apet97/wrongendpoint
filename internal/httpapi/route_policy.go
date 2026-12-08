@@ -7,6 +7,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/outbound"
 )
 
 // RoutePolicy binds each raw handler to a caller and an allowed action.
@@ -29,6 +30,7 @@ func publicPolicy(action string) RoutePolicy {
 
 var probePolicy = RoutePolicy{"any", "strip", "public", "probe", "no-store", "status", "route-only"}
 var closedPolicy = RoutePolicy{"data", "strip", "internal-return", "deny", "no-store", "sandbox", "route-only"}
+var returnPolicy = RoutePolicy{"data", "strip", "internal-return", "self-return", "no-store", "sandbox", "route-only"}
 
 func (p RoutePolicy) valid() bool {
 	switch p.Action {
@@ -37,7 +39,7 @@ func (p RoutePolicy) valid() bool {
 	case "capture", "mock", "demo-sink":
 		return p == publicPolicy(p.Action)
 	}
-	return p == probePolicy || p == closedPolicy
+	return p == probePolicy || p == closedPolicy || p == returnPolicy
 }
 
 type registeredRoute struct {
@@ -57,7 +59,7 @@ func (m *RouteMux) Handle(pattern string, p RoutePolicy, h http.Handler) {
 	// A ServeMux pattern may have a method and host before its path.
 	if i := strings.IndexByte(pattern, '/'); i >= 0 {
 		path, _ := url.PathUnescape(pattern[i:])
-		if internalPath(path) && p != closedPolicy {
+		if internalPath(path) && p != closedPolicy && (p != returnPolicy || path != config.SelfReturnPath+"{endpoint}") {
 			panic("reserved internal route: " + pattern)
 		}
 	}
@@ -74,7 +76,7 @@ func internalPath(path string) bool {
 func (m *RouteMux) resolve(r *http.Request) (*registeredRoute, string) {
 	h, pattern := m.mux.Handler(r)
 	route, ok := h.(*registeredRoute)
-	if !ok || (internalPath(r.URL.Path) && route.policy != closedPolicy) {
+	if !ok || (internalPath(r.URL.Path) && route.policy != closedPolicy && route.policy != returnPolicy) {
 		// A wildcard or host-specific extension must never reopen the reserved namespace.
 		// Mux-generated canonicalization redirects can echo capability paths and queries.
 		return nil, ""
@@ -96,6 +98,9 @@ func (p RoutePolicy) allowsHost(cfg *config.Config, host string) bool {
 	// Container health checks use the local listener independently of the external names.
 	if p.Origin == "any" {
 		return true
+	}
+	if p == returnPolicy {
+		return cfg.SelfReturnHost(host, "")
 	}
 	return (p.Origin != "data" && config.MatchesAuthority(cfg.BaseURL, host)) ||
 		(p.Origin != "app" && config.MatchesAuthority(cfg.IngestBaseURL, host))
@@ -126,5 +131,5 @@ func stripPlatformHeaders(credentials config.DataCredentials, headers http.Heade
 func legacyReturn(r *http.Request) bool {
 	// Never use a public hop count as authority or start a fresh capture after
 	// stripping it. The designated internal-return namespace is still closed.
-	return len(r.Header.Values(delivery.HeaderHops)) != 0
+	return len(r.Header.Values(delivery.HeaderHops)) != 0 || len(r.Header.Values(outbound.HeaderSelfReturn)) != 0
 }

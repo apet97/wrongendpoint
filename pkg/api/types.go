@@ -219,6 +219,7 @@ type EndpointPatch struct {
 }
 
 type EndpointSecret struct {
+	UseClass   string     `json:"use_class" enum:"test_signing,verification_only"`
 	ID         string     `json:"id" format:"uuid"`
 	Generation int64      `json:"generation" doc:"The key generation assigned when this signing credential was created."`
 	Label      string     `json:"label"`
@@ -234,7 +235,7 @@ type Event struct {
 	EndpointID         *string   `json:"endpoint_id,omitempty" format:"uuid"`
 	MockID             *string   `json:"mock_id,omitempty" format:"uuid"`
 	MockRuleID         *string   `json:"mock_rule_id,omitempty" format:"uuid"`
-	Origin             string    `json:"origin" enum:"ingest,api,test,demo" doc:"How the request arrived."`
+	Origin             string    `json:"origin" enum:"ingest,api,test,demo,self_return" doc:"How the request arrived."`
 	ReceivedAt         time.Time `json:"received_at"`
 	Method             string    `json:"method"`
 	Path               string    `json:"path" doc:"Path below the endpoint URL."`

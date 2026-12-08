@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/apet97/wrongendpoint/internal/db"
 )
 
 func (a *App) startWorkerHealth(ctx context.Context) (net.Listener, error) {
@@ -43,10 +45,12 @@ func (a *App) startWorkerHealth(ctx context.Context) (net.Listener, error) {
 					AND has_table_privilege('delivery_attempts','INSERT')
 					AND has_table_privilege('delivery_attempts','UPDATE')
 					AND NOT EXISTS(SELECT 1 FROM deliveries LIMIT 0)`).Scan(&allowed)
-				cancel()
 				if err == nil && allowed {
-					reply = 1
+					if _, err := db.ExecutionAccess(probe, a.Pool, a.Config.CutoverGeneration); err == nil {
+						reply = 1
+					}
 				}
+				cancel()
 			}
 			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 			_, _ = conn.Write([]byte{reply})

@@ -122,6 +122,39 @@ test.describe('signed in', () => {
     await expectAccessible(page, 'agent token settings');
   });
 
+  test('manage environments and rotate an auth profile credential', async ({ page, baseURL }) => {
+    await page.goto('/app/settings/environments');
+    await page.getByLabel('Environment name').fill('Profile staging');
+    await page.getByRole('button', { name: 'Create environment' }).click();
+    await expect(page.getByText('Profile staging', { exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Secrets' }).click();
+    await page.getByRole('button', { name: 'New credential' }).click();
+    let dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Credential name').fill('Profile credential');
+    await dialog.getByLabel('Token', { exact: true }).fill('synthetic-profile-value');
+    await dialog.getByRole('button', { name: 'Create credential' }).click();
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', { name: 'New auth profile' }).click();
+    dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Profile name').fill('Profile receiver');
+    await dialog.getByLabel('Allowed origin').fill(baseURL!);
+    await dialog.getByLabel('Credential revision').selectOption({ label: 'Profile credential · revision 1' });
+    await dialog.getByRole('button', { name: 'Save profile' }).click();
+    await expect(dialog).toBeHidden();
+    await page.reload();
+    await expect(page.getByText('Profile receiver', { exact: true })).toBeVisible();
+    await expect(page.getByText('synthetic-profile-value')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Rotate Profile credential' }).click();
+    await dialog.getByLabel('Token', { exact: true }).fill('synthetic-profile-replacement');
+    await dialog.getByRole('button', { name: 'Rotate credential', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Test Profile receiver' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Edit Profile receiver' }).click();
+    await dialog.getByRole('button', { name: 'Save profile' }).click();
+    await expect(page.getByRole('button', { name: 'Test Profile receiver' })).toBeEnabled();
+    await expectAccessible(page, 'environment secrets and auth profiles');
+  });
+
   test('create an endpoint, receive an event live and inspect it', async ({ page, request }) => {
     await page.goto('/app/inbox');
     await page.getByRole('button', { name: 'New endpoint' }).click();

@@ -118,3 +118,100 @@ These are read by `docker-compose.yml`, not by the server.
 | `WRONGENDPOINT_URL` | Installation URL |
 | `WRONGENDPOINT_TOKEN` | API token |
 | `WRONGENDPOINT_SIGNING_SECRET` | Signing secret for `wrongendpoint test run` |
+
+### Quiesced execution cutover
+
+Fresh schemas can start profile tests immediately. Existing schemas install the
+compatible tables first and require a signed cutover before admitting the new
+execution owner. Close ingress and egress, stop the old roles and disable
+automatic restart before cutover. Revoke baseline logins and terminate remaining
+connections. Transfer the application schema to a dedicated migrator. The
+migrator needs `pg_read_all_stats` and permission to execute
+`pg_control_system()`. Runtime credentials need read access to
+`execution_cutover` and `encryption_state` alongside ordinary data-plane grants.
+
+Run `wrongendpoint-server cutover -proof <file> -trust-key <file>` using the
+migrator's `WE_DATABASE_URL`. Use separate signed proofs for `close`, `migrate`,
+and `activate`, in that order. The trust file contains the external authority's
+base64 Ed25519 public key. Each proof is a JSON object containing base64
+`payload` and `signature`. Sign the exact JSON payload bytes. Include
+`phase`, `generation`, `cluster_id`, `timeline`, `database_oid`, `schema`,
+`migrator`, `baseline_roles`, `runtime_roles`, and `expires_at`. Use matching
+bindings throughout the cutover and an expiry within 15 minutes.
+
+The migration holds previously attempted legacy work whose receiver outcome
+cannot be proved. If a phase fails after close, execution stays closed. Start
+the new runtime using the signed generation in `WE_CUTOVER_GENERATION` after
+activation. Keep the baseline roles fenced.
+
+### Credential encryption rotation
+
+Use `WE_ENCRYPTION_KEYRING` to load a private JSON file with an integer
+`active` key ID and a `keys` object mapping numeric IDs to base64-encoded
+32-byte keys. Key ID zero reads legacy ciphertext. Keep the separate
+`WE_SECRET_KEY` configured for installation identity.
+
+After a signed cutover, use the dedicated migrator to run
+`wrongendpoint-server rotate-keys -activate` with a higher active key ID.
+Start the current runtime with the new active ID and the previous keys present
+in the file. Old writers fail closed when their key ID no longer matches.
+Run `rotate-keys -batch 32` to rewrap stored ciphertexts in bounded
+transactions. Repeat after interruption. Use `rotate-keys -inventory` to check
+stored key IDs. Pending legacy OIDC exchanges can consume their existing
+verifier until expiry.
+
+Before removing a superseded key from the live keyring, run
+`rotate-keys -retire-proof <document> -trust-key <public-key>`. The signed
+payload contains the `generation`, `retiring_key`, `expires_at`, and a
+`backups` array from the independent backup operator. Each retained backup
+entry contains its `sha256`, `required_keys`, and `protected_keys`. The
+server verifies the signature, generation and expiry, checks the protected
+key sets and live ciphertext owners, and audits retirement. Keep the
+historical decryption material in protected storage for the lifetime of
+each backup that requires it.
+
+Set `WE_EFFECT_RECEIPT_KEY` to the base64 Ed25519 public key of the independent
+receiver evidence issuer to enable held-effect settlement. Sign the exact JSON
+payload and submit it with its signature in the same envelope format as the
+cutover proof. Include the workspace, effect, transmission and generation IDs,
+action, disposition and expiry. The authorized admin also needs
+`effects:reconcile` when using an API token.
+
+For an independently registered deduplicating receiver, a signed receipt
+may specify `authorize_retry` with a `deduplication` object. The object binds
+the `destination_id`, `destination_revision`, exact `url`, and `effect_key`.
+The receiver must deduplicate the original and the authorized repeat by the
+server's `X-Wrongendpoint-Effect-Id`. Repeat the original API call with the
+same idempotency key. The authorized repeat has its own transmission ID and
+budget charge.
+
+To use operator attestations for destination tests, configure the trusted
+Ed25519 public key in `WE_DESTINATION_ATTESTATION_KEY`. The signed payload
+binds `workspace_id`, `destination_id`, `destination_revision`, `generation`,
+the exact `url`, `protocol` (`http`), `action` (`destination.test`), and
+`expires_at`. Install or revoke the proof at
+`/api/v1/destinations/{id}/operator-attestation`. The attestation authorizes
+destination tests, including profile tests, within the live outbound policy.
+
+### Portable configuration review
+
+Inspect a resource through `GET /api/v1/portable-reviews/{kind}/{id}`. Review
+the literal fields and exact projected data, then approve its returned
+fingerprint with `PUT` to the same route. Use `parent_id` for a mock rule.
+The `portable_credentials` export includes approved revisions and credential
+references. Edits invalidate the approved fingerprint. API tokens need
+`portable:review` and the read scope for the resource.
+
+### Authenticated self-returns
+
+Set `WE_SELF_RETURN_ORIGINS` to the HTTPS data origins and aliases controlled
+by the installation. Loopback HTTP origins are supported for local use. Set
+`WE_SELF_RETURN_PEERS` to the approved peer CIDRs for named origins. Literal
+addresses are matched directly. On each API and worker use the same origin
+list and outbound peer policy. Create
+a destination with no destination credential and the exact URL
+`<origin>/internal/return/<endpoint-id>`. A workspace administrator can verify
+that binding for an endpoint in the same workspace. This verification enables
+route delivery to that endpoint. The sender supplies a one-use envelope tied
+to the target, request bytes, originating actor, and transmission. All sends
+from a capture and its descendants share a finite PostgreSQL allowance.

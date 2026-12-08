@@ -73,6 +73,9 @@ func (a *Alerts) send(ctx context.Context, n store.AlertNotice) (string, *int) {
 	if err != nil {
 		return "blocked", nil
 	}
+	if err := a.Store.ReserveDestinationTransmission(ctx, n.WorkspaceID, n.DestinationID, n.DispatchVersion, "alert.send"); err != nil {
+		return "blocked", nil
+	}
 	resp, err := a.Client.Do(ctx, outbound.Request{Method: http.MethodPost, URL: n.URL, Headers: headers, Body: body, Timeout: n.Timeout, MaxResponseBytes: 1024})
 	if err != nil {
 		if e, ok := err.(*outbound.Error); ok && e.Kind == outbound.KindBlocked {

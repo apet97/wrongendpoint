@@ -93,7 +93,7 @@ describe('product navigation', () => {
     }
     expect(resolveDestination('/app/events/%', viewer)).toBeUndefined();
     expect(pageCommands(viewer)).toContainEqual(expect.objectContaining({ label: 'Dead letters', to: '/app/deliveries?status=dead' }));
-    for (const tab of ['alerts', 'audit']) {
+    for (const tab of ['alerts', 'audit', 'environments', 'secrets']) {
       const path = '/app/settings/' + tab;
       expect(resolveDestination(path, viewer)).toBeUndefined();
       expect(pageCommands(viewer).map(c => c.to)).not.toContain(path);

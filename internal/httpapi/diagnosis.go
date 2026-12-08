@@ -63,12 +63,23 @@ func (s *Server) registerDiagnostics() {
 		if err != nil {
 			return nil, s.mapStoreErr(err, "The destination")
 		}
-		a, err := s.store.RecentAttemptEvidence(ctx, ws, d.ID, 5)
+		a, err := s.store.RecentAttemptEvidence(ctx, ws, d.ID, 5, false)
 		if err != nil {
 			return nil, s.mapStoreErr(err, "attempts")
 		}
 		v := api.Diagnosis{DeliveryID: d.ID, Verified: dest.Verified, Paused: dest.Paused, CircuitOpen: dest.Health.CircuitState == "open" || dest.Health.CircuitState == "half_open", Evidence: a, NextActions: []api.NextAction{}}
 		v.Classification = diagnose(d.Status, v.Paused, v.Verified, v.CircuitOpen, a)
+		if v.Classification == "" && p.HasScope("diagnostics:original") && p.HasScope("events:read") && canReveal(p) {
+			original, err := s.store.RecentAttemptEvidence(ctx, ws, d.ID, 5, true)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "protected attempt evidence")
+			}
+			if v.Classification = diagnose(d.Status, v.Paused, v.Verified, v.CircuitOpen, original); v.Classification != "" {
+				if err := s.audit(ctx, "delivery.receiver_diagnose", "delivery", d.ID, nil); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if v.Classification == "" {
 			return nil, errConflict("diagnosis_not_applicable", "There is no classified failure or active gate for this delivery.")
 		}
@@ -138,7 +149,7 @@ func (s *Server) registerDiagnostics() {
 			v.Omitted = append(v.Omitted, "matching_route_ids")
 		}
 		for _, dl := range pg.Items {
-			a, err := s.store.RecentAttemptEvidence(ctx, ws, dl.ID, 4)
+			a, err := s.store.RecentAttemptEvidence(ctx, ws, dl.ID, 4, false)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "attempts")
 			}

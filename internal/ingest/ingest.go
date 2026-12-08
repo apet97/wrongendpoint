@@ -159,6 +159,9 @@ type Request struct {
 	TLS        bool
 	Origin     string
 	RequestID  string
+	ActorKind  string
+	ActorID    string
+	Return     *store.ReturnRequest
 }
 
 func (r *Request) HeaderValue(name string) string { return r.header(name) }
@@ -302,7 +305,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return refuse(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted. Delete events or raise the quota.")
 	}
 
-	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body}
+	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID}
 	ev.ID = ids.New()
 	ev.Source = "endpoint"
 	ev.EndpointID = &c.ID
@@ -351,10 +354,16 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	if pinDestinations {
 		revision = &c.ApprovalRevision
 	}
-	err = s.store.AdmitEndpointCapture(ctx, ev, revision, func(verification store.CaptureVerification) []store.NewDelivery {
+	err = s.store.AdmitEndpointCapture(ctx, ev, revision, req.Return, func(verification store.CaptureVerification) []store.NewDelivery {
 		return s.planCapture(ctx, token, req, c, ev, &res, verification, pinDestinations)
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrReturnDenied) {
+			return refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
+		}
+		if errors.Is(err, store.ErrCaptureBudget) {
+			return refuse(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted. Delete events or raise the quota.")
+		}
 		if errors.Is(err, store.ErrConflict) {
 			return refuse(http.StatusConflict, "precondition_failed", "The reviewed configuration changed before capture.")
 		}

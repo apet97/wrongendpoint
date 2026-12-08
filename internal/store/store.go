@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/secrets"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -16,6 +17,7 @@ import (
 var ErrNotFound = errors.New("not found")
 
 var ErrConflict = errors.New("conflict")
+var ErrCaptureBudget = errors.New("workspace capture budget exhausted")
 
 type DBTX interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -25,16 +27,36 @@ type DBTX interface {
 }
 
 type Store struct {
-	requireVerified bool
-	Pool            *pgxpool.Pool
-	Box             *secrets.Box
-	shortSearch     shortPageHints
-	searchVersion   string
-	dataCredentials config.DataCredentials
+	requireVerified     bool
+	Pool                *pgxpool.Pool
+	Box                 *secrets.Box
+	shortSearch         shortPageHints
+	searchVersion       string
+	dataCredentials     config.DataCredentials
+	executionGeneration string
+	captureBudget       bool
+	selfReturnEndpoint  func(string) string
+	attestationIssuer   string
 }
 
 func New(pool *pgxpool.Pool, box *secrets.Box, cfg *config.Config) *Store {
-	return &Store{requireVerified: cfg.DestinationVerification == "required", Pool: pool, Box: box, dataCredentials: cfg.DataCredentials(), searchVersion: cfg.PublicSearchVersion()}
+	return &Store{requireVerified: cfg.DestinationVerification == "required", Pool: pool, Box: box,
+		dataCredentials: cfg.DataCredentials(), searchVersion: cfg.PublicSearchVersion(), executionGeneration: cfg.CutoverGeneration,
+		selfReturnEndpoint: cfg.SelfReturnEndpoint, attestationIssuer: hashReturn(string(cfg.DestinationAttestationKey))}
+}
+
+func (s *Store) LoadCaptureBudget(ctx context.Context) error {
+	return s.Pool.QueryRow(ctx, `SELECT capture_budget_active()`).Scan(&s.captureBudget)
+}
+
+func (s *Store) HasCaptureBudget() bool { return s.captureBudget }
+
+func (s *Store) checkExecution(ctx context.Context, query DBTX) error {
+	if s.executionGeneration == "" {
+		return nil
+	}
+	_, err := db.ExecutionAccess(ctx, query, s.executionGeneration)
+	return err
 }
 
 func (s *Store) Tx(ctx context.Context, fn func(tx pgx.Tx) error) error {
@@ -85,6 +107,12 @@ func queryOne[T any](ctx context.Context, db DBTX, sql string, args ...any) (*T,
 func mapErr(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
+		if pgErr.Code == "23514" && pgErr.ConstraintName == "capture_budget" {
+			return ErrCaptureBudget
+		}
+		if pgErr.Code == "23514" && (pgErr.ConstraintName == "verification_key_generation" || pgErr.ConstraintName == "effect_generation") {
+			return ErrEffectUnavailable
+		}
 		if pgErr.Code == "23514" && pgErr.ConstraintName == "endpoint_secrets_active_limit" {
 			return ErrActiveSecretLimit
 		}

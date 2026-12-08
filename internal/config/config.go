@@ -15,14 +15,18 @@ import (
 var Version = "dev"
 
 type Config struct {
-	OIDC               OIDCConfig
-	DatabaseURL        string
-	ListenAddr         string
-	BaseURL            *url.URL
-	IngestBaseURL      *url.URL
-	SecretKey          []byte
-	Role               string
-	WorkerHealthSocket string
+	OIDC                      OIDCConfig
+	DatabaseURL               string
+	ListenAddr                string
+	BaseURL                   *url.URL
+	IngestBaseURL             *url.URL
+	SecretKey                 []byte
+	Role                      string
+	WorkerHealthSocket        string
+	CutoverGeneration         string
+	KeyringFile               string
+	EffectReceiptKey          []byte
+	DestinationAttestationKey []byte
 
 	SingleUser   bool
 	Registration string
@@ -30,7 +34,9 @@ type Config struct {
 	Demo         bool
 	DemoTTL      time.Duration
 
-	Outbound OutboundConfig
+	Outbound          OutboundConfig
+	SelfReturnOrigins []*url.URL
+	SelfReturnPeers   []netip.Prefix
 
 	DestinationVerification string
 
@@ -127,6 +133,8 @@ func Load() (*Config, error) {
 		ListenAddr:              env("WE_LISTEN_ADDR", ":8080"),
 		Role:                    env("WE_ROLE", "all"),
 		WorkerHealthSocket:      env("WE_WORKER_HEALTH_SOCKET", ""),
+		CutoverGeneration:       env("WE_CUTOVER_GENERATION", ""),
+		KeyringFile:             env("WE_ENCRYPTION_KEYRING", ""),
 		Registration:            env("WE_REGISTRATION", "invite"),
 		SetupToken:              env("WE_SETUP_TOKEN", ""),
 		DestinationVerification: env("WE_DESTINATION_VERIFICATION", ""),
@@ -157,6 +165,16 @@ func Load() (*Config, error) {
 		base = &url.URL{Scheme: "http", Host: "localhost:8080"}
 	}
 	var err error
+	for name, target := range map[string]*[]byte{"WE_EFFECT_RECEIPT_KEY": &c.EffectReceiptKey, "WE_DESTINATION_ATTESTATION_KEY": &c.DestinationAttestationKey} {
+		if raw := env(name, ""); raw != "" {
+			key, e := base64.StdEncoding.DecodeString(raw)
+			if e != nil || len(key) != 32 {
+				fail(fmt.Errorf("%s must be an Ed25519 public key encoded as base64", name))
+			} else {
+				*target = key
+			}
+		}
+	}
 	c.OIDC, err = loadOIDC()
 	fail(err)
 	c.BaseURL = base
@@ -226,6 +244,23 @@ func Load() (*Config, error) {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
 			c.Outbound.AllowHosts = append(c.Outbound.AllowHosts, h)
 		}
+	}
+	c.SelfReturnPeers, err = envPrefixes("WE_SELF_RETURN_PEERS")
+	fail(err)
+	for _, value := range strings.Split(env("WE_SELF_RETURN_ORIGINS", ""), ",") {
+		if value = strings.TrimSpace(value); value == "" {
+			continue
+		}
+		u, ok := publicBaseURL(value)
+		if !ok || u.Path != "" || insecureReturnOrigin(u) {
+			fail(errors.New("WE_SELF_RETURN_ORIGINS requires HTTPS origins or loopback HTTP origins"))
+			continue
+		}
+		if _, err := netip.ParseAddr(u.Hostname()); err != nil && len(c.SelfReturnPeers) == 0 {
+			fail(errors.New("named self-return origins require WE_SELF_RETURN_PEERS"))
+			continue
+		}
+		c.SelfReturnOrigins = append(c.SelfReturnOrigins, u)
 	}
 
 	if c.DestinationVerification == "" {

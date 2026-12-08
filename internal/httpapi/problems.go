@@ -44,6 +44,7 @@ var problemHints = map[string]string{
 	"gone":                             "Select a resource that is still available.",
 	"idempotency_in_progress":          "Retry the same request after Retry-After.",
 	"idempotency_key_reused":           "Use a new key for a different request.",
+	"evidence_unavailable":             "Use independently retained receiver evidence if available.",
 	"idempotency_response_unavailable": "Inspect the original operation before starting another one.",
 	"insufficient_role":                "Ask an owner for a role that permits this operation.",
 	"insufficient_scope":               "Use a token with the required scope.",

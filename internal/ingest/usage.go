@@ -33,6 +33,9 @@ func NewUsageTracker(st *store.Store, log *slog.Logger) *UsageTracker {
 }
 
 func (t *UsageTracker) Allow(ctx context.Context, workspaceID string, maxEvents, maxBytes int64, size int) bool {
+	if t.store.HasCaptureBudget() {
+		return true
+	}
 	t.mu.Lock()
 	u := t.ws[workspaceID]
 	stale := u == nil || time.Since(u.loaded) > usageRefresh
@@ -64,6 +67,9 @@ func (t *UsageTracker) Allow(ctx context.Context, workspaceID string, maxEvents,
 }
 
 func (t *UsageTracker) Add(workspaceID string, count, bytes int64) {
+	if t.store.HasCaptureBudget() {
+		return
+	}
 	t.mu.Lock()
 	u := t.ws[workspaceID]
 	if u == nil {

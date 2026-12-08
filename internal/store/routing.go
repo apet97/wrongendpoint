@@ -26,10 +26,11 @@ type DestinationRow struct {
 	PositiveProof       bool
 }
 
-const destinationCols = `destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version) AS positive_proof,
+const destinationCols = `destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version,d.operator_proof_expires_at) AS positive_proof,
 	d.dispatch_version,d.id, d.project_id, d.name, d.description, d.url, d.auth_type, d.auth_hint, d.timeout_ms, d.max_concurrency,
 	d.rate_limit_per_sec, d.retry_policy, d.paused, d.verified_at, d.verification_method, d.verification_code, d.archived_at,
-	CASE WHEN d.proof_revision=d.dispatch_version THEN d.verified_at + interval '720 hours' END AS verification_expires_at,
+	CASE WHEN d.proof_revision=d.dispatch_version THEN CASE WHEN d.verification_method='operator_test' THEN d.operator_proof_expires_at
+		ELSE d.verified_at + interval '720 hours' END END AS verification_expires_at,
 	CASE WHEN br.destination_id IS NOT NULL THEN jsonb_build_object('consecutive_failures',br.threshold,'cooldown_seconds',br.cooldown) END AS circuit_breaker,
  CASE WHEN br.destination_id IS NULL THEN 'disabled' WHEN br.open_until IS NULL THEN 'closed' WHEN br.open_until>now() THEN 'open' ELSE 'half_open' END AS circuit_state,br.open_until,
  d.created_at, d.updated_at, st.consecutive_failures, st.last_success_at, st.last_failure_at, st.last_error,
@@ -41,7 +42,7 @@ const destinationFrom = ` FROM destinations d JOIN destination_state st ON st.de
 
 func (r *DestinationRow) finish(requireVerified bool) *api.Destination {
 	d := &r.Destination
-	d.Verified = !requireVerified || r.PositiveProof
+	d.Verified = r.PositiveProof || (!requireVerified && d.VerificationMethod != "operator_test" && d.VerificationMethod != "local_enrollment")
 	h := api.DestinationHealth{
 		ConsecutiveFailures: r.ConsecutiveFailures, LastSuccessAt: r.LastSuccessAt, LastFailureAt: r.LastFailureAt,
 		CircuitState: r.CircuitState, OpenUntil: r.OpenUntil, LastError: summaryDiagnostic(r.LastError), Pending: r.Pending, Running: r.Running, Dead: r.Dead,
@@ -241,19 +242,27 @@ func (s *Store) DestinationForDispatch(ctx context.Context, ws, id string, requi
 	return d, auth, err
 }
 
-func (s *Store) CheckDestinationDispatch(ctx context.Context, ws string, d *api.Destination) error {
-	var allowed bool
-	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM destinations
-		WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3 AND archived_at IS NULL
-		  AND (NOT $4 OR destination_proven(verified_at,verification_method,proof_revision,dispatch_version)))`,
-		ws, d.ID, d.DispatchVersion, s.requireVerified).Scan(&allowed)
-	if err != nil {
-		return err
-	}
-	if !allowed {
-		return ErrConflict
-	}
-	return nil
+func (s *Store) ReserveDestinationTransmission(ctx context.Context, ws, id string, version int64, action string) error {
+	return s.Tx(ctx, func(tx pgx.Tx) error {
+		if err := s.checkExecution(ctx, tx); err != nil {
+			return err
+		}
+		var allowed int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM destinations
+			WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3 AND archived_at IS NULL
+			  AND verification_method<>'local_enrollment'
+			  AND (verification_method<>'operator_test' OR ($5='destination.test' AND operator_proof_issuer=$6))
+			  AND (NOT $4 AND verification_method<>'operator_test' OR
+			      destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at)) FOR SHARE`,
+			ws, id, version, s.requireVerified, action, s.attestationIssuer).Scan(&allowed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		return chargeWorkspaceTransmission(ctx, tx, ws)
+	})
 }
 
 func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAuth, error) {

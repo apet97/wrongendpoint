@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -251,6 +252,12 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 
 func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	log := e.log.With("delivery_id", c.ID, "workspace_id", c.WorkspaceID, "destination_id", c.Dest.ID, "attempt", c.Attempt)
+	if c.Trigger == "effect" {
+		if _, err := ExecuteProfileEffect(ctx, e.store, e.client, c, e.cfg.WorkerID); err != nil {
+			log.Warn("profile effect execution deferred", "error", err)
+		}
+		return
+	}
 	start := time.Now()
 	o := store.AttemptOutcome{Status: "failed"}
 	var retryAfter time.Duration
@@ -303,8 +310,28 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			return
 		}
 		reserveCtx, cancelReserve := context.WithDeadline(ctx, c.SendBy)
-		reserved, err := e.store.ReserveDeliveryTransmission(reserveCtx, c, e.cfg.WorkerID, o.ProtectedRequest)
+		var envelope string
+		var reserved bool
+		if c.Dest.VerificationMethod == "local_enrollment" {
+			var contentType string
+			for _, h := range send {
+				if strings.EqualFold(h[0], "Content-Type") {
+					contentType = strings.TrimSpace(h[1])
+					break
+				}
+			}
+			send = [][2]string{{"Content-Type", contentType}}
+			o.ProtectedRequest = true
+			envelope, err = e.store.ReserveReturnTransmission(reserveCtx, c, e.cfg.WorkerID, req.URL, req.Method, contentType, req.Body)
+			reserved = envelope != ""
+		} else {
+			reserved, err = e.store.ReserveDeliveryTransmission(reserveCtx, c, e.cfg.WorkerID, o.ProtectedRequest)
+		}
 		cancelReserve()
+		if errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrRootBudget) {
+			fail("config", err.Error())
+			break
+		}
 		if err != nil {
 			log.Error("reserve delivery transmission", "error", err)
 			return
@@ -317,7 +344,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 		requestCtx, cancel := context.WithDeadline(ctx, c.SendBy.Add(time.Duration(c.Dest.TimeoutMs)*time.Millisecond))
 		resp, err := e.client.Do(requestCtx, outbound.Request{
 			Method: req.Method, URL: req.URL, Headers: send, Body: req.Body,
-			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: e.cfg.ResponseCapture,
+			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: e.cfg.ResponseCapture, ReturnEnvelope: envelope,
 		})
 		cancel()
 		if err != nil {
@@ -395,6 +422,9 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	lvl := slog.LevelDebug
 	if o.Status != "succeeded" {
 		lvl = slog.LevelInfo
+	}
+	if o.ProtectedRequest {
+		status = 0
 	}
 	log.Log(ctx, lvl, "delivery attempt finished", "outcome", o.Status, "next_status", d.NextStatus, "httpStatus", status,
 		"error_kind", o.ErrorKind, "duration_ms", o.Duration.Milliseconds(), "lease_held", applied)

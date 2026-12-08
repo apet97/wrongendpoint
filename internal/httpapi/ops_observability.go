@@ -61,7 +61,7 @@ func (s *Server) registerObservability() {
 		})
 
 	type exportIn struct {
-		Type       string    `query:"type" enum:"events,deliveries,audit_log,configuration" default:"events" doc:"What to export."`
+		Type       string    `query:"type" enum:"events,deliveries,audit_log,configuration,portable_credentials" default:"events" doc:"What to export."`
 		EndpointID string    `query:"endpoint_id" format:"uuid" doc:"For events: only this endpoint."`
 		Since      time.Time `query:"since" doc:"For events: received at or after this time."`
 		Until      time.Time `query:"until" doc:"For events: received before this time."`
@@ -171,6 +171,8 @@ func (s *Server) registerObservability() {
 					})
 				case "configuration":
 					exportErr = s.exportConfiguration(c, ws, data)
+				case "portable_credentials":
+					exportErr = s.exportPortableCredentials(c, ws, data)
 				}
 				if clientGone {
 					return
@@ -183,7 +185,7 @@ func (s *Server) registerObservability() {
 				}
 				emit(map[string]any{"kind": "end", "complete": true, "count": count})
 			}}, nil
-		}, describe("Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The last line is {\"kind\": \"end\", \"complete\": true, \"count\": N}; after an error it is {\"kind\": \"error\", ...} followed by an end line with complete false. A file without a complete end line is incomplete. The export is written to the audit log."))
+		}, describe("Streams one JSON object per line. `events` includes original headers and body bytes in chronological order. `configuration` is the legacy configuration export and may contain unreviewed literals. `portable_credentials` exports reviewed configuration and credential references that require material in the receiving workspace. The last line is {\"kind\": \"end\", \"complete\": true, \"count\": N}. A file without a complete end line is incomplete. The export is audited."))
 }
 
 func exportPages[T any](emit func(any) bool, list func(store.PageParams) (api.Page[T], error)) error {
@@ -276,12 +278,55 @@ func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(a
 	return firstErr
 }
 
+func (s *Server) exportPortableCredentials(ctx context.Context, ws string, emit func(any) bool) error {
+	environments, err := s.store.ListEnvironments(ctx, ws)
+	if err != nil {
+		return err
+	}
+	credentials, err := s.store.ListEnvironmentSecrets(ctx, ws)
+	if err != nil {
+		return err
+	}
+	profiles, err := s.store.ListAuthProfiles(ctx, ws)
+	if err != nil {
+		return err
+	}
+	line := func(kind string, data any) bool { return emit(map[string]any{"kind": kind, "data": data}) }
+	for _, env := range environments {
+		if !line("environment", env) {
+			return nil
+		}
+	}
+	live := make(map[string]int64)
+	for _, ref := range credentials {
+		if ref.RevokedAt != nil {
+			continue
+		}
+		if !line("credential_reference", ref) {
+			return nil
+		}
+		live[ref.ID] = ref.Revision
+	}
+	for _, profile := range profiles {
+		if profile.RevokedAt != nil || live[profile.SecretID] != profile.SecretRevision {
+			continue
+		}
+		if !line("auth_profile", profile) {
+			return nil
+		}
+	}
+	return s.exportReviewedPortable(ctx, ws, emit)
+}
+
 func (s *Server) registerAll() {
 	s.registerAgentAPI()
 	s.registerIdentity()
 	s.registerEndpoints()
 	s.registerEvents()
 	s.registerRouting()
+	s.registerDestinationAttestation()
+	s.registerProfiles()
+	s.registerPortableReviews()
 	s.registerDeliveries()
 	s.registerMocks()
 	s.registerTests()

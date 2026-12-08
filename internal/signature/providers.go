@@ -232,6 +232,7 @@ func verifyProvider(cfg Policy, keys []Secret, req Request, now time.Time, s pro
 			if valid && r.Status != StatusValid {
 				r.Status = StatusValid
 				r.MatchedSecretID = key.ID
+				r.MatchedSecretUseClass = key.UseClass
 				r.MatchedSecretGeneration = key.Generation
 				r.MatchedSecretExpiresAt = key.ExpiresAt
 			}

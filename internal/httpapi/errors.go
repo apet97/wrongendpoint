@@ -81,7 +81,7 @@ func init() {
 	}
 	huma.NewErrorWithContext = func(ctx huma.Context, status int, msg string, errs ...error) huma.StatusError {
 		// Decoder errors may include the entire request, including the setup token and password.
-		if ctx != nil && ctx.Operation() != nil && ctx.Operation().OperationID == "setup-instance" {
+		if ctx != nil && ctx.Operation() != nil && (ctx.Operation().OperationID == "setup-instance" || ctx.Operation().OperationID == "create-environment-secret" || ctx.Operation().OperationID == "rotate-environment-secret") {
 			errs = nil
 		}
 		e := newError(status, "", msg, errs...)
@@ -125,12 +125,20 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return errConflict("not_retryable", "Only dead or cancelled deliveries can be retried.")
 	case errors.Is(err, store.ErrRetryRequiresReplay):
 		return errConflict("reviewed_replay_required", "This delivery cannot be retried with its recorded authority. Create a newly reviewed replay.")
+	case errors.Is(err, store.ErrEffectUnavailable):
+		return newError(http.StatusServiceUnavailable, "", err.Error())
+	case errors.Is(err, store.ErrEffectKeyConflict):
+		return errConflict("idempotency_key_reused", err.Error())
+	case errors.Is(err, store.ErrProfileLimit):
+		return errLimit("This workspace has reached the credential resource limit.")
 	case errors.Is(err, store.ErrActiveSecretLimit):
 		return errLimit("An endpoint can have at most five active signing secrets. Remove a key or rotate with zero hours of overlap.")
 	case errors.Is(err, store.ErrConflict):
 		return errConflict("conflict", what+" conflicts with an existing resource.")
 	case errors.Is(err, store.ErrStartInProgress):
 		return errConflict("idempotency_in_progress", "A request with this Idempotency-Key is still in progress.")
+	case errors.Is(err, store.ErrTransmissionBudget):
+		return newError(http.StatusTooManyRequests, "rate_limited", "The workspace transmission budget is exhausted.")
 	case errors.Is(err, store.ErrVerificationBudget):
 		return newError(http.StatusTooManyRequests, "verification_budget_exhausted", "The verification probe budget is exhausted. Try again in five minutes.")
 	case outbound.IsBlocked(err):

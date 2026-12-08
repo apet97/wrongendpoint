@@ -179,7 +179,7 @@ func (s *Server) registerEndpoints() {
 					return err
 				}
 				if b.Secret != "" {
-					if _, err := s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, created.ID, "initial", b.Secret, nil); err != nil {
+					if _, err := s.store.AddEndpointSecret(ctx, tx, p.WorkspaceID, created.ID, "initial", b.Secret, "test_signing", nil); err != nil {
 						return err
 					}
 					created.SecretCount = 1
@@ -373,6 +373,7 @@ func (s *Server) registerEndpoints() {
 		Body struct {
 			Secret              string `json:"secret" minLength:"1" maxLength:"1024" doc:"Signing secret as issued by the provider. Stored encrypted; never returned."`
 			Label               string `json:"label,omitempty" maxLength:"100"`
+			UseClass            string `json:"use_class,omitempty" enum:"test_signing,verification_only"`
 			ExpireOthersInHours *int   `json:"expire_others_in_hours,omitempty" minimum:"0" maximum:"8760" doc:"Rotation: expire every other secret after this many hours. 0 expires them immediately."`
 		}
 	}
@@ -391,9 +392,13 @@ func (s *Server) registerEndpoints() {
 					return nil, errInvalid("secret", "Standard Webhooks secrets must be base64, usually with a whsec_ prefix.")
 				}
 			}
+			useClass := in.Body.UseClass
+			if useClass == "" {
+				useClass = "test_signing"
+			}
 			var sec *api.EndpointSecret
 			err = s.store.Tx(ctx, func(tx pgx.Tx) error {
-				sec, err = s.store.RotateEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, in.Body.ExpireOthersInHours)
+				sec, err = s.store.RotateEndpointSecret(ctx, tx, p.WorkspaceID, in.ID, in.Body.Label, in.Body.Secret, useClass, in.Body.ExpireOthersInHours)
 				return err
 			})
 			if err != nil {

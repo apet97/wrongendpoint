@@ -131,6 +131,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err err
 			tx.Rollback(ctx) //nolint:errcheck
 			return applied, fmt.Errorf("migration %s: %w", m.Name, err)
 		}
+		if current == 0 && m.Name == "0027_non_event_effects" {
+			if _, err := tx.Exec(ctx, "UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()"); err != nil {
+				_ = tx.Rollback(ctx)
+				return applied, err
+			}
+		}
 		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (version, name) VALUES ($1, $2)", m.Version, m.Name); err != nil {
 			tx.Rollback(ctx) //nolint:errcheck
 			return applied, err

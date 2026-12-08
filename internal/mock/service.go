@@ -186,7 +186,7 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *mockConfig,
 	}
 
 	now := time.Now().UTC()
-	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body}
+	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID}
 	ev.ID = ids.New()
 	ev.Source, ev.MockID = "mock", &c.ID
 	ev.Origin = req.Origin
@@ -235,7 +235,9 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *mockConfig,
 
 	if c.RecordRequests && s.usage.Allow(ctx, c.WorkspaceID, c.WsMaxEvents, c.WsMaxStorage, len(req.Body)) {
 		if err := s.store.InsertEventWithDeliveries(ctx, ev, nil); err != nil {
-			s.log.Error("record mock request", "error", err, "mock_id", c.ID)
+			if !errors.Is(err, store.ErrCaptureBudget) {
+				s.log.Error("record mock request", "error", err, "mock_id", c.ID)
+			}
 			resp.EventID = ""
 		} else {
 			s.usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))

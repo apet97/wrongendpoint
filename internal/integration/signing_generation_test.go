@@ -14,7 +14,7 @@ func TestSigningKeyGenerationAcrossRotation(t *testing.T) {
 	})
 	path := "/endpoints/" + ep + "/secrets"
 	first := f.c.Post(path, map[string]any{"secret": "first-fixture-signing-key"}).Want(201)
-	second := f.c.Post(path, map[string]any{"secret": "second-fixture-signing-key", "expire_others_in_hours": 1}).Want(201)
+	second := f.c.Post(path, map[string]any{"secret": "second-fixture-signing-key", "use_class": "verification_only", "expire_others_in_hours": 1}).Want(201)
 	if first.Map()["generation"].(float64) >= second.Map()["generation"].(float64) {
 		t.Fatal("rotation did not allocate a new generation")
 	}
@@ -45,4 +45,7 @@ func TestSigningKeyGenerationAcrossRotation(t *testing.T) {
 	if status, _ := capture("second-fixture-signing-key"); status != 200 {
 		t.Fatalf("admission rejected the replacement generation with status %d", status)
 	}
+	f.c.Post("/endpoints/"+ep+"/send", map[string]any{
+		"body": body, "signing": map[string]any{"use_endpoint_policy": true},
+	}).Want(422)
 }

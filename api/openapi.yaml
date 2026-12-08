@@ -88,6 +88,11 @@ components:
           maxLength: 1024
           minLength: 1
           type: string
+        use_class:
+          enum:
+            - test_signing
+            - verification_only
+          type: string
       required:
         - secret
       type: object
@@ -244,6 +249,15 @@ components:
         - format
         - cooldown_seconds
         - enabled
+      type: object
+    ApprovePortableRequest:
+      additionalProperties: false
+      properties:
+        fingerprint:
+          pattern: ^[a-f0-9]{64}$
+          type: string
+      required:
+        - fingerprint
       type: object
     Assertion:
       additionalProperties: false
@@ -406,6 +420,16 @@ components:
         - attempt
         - status
       type: object
+    AttestRequest:
+      additionalProperties: false
+      properties:
+        evidence:
+          description: Operator-signed JSON envelope with base64 payload and signature.
+          maxLength: 16384
+          type: string
+      required:
+        - evidence
+      type: object
     AuditEntry:
       additionalProperties: false
       properties:
@@ -449,6 +473,45 @@ components:
         - ip
         - request_id
         - created_at
+      type: object
+    AuthProfile:
+      additionalProperties: false
+      properties:
+        action:
+          enum:
+            - destination.test
+          type: string
+        environment_id:
+          format: uuid
+          type: string
+        id:
+          format: uuid
+          type: string
+        name:
+          type: string
+        origin:
+          type: string
+        revision:
+          format: int64
+          type: integer
+        revoked_at:
+          format: date-time
+          type: string
+        secret_id:
+          format: uuid
+          type: string
+        secret_revision:
+          format: int64
+          type: integer
+      required:
+        - id
+        - environment_id
+        - name
+        - revision
+        - secret_id
+        - secret_revision
+        - origin
+        - action
       type: object
     BeginOutBody:
       additionalProperties: false
@@ -1215,6 +1278,23 @@ components:
         - path
         - kind
       type: object
+    EffectOperation:
+      additionalProperties: false
+      properties:
+        id:
+          format: uuid
+          type: string
+        outcome:
+          enum:
+            - pending
+            - protected
+            - held
+            - cancelled
+          type: string
+      required:
+        - id
+        - outcome
+      type: object
     Endpoint:
       additionalProperties: false
       properties:
@@ -1465,7 +1545,13 @@ components:
           type: string
         label:
           type: string
+        use_class:
+          enum:
+            - test_signing
+            - verification_only
+          type: string
       required:
+        - use_class
         - id
         - generation
         - label
@@ -1482,6 +1568,59 @@ components:
       required:
         - secret
         - qr_png_base64
+      type: object
+    Environment:
+      additionalProperties: false
+      properties:
+        id:
+          format: uuid
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
+      type: object
+    EnvironmentRequest:
+      additionalProperties: false
+      properties:
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+      required:
+        - name
+      type: object
+    EnvironmentSecret:
+      additionalProperties: false
+      properties:
+        auth_type:
+          enum:
+            - bearer
+            - basic
+            - header
+            - hmac
+          type: string
+        environment_id:
+          format: uuid
+          type: string
+        id:
+          format: uuid
+          type: string
+        name:
+          type: string
+        revision:
+          format: int64
+          type: integer
+        revoked_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - environment_id
+        - name
+        - revision
+        - auth_type
       type: object
     Error:
       additionalProperties: false
@@ -1514,6 +1653,7 @@ components:
             endpoint_not_found: Check the endpoint URL.
             endpoint_paused: Resume the endpoint before sending requests.
             error: Check the request ID with the operator.
+            evidence_unavailable: Use independently retained receiver evidence if available.
             forbidden: Ask a workspace owner to review your access.
             fresh_session_required: Sign in again before changing account security.
             gone: Select a resource that is still available.
@@ -1582,6 +1722,7 @@ components:
             - endpoint_not_found
             - endpoint_paused
             - error
+            - evidence_unavailable
             - forbidden
             - fresh_session_required
             - gone
@@ -1708,6 +1849,7 @@ components:
             - api
             - test
             - demo
+            - self_return
           type: string
         path:
           description: Path below the endpoint URL.
@@ -1965,6 +2107,7 @@ components:
             - api
             - test
             - demo
+            - self_return
           type: string
         path:
           description: Path below the endpoint URL.
@@ -3183,6 +3326,51 @@ components:
         - scopes
         - operation_ids
       type: object
+    PortablePreview:
+      additionalProperties: false
+      properties:
+        data: {}
+        fingerprint:
+          type: string
+        review_fields:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - fingerprint
+        - review_fields
+        - data
+      type: object
+    ProfileBinding:
+      additionalProperties: false
+      properties:
+        environment_id:
+          format: uuid
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        origin:
+          maxLength: 2048
+          minLength: 1
+          type: string
+        secret_id:
+          format: uuid
+          type: string
+        secret_revision:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - name
+        - environment_id
+        - secret_id
+        - secret_revision
+        - origin
+      type: object
     Project:
       additionalProperties: false
       properties:
@@ -3227,6 +3415,38 @@ components:
         - due
         - running
         - dead
+      type: object
+    ReceiverResult:
+      additionalProperties: false
+      properties:
+        body:
+          $ref: "#/components/schemas/EventBody"
+        error:
+          type: string
+        error_kind:
+          type: string
+        headers:
+          items:
+            $ref: "#/components/schemas/Header"
+          type:
+            - array
+            - "null"
+        status:
+          format: int64
+          type: integer
+      required:
+        - headers
+        - body
+      type: object
+    ReconcileRequest:
+      additionalProperties: false
+      properties:
+        evidence:
+          description: Signed JSON receipt envelope with base64 payload and signature.
+          maxLength: 16384
+          type: string
+      required:
+        - evidence
       type: object
     Recovery:
       additionalProperties: false
@@ -3663,6 +3883,29 @@ components:
       required:
         - revision
       type: object
+    RevisionRequest:
+      additionalProperties: false
+      properties:
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - revision
+      type: object
+    RotateSecretRequest:
+      additionalProperties: false
+      properties:
+        auth:
+          $ref: "#/components/schemas/DestinationAuth"
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - revision
+        - auth
+      type: object
     Route:
       additionalProperties: false
       properties:
@@ -3944,6 +4187,23 @@ components:
       required:
         - valid
         - errors
+      type: object
+    SecretRequest:
+      additionalProperties: false
+      properties:
+        auth:
+          $ref: "#/components/schemas/DestinationAuth"
+        environment_id:
+          format: uuid
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+      required:
+        - environment_id
+        - name
+        - auth
       type: object
     SendInput:
       additionalProperties: false
@@ -4308,6 +4568,20 @@ components:
           $ref: "#/components/schemas/TestTarget"
           description: Defaults to the endpoint that captured the event.
       type: object
+    TestProfileRequest:
+      additionalProperties: false
+      properties:
+        destination_id:
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - revision
+        - destination_id
+      type: object
     TestRequest:
       additionalProperties: false
       properties:
@@ -4584,6 +4858,39 @@ components:
       required:
         - role
       type: object
+    UpdateProfileRequest:
+      additionalProperties: false
+      properties:
+        environment_id:
+          format: uuid
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        origin:
+          maxLength: 2048
+          minLength: 1
+          type: string
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+        secret_id:
+          format: uuid
+          type: string
+        secret_revision:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - revision
+        - name
+        - environment_id
+        - secret_id
+        - secret_revision
+        - origin
+      type: object
     UpdateProjectRequest:
       additionalProperties: false
       properties:
@@ -4738,6 +5045,9 @@ components:
           type: integer
         matched_secret_id:
           description: Identifier of the secret that produced a matching signature.
+          type: string
+        matched_secret_use_class:
+          description: Capability class of the key that verified the request.
           type: string
         provider:
           type: string
@@ -5455,6 +5765,197 @@ paths:
         - Workspace
       x-required-role: admin
       x-required-scope: workspace:admin
+  /auth-profiles:
+    get:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: list-auth-profiles
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/AuthProfile"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List auth profiles
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: create-auth-profile
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProfileBinding"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthProfile"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create an auth profile
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /auth-profiles/{id}:
+    patch:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: update-auth-profile
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthProfile"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Update an auth profile
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /auth-profiles/{id}/revoke:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: revoke-auth-profile
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevisionRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthProfile"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke an auth profile
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /auth-profiles/{id}/test-destination:
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `auth-profiles:use` scope.
+      operationId: test-auth-profile
+      parameters:
+        - description: Single-use independent approval for this exact request. Required for agent writes and bulk replay.
+          in: header
+          name: X-WrongEndpoint-Approval
+          schema:
+            type: string
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 16
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestProfileRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EffectOperation"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Test a verified destination with an auth profile
+      tags:
+        - Environments and auth profiles
+      x-required-role: member
+      x-required-scope: auth-profiles:use
   /auth/demo:
     post:
       description: Creates a temporary workspace with synthetic data, strict quotas and forwarding restricted to the built-in sink. Available only on demo installations.
@@ -6046,6 +6547,46 @@ paths:
         - Deliveries
       x-required-role: viewer
       x-required-scope: deliveries:read
+  /deliveries/{id}/attempts/{attempt_id}/receiver:
+    get:
+      description: Requires workspace role `admin` or higher. API tokens need the `receiver-results:reveal` scope.
+      operationId: reveal-delivery-receiver
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: attempt_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiverResult"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Reveal a retained receiver response
+      tags:
+        - Deliveries
+      x-required-role: admin
+      x-required-scope: receiver-results:reveal
   /deliveries/{id}/cancel:
     post:
       description: |-
@@ -6571,6 +7112,71 @@ paths:
         - Destinations
       x-required-role: member
       x-required-scope: destinations:write
+  /destinations/{id}/operator-attestation:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `destinations:verify` scope.
+      operationId: revoke-destination-attestation
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke an operator destination proof
+      tags:
+        - Destinations
+      x-required-role: admin
+      x-required-scope: destinations:verify
+    put:
+      description: Requires workspace role `admin` or higher. API tokens need the `destinations:verify` scope.
+      operationId: attest-destination
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttestRequest"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Install an operator proof for destination tests
+      tags:
+        - Destinations
+      x-required-role: admin
+      x-required-scope: destinations:verify
   /destinations/{id}/test:
     post:
       description: Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.
@@ -6584,6 +7190,13 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch.
+          explode: false
+          in: query
+          name: reveal
+          schema:
+            description: Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch.
+            type: boolean
       responses:
         "200":
           content:
@@ -6608,7 +7221,7 @@ paths:
   /destinations/{id}/verify:
     post:
       description: |-
-        Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`; the destination must answer 2xx and return the destination's `verification_code` in the `X-WrongEndpoint-Verification` response header or in the response body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification` on the destination host. The code is never sent to the destination, so an echo service cannot pass.
+        Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`. The destination must answer 2xx and return its verification code in the `X-WrongEndpoint-Verification` response header or body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification`. For a configured self-return origin, a workspace administrator can enroll the exact return URL of an endpoint in the same workspace. That enrollment authorizes route returns.
 
         Requires workspace role `member` or higher. API tokens need the `destinations:verify` scope.
       operationId: verify-destination
@@ -6642,6 +7255,49 @@ paths:
         - Destinations
       x-required-role: member
       x-required-scope: destinations:verify
+  /effects/{id}/reconcile:
+    post:
+      description: |-
+        Settle an effect using `applied` or `no_effect`, or authorize one retry with `authorize_retry` and a signed deduplication binding. The receiver deduplicates the original and retry by the server-issued effect ID. Repeat the original operation with the same idempotency key to consume a retry authorization.
+
+        Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+      operationId: reconcile-effect
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReconcileRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EffectOperation"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Resolve a held effect with independent receiver evidence
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: effects:reconcile
   /endpoints:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `endpoints:read` scope.
@@ -7127,6 +7783,204 @@ paths:
         - Endpoints
       x-required-role: member
       x-required-scope: events:write
+  /environment-secrets:
+    get:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: list-environment-secrets
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/EnvironmentSecret"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List credential references
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: create-environment-secret
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecretRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentSecret"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create a credential reference
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /environment-secrets/{id}/revoke:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: revoke-environment-secret
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevisionRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentSecret"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke a credential reference
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /environment-secrets/{id}/rotate:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: rotate-environment-secret
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RotateSecretRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentSecret"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Replace the credential and invalidate prior profile references
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /environments:
+    get:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: list-environments
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/Environment"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List environments
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: create-environment
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnvironmentRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Environment"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create an environment
+      tags:
+        - Environments and auth profiles
+      x-required-role: admin
+      x-required-scope: workspace:admin
   /events:
     get:
       description: |-
@@ -7301,6 +8155,7 @@ paths:
                             - api
                             - test
                             - demo
+                            - self_return
                           type: string
                         path:
                           description: Path below the endpoint URL.
@@ -7733,7 +8588,7 @@ paths:
   /export:
     get:
       description: |-
-        Streams one JSON object per line. `events` is ordered oldest first and includes headers and the original body bytes (base64), unredacted. `configuration` exports endpoints, destinations, routes, mocks and test cases without any secret. The last line is {"kind": "end", "complete": true, "count": N}; after an error it is {"kind": "error", ...} followed by an end line with complete false. A file without a complete end line is incomplete. The export is written to the audit log.
+        Streams one JSON object per line. `events` includes original headers and body bytes in chronological order. `configuration` is the legacy configuration export and may contain unreviewed literals. `portable_credentials` exports reviewed configuration and credential references that require material in the receiving workspace. The last line is {"kind": "end", "complete": true, "count": N}. A file without a complete end line is incomplete. The export is audited.
 
         Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
       operationId: export-data
@@ -7750,6 +8605,7 @@ paths:
               - deliveries
               - audit_log
               - configuration
+              - portable_credentials
             type: string
         - description: "For events: only this endpoint."
           explode: false
@@ -8662,6 +9518,164 @@ paths:
         - Mocks
       x-required-role: viewer
       x-required-scope: mocks:read
+  /portable-reviews/{kind}/{id}:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `portable:review` scope.
+      operationId: revoke-portable-resource
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: kind
+          required: true
+          schema:
+            enum:
+              - endpoint
+              - destination
+              - route
+              - mock
+              - mock_rule
+              - test_case
+            type: string
+        - description: Mock ID for a mock_rule.
+          explode: false
+          in: query
+          name: parent_id
+          schema:
+            description: Mock ID for a mock_rule.
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke approval for a portable resource
+      tags:
+        - Workspace
+      x-required-role: admin
+      x-required-scope: portable:review
+    get:
+      description: Requires workspace role `admin` or higher. API tokens need the `portable:review` scope.
+      operationId: inspect-portable-resource
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: kind
+          required: true
+          schema:
+            enum:
+              - endpoint
+              - destination
+              - route
+              - mock
+              - mock_rule
+              - test_case
+            type: string
+        - description: Mock ID for a mock_rule.
+          explode: false
+          in: query
+          name: parent_id
+          schema:
+            description: Mock ID for a mock_rule.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortablePreview"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Inspect the exact bytes eligible for portable export
+      tags:
+        - Workspace
+      x-required-role: admin
+      x-required-scope: portable:review
+    put:
+      description: Requires workspace role `admin` or higher. API tokens need the `portable:review` scope.
+      operationId: approve-portable-resource
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: kind
+          required: true
+          schema:
+            enum:
+              - endpoint
+              - destination
+              - route
+              - mock
+              - mock_rule
+              - test_case
+            type: string
+        - description: Mock ID for a mock_rule.
+          explode: false
+          in: query
+          name: parent_id
+          schema:
+            description: Mock ID for a mock_rule.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovePortableRequest"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Approve this reviewed resource revision for portable export
+      tags:
+        - Workspace
+      x-required-role: admin
+      x-required-scope: portable:review
   /previews/destinations:
     post:
       description: Requires workspace role `member` or higher. API tokens need the `destinations:write` scope.

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -471,6 +472,19 @@ func attemptView(a *store.AttemptRow, cfg api.Redaction, source store.AttemptSou
 	return out
 }
 
+func receiverResultSafe(c config.DataCredentials, headers []api.Header, body []byte, diagnostic string) bool {
+	if c.ContainsOutputCredential(string(body)) || c.ContainsOutputCredential(diagnostic) {
+		return false
+	}
+	for _, h := range headers {
+		if v, ok := c.PublicHeader(h.Name, h.Value); !ok || v != h.Value ||
+			c.ContainsOutputCredential(h.Name) || c.ContainsOutputCredential(h.Value) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) registerDeliveries() {
 	const tag = "Deliveries"
 	read, write := perm(api.RoleViewer, "deliveries:read"), perm(api.RoleMember, "deliveries:write")
@@ -542,6 +556,45 @@ func (s *Server) registerDeliveries() {
 			}
 			return out(detail), nil
 		}, describe("Each attempt records the request that was sent (masked like the event detail: credential headers, credential-like query parameters and the headers that the endpoint redacts), the response status, headers and a bounded copy of the response body, or the classified transport error."))
+
+	type receiverIn struct {
+		IDIn
+		AttemptID string `path:"attempt_id" format:"uuid"`
+	}
+	type receiverResult struct {
+		Status    *int          `json:"status,omitempty"`
+		Headers   []api.Header  `json:"headers"`
+		Body      api.EventBody `json:"body"`
+		ErrorKind string        `json:"error_kind,omitempty"`
+		Error     string        `json:"error,omitempty"`
+	}
+	reg(s, http.MethodGet, "/deliveries/{id}/attempts/{attempt_id}/receiver", "reveal-delivery-receiver", tag, "Reveal a retained receiver response", perm(api.RoleAdmin, "receiver-results:reveal"),
+		func(ctx context.Context, in *receiverIn) (*Out[receiverResult], error) {
+			p := mustPrincipal(ctx)
+			if !p.HasScope("deliveries:read") || !p.HasScope("events:read") || !canReveal(p) {
+				return nil, errForbidden("Receiver disclosure requires delivery and source-event access.")
+			}
+			if _, err := s.store.GetDelivery(ctx, p.WorkspaceID, in.ID); err != nil {
+				return nil, s.mapStoreErr(err, "delivery")
+			}
+			source, err := s.store.HistoricalAttemptSource(ctx, p.WorkspaceID, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "source event")
+			}
+			if err := s.audit(ctx, "delivery.receiver_reveal", "delivery", in.ID, map[string]any{"attempt_id": in.AttemptID}); err != nil {
+				return nil, err
+			}
+			r, err := s.store.ReceiverEvidence(ctx, p.WorkspaceID, in.ID, in.AttemptID)
+			if err != nil || source.Protected || !receiverResultSafe(source.Credentials, r.ResponseHeaders, r.ResponseBody, r.ErrorMessage) {
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return nil, s.mapStoreErr(err, "receiver evidence")
+				}
+				return nil, newError(http.StatusConflict, "evidence_unavailable", "Receiver evidence is unavailable for disclosure.")
+			}
+			body := displayBody(r.ResponseBody, false)
+			body.Truncated = r.ResponseTruncated
+			return out(receiverResult{Status: r.ResponseStatus, Headers: r.ResponseHeaders, Body: body, ErrorKind: r.ErrorKind, Error: r.ErrorMessage}), nil
+		})
 
 	reg(s, http.MethodGet, "/deliveries/{id}/request", "preview-delivery-request", tag, "Render the request of a delivery", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.RequestPreview], error) {

@@ -61,7 +61,7 @@ func approvedPath(template, path string) bool {
 }
 func approvable(id string) bool {
 	switch id {
-	case "create-endpoint", "send-to-endpoint", "retry-delivery", "create-replay", "create-mock", "create-mock-rule", "run-test-suite", "create-destination", "update-destination", "create-route", "update-route", "create-test-case":
+	case "create-endpoint", "send-to-endpoint", "retry-delivery", "create-replay", "create-mock", "create-mock-rule", "run-test-suite", "create-destination", "update-destination", "create-route", "update-route", "create-test-case", "test-auth-profile":
 		return true
 	}
 	return false

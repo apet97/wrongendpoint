@@ -14,6 +14,11 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /alert-rules/{id} (get-alert-rule): Read an alert rule
 - PUT /alert-rules/{id} (replace-alert-rule): Replace an alert rule
 - GET /audit-log (list-audit-log): List administrative audit entries
+- GET /auth-profiles (list-auth-profiles): List auth profiles
+- POST /auth-profiles (create-auth-profile): Create an auth profile
+- PATCH /auth-profiles/{id} (update-auth-profile): Update an auth profile
+- POST /auth-profiles/{id}/revoke (revoke-auth-profile): Revoke an auth profile
+- POST /auth-profiles/{id}/test-destination (test-auth-profile): Test a verified destination with an auth profile
 - POST /auth/demo (start-demo): Start an isolated demo session
 - POST /auth/login (log-in): Sign in
 - POST /auth/logout (log-out): Sign out
@@ -29,6 +34,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /auth/setup (setup-instance): Create the first instance administrator
 - GET /deliveries (list-deliveries): List deliveries
 - GET /deliveries/{id} (get-delivery): Get a delivery with its attempt history
+- GET /deliveries/{id}/attempts/{attempt_id}/receiver (reveal-delivery-receiver): Reveal a retained receiver response
 - POST /deliveries/{id}/cancel (cancel-delivery): Cancel a pending or running delivery
 - GET /deliveries/{id}/diagnosis (diagnose-delivery): Explain a delivery failure or claim gate
 - GET /deliveries/{id}/request (preview-delivery-request): Render the request of a delivery
@@ -38,8 +44,11 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - DELETE /destinations/{id} (delete-destination): Delete a destination and its delivery history
 - GET /destinations/{id} (get-destination): Get a destination with its health
 - PATCH /destinations/{id} (update-destination): Update, pause, resume or archive a destination
+- DELETE /destinations/{id}/operator-attestation (revoke-destination-attestation): Revoke an operator destination proof
+- PUT /destinations/{id}/operator-attestation (attest-destination): Install an operator proof for destination tests
 - POST /destinations/{id}/test (test-destination): Send a test request to a destination
 - POST /destinations/{id}/verify (verify-destination): Verify ownership of a destination
+- POST /effects/{id}/reconcile (reconcile-effect): Resolve a held effect with independent receiver evidence
 - GET /endpoints (list-endpoints): List webhook endpoints
 - POST /endpoints (create-endpoint): Create a webhook endpoint
 - DELETE /endpoints/{id} (delete-endpoint): Delete a webhook endpoint and its events
@@ -50,6 +59,12 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /endpoints/{id}/secrets (add-endpoint-secret): Add a signing secret
 - DELETE /endpoints/{id}/secrets/{secret_id} (delete-endpoint-secret): Remove a signing secret
 - POST /endpoints/{id}/send (send-to-endpoint): Submit a request to an endpoint
+- GET /environment-secrets (list-environment-secrets): List credential references
+- POST /environment-secrets (create-environment-secret): Create a credential reference
+- POST /environment-secrets/{id}/revoke (revoke-environment-secret): Revoke a credential reference
+- POST /environment-secrets/{id}/rotate (rotate-environment-secret): Replace the credential and invalidate prior profile references
+- GET /environments (list-environments): List environments
+- POST /environments (create-environment): Create an environment
 - GET /events (list-events): List captured events
 - POST /events/delete (delete-events): Delete several events
 - DELETE /events/{id} (delete-event): Delete an event
@@ -82,6 +97,9 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /mocks/{id}/rules/{rule_id} (get-mock-rule): Get a mock rule
 - PATCH /mocks/{id}/rules/{rule_id} (update-mock-rule): Update a mock rule
 - POST /mocks/{id}/verify (verify-mock-requests): Verify that expected requests were received
+- DELETE /portable-reviews/{kind}/{id} (revoke-portable-resource): Revoke approval for a portable resource
+- GET /portable-reviews/{kind}/{id} (inspect-portable-resource): Inspect the exact bytes eligible for portable export
+- PUT /portable-reviews/{kind}/{id} (approve-portable-resource): Approve this reviewed resource revision for portable export
 - POST /previews/destinations (offline-create-destination): Validate without writing or resolving destinations
 - POST /previews/destinations/{id} (offline-update-destination): Validate without writing or resolving destinations
 - POST /previews/endpoints (offline-create-endpoint): Validate without writing or resolving destinations

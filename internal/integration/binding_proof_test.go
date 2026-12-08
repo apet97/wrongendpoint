@@ -1,14 +1,72 @@
 package integration
 
 import (
+	"crypto/ed25519"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
+
+func TestBindingProofOperatorAttestationPermitsOnlyBoundTests(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) {
+		c.DestinationVerification, c.DestinationAttestationKey = "required", pub
+	}})
+	sink := newSink(t)
+	id := f.destination("attested receiver", sink.URL+"/bound", nil)
+	var generation string
+	var revision int64
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT bootstrap_generation::text,dispatch_version FROM execution_cutover,destinations WHERE id=$1`, id).Scan(&generation, &revision); err != nil {
+		t.Fatal(err)
+	}
+	p := store.DestinationAttestation{WorkspaceID: f.c.Workspace, ID: id, URL: sink.URL + "/bound", Revision: revision,
+		Generation: generation, Protocol: "http", Action: "destination.test", ExpiresAt: time.Now().Add(time.Minute)}
+	base := "/destinations/" + id
+	attest := func(doc store.DestinationAttestation, signer ed25519.PrivateKey) *testutil.Resp {
+		return f.c.Do(http.MethodPut, base+"/operator-attestation", map[string]string{"evidence": string(signFixtureDocument(t, signer, doc))})
+	}
+	_, wrong, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attest(p, wrong).Want(422)
+	stale := p
+	stale.ExpiresAt = time.Now().Add(-time.Minute)
+	attest(stale, key).Want(404)
+	modified := p
+	modified.URL = sink.URL + "/other"
+	attest(modified, key).Want(404)
+	f.c.Post(base+"/test", nil).Want(409)
+	if sink.Count() != 0 {
+		t.Fatal("denied attestations reached the receiver")
+	}
+	attest(p, key).Want(204)
+	attest(p, key).Want(404)
+	f.c.Post(base+"/test", nil).Want(200)
+	e, capture := f.endpoint(nil)
+	f.route(e, []string{id}, nil)
+	_, event := send(t, capture, "outside attested action", nil)
+	if n := countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, event); n != 0 {
+		t.Fatal("test proof authorized route execution")
+	}
+	probe := f.c.Post("/tokens", map[string]any{"name": "bound test", "scopes": []string{"destinations:write"}}).Want(201).Str("secret")
+	other := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role, c.DestinationVerification = "api", "required" }})
+	other.NewClient().WithToken(probe).Post(base+"/test", nil).Want(409)
+	f.c.Delete(base + "/operator-attestation").Want(204)
+	f.c.Post(base+"/test", nil).Want(409)
+	if requests := sink.Requests(); len(requests) != 1 || requests[0].Path != "/bound" {
+		t.Fatal("proof change, revocation or another action reached the receiver")
+	}
+}
 
 func TestBindingProofRevocationAndExpiry(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.DestinationVerification = "required" }})

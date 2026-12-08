@@ -54,6 +54,7 @@ type HMACPolicy struct {
 type Secret struct {
 	ID         string
 	Value      string `json:"-"`
+	UseClass   string
 	Generation int64
 	ExpiresAt  *time.Time
 }
@@ -76,6 +77,7 @@ type Outcome struct {
 	Tolerance               int        `json:"tolerance_seconds,omitempty"`
 	MatchedSecretID         string     `json:"matched_secret_id,omitempty" doc:"Identifier of the secret that produced a matching signature."`
 	MatchedSecretGeneration int64      `json:"matched_secret_generation,omitempty" doc:"Stored key generation used at verification."`
+	MatchedSecretUseClass   string     `json:"matched_secret_use_class,omitempty" doc:"Capability class of the key that verified the request."`
 	MatchedSecretExpiresAt  *time.Time `json:"matched_secret_expires_at,omitempty" doc:"Key expiry at the time of verification."`
 	SecretsTried            int        `json:"secrets_tried,omitempty"`
 }
@@ -425,6 +427,7 @@ func Verify(cfg Policy, secrets []Secret, req Request, now time.Time) Outcome {
 		for _, got := range candidates {
 			if hmac.Equal(want, got) && res.MatchedSecretID == "" {
 				res.MatchedSecretID = s.ID
+				res.MatchedSecretUseClass = s.UseClass
 				res.MatchedSecretGeneration = s.Generation
 				res.MatchedSecretExpiresAt = s.ExpiresAt
 				res.Status = StatusValid

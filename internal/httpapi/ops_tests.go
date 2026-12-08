@@ -468,7 +468,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"test_case_id": tc.ID, "dispatch_version": d.DispatchVersion}); err != nil {
 			return nil, err
 		}
-		if err := s.store.CheckDestinationDispatch(ctx, ws, d); err != nil {
+		if err := s.store.ReserveDestinationTransmission(ctx, ws, d.ID, d.DispatchVersion, "destination.test"); err != nil {
 			return nil, s.mapStoreErr(err, "destination binding")
 		}
 		run.ResponseProtected = storedHeaders || s.protectedDestinationTest(outReq.URL, sendHeaders, destAuth)

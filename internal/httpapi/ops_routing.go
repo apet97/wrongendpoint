@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -102,7 +103,7 @@ func originOf(raw string) string {
 			port = "443"
 		}
 	}
-	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 func (s *Server) invalidateRoutesOf(ctx context.Context, ws, destinationID string) {
@@ -419,6 +420,22 @@ func (s *Server) registerRouting() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
 			}
+			if endpoint := s.cfg.SelfReturnEndpoint(d.URL); endpoint != "" {
+				if !wauth.RoleAtLeast(p.Role, api.RoleAdmin) || !p.HasScope("routes:write") || !p.HasScope("endpoints:read") {
+					return nil, errForbidden("Local enrollment requires an administrator with route write and endpoint read access.")
+				}
+				err := s.atomic(ctx, func(ctx context.Context) error {
+					if err := s.store.EnrollReturnDestination(ctx, p.WorkspaceID, d); err != nil {
+						return s.mapStoreErr(err, "local endpoint binding")
+					}
+					return s.audit(ctx, "destination.verify", "destination", d.ID, map[string]any{"method": "local_enrollment", "endpoint_id": endpoint})
+				})
+				if err != nil {
+					return nil, err
+				}
+				s.invalidateRoutesOf(ctx, p.WorkspaceID, d.ID)
+				return out(api.DestinationVerification{Verified: true, Method: "local_enrollment", Detail: "Enrolled this workspace endpoint for authenticated route returns."}), nil
+			}
 			if err := s.audit(ctx, "destination.verify", "destination", d.ID, nil); err != nil {
 				return nil, err
 			}
@@ -437,7 +454,7 @@ func (s *Server) registerRouting() {
 				s.invalidateRoutesOf(ctx, p.WorkspaceID, d.ID)
 			}
 			return out(res), nil
-		}, describe("Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`; the destination must answer 2xx and return the destination's `verification_code` in the `X-WrongEndpoint-Verification` response header or in the response body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification` on the destination host. The code is never sent to the destination, so an echo service cannot pass."))
+		}, describe("Proves that you control the destination. WrongEndpoint sends `POST <url>` with the header `X-WrongEndpoint-Verification-Request: 1`. The destination must answer 2xx and return its verification code in the `X-WrongEndpoint-Verification` response header or body. Alternatively, serve the code at `/.well-known/wrongendpoint-verification`. For a configured self-return origin, a workspace administrator can enroll the exact return URL of an endpoint in the same workspace. That enrollment authorizes route returns."))
 
 	type testOut struct {
 		Status     int           `json:"status" doc:"HTTP status of the destination, or 0 for a failed request or protected receiver response."`
@@ -446,9 +463,16 @@ func (s *Server) registerRouting() {
 		Error      string        `json:"error,omitempty"`
 		Body       api.EventBody `json:"body"`
 	}
+	type testDestinationIn struct {
+		IDIn
+		Reveal bool `query:"reveal" doc:"Reveal the receiver response. Requires an administrator with receiver-results:reveal and destinations:read. Audited before dispatch."`
+	}
 	reg(s, http.MethodPost, "/destinations/{id}/test", "test-destination", tag, "Send a test request to a destination", write,
-		func(ctx context.Context, in *IDIn) (*Out[testOut], error) {
+		func(ctx context.Context, in *testDestinationIn) (*Out[testOut], error) {
 			p := mustPrincipal(ctx)
+			if in.Reveal && (!p.Allows(perm(api.RoleAdmin, "receiver-results:reveal")) || !p.HasScope("destinations:read")) {
+				return nil, errForbidden("Receiver disclosure requires an administrator with destination read and receiver reveal access.")
+			}
 			d, auth, err := s.store.DestinationForDispatch(ctx, p.WorkspaceID, in.ID, s.requireVerified())
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The destination")
@@ -468,14 +492,22 @@ func (s *Server) registerRouting() {
 			if err := s.audit(ctx, "destination.test", "destination", d.ID, map[string]any{"dispatch_version": d.DispatchVersion}); err != nil {
 				return nil, err
 			}
-			if err := s.store.CheckDestinationDispatch(ctx, p.WorkspaceID, d); err != nil {
+			if in.Reveal {
+				if err := s.audit(ctx, "destination.receiver_reveal", "destination", d.ID, map[string]any{"dispatch_version": d.DispatchVersion}); err != nil {
+					return nil, err
+				}
+			}
+			if err := s.store.ReserveDestinationTransmission(ctx, p.WorkspaceID, d.ID, d.DispatchVersion, "destination.test"); err != nil {
 				return nil, s.mapStoreErr(err, "destination binding")
 			}
 			protectedResponse := s.protectedDestinationTest(req.URL, send, auth)
 			start := time.Now()
 			resp, err := s.outbound.Do(ctx, outbound.Request{Method: req.Method, URL: req.URL, Headers: send, Body: body,
 				Timeout: time.Duration(d.TimeoutMs) * time.Millisecond, MaxResponseBytes: 16 << 10})
-			if protectedResponse {
+			credentials := s.cfg.DataCredentials()
+			if (protectedResponse && (!in.Reveal || resp == nil)) ||
+				(resp != nil && credentials.ContainsOutputCredential(string(resp.Body))) ||
+				(err != nil && credentials.ContainsOutputCredential(err.Error())) {
 				return out(testOut{ErrorKind: "protected_response", Error: "The request used protected credentials. Receiver output is withheld.", Body: displayBody(nil, false)}), nil
 			}
 			o := testOut{DurationMs: int(time.Since(start).Milliseconds()), Body: displayBody(nil, false)}

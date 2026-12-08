@@ -42,12 +42,17 @@ func observedCiphertextBindings(t *testing.T, f *fixture, binaryFields []string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	env := f.c.Post("/environments", map[string]string{"name": "Inventory"}).Want(201).Str("id")
+	ref := f.c.Post("/environment-secrets", map[string]any{
+		"environment_id": env, "name": "Inventory key", "auth": map[string]string{"type": "bearer", "token": "fixture-profile-token"},
+	}).Want(201).Str("id")
 	eventAAD := "event/v1/" + ws + "/" + event + "/"
 	probes := []struct {
 		writer string
 		box    *secrets.Box
 		aad    string
 	}{
+		{"internal/store.sealEnvironmentCredential", st.Box, "environment_secret:" + ws + ":" + ref},
 		{"internal/store.AddEndpointSecret", st.Box, "endpoint_secret:" + ws + ":" + ep},
 		{"internal/store.sealAuth", st.Box, "destination_auth:" + ws + ":" + dest},
 		{"internal/store.sealTestCaseHeaders", st.Box, "test_case_sensitive:" + ws + ":" + tc},

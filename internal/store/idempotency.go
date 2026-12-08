@@ -13,6 +13,7 @@ type IdempotentRequest struct {
 	RequestHash []byte
 	Status      *int
 	Response    []byte
+	EffectID    *string
 }
 
 type StartIdentity struct {
@@ -25,9 +26,9 @@ var ErrStartInProgress = errors.New("idempotent start is in progress")
 func (s *Store) LookupStart(ctx context.Context, start StartIdentity) (*IdempotentRequest, error) {
 	var rec IdempotentRequest
 	err := s.DB(ctx).QueryRow(ctx, `SELECT request_hash, status,
-		CASE WHEN coalesce(finished_at, created_at) > now() - interval '24 hours' THEN response END
+		CASE WHEN coalesce(finished_at, created_at) > now() - interval '24 hours' THEN response END,effect_id
 		FROM idempotency_keys WHERE workspace_id=$1 AND actor=$2 AND key=$3`,
-		start.WorkspaceID, start.Actor, start.Key).Scan(&rec.RequestHash, &rec.Status, &rec.Response)
+		start.WorkspaceID, start.Actor, start.Key).Scan(&rec.RequestHash, &rec.Status, &rec.Response, &rec.EffectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -35,6 +36,9 @@ func (s *Store) LookupStart(ctx context.Context, start StartIdentity) (*Idempote
 }
 
 func (s *Store) BeginIdempotent(ctx context.Context, start StartIdentity) (string, *IdempotentRequest, error) {
+	if err := s.checkExecution(ctx, s.DB(ctx)); err != nil {
+		return "", nil, err
+	}
 	generation := ids.New()
 	tag, err := s.DB(ctx).Exec(ctx, `INSERT INTO idempotency_keys(workspace_id, actor, key, request_hash, generation) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (workspace_id, actor, key) DO NOTHING`, start.WorkspaceID, start.Actor, start.Key, start.RequestHash, generation)

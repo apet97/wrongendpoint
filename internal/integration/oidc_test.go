@@ -37,6 +37,23 @@ func TestOIDCEgressRejectsDiscoveredPeer(t *testing.T) {
 	}
 }
 
+func TestOIDCEgressApprovedIssuerRefreshesPublishedKeys(t *testing.T) {
+	proxy := newSink(t)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	f, issuer := oidcEnv(t, false)
+	first := f.env.NewClient()
+	first.Post("/auth/oidc/complete", approveOIDC(t, first)).Want(200)
+	issuer.Set(oidcfixture.Options{Algorithm: "ES256", PublishedKey: true})
+	second := f.env.NewClient()
+	second.Post("/auth/oidc/complete", approveOIDC(t, second)).Want(200)
+	discovery, tokens, keys := issuer.Calls()
+	if discovery != 1 || tokens != 2 || keys != 2 || proxy.Count() != 0 {
+		t.Fatalf("OIDC discovery=%d token sends=%d JWKS queries=%d proxy=%d", discovery, tokens, keys, proxy.Count())
+	}
+}
+
 func oidcEnv(t *testing.T, signup bool) (*fixture, *oidcfixture.Issuer) {
 	t.Helper()
 	issuer, e := oidcfixture.Start()

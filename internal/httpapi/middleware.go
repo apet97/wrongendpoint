@@ -144,7 +144,7 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		}
 		ctx = huma.WithValue(ctx, approvalKey{}, use)
 	}
-	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-test-suite" || ctx.Operation().OperationID == "run-test-case" || ctx.Operation().OperationID == "send-to-endpoint" || ctx.Operation().OperationID == "create-replay" {
+	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-test-suite" || ctx.Operation().OperationID == "run-test-case" || ctx.Operation().OperationID == "test-auth-profile" || ctx.Operation().OperationID == "send-to-endpoint" || ctx.Operation().OperationID == "create-replay" {
 		recheck := func() error {
 			live, err := s.authenticate(r, !perm.Account, false)
 			if err != nil {

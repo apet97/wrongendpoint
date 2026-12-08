@@ -10,11 +10,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/apet97/wrongendpoint/internal/config"
 )
 
 type Policy struct {
@@ -26,7 +29,17 @@ type Policy struct {
 	AllowHosts       []string
 	AllowURLPrefixes []string
 	// Origin limits requests to one explicitly configured scheme, host and port.
-	Origin string
+	Origin             string
+	SelfReturnEndpoint func(rawURL string) string
+	SelfReturnHost     func(host, scheme string) bool
+	SelfReturnPeers    []netip.Prefix
+}
+
+const HeaderSelfReturn = "X-Wrongendpoint-Return-Envelope"
+
+func (p *Policy) internalReturn(u *url.URL) bool {
+	return p.SelfReturnHost != nil && p.SelfReturnHost(u.Host, u.Scheme) &&
+		strings.HasPrefix(path.Clean(u.Path)+"/", config.SelfReturnPath)
 }
 
 type BlockedError struct {
@@ -249,6 +262,14 @@ func origin(u *url.URL) string {
 	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
+func OriginOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return origin(u)
+}
+
 func (p *Policy) underAllowedPrefix(u *url.URL) bool {
 	raw := strings.ToLower(u.EscapedPath())
 	if strings.Contains(raw, "..") || strings.Contains(raw, "%2e") || strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(raw, "\\") || strings.Contains(raw, "//") {
@@ -266,7 +287,9 @@ func (p *Policy) underAllowedPrefix(u *url.URL) bool {
 	return false
 }
 
-func (p *Policy) control(network, address string, _ syscall.RawConn) error {
+type returnPeerKey struct{}
+
+func (p *Policy) control(ctx context.Context, network, address string, _ syscall.RawConn) error {
 	if !strings.HasPrefix(network, "tcp") {
 		return &BlockedError{Reason: "only TCP connections are permitted"}
 	}
@@ -276,6 +299,13 @@ func (p *Policy) control(network, address string, _ syscall.RawConn) error {
 	}
 	if err := p.CheckAddr(ap.Addr()); err != nil {
 		return err
+	}
+	if host, ok := ctx.Value(returnPeerKey{}).(string); ok {
+		ip := ap.Addr().Unmap().WithZone("")
+		literal, err := netip.ParseAddr(host)
+		if (err == nil && ip != literal.Unmap().WithZone("")) || (err != nil && !contains(p.SelfReturnPeers, ip)) {
+			return &BlockedError{Reason: "the resolved peer is outside the local enrollment"}
+		}
 	}
 	return p.checkPort(int(ap.Port()))
 }
@@ -289,8 +319,8 @@ type Client struct {
 func NewClient(policy Policy, userAgent string) *Client {
 	p := &policy
 	dialer := &net.Dialer{
-		Timeout: 10 * time.Second,
-		Control: p.control,
+		Timeout:        10 * time.Second,
+		ControlContext: p.control,
 	}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
@@ -324,12 +354,18 @@ func (c *Client) HTTPClient(timeout time.Duration) *http.Client {
 }
 
 func (t guardedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if _, err := t.client.policy.CheckURL(r.URL.String()); err != nil {
+	_, err := t.client.policy.CheckURL(r.URL.String())
+	if err == nil && t.client.policy.internalReturn(r.URL) {
+		err = &BlockedError{Reason: "an enrolled return needs an application transmission envelope"}
+	}
+	if err != nil {
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}
 		return nil, err
 	}
+	r = r.Clone(r.Context())
+	r.Header.Del(HeaderSelfReturn)
 	return t.client.roundTrip(r)
 }
 
@@ -362,6 +398,7 @@ type Request struct {
 	Body             []byte
 	Timeout          time.Duration
 	MaxResponseBytes int
+	ReturnEnvelope   string
 }
 
 type Response struct {
@@ -444,6 +481,10 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	if err != nil {
 		return nil, &Error{Kind: KindBlocked, Err: err}
 	}
+	if (c.policy.internalReturn(u) || req.ReturnEnvelope != "") && (req.ReturnEnvelope == "" ||
+		c.policy.SelfReturnEndpoint == nil || c.policy.SelfReturnEndpoint(req.URL) == "") {
+		return nil, &Error{Kind: KindBlocked, Err: &BlockedError{Reason: "an enrolled return needs an application transmission envelope"}}
+	}
 	timeout := req.Timeout
 	if timeout <= 0 || timeout > 2*time.Minute {
 		timeout = 30 * time.Second
@@ -462,10 +503,14 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	}
 	hreq.Header = make(http.Header, len(req.Headers)+1)
 	for _, h := range req.Headers {
-		if IsHopHeader(h[0]) {
+		if IsHopHeader(h[0]) || strings.EqualFold(h[0], HeaderSelfReturn) {
 			continue
 		}
 		hreq.Header.Add(h[0], h[1])
+	}
+	if req.ReturnEnvelope != "" {
+		hreq.Header.Set(HeaderSelfReturn, req.ReturnEnvelope)
+		ctx = context.WithValue(ctx, returnPeerKey{}, u.Hostname())
 	}
 	if hreq.Header.Get("User-Agent") == "" {
 		hreq.Header.Set("User-Agent", c.userAgent)
