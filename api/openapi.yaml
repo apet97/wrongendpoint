@@ -4777,6 +4777,19 @@ components:
         - actor_label
         - created_at
       type: object
+    TestRunRecovery:
+      additionalProperties: false
+      properties:
+        receiver_operation:
+          $ref: "#/components/schemas/ReceiverOperation"
+          description: Ledger disposition when a test result is unavailable.
+        test_case_id:
+          format: uuid
+          type: string
+      required:
+        - test_case_id
+        - receiver_operation
+      type: object
     TestRunReport:
       additionalProperties: false
       properties:
@@ -4844,6 +4857,12 @@ components:
         passed:
           format: int64
           type: integer
+        recoveries:
+          items:
+            $ref: "#/components/schemas/TestRunRecovery"
+          type:
+            - array
+            - "null"
         runs:
           items:
             $ref: "#/components/schemas/TestRun"
@@ -4854,6 +4873,7 @@ components:
           enum:
             - passed
             - failed
+            - incomplete
           type: string
         total:
           format: int64
@@ -11408,7 +11428,7 @@ paths:
   /test-cases/{id}/run:
     post:
       description: |-
-        Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI.
+        Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers its saved result with tests:read, or returns the receiver operation when the result is unavailable. Tests with a url target run only from the CLI.
 
         Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: run-test-case
@@ -11439,8 +11459,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TestRun"
-          description: OK
+                oneOf:
+                  - $ref: "#/components/schemas/TestRun"
+                  - $ref: "#/components/schemas/TestRunRecovery"
+          description: A test result or the receiver operation when its result is unavailable.
         default:
           content:
             application/problem+json:

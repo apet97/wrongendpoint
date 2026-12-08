@@ -182,11 +182,15 @@ func settleSynchronousOwner(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery, 
 		return err
 	}
 	if o.NextStatus != "held" {
-		// Headerless clients can start another deliberate test after a known
-		// outcome. Keep the original identity for the retention window.
-		_, err := tx.Exec(ctx, `UPDATE idempotency_keys SET key='sync-retired:'||effect_id
-			WHERE workspace_id=$1 AND effect_id=$2 AND key LIKE 'sync-implicit:%'`, c.WorkspaceID, c.ID)
-		return err
+		return retireImplicitSynchronousStart(ctx, tx, c.WorkspaceID, c.ID)
 	}
 	return nil
+}
+
+// Keep the original identity for retention while releasing headerless clients
+// to start another deliberate test after settlement.
+func retireImplicitSynchronousStart(ctx context.Context, tx pgx.Tx, ws, effectID string) error {
+	_, err := tx.Exec(ctx, `UPDATE idempotency_keys SET key='sync-retired:'||effect_id
+		WHERE workspace_id=$1 AND effect_id=$2 AND key LIKE 'sync-implicit:%'`, ws, effectID)
+	return err
 }

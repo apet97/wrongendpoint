@@ -2168,7 +2168,7 @@ export interface paths {
         put?: never;
         /**
          * Run a test case
-         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI.
+         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers its saved result with tests:read, or returns the receiver operation when the result is unavailable. Tests with a url target run only from the CLI.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -4597,6 +4597,12 @@ export interface components {
             test_case_id?: string;
             test_name: string;
         };
+        TestRunRecovery: {
+            /** @description Ledger disposition when a test result is unavailable. */
+            receiver_operation: components["schemas"]["ReceiverOperation"];
+            /** Format: uuid */
+            test_case_id: string;
+        };
         TestRunReport: {
             /** Format: int64 */
             duration_ms: number;
@@ -4624,9 +4630,10 @@ export interface components {
             failed: number;
             /** Format: int64 */
             passed: number;
+            recoveries?: components["schemas"]["TestRunRecovery"][] | null;
             runs: components["schemas"]["TestRun"][] | null;
             /** @enum {string} */
-            status: "passed" | "failed";
+            status: "passed" | "failed" | "incomplete";
             /** Format: int64 */
             total: number;
         };
@@ -9916,13 +9923,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
+            /** @description A test result or the receiver operation when its result is unavailable. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TestRun"];
+                    "application/json": components["schemas"]["TestRun"] | components["schemas"]["TestRunRecovery"];
                 };
             };
             /** @description Error */

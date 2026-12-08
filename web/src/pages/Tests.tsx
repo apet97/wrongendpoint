@@ -1,6 +1,6 @@
 import { CheckCircle2, CircleSlash, FlaskConical, Play, Plus, Trash2, X, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { atLeast, call, errorMessage, useGet, useInvalidate, type Assertion, type SendResult, type TestCase, type TestRun, type TestSuiteResult } from '../api';
+import { atLeast, call, errorMessage, useGet, useInvalidate, type Assertion, type SendResult, type TestCase, type TestRun, type TestRunRecovery, type TestSuiteResult } from '../api';
 import { BodyView } from '../components/BodyView';
 import { CodeBlock, Dialog, Empty, ErrorState, Field, HttpStatus, Loading, Spinner, Tabs, VerificationBadge, confirm, toast, toastError } from '../components/ui';
 import { ago, dateTime, ms } from '../lib/format';
@@ -261,7 +261,7 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
   const invalidate = useInvalidate();
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [latest, setLatest] = useState<TestRun | null>(null);
+  const [latest, setLatest] = useState<TestRun | TestRunRecovery | null>(null);
   useEffect(() => setLatest(null), [id]);
   if (q.isPending) return <Loading />;
   if (q.isError) return <ErrorState error={q.error} />;
@@ -290,7 +290,8 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
   };
   const protectedHistory = hasProtectedHistory(t);
   const history = revealedHistory ?? runs.data?.items ?? [];
-  const shown = latest ?? t.last_run ?? history[0];
+  const recovery = latest && !('status' in latest) ? latest.receiver_operation : null;
+  const shown = latest && 'status' in latest ? latest : t.last_run ?? history[0];
   const revealHistory = async () => {
     setBusy(true);
     try {
@@ -362,7 +363,12 @@ function CaseDetail({ id, canWrite }: { id: string; canWrite: boolean }) {
           {canWrite && <button className="btn sm" disabled={busy} onClick={() => void revealHistory()}>Reveal run history (audited)</button>}
         </div>
       )}
-      {shown ? <RunResult run={shown} /> : (!protectedHistory || revealedHistory !== null) && <div className="notice">This test has not been run yet.</div>}
+      {recovery ? (
+        <div className="notice amber" role="status">
+          <span>Test result unavailable. Receiver operation {recovery.status}.</span>
+          <span className="mono" style={{ overflowWrap: 'anywhere' }}>{recovery.id}</span>
+        </div>
+      ) : shown ? <RunResult run={shown} /> : (!protectedHistory || revealedHistory !== null) && <div className="notice">This test has not been run yet.</div>}
       {history.length > 1 && (
         <div className="panel">
           <div className="panel-head">
@@ -398,13 +404,17 @@ function Cases({ selected, canWrite }: { selected?: string; canWrite: boolean })
   const [suite, setSuite] = useState<TestSuiteResult | null>(null);
   const [busy, setBusy] = useState(false);
   const items = q.data?.items ?? [];
+  const summarize = (result: TestSuiteResult) => {
+    const recovered = result.recoveries?.length ?? 0;
+    return `${result.passed} passed, ${result.failed} failed, ${result.errors} errors${recovered ? `, ${recovered} results unavailable` : ''}`;
+  };
   const runAll = async () => {
     setBusy(true);
     try {
       const res = await call('post', '/test-runs', { body: {} });
       setSuite(res);
       invalidate('/test-cases', '/test-runs');
-      toast(`${res.passed} passed, ${res.failed} failed, ${res.errors} errors.`, res.status === 'passed' ? 'ok' : 'error');
+      toast(`${summarize(res)}.`, res.status === 'passed' ? 'ok' : 'error');
     } catch (err) {
       toastError(err);
     } finally {
@@ -430,8 +440,8 @@ function Cases({ selected, canWrite }: { selected?: string; canWrite: boolean })
           )}
         </div>
         {suite && (
-          <div className={`banner ${suite.status === 'passed' ? 'blue' : 'red'}`} role="status">
-            Suite {suite.status}: {suite.passed} passed, {suite.failed} failed, {suite.errors} errors{!suite.runs?.some((run) => run.response_protected) && ` in ${ms(suite.duration_ms)}`}
+          <div className={`banner ${suite.status === 'passed' ? 'blue' : suite.status === 'failed' ? 'red' : ''}`} role="status">
+            Suite {suite.status}. {summarize(suite)}{!suite.recoveries?.length && !suite.runs?.some((run) => run.response_protected) && ` in ${ms(suite.duration_ms)}`}
           </div>
         )}
         <div className="pane-scroll">

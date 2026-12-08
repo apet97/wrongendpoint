@@ -850,6 +850,11 @@ type TestRun struct {
 	CreatedAt         time.Time          `json:"created_at"`
 }
 
+type TestRunRecovery struct {
+	TestCaseID        string            `json:"test_case_id" format:"uuid"`
+	ReceiverOperation ReceiverOperation `json:"receiver_operation" doc:"Ledger disposition when a test result is unavailable."`
+}
+
 type TestRunReport struct {
 	TestCaseID  string            `json:"test_case_id" format:"uuid"`
 	Status      string            `json:"status" enum:"passed,failed,error"`
@@ -866,13 +871,14 @@ type TestSuiteInput struct {
 }
 
 type TestSuiteResult struct {
-	Status     string    `json:"status" enum:"passed,failed"`
-	Total      int       `json:"total"`
-	Passed     int       `json:"passed"`
-	Failed     int       `json:"failed"`
-	Errors     int       `json:"errors"`
-	DurationMs int       `json:"duration_ms"`
-	Runs       []TestRun `json:"runs"`
+	Status     string            `json:"status" enum:"passed,failed,incomplete"`
+	Total      int               `json:"total"`
+	Passed     int               `json:"passed"`
+	Failed     int               `json:"failed"`
+	Errors     int               `json:"errors"`
+	DurationMs int               `json:"duration_ms"`
+	Runs       []TestRun         `json:"runs"`
+	Recoveries []TestRunRecovery `json:"recoveries,omitempty"`
 }
 
 type SchemaValidateInput struct {

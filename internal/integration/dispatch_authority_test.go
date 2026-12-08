@@ -206,13 +206,18 @@ func TestProtectedComputationProjectedPolicyHistory(t *testing.T) {
 	_, id := send(t, url, `{"later":"historical-marker"}`, nil)
 	tc := f.c.Post("/events/"+id+"/test-case", map[string]any{"target": api.TestTarget{Type: "destination", ID: f.destination("echo", sink.URL, nil)}}).Want(201).Str("id")
 	reader := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "reader", "scopes": []string{"tests:read"}}).Want(201).Str("secret"))
+	runner := f.c.WithToken(f.c.Post("/tokens", map[string]any{"name": "runner", "scopes": []string{"tests:read", "tests:write"}}).Want(201).Str("secret"))
+	runner.Headers = map[string]string{"Idempotency-Key": "projected-run-recovery"}
 	path := "/test-cases/" + tc
-	run := f.c.Post(path+"/run", map[string]any{}).Want(200)
+	run := runner.Post(path+"/run", map[string]any{}).Want(200)
 	if !bytes.Contains(run.Raw, []byte("historical-marker")) {
 		t.Fatal("fixture did not echo original visible value")
 	}
 	f.c.Patch("/endpoints/"+ep, map[string]any{"redaction": map[string]any{"json_fields": []string{"later"}}}).Want(200)
 	reader.Get("/test-runs/" + run.Str("id")).Want(403)
+	if recovered := runner.Post(path+"/run", map[string]any{}).Want(403); bytes.Contains(recovered.Raw, []byte("historical-marker")) || sink.Count() != 1 {
+		t.Fatal("same-key recovery bypassed the current source policy or sent a second request")
+	}
 	for _, p := range []string{"/test-runs", path, "/test-cases"} {
 		if bytes.Contains(reader.Get(p).Want(200).Raw, []byte("historical-marker")) {
 			t.Fatalf("historical result leaked on %s", p)

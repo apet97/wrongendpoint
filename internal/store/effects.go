@@ -166,7 +166,8 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 	if retry != nil {
 		destID, target, revision = retry.DestinationID, retry.URL, retry.DestinationRevision
 	}
-	tag, err := tx.Exec(ctx, `UPDATE deliveries d SET status=$5,completed_at=CASE WHEN $5<>'pending' THEN clock_timestamp() END,
+	var trigger string
+	err := tx.QueryRow(ctx, `UPDATE deliveries d SET status=$5,completed_at=CASE WHEN $5<>'pending' THEN clock_timestamp() END,
 		next_attempt_at=clock_timestamp(),updated_at=clock_timestamp(),effect_retry_until=CASE WHEN $5='pending' THEN $6::timestamptz END,
 		last_error='',last_error_kind='' WHERE d.workspace_id=$1 AND d.id=$2 AND ((d.effect_generation=$3 AND d.trigger='effect' AND $10='destination.test') OR
             (d.trigger='synchronous' AND d.synchronous_action=$10 AND $5<>'pending'
@@ -178,18 +179,23 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 		AND ($5<>'pending' OR (d.deadline_at>clock_timestamp() AND d.attempt_count<d.max_attempts AND d.destination_id=$7
 			AND d.destination_version=$8 AND EXISTS(SELECT FROM destinations dest WHERE (dest.workspace_id,dest.id)=(d.workspace_id,d.destination_id)
 			AND dest.dispatch_version=$8 AND dest.url=$9 AND NOT dest.paused AND dest.archived_at IS NULL
-			AND destination_proven(dest.verified_at,dest.verification_method,dest.proof_revision,dest.dispatch_version,dest.operator_proof_expires_at))))`,
+			AND destination_proven(dest.verified_at,dest.verification_method,dest.proof_revision,dest.dispatch_version,dest.operator_proof_expires_at))))
+		RETURNING d.trigger`,
 		receipt.WorkspaceID, receipt.EffectID, receipt.Generation, receipt.TransmissionID, status, receipt.ExpiresAt,
-		nullable(destID), revision, target, receipt.Action)
+		nullable(destID), revision, target, receipt.Action).Scan(&trigger)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrConflict
+	}
 	if err != nil {
 		return nil, err
-	}
-	if tag.RowsAffected() != 1 {
-		return nil, ErrConflict
 	}
 	if receipt.Action == "alert.send" {
 		if _, err := tx.Exec(ctx, `UPDATE alert_firings SET outcome=CASE WHEN $3='succeeded' THEN 'sent' ELSE 'blocked' END
             WHERE workspace_id=$1 AND id=$2`, receipt.WorkspaceID, receipt.EffectID, status); err != nil {
+			return nil, err
+		}
+	} else if trigger == "synchronous" {
+		if err := retireImplicitSynchronousStart(ctx, tx, receipt.WorkspaceID, receipt.EffectID); err != nil {
 			return nil, err
 		}
 	}

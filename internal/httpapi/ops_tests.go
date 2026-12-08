@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testkit"
 	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/danielgtaylor/huma/v2"
 )
 
 var testRunLimiter = netutil.NewKeyedLimiter(5, 100, 100_000)
@@ -215,6 +217,41 @@ func (s *Server) checkTestSource(ctx context.Context, tc *api.TestCase, original
 	return err
 }
 
+func (s *Server) authorizeCaptureHistory(ctx context.Context, tc *api.TestCase) error {
+	if tc.SourceEventID == nil {
+		return nil
+	}
+	if err := s.checkTestSource(ctx, tc, true); err != nil {
+		return err
+	}
+	return s.audit(ctx, "event.diagnose", "event", *tc.SourceEventID, map[string]any{"test_case_id": tc.ID})
+}
+
+func (s *Server) readTestRun(ctx context.Context, id string) (*api.TestRun, error) {
+	p := mustPrincipal(ctx)
+	if !p.Allows(perm(api.RoleViewer, "tests:read")) {
+		return nil, errForbidden("Reading a saved test result requires tests:read.")
+	}
+	r, err := s.store.GetTestRun(ctx, p.WorkspaceID, id)
+	if err != nil {
+		return nil, err
+	}
+	if !r.Shared && r.TestCaseID != nil {
+		tc, err := s.store.GetTestCase(ctx, p.WorkspaceID, *r.TestCaseID)
+		if err != nil {
+			return nil, s.mapStoreErr(err, "The test case")
+		}
+		if err := s.authorizeCaptureHistory(ctx, tc); err != nil {
+			return nil, err
+		}
+	}
+	r.ReceiverOperation, err = s.store.SynchronousOperation(ctx, p.WorkspaceID, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, s.mapStoreErr(err, "receiver operation")
+	}
+	return &r.TestRun, nil
+}
+
 // Re-evaluate all runs contributing to the response in one database snapshot.
 // originalIDs contains only runs whose original diagnostic was authorized and audited.
 func (s *Server) authorizeTestResults(ctx context.Context, runIDs, originalIDs []string) error {
@@ -300,18 +337,23 @@ func headerList(m map[string]string) []api.Header {
 }
 
 type executedTestCase struct {
-	*api.TestRun
-	persisted bool
+	run      *api.TestRun
+	recovery *api.TestRunRecovery
 }
 
 func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string) (*executedTestCase, error) {
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
-	recoverRun := func(op *api.ReceiverOperation) *executedTestCase {
-		run.ID, run.CreatedAt, run.ReceiverOperation = op.ID, op.CreatedAt, op
-		run.Status, run.Error = "error", "This receiver operation has already started. Its identity is available for recovery."
-		return &executedTestCase{TestRun: run}
+	recoverRun := func(op *api.ReceiverOperation) (*executedTestCase, error) {
+		saved, err := s.readTestRun(ctx, op.ID)
+		if err == nil {
+			return &executedTestCase{run: saved}, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, s.mapStoreErr(err, "The test run")
+		}
+		return &executedTestCase{recovery: &api.TestRunRecovery{TestCaseID: tc.ID, ReceiverOperation: *op}}, nil
 	}
 	identity := synchronousStart(p, key, "tests:write", tc.ID, false)
 	if key != "" || tc.Target.Type == "destination" {
@@ -320,7 +362,12 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			return nil, s.mapStoreErr(err, "receiver operation")
 		}
 		if prior != nil {
-			return recoverRun(prior), nil
+			return recoverRun(prior)
+		}
+	}
+	if protectedTestInput(tc) {
+		if err := s.authorizeCaptureHistory(ctx, tc); err != nil {
+			return nil, err
 		}
 	}
 	storedHeaders := tc.CaptureInput != "projected" && slices.ContainsFunc(tc.Request.Headers, func(h api.Header) bool { return h.Sensitive })
@@ -341,7 +388,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			return nil, err
 		}
 		saved.ReceiverOperation = run.ReceiverOperation
-		return &executedTestCase{TestRun: saved, persisted: true}, nil
+		return &executedTestCase{run: saved}, nil
 	}
 	if tc.CaptureInput == "projected" {
 		var err error
@@ -499,7 +546,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		run.ID, run.ReceiverOperation = result.Operation.ID, result.Operation
 		resp, err := result.Response, result.SendError
 		if resp == nil && err == nil {
-			return recoverRun(result.Operation), nil
+			return recoverRun(result.Operation)
 		}
 		if run.ResponseProtected {
 			fail("This request used protected credentials. Receiver output and assertions are withheld.")
@@ -548,23 +595,6 @@ var signatureHeaders = map[string]bool{
 func (s *Server) registerTests() {
 	const tag = "Testing"
 	read, write := perm(api.RoleViewer, "tests:read"), perm(api.RoleMember, "tests:write")
-
-	authorizeCaptureHistory := func(ctx context.Context, tc *api.TestCase) error {
-		if tc.SourceEventID == nil {
-			return nil
-		}
-		if err := s.checkTestSource(ctx, tc, true); err != nil {
-			return err
-		}
-		return s.audit(ctx, "event.diagnose", "event", *tc.SourceEventID, map[string]any{"test_case_id": tc.ID})
-	}
-
-	authorizeCaptureRun := func(ctx context.Context, tc *api.TestCase) error {
-		if protectedTestInput(tc) {
-			return authorizeCaptureHistory(ctx, tc)
-		}
-		return nil
-	}
 
 	reg(s, http.MethodGet, "/templates", "list-templates", tag, "List sample webhook payloads", read,
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.Template], error) {
@@ -968,7 +998,7 @@ func (s *Server) registerTests() {
 		}
 	}
 	reg(s, http.MethodPost, "/test-cases/{id}/run", "run-test-case", tag, "Run a test case", write,
-		func(ctx context.Context, in *runIn) (*Out[api.TestRun], error) {
+		func(ctx context.Context, in *runIn) (*Out[any], error) {
 			p := mustPrincipal(ctx)
 			if !testRunLimiter.Allow(p.WorkspaceID) {
 				return nil, newError(http.StatusTooManyRequests, "", "Too many test runs. Wait a moment.")
@@ -977,15 +1007,27 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			if err := authorizeCaptureRun(ctx, t); err != nil {
-				return nil, err
-			}
-			run, err := s.runTestCase(ctx, p, t, in.Body.Secret, in.Key)
+			execution, err := s.runTestCase(ctx, p, t, in.Body.Secret, in.Key)
 			if err != nil {
 				return nil, err
 			}
-			return out(*run.TestRun), nil
-		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Tests with a url target run only from the CLI."))
+			if execution.recovery != nil {
+				return out[any](execution.recovery), nil
+			}
+			return out[any](execution.run), nil
+		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers its saved result with tests:read, or returns the receiver operation when the result is unavailable. Tests with a url target run only from the CLI."),
+		func(op *huma.Operation) {
+			schemas := s.OpenAPI().Components.Schemas
+			op.Responses = map[string]*huma.Response{
+				"200": {
+					Description: "A test result or the receiver operation when its result is unavailable.",
+					Content: map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{OneOf: []*huma.Schema{
+						schemas.Schema(reflect.TypeFor[api.TestRun](), true, ""),
+						schemas.Schema(reflect.TypeFor[api.TestRunRecovery](), true, ""),
+					}}}},
+				},
+			}
+		})
 
 	type suiteIn struct {
 		Body api.TestSuiteInput
@@ -1056,14 +1098,16 @@ func (s *Server) registerTests() {
 				if err := s.checkDispatchAuthority(ctx); err != nil {
 					return nil, err
 				}
-				if err := authorizeCaptureRun(ctx, &cases[i]); err != nil {
-					return nil, err
-				}
-				run, err := s.runTestCase(ctx, p, &cases[i], "", "")
+				execution, err := s.runTestCase(ctx, p, &cases[i], "", "")
 				if err != nil {
 					return nil, err
 				}
-				if run.persisted {
+				if execution.recovery != nil {
+					res.Recoveries = append(res.Recoveries, *execution.recovery)
+					continue
+				}
+				run := execution.run
+				if !slices.Contains(runIDs, run.ID) {
 					runIDs = append(runIDs, run.ID)
 					if protectedTestInput(&cases[i]) {
 						originals = append(originals, run.ID)
@@ -1072,7 +1116,7 @@ func (s *Server) registerTests() {
 				if run.ResponseProtected {
 					protectedReceiver = true
 				}
-				res.Runs = append(res.Runs, *run.TestRun)
+				res.Runs = append(res.Runs, *run)
 				switch run.Status {
 				case "passed":
 					res.Passed++
@@ -1084,8 +1128,10 @@ func (s *Server) registerTests() {
 			}
 			if res.Failed+res.Errors > 0 {
 				res.Status = "failed"
+			} else if len(res.Recoveries) > 0 {
+				res.Status = "incomplete"
 			}
-			if !protectedReceiver {
+			if !protectedReceiver && len(res.Recoveries) == 0 {
 				res.DurationMs = int(time.Since(start).Milliseconds())
 			}
 			if err := s.authorizeTestResults(ctx, runIDs, originals); err != nil {
@@ -1111,7 +1157,7 @@ func (s *Server) registerTests() {
 				if err != nil {
 					return nil, s.mapStoreErr(err, "The test case")
 				}
-				if err := authorizeCaptureHistory(ctx, tc); err != nil {
+				if err := s.authorizeCaptureHistory(ctx, tc); err != nil {
 					return nil, err
 				}
 			}
@@ -1124,25 +1170,11 @@ func (s *Server) registerTests() {
 
 	reg(s, http.MethodGet, "/test-runs/{id}", "get-test-run", tag, "Get a test run", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.TestRun], error) {
-			ws := mustPrincipal(ctx).WorkspaceID
-			r, err := s.store.GetTestRun(ctx, ws, in.ID)
+			r, err := s.readTestRun(ctx, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test run")
 			}
-			if !r.Shared && r.TestCaseID != nil {
-				tc, err := s.store.GetTestCase(ctx, ws, *r.TestCaseID)
-				if err != nil {
-					return nil, s.mapStoreErr(err, "The test case")
-				}
-				if err := authorizeCaptureHistory(ctx, tc); err != nil {
-					return nil, err
-				}
-			}
-			r.ReceiverOperation, err = s.store.SynchronousOperation(ctx, ws, in.ID)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, s.mapStoreErr(err, "receiver operation")
-			}
-			return out(r.TestRun), nil
+			return out(*r), nil
 		})
 
 	type reportIn struct {

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,6 +123,81 @@ func TestLegacyAttemptDisclosurePassThroughProtectedSource(t *testing.T) {
 	response := f.c.WithToken(token).Get("/deliveries/" + d).Want(200)
 	if sink.Count() != 1 || bytes.Contains(response.Raw, []byte(hidden)) || bytes.Contains(response.Raw, []byte(`"response_status":202`)) {
 		t.Fatal("delivery-only reader received protected receiver output")
+	}
+}
+
+func TestSynchronousIntentRecoversPersistedTestResult(t *testing.T) {
+	for _, protected := range []bool{false, true} {
+		name := "passed"
+		if protected {
+			name = "protected"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, testutil.Options{})
+			sink := newSink(t)
+			var config map[string]any
+			if protected {
+				config = map[string]any{"auth": map[string]string{"type": "bearer", "token": "synthetic-recovery-credential"}}
+			}
+			dest := f.destination("saved test result", sink.URL, config)
+			tc := f.c.Post("/test-cases", map[string]any{
+				"name": "recover stored test result", "target": api.TestTarget{Type: "destination", ID: dest},
+				"request":    map[string]string{"method": "POST"},
+				"assertions": []map[string]string{{"type": "status", "value": "2xx"}},
+			}).Want(201).Str("id")
+			client := *f.c
+			client.Headers = map[string]string{"Idempotency-Key": ids.New()}
+			path := "/test-cases/" + tc + "/run"
+			var first, read, recovered api.TestRun
+			client.Post(path, map[string]any{}).Want(200).JSON(&first)
+			f.c.Get("/test-runs/" + first.ID).Want(200).JSON(&read)
+			client.Post(path, map[string]any{}).Want(200).JSON(&recovered)
+			if first.ResponseProtected != protected || !protected && (first.Status != "passed" || len(first.Results) != 1) {
+				t.Fatal("fixture did not persist the expected run")
+			}
+			if !reflect.DeepEqual(first, read) || !reflect.DeepEqual(read, recovered) || sink.Count() != 1 {
+				t.Fatal("same-key recovery did not return the stored run, or repeated the receiver request")
+			}
+		})
+	}
+}
+
+func TestSynchronousIntentReportsOperationWhenTestResultWasLost(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	var sends atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sends.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer sink.Close()
+	tc := destinationCase(f, f.destination("lost test result", sink.URL, nil))
+	path := "/test-cases/" + tc + "/run"
+	suite := api.TestSuiteInput{TestCaseIDs: []string{tc}}
+	sqlExec(f, `ALTER TABLE stored_test_runs ADD CONSTRAINT deny_test_run_storage CHECK(false) NOT VALID`)
+	f.c.Post(path, map[string]any{}).Want(500)
+	sqlExec(f, `ALTER TABLE stored_test_runs DROP CONSTRAINT deny_test_run_storage`)
+
+	held := f.c.Get("/effects/held").Want(200).Items()
+	if len(held) != 1 || sends.Load() != 1 {
+		t.Fatal("fixture did not leave one held operation after losing the test result")
+	}
+	id := held[0]["id"].(string)
+	f.c.Get("/test-runs/" + id).Want(404)
+	result := f.c.Post(path, map[string]any{}).Want(200).Map()
+	if result["status"] != nil || result["results"] != nil || result["error"] != nil ||
+		result["test_case_id"] != tc || !reflect.DeepEqual(result["receiver_operation"], held[0]) {
+		t.Fatal("recovery must return the held operation without inventing a test result")
+	}
+	summary := f.c.Post("/test-runs", suite).Want(200).Map()
+	recoveries, _ := summary["recoveries"].([]any)
+	if summary["status"] != "incomplete" || len(summary["runs"].([]any)) != 0 || summary["errors"] != float64(0) ||
+		len(recoveries) != 1 || !reflect.DeepEqual(recoveries[0], result) || sends.Load() != 1 {
+		t.Fatal("suite recovery treated an unavailable result as a test error or repeated the request")
 	}
 }
 
@@ -249,6 +325,65 @@ func TestSynchronousIntentChecksAuthorityAfterAuditWait(t *testing.T) {
 			(<-done).Want(403)
 			if sink.Count() != 0 || countRows(f, `SELECT count(*) FROM delivery_attempts WHERE transmission_reserved_at IS NOT NULL`) != 0 {
 				t.Fatal("a synchronous actor without current authority reached the receiver or consumed a send")
+			}
+		})
+	}
+}
+
+func TestSynchronousIntentReconciledHeaderlessTestCanStartAgain(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, disposition := range []string{"applied", "no_effect"} {
+		t.Run(disposition, func(t *testing.T) {
+			f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.EffectReceiptKey = pub }})
+			var sends atomic.Int32
+			sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if sends.Add(1) > 1 {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = conn.Close()
+			}))
+			defer sink.Close()
+			dest := f.destination("headerless reconciliation", sink.URL, nil)
+			path := "/destinations/" + dest + "/test"
+			send := func() api.ReceiverOperation {
+				t.Helper()
+				var body struct {
+					ReceiverOperation api.ReceiverOperation `json:"receiver_operation"`
+				}
+				f.c.Post(path, nil).Want(200).JSON(&body)
+				return body.ReceiverOperation
+			}
+			first := send()
+			if first.Status != "held" || first.TransmissionID == nil {
+				t.Fatal("fixture did not leave an ambiguous transmission")
+			}
+			receipt := store.EffectReceipt{WorkspaceID: f.c.Workspace, EffectID: first.ID, TransmissionID: *first.TransmissionID,
+				Generation: first.Generation, Action: first.Action, Disposition: disposition, ExpiresAt: time.Now().Add(time.Minute)}
+			settle := "/effects/" + first.ID + "/reconcile"
+			body := map[string]string{"evidence": string(signFixtureDocument(t, key, receipt))}
+			sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT deny_headerless_settlement CHECK(action<>'effect.reconcile') NOT VALID`)
+			f.c.Post(settle, body).Want(503)
+			if retry := send(); retry.ID != first.ID || retry.Status != "held" || sends.Load() != 1 {
+				t.Fatal("failed audit allowed a new headerless operation")
+			}
+			sqlExec(f, `ALTER TABLE audit_log DROP CONSTRAINT deny_headerless_settlement`)
+			f.c.Post(settle, body).Want(200)
+			if status := f.c.Get("/effects/" + first.ID).Want(200).Str("status"); status != "settled" && status != "cancelled" {
+				t.Fatal("receipt did not settle the original operation")
+			}
+			next := send()
+			if next.ID == first.ID || next.TransmissionID == nil || *next.TransmissionID == *first.TransmissionID ||
+				next.Status != "settled" || sends.Load() != 2 {
+				t.Fatal("a deliberate headerless request did not start exactly one new operation")
 			}
 		})
 	}

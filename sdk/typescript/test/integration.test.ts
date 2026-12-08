@@ -72,7 +72,7 @@ describe.skipIf(!baseUrl || !token)('against a live server', () => {
 
     const testCase = await we.events.toTestCase(sent.event_id, { name: 'sdk regression' });
     const run = await we.tests.run(testCase.id);
-    expect(run.status).toBe('passed');
+    expect(run).toMatchObject({ status: 'passed' });
 
     await we.mocks.delete(mock.id);
     await we.endpoints.update(endpoint.id, { archived: true });

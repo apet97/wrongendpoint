@@ -3,6 +3,7 @@ package integration
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
@@ -130,7 +131,10 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 		if len(ops) == 0 || slices.Contains(ops, "") {
 			t.Fatalf("unresolved audit operation in %s", dir)
 		}
-		for _, op := range ops {
+		// Multiple paths from one operation can reach the same audit statement.
+		// Keep multiplicity across distinct statements, even with equal actions.
+		slices.Sort(ops)
+		for _, op := range slices.Compact(ops) {
 			inv.audits = append(inv.audits, auditSite{operation: op, action: action, transactional: transactional})
 		}
 	}
@@ -222,6 +226,42 @@ func (inv *productInventory) scan(t *testing.T, file *ast.File, dir string, info
 		}
 		return true
 	})
+}
+
+func TestAuditInventoryCountsSitesPerOperation(t *testing.T) {
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, "audit.go", `package example
+		type server struct{}
+		func (s *server) audit(_ any, _ string) {}
+		func reg(_, _, _ any, _ string, _ func()) {}
+		func shared(s *server) {
+			s.audit(nil, "example.write")
+			s.audit(nil, "example.write")
+		}
+		func register(s *server, choice bool) {
+			reg(nil, nil, nil, "first", func() {
+				if choice { shared(s) } else { shared(s) }
+			})
+			reg(nil, nil, nil, "second", func() { shared(s) })
+		}
+	`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{}
+	if _, err := conf.Check("example", files, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	var inv productInventory
+	inv.scan(t, file, "internal/httpapi", info)
+	want := []auditSite{
+		{operation: "first", action: "example.write"}, {operation: "second", action: "example.write"},
+		{operation: "first", action: "example.write"}, {operation: "second", action: "example.write"},
+	}
+	if !slices.Equal(inv.audits, want) {
+		t.Fatalf("audit statements by operation: got %v, want %v", inv.audits, want)
+	}
 }
 
 func discoverProduct(t *testing.T) productInventory {
