@@ -1,0 +1,314 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/connectors"
+	"github.com/apet97/wrongendpoint/internal/connectors/brokers"
+	"github.com/apet97/wrongendpoint/internal/connectors/chat"
+	"github.com/apet97/wrongendpoint/internal/connectors/mail"
+	"github.com/apet97/wrongendpoint/internal/connectors/storage"
+	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/outbound"
+	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/pkg/api"
+)
+
+var connectorDrivers = []connectors.Driver{
+	connectors.HTTPAction(), connectors.PostgresAction(),
+	brokers.Kafka(), brokers.NATS(), brokers.MQTT(), brokers.AMQP(),
+	storage.S3(), mail.SMTP(),
+	chat.Slack(), chat.Pumble(), chat.Teams(), chat.Discord(),
+}
+
+func connectorDriver(action string) (connectors.Driver, bool) {
+	for _, d := range connectorDrivers {
+		if d.ID == action {
+			return d, true
+		}
+	}
+	return connectors.Driver{}, false
+}
+
+func connectorAllowed(p *auth.Principal, d connectors.Driver) bool {
+	return !p.IsDemo && p.HasScope(d.Scope)
+}
+
+func connectorMayInvoke(p *auth.Principal, d connectors.Driver) bool {
+	return connectorAllowed(p, d) && p.HasScope("connectors:invoke") && !p.ApprovalRequired &&
+		(!d.RequiresCredential || p.HasScope("auth-profiles:use"))
+}
+
+func (s *Server) connectorTargetAllowed(b connectors.Binding, d connectors.Driver) bool {
+	peer := b.Addr()
+	if !peer.IsValid() || len(b.Target) > 2048 || !d.ValidateBinding(b, s.outbound.Policy()) {
+		return false
+	}
+	u, err := url.Parse(b.Target)
+	if err != nil {
+		return false
+	}
+	for _, origin := range []*url.URL{s.cfg.BaseURL, s.cfg.IngestBaseURL} {
+		if origin != nil && config.MatchesAuthority(origin, u.Host) {
+			return false
+		}
+	}
+	if s.cfg.SelfReturnHost(u.Host, u.Scheme) {
+		return false
+	}
+	host, port, _ := net.SplitHostPort(s.cfg.ListenAddr)
+	listener, _ := netip.ParseAddr(host)
+	targetPort := u.Port()
+	if targetPort == "" {
+		switch u.Scheme {
+		case "http":
+			targetPort = "80"
+		case "https":
+			targetPort = "443"
+		}
+	}
+	if port != "" && targetPort == port &&
+		(listener.Unmap() == peer.Unmap() || peer.IsLoopback() && (host == "" || listener.IsUnspecified() || host == "localhost")) {
+		return false
+	}
+	return true
+}
+
+func (s *Server) registerConnectors() {
+	const tag = "Connectors"
+	read := perm(api.RoleMember, "connectors:read")
+	manage := perm(api.RoleAdmin, "connectors:manage")
+	invoke := perm(api.RoleMember, "connectors:invoke")
+	reg(s, http.MethodGet, "/connector-actions", "list-connector-actions", tag, "Discover permitted connector action versions", read,
+		func(ctx context.Context, _ *struct{}) (*Out[[]api.ConnectorAction], error) {
+			p := mustPrincipal(ctx)
+			actions := []api.ConnectorAction{}
+			for _, d := range connectorDrivers {
+				if connectorMayInvoke(p, d) {
+					actions = append(actions, d.ConnectorAction)
+				}
+			}
+			return out(actions), nil
+		})
+	reg(s, http.MethodGet, "/connectors", "list-connectors", tag, "List connector bindings", read,
+		func(ctx context.Context, _ *struct{}) (*Out[[]api.ConnectorBinding], error) {
+			p := mustPrincipal(ctx)
+			allowed := []string{}
+			for _, d := range connectorDrivers {
+				if connectorAllowed(p, d) {
+					allowed = append(allowed, d.ID)
+				}
+			}
+			rows, err := s.store.ListConnectorBindings(ctx, p.WorkspaceID, allowed)
+			return out(rows), s.mapStoreErr(err, "connector bindings")
+		})
+	type enrollment struct {
+		Body struct {
+			Evidence string `json:"evidence" minLength:"1" maxLength:"16384" doc:"Operator-signed connector.binding document."`
+		}
+	}
+	regAtomic(s, http.MethodPost, "/connectors", "enroll-connector", tag, "Enroll an operator-approved connector binding", manage,
+		func(ctx context.Context, in *enrollment) (*Out[api.ConnectorBinding], error) {
+			p := mustPrincipal(ctx)
+			var b connectors.Binding
+			if p.IsDemo || !p.HasScope("connectors:read") {
+				return nil, errForbidden("Connector enrollment requires connector read access.")
+			}
+			if db.VerifySignedDocument([]byte(in.Body.Evidence), s.cfg.DestinationAttestationKey, &b) != nil ||
+				b.Purpose != "connector.binding" || b.WorkspaceID != p.WorkspaceID || !ids.Valid(b.ID) ||
+				!ids.Valid(b.Generation) || b.RevokedAt != nil || strings.TrimSpace(b.Name) != b.Name || len(b.Name) < 1 || len(b.Name) > 100 ||
+				len(b.Resource) > 1024 || len(b.Qualifier) > 1024 ||
+				(b.SecretID == "" && (b.EnvironmentID != "" || b.SecretRevision != 0)) ||
+				(b.SecretID != "" && (!ids.Valid(b.SecretID) || !ids.Valid(b.EnvironmentID) || b.SecretRevision < 1)) {
+				return nil, errInvalid("evidence", "Supply an operator-signed binding for this workspace.")
+			}
+			d, ok := connectorDriver(b.Action)
+			if !ok || b.Version != d.Version || !connectorAllowed(p, d) || !s.connectorTargetAllowed(b, d) {
+				return nil, errInvalid("evidence", "The binding does not match a permitted action and target.")
+			}
+			if b.SecretID != "" && !p.HasScope("auth-profiles:use") {
+				return nil, errForbidden("The binding requires credential-use authority.")
+			}
+			credential, err := s.store.ConnectorCredential(ctx, b)
+			if err != nil {
+				return nil, s.connectorError(err)
+			}
+			if !d.CheckCredential(b, credential, s.outbound.Policy()) {
+				return nil, s.connectorError(store.ErrConnectorBinding)
+			}
+			row, err := s.store.CreateConnectorBinding(ctx, b)
+			if err != nil {
+				return nil, s.connectorError(err)
+			}
+			if err := s.audit(ctx, "connector.enroll", "connector", row.ID, map[string]any{"action": row.Action, "version": row.Version}); err != nil {
+				return nil, err
+			}
+			return out(*row), nil
+		}, status(http.StatusCreated), maxBody(24<<10))
+	regAtomic(s, http.MethodDelete, "/connectors/{id}", "revoke-connector", tag, "Revoke a connector binding", manage,
+		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+			if _, err := s.connectorReadBinding(ctx, in.ID); err != nil {
+				return nil, err
+			}
+			p := mustPrincipal(ctx)
+			if err := s.store.RevokeConnectorBinding(ctx, p.WorkspaceID, in.ID); err != nil {
+				return nil, s.connectorError(err)
+			}
+			return nil, s.audit(ctx, "connector.revoke", "connector", in.ID, nil)
+		}, status(http.StatusNoContent))
+	type historyIn struct {
+		IDIn
+		PageIn
+	}
+	reg(s, http.MethodGet, "/connectors/{id}/invocations", "list-connector-invocations", tag, "List protected connector receipts", read,
+		func(ctx context.Context, in *historyIn) (*Out[api.Page[api.ConnectorReceipt]], error) {
+			if _, err := s.connectorReadBinding(ctx, in.ID); err != nil {
+				return nil, err
+			}
+			p := mustPrincipal(ctx)
+			rows, err := s.store.ListConnectorReceipts(ctx, p.WorkspaceID, in.ID, string(p.Kind), p.ActorID(),
+				auth.RoleAtLeast(p.Role, api.RoleAdmin), in.PageIn.params())
+			return out(rows), s.connectorError(err)
+		})
+	type runIn struct {
+		IDIn
+		Key  string `header:"Idempotency-Key" required:"true" minLength:"1" maxLength:"200"`
+		Body api.ConnectorInvocation
+	}
+	reg(s, http.MethodPost, "/connectors/{id}/invocations", "invoke-connector", tag, "Invoke an approved connector once", invoke,
+		func(ctx context.Context, in *runIn) (*Out[api.ConnectorReceipt], error) {
+			receipt, err := s.invokeConnector(ctx, in.ID, in.Key, in.Body)
+			if err != nil {
+				return nil, err
+			}
+			return out(*receipt), nil
+		}, status(http.StatusOK), maxBody(416<<10))
+}
+
+func (s *Server) connectorReadBinding(ctx context.Context, id string) (*api.ConnectorBinding, error) {
+	p := mustPrincipal(ctx)
+	row, err := s.store.GetConnectorBinding(ctx, p.WorkspaceID, id)
+	if err != nil {
+		return nil, s.connectorError(err)
+	}
+	d, ok := connectorDriver(row.Action)
+	if !ok || !p.HasScope("connectors:read") || !connectorAllowed(p, d) {
+		return nil, errNotFound("connector binding")
+	}
+	return row, nil
+}
+
+func (s *Server) invokeConnector(ctx context.Context, id, key string, in api.ConnectorInvocation) (*api.ConnectorReceipt, error) {
+	p := mustPrincipal(ctx)
+	row, err := s.connectorReadBinding(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	d, _ := connectorDriver(row.Action)
+	if !connectorMayInvoke(p, d) {
+		return nil, errForbidden("Connector invocation requires the action and credential-use grants.")
+	}
+	if in.Action != row.Action || in.Version != row.Version || in.Version != d.Version {
+		return nil, errInvalid("action", "Select the action and version of the binding.")
+	}
+	byteCount, err := connectors.InputBytes(d.ConnectorAction, in.Input)
+	if err != nil {
+		return nil, s.connectorError(err)
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil, s.connectorError(err)
+	}
+	start := synchronousStart(p, key, "connectors:invoke", id+"\x00"+connectors.Digest(string(raw)), false)
+	start.Key = "connector:" + connectors.Digest(key)
+	var send connectors.Send
+	var credential *api.DestinationAuth
+	var expires time.Time
+	validate := func(ctx context.Context, b connectors.Binding) error {
+		if b.Action != in.Action || b.Version != in.Version || !s.connectorTargetAllowed(b, d) {
+			return store.ErrConnectorBinding
+		}
+		if b.SecretID != "" && !p.HasScope("auth-profiles:use") {
+			return errForbidden("The binding requires credential-use authority.")
+		}
+		var err error
+		send, err = d.Prepare(b, in.Input)
+		if err != nil {
+			return err
+		}
+		credential, err = s.store.ConnectorCredential(ctx, b)
+		if err != nil {
+			return err
+		}
+		if !d.CheckCredential(b, credential, s.outbound.Policy()) {
+			return store.ErrConnectorBinding
+		}
+		expires = b.ExpiresAt
+		return nil
+	}
+	audit := func(ctx context.Context, operation string) error {
+		return s.audit(ctx, "connector.invoke", "connector", id, map[string]any{"invocation_id": operation, "action": in.Action, "version": in.Version})
+	}
+	// Reserve a conservative ceiling for all supported encodings, including
+	// JSON escaping, MIME encoding and protocol framing.
+	claim, worker, receipt, err := s.store.BeginConnectorTransmission(ctx, start, id, 6*byteCount+8192+outbound.ConnectorResponseLimit, validate, audit)
+	if err != nil {
+		return nil, s.connectorError(err)
+	}
+	if claim == nil {
+		return receipt, nil
+	}
+	started := time.Now()
+	result := connectors.Rejected
+	if started.Before(claim.SendBy) {
+		deadline := claim.SendBy.Add(connectors.Timeout)
+		if expires.Before(deadline) {
+			deadline = expires
+		}
+		wire, cancel := context.WithDeadline(ctx, deadline)
+		result = send(wire, s.outbound, credential)
+		cancel()
+	}
+	outcome := store.AttemptOutcome{Status: "failed", NextStatus: "dead", ProtectedRequest: true, Duration: time.Since(started)}
+	switch result {
+	case connectors.Acknowledged:
+		outcome.Status, outcome.NextStatus, receipt.Status = "succeeded", "succeeded", "acknowledged"
+	case connectors.Rejected:
+		outcome.ErrorKind, receipt.Status = "rejected", "rejected"
+	case connectors.Unroutable:
+		outcome.ErrorKind, receipt.Status = "unroutable", "unroutable"
+	default:
+		outcome.NextStatus, outcome.ErrorKind, receipt.Status = "held", "ambiguous", "held"
+	}
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if applied, err := s.store.CompleteAttempt(settle, claim, worker, outcome); err != nil || !applied {
+		receipt.Status = "pending"
+	}
+	return receipt, nil
+}
+
+func (s *Server) connectorError(err error) error {
+	var problem *Error
+	switch {
+	case errors.As(err, &problem):
+		return problem
+	case errors.Is(err, connectors.ErrInput):
+		return errInvalid("input", err.Error())
+	case errors.Is(err, store.ErrConnectorBinding):
+		return newError(http.StatusConflict, "conflict", err.Error())
+	default:
+		return s.mapStoreErr(err, "connector binding")
+	}
+}

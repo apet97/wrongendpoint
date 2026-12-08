@@ -487,6 +487,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/connector-actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Discover permitted connector action versions
+         * @description Requires workspace role `member` or higher. API tokens need the `connectors:read` scope.
+         */
+        get: operations["list-connector-actions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List connector bindings
+         * @description Requires workspace role `member` or higher. API tokens need the `connectors:read` scope.
+         */
+        get: operations["list-connectors"];
+        put?: never;
+        /**
+         * Enroll an operator-approved connector binding
+         * @description Requires workspace role `admin` or higher. API tokens need the `connectors:manage` scope.
+         */
+        post: operations["enroll-connector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connectors/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a connector binding
+         * @description Requires workspace role `admin` or higher. API tokens need the `connectors:manage` scope.
+         */
+        delete: operations["revoke-connector"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connectors/{id}/invocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List protected connector receipts
+         * @description Requires workspace role `member` or higher. API tokens need the `connectors:read` scope.
+         */
+        get: operations["list-connector-invocations"];
+        put?: never;
+        /**
+         * Invoke an approved connector once
+         * @description Requires workspace role `member` or higher. API tokens need the `connectors:invoke` scope.
+         */
+        post: operations["invoke-connector"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deliveries": {
         parameters: {
             query?: never;
@@ -2764,6 +2852,67 @@ export interface components {
         ConfirmBody: {
             code: string;
         };
+        ConnectorAction: {
+            acknowledgement: string;
+            fields: components["schemas"]["ConnectorField"][] | null;
+            id: string;
+            label: string;
+            requires_credential: boolean;
+            scope: string;
+            /** Format: int64 */
+            version: number;
+        };
+        ConnectorBinding: {
+            action: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            /** Format: int64 */
+            version: number;
+        };
+        ConnectorField: {
+            label: string;
+            /** Format: int64 */
+            max_bytes: number;
+            name: string;
+            required: boolean;
+        };
+        ConnectorInput: {
+            data_base64?: string;
+            /** @description HTTP receiver header. It does not authorize another transmission. */
+            idempotency_key?: string;
+            key?: string;
+            object_key?: string;
+            /** @description UTF-8 body, JSON value, or message as described by the catalog. */
+            payload?: string;
+            subject?: string;
+            x_idempotency_key?: string;
+        };
+        ConnectorInvocation: {
+            action: string;
+            input: components["schemas"]["ConnectorInput"];
+            /** Format: int64 */
+            version: number;
+        };
+        ConnectorReceipt: {
+            action: string;
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            status: "pending" | "acknowledged" | "rejected" | "unroutable" | "held" | "cancelled";
+            /** Format: uuid */
+            transmission_id?: string;
+            /** Format: int64 */
+            version: number;
+        };
         ContextDelivery: {
             attempts: components["schemas"]["AttemptEvidence"][] | null;
             destination_id: string;
@@ -3245,6 +3394,10 @@ export interface components {
         Enrollment: {
             qr_png_base64: string;
             secret: string;
+        };
+        EnrollmentBody: {
+            /** @description Operator-signed connector.binding document. */
+            evidence: string;
         };
         Environment: {
             /** Format: uuid */
@@ -3916,6 +4069,12 @@ export interface components {
         PageAuditEntry: {
             has_more: boolean;
             items: components["schemas"]["AuditEntry"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageConnectorReceipt: {
+            has_more: boolean;
+            items: components["schemas"]["ConnectorReceipt"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
@@ -5878,6 +6037,202 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-connector-actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorAction"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorBinding"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "enroll-connector": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnrollmentBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorBinding"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-connector": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-connector-invocations": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageConnectorReceipt"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "invoke-connector": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorInvocation"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorReceipt"];
                 };
             };
             /** @description Error */

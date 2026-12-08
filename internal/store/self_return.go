@@ -44,7 +44,7 @@ func (s *Store) ReserveReturnTransmission(ctx context.Context, c *ClaimedDeliver
 		return "", ErrReturnDenied
 	}
 	r := &ReturnRequest{Endpoint: ep, Host: strings.ToLower(u.Host), Method: method, ContentType: strings.TrimSpace(contentType), Body: body, Envelope: ids.Token(32)}
-	ok, err := s.reserveDeliveryTransmission(ctx, c, workerID, true, r, rawURL, method)
+	ok, err := s.reserveDeliveryTransmission(ctx, c, workerID, true, r, rawURL, method, 0)
 	if err != nil || !ok {
 		return "", err
 	}

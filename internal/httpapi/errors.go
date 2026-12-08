@@ -81,7 +81,7 @@ func init() {
 	}
 	huma.NewErrorWithContext = func(ctx huma.Context, status int, msg string, errs ...error) huma.StatusError {
 		// Decoder errors may include the entire request, including the setup token and password.
-		if ctx != nil && ctx.Operation() != nil && (ctx.Operation().OperationID == "setup-instance" || ctx.Operation().OperationID == "create-environment-secret" || ctx.Operation().OperationID == "rotate-environment-secret") {
+		if ctx != nil && ctx.Operation() != nil && (ctx.Operation().OperationID == "setup-instance" || ctx.Operation().OperationID == "create-environment-secret" || ctx.Operation().OperationID == "rotate-environment-secret" || ctx.Operation().OperationID == "enroll-connector" || ctx.Operation().OperationID == "invoke-connector") {
 			errs = nil
 		}
 		e := newError(status, "", msg, errs...)

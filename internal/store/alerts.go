@@ -78,7 +78,7 @@ func (s *Store) ReserveAlerts(ctx context.Context, requireVerified bool) ([]Aler
 			case "destination_failing":
 				err = tx.QueryRow(ctx, `select consecutive_failures from destination_state where workspace_id=$1 and destination_id=$2`, r.WorkspaceID, r.SubjectDestinationID).Scan(&observed)
 			case "dead_letters_over":
-				err = tx.QueryRow(ctx, `select count(*) from deliveries where workspace_id=$1 and status='dead'`, r.WorkspaceID).Scan(&observed)
+				err = tx.QueryRow(ctx, `select count(*) from deliveries where workspace_id=$1 and connector_id IS NULL and status='dead'`, r.WorkspaceID).Scan(&observed)
 			case "queue_oldest_due_over":
 				err = tx.QueryRow(ctx, `select coalesce(floor(extract(epoch from (now()-min(next_attempt_at)))),0)::bigint from deliveries where workspace_id=$1 and status='pending' and next_attempt_at<=now()`, r.WorkspaceID).Scan(&observed)
 			}

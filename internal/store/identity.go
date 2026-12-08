@@ -161,8 +161,8 @@ func (s *Store) WorkspaceUsage(ctx context.Context, ws string) (*api.WorkspaceUs
 		(SELECT count(*) FROM endpoints WHERE workspace_id = w.id AND archived_at IS NULL)::int AS endpoint_count,
 		(SELECT count(*) FROM destinations WHERE workspace_id = w.id AND archived_at IS NULL)::int AS destination_count,
 		(SELECT count(*) FROM mocks WHERE workspace_id = w.id)::int AS mock_count,
-		(SELECT count(*) FROM deliveries WHERE workspace_id = w.id AND status IN ('pending', 'running')) AS pending_count,
-		(SELECT count(*) FROM deliveries WHERE workspace_id = w.id AND status = 'dead') AS dead_count
+		(SELECT count(*) FROM deliveries WHERE workspace_id = w.id AND connector_id IS NULL AND status IN ('pending', 'running')) AS pending_count,
+		(SELECT count(*) FROM deliveries WHERE workspace_id = w.id AND connector_id IS NULL AND status = 'dead') AS dead_count
 		FROM workspaces w JOIN workspace_usage u ON u.workspace_id = w.id WHERE w.id = $1`, ws)
 }
 

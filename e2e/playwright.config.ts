@@ -10,7 +10,11 @@ if (!path.isAbsolute(root) || !/^[\w-]{1,96}$/.test(owner) || !lstatSync(root).i
   throw new Error('Allocated fixture output and owner marker required');
 
 // Playwright clears outputDir at startup. Give it a newly created child only.
-const outputDir = mkdtempSync(path.join(root, 'playwright-'));
+const runDir = mkdtempSync(path.join(root, 'playwright-'));
+const outputDir = path.join(runDir, 'results');
+const connectorFixture = process.env.WE_E2E_CONNECTORS === '1';
+if (connectorFixture) process.env.WE_E2E_CONNECTOR_DESCRIPTOR ??= path.join(runDir, 'connectors.json');
+else delete process.env.WE_E2E_CONNECTOR_DESCRIPTOR;
 const port = Number(process.env.WE_E2E_PORT);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Allocated E2E port required');
 const engines = { chromium: devices['Desktop Chrome'], firefox: devices['Desktop Firefox'], webkit: devices['Desktop Safari'] };

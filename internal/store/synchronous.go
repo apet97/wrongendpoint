@@ -152,7 +152,13 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		      AND (NOT t.approval_required OR d.execution_approval IS NOT NULL)
 		      AND (NOT d.synchronous_reveal OR m.role IN ('admin','owner')
 		        AND (ARRAY['destinations:read','receiver-results:reveal']::text[] <@ t.scopes OR '*'=ANY(t.scopes)))
-		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes)) FOR SHARE OF t,u,m)
+		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes))
+		      AND (d.connector_id IS NULL OR EXISTS(SELECT FROM connector_bindings b
+		        WHERE (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
+		          AND ('*'=ANY(t.scopes) OR (
+		            ARRAY['connectors:read','connectors:'||split_part(b.action,'.',1)]::text[] <@ t.scopes
+		            AND (NOT b.document ? 'secret_id' OR 'auth-profiles:use'=ANY(t.scopes))))))
+		      FOR SHARE OF t,u,m)
 		  WHEN 'system' THEN d.synchronous_action='alert.send' AND EXISTS(SELECT FROM alert_firings a
 		    JOIN alert_rules r ON (r.workspace_id,r.id)=(a.workspace_id,a.rule_id)
 		    WHERE (a.workspace_id,a.id,a.destination_id)=(d.workspace_id,d.id,d.destination_id)
