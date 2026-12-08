@@ -1867,6 +1867,250 @@ export interface paths {
         patch: operations["update-project"];
         trace?: never;
     };
+    "/publishers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List publishing applications
+         * @description Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+         */
+        get: operations["list-publishers"];
+        put?: never;
+        /**
+         * Create a publishing application
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["create-publisher"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/customers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List publishing customers
+         * @description Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+         */
+        get: operations["list-publisher-customers"];
+        put?: never;
+        /**
+         * Create a publishing customer
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["create-publisher-customer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/customers/{customer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read customer subscriptions and delivery analytics
+         * @description Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+         */
+        get: operations["get-publisher-customer"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry a settled delivery with a customer deduplication contract
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["retry-publisher-delivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/customers/{customer_id}/portal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue or replace a customer portal credential
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["issue-subscriber-portal"];
+        /**
+         * Revoke a customer portal credential
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        delete: operations["revoke-subscriber-portal"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/customers/{customer_id}/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bind a verified destination and issue its signing key
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["create-publisher-subscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/publications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recent publication receipts
+         * @description Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+         */
+        get: operations["list-publications"];
+        put?: never;
+        /**
+         * Publish a catalog event
+         * @description Requires workspace role `member` or higher. API tokens need the `publishing:send` scope.
+         */
+        post: operations["publish-webhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/subscriptions/{subscription_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a subscription and retire its signing keys
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        delete: operations["revoke-publisher-subscription"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/subscriptions/{subscription_id}/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List active signing key metadata
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        get: operations["list-publisher-keys"];
+        put?: never;
+        /**
+         * Rotate a subscriber signing key
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["rotate-publisher-key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/subscriptions/{subscription_id}/keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Retire an overlap signing key
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        delete: operations["retire-publisher-key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/publishers/{id}/topics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List catalog topics
+         * @description Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+         */
+        get: operations["list-publisher-topics"];
+        put?: never;
+        /**
+         * Add a catalog topic
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["add-publisher-topic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/replays": {
         parameters: {
             query?: never;
@@ -2073,6 +2317,40 @@ export interface paths {
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
         post: operations["generate-signature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subscriber-portal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read subscriptions and analytics for the authenticated customer */
+        get: operations["get-subscriber-portal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subscriber-portal/subscriptions/{subscription_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Pause or enable a subscription for the authenticated customer */
+        put: operations["update-subscriber-subscription"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2312,6 +2590,249 @@ export interface paths {
          */
         post: operations["rotate-token"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnel-agent/{id}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enroll a CLI with locally consented service bindings */
+        post: operations["connect-tunnel-agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnel-agent/{id}/jobs/{job_id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Settle a reserved transmission under its current named session */
+        post: operations["report-tunnel-result"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnel-agent/{id}/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Renew the current lease and reserve at most one local transmission */
+        post: operations["poll-tunnel-agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List named tunnels and their leases
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tunnels:read` scope.
+         */
+        get: operations["list-named-tunnels"];
+        put?: never;
+        /**
+         * Create a named tunnel
+         * @description Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+         */
+        post: operations["create-named-tunnel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List approved local service bindings
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tunnels:read` scope.
+         */
+        get: operations["list-tunnel-bindings"];
+        put?: never;
+        /**
+         * Approve a fixed local service for a saved test or capture endpoint
+         * @description Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+         */
+        post: operations["create-tunnel-binding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/bindings/{binding_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a local service binding and cancel queued work for it
+         * @description Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+         */
+        delete: operations["revoke-tunnel-binding"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/bindings/{binding_id}/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue the bound saved test case
+         * @description Requires workspace role `member` or higher. API tokens need the `tunnels:execute` scope.
+         */
+        post: operations["start-tunnel-execution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/bindings/{binding_id}/mirror": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue a projected capture from the bound endpoint
+         * @description Requires workspace role `member` or higher. API tokens need the `tunnels:mirror` scope.
+         */
+        post: operations["start-tunnel-mirror"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/bindings/{binding_id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue a single enrolled return of a projected capture
+         * @description Requires workspace role `member` or higher. API tokens need the `tunnels:mirror` scope.
+         */
+        post: operations["start-tunnel-return"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue or replace a named tunnel enrollment credential
+         * @description Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+         */
+        post: operations["issue-tunnel-enrollment"];
+        /**
+         * Revoke enrollment and the current named session
+         * @description Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+         */
+        delete: operations["revoke-tunnel-enrollment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List local execution and mirror receipts
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tunnels:read` scope.
+         */
+        get: operations["list-tunnel-jobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tunnels/{id}/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel a local job before its transmission is reserved
+         * @description Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+         */
+        delete: operations["cancel-tunnel-job"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2743,6 +3264,21 @@ export interface components {
         };
         BeginOutBody: {
             authorization_url: string;
+        };
+        BindingRequest: {
+            /** @enum {string} */
+            action: "execute" | "mirror" | "return";
+            local_url: string;
+            /** @enum {string} */
+            method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+            name: string;
+            /** Format: uuid */
+            source_id: string;
+        };
+        CapabilityIssue: {
+            /** Format: date-time */
+            expires_at: string;
+            token: string;
         };
         CircuitBreaker: {
             /**
@@ -3295,6 +3831,7 @@ export interface components {
              *     endpoint_paused: Resume the endpoint before sending requests.
              *     error: Check the request ID with the operator.
              *     evidence_unavailable: Use independently retained receiver evidence if available.
+             *     execution_capacity: Wait for capacity or request a smaller operation.
              *     forbidden: Ask a workspace owner to review your access.
              *     fresh_session_required: Sign in again before changing account security.
              *     gone: Select a resource that is still available.
@@ -3305,6 +3842,7 @@ export interface components {
              *     insufficient_scope: Use a token with the required scope.
              *     internal_error: Give the request ID to the operator.
              *     invalid_approval_body: Provide the JSON request reviewed by the approver.
+             *     invalid_capability: Supply a current enrollment, tunnel session or subscriber credential.
              *     invalid_credentials: Check the sign-in credentials.
              *     invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
              *     invalid_oidc: Start single sign-on again in the same browser.
@@ -3331,8 +3869,10 @@ export interface components {
              *     reviewed_replay_required: Create a replay after reviewing the current destination and source projection.
              *     session_expired: Sign in again.
              *     session_required: Use a user session rather than an API token.
+             *     stale_tunnel_lease: Reconnect the named tunnel using its enrollment credential.
              *     timeout: Retry with backoff after checking the operation status.
              *     transform_failed: Correct the transformation and preview it again.
+             *     transmission_active: Wait until the current transmission window closes.
              *     unauthorized: Sign in or supply a valid bearer token.
              *     unavailable: Retry later with backoff.
              *     unsupported_media_type: Send a documented Content-Type.
@@ -3343,7 +3883,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "timeout" | "transform_failed" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -3654,6 +4194,10 @@ export interface components {
         Issued: {
             nonce: string;
         };
+        JobRequest: {
+            /** Format: uuid */
+            event_id?: string;
+        };
         LatencyStats: {
             /** Format: int64 */
             count: number;
@@ -3865,6 +4409,19 @@ export interface components {
             incomplete: boolean;
             passed: boolean;
         };
+        NamedInput: {
+            name: string;
+        };
+        NamedTunnel: {
+            /** Format: date-time */
+            expires_at?: string;
+            /** Format: int64 */
+            generation: number;
+            id: string;
+            name: string;
+            /** Format: date-time */
+            revoked_at?: string;
+        };
         NextAction: {
             operation_id: string;
             parameters: {
@@ -3992,6 +4549,10 @@ export interface components {
             /** @description Scopes granted by these credentials, before role checks. */
             scopes: string[] | null;
         };
+        PollRequest: {
+            /** Format: int64 */
+            generation: number;
+        };
         PortablePreview: {
             data: unknown;
             fingerprint: string;
@@ -4014,6 +4575,52 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+        };
+        Publication: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            delivery_count: number;
+            id: string;
+            topic: string;
+        };
+        PublishRequest: {
+            /** @description JSON text embedded verbatim as data in the outgoing message. */
+            payload: string;
+            topic: string;
+        };
+        Publisher: {
+            id: string;
+            name: string;
+        };
+        PublisherCustomer: {
+            id: string;
+            name: string;
+        };
+        PublisherDelivery: {
+            /** Format: int64 */
+            attempt_count: number;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            publication_id: string;
+            status: string;
+            subscription_id: string;
+        };
+        PublisherKey: {
+            /** Format: date-time */
+            active_until?: string;
+            id: string;
+        };
+        PublisherSubscription: {
+            customer_id: string;
+            deduplicates: boolean;
+            destination_id?: string;
+            enabled: boolean;
+            id: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            topic: string;
         };
         QueueStats: {
             /** Format: int64 */
@@ -4259,6 +4866,10 @@ export interface components {
             /** Format: int64 */
             revision: number;
         };
+        RotateRequest: {
+            /** Format: int64 */
+            overlap_seconds: number;
+        };
         RotateSecretRequest: {
             auth: components["schemas"]["DestinationAuth"];
             /** Format: int64 */
@@ -4465,6 +5076,10 @@ export interface components {
             /** @description Headers to attach to the request. */
             headers: components["schemas"]["Header"][] | null;
         };
+        SigningKeyIssue: {
+            id: string;
+            secret: string;
+        };
         SigningSpec: {
             hmac?: components["schemas"]["HMACPolicy"];
             message_id?: string;
@@ -4487,6 +5102,25 @@ export interface components {
              */
             op: "equals" | "prefix" | "suffix" | "contains" | "glob" | "regex";
             value: string;
+        };
+        SubscribeRequest: {
+            /** @description The customer deduplicates repeated requests using webhook-id. */
+            deduplicates: boolean;
+            /** Format: uuid */
+            destination_id: string;
+            topic: string;
+        };
+        SubscriberAnalytics: {
+            counts: {
+                [key: string]: number;
+            };
+            customer: components["schemas"]["PublisherCustomer"];
+            deliveries: components["schemas"]["PublisherDelivery"][] | null;
+            subscriptions: components["schemas"]["PublisherSubscription"][] | null;
+        };
+        SubscriptionIssue: {
+            key: components["schemas"]["SigningKeyIssue"];
+            subscription: components["schemas"]["PublisherSubscription"];
         };
         Template: {
             body: string;
@@ -4660,6 +5294,77 @@ export interface components {
             /** Format: int64 */
             succeeded: number;
         };
+        TopicRequest: {
+            topic: string;
+        };
+        TunnelBinding: {
+            action: string;
+            id: string;
+            local_url: string;
+            method: string;
+            name: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            source_id: string;
+            /** Format: date-time */
+            source_revision?: string;
+        };
+        TunnelConnect: {
+            bindings: components["schemas"]["TunnelConsent"][] | null;
+        };
+        TunnelConsent: {
+            /** @enum {string} */
+            action: "execute" | "mirror" | "return";
+            /** Format: uuid */
+            id: string;
+            local_url: string;
+            /** @enum {string} */
+            method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** Format: uuid */
+            source_id: string;
+        };
+        TunnelDispatch: {
+            assertions?: components["schemas"]["Assertion"][] | null;
+            attempt_id: string;
+            binding: components["schemas"]["TunnelConsent"];
+            body: string;
+            content_type: string;
+            /** Format: int64 */
+            generation: number;
+            headers?: components["schemas"]["Header"][] | null;
+            job_id: string;
+            return_envelope?: string;
+        };
+        TunnelJob: {
+            attempt_id?: string;
+            binding_id: string;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            /** Format: int64 */
+            response_status?: number;
+            status: string;
+        };
+        TunnelLease: {
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: int64 */
+            generation: number;
+            token: string;
+        };
+        TunnelPoll: {
+            dispatch?: components["schemas"]["TunnelDispatch"];
+        };
+        TunnelResult: {
+            /** Format: uuid */
+            attempt_id: string;
+            /** Format: int64 */
+            generation: number;
+            /** @enum {string} */
+            outcome: "succeeded" | "failed" | "ambiguous" | "denied";
+            /** Format: int64 */
+            response_status: number;
+        };
         UpdateMeRequest: {
             current_password?: string;
             name?: string;
@@ -4685,6 +5390,9 @@ export interface components {
         UpdateProjectRequest: {
             description?: string;
             name?: string;
+        };
+        UpdateRequest: {
+            enabled: boolean;
         };
         UpdateWorkspaceRequest: {
             /** @description Owner session only. Seal headers, query and body of new events; only their paths remain searchable. */
@@ -9145,6 +9853,571 @@ export interface operations {
             };
         };
     };
+    "list-publishers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publisher"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-publisher": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NamedInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publisher"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-publisher-customers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublisherCustomer"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-publisher-customer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NamedInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublisherCustomer"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-publisher-customer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                customer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriberAnalytics"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "retry-publisher-delivery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                customer_id: string;
+                delivery_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "issue-subscriber-portal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                customer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapabilityIssue"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-subscriber-portal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                customer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-publisher-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                customer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscribeRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionIssue"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-publications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "publish-webhook": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Publication"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-publisher-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-publisher-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublisherKey"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "rotate-publisher-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SigningKeyIssue"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "retire-publisher-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                subscription_id: string;
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-publisher-topics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "add-publisher-topic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TopicRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-replays": {
         parameters: {
             query?: {
@@ -9625,6 +10898,74 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SignatureOutput"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-subscriber-portal": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Subscriber followed by the issued portal credential. */
+                Authorization?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriberAnalytics"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "update-subscriber-subscription": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Subscriber followed by the issued portal credential. */
+                Authorization?: string;
+            };
+            path: {
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -10194,6 +11535,522 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["APIToken"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "connect-tunnel-agent": {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TunnelConnect"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelLease"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "report-tunnel-result": {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TunnelResult"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "poll-tunnel-agent": {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PollRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelPoll"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-named-tunnels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamedTunnel"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-named-tunnel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NamedInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NamedTunnel"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-tunnel-bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelBinding"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-tunnel-binding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelBinding"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-tunnel-binding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-tunnel-execution": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelJob"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-tunnel-mirror": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelJob"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-tunnel-return": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                binding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelJob"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "issue-tunnel-enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapabilityIssue"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-tunnel-enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-tunnel-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TunnelJob"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "cancel-tunnel-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

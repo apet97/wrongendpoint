@@ -112,7 +112,7 @@ func (c DataCredentials) platformToken(value string) bool {
 			return true
 		}
 	}
-	return ids.ContainsAPIToken(value) ||
+	return ids.ContainsControlCredential(value) ||
 		(value != "" && (value == c.metricsToken || value == c.setupToken))
 }
 

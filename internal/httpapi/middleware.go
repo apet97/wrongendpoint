@@ -104,7 +104,7 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		s.writeHumaError(ctx, newError(http.StatusInternalServerError, "", "An internal error occurred."))
 		return
 	}
-	if perm.Public {
+	if perm.Public || perm.Capability != "" {
 		next(ctx)
 		return
 	}

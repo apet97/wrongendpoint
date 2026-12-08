@@ -18,6 +18,9 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/rules"
 )
 
 type Policy struct {
@@ -33,6 +36,7 @@ type Policy struct {
 	SelfReturnEndpoint func(rawURL string) string
 	SelfReturnHost     func(host, scheme string) bool
 	SelfReturnPeers    []netip.Prefix
+	returnPublicPeer   bool
 }
 
 const HeaderSelfReturn = "X-Wrongendpoint-Return-Envelope"
@@ -303,7 +307,7 @@ func (p *Policy) control(ctx context.Context, network, address string, _ syscall
 	if host, ok := ctx.Value(returnPeerKey{}).(string); ok {
 		ip := ap.Addr().Unmap().WithZone("")
 		literal, err := netip.ParseAddr(host)
-		if (err == nil && ip != literal.Unmap().WithZone("")) || (err != nil && !contains(p.SelfReturnPeers, ip)) {
+		if (err == nil && ip != literal.Unmap().WithZone("")) || (err != nil && !p.returnPublicPeer && !contains(p.SelfReturnPeers, ip)) {
 			return &BlockedError{Reason: "the resolved peer is outside the local enrollment"}
 		}
 	}
@@ -580,4 +584,64 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) error {
 		}
 	}
 	return nil
+}
+
+// AgentServicePolicy restricts the local agent to an explicitly consented
+// numeric loopback service and a fixed request target. There is no DNS or
+// environment proxy fallback for service traffic.
+func AgentServicePolicy(raw string) (Policy, error) {
+	p := Policy{Mode: "local", Origin: raw}
+	u, err := p.CheckURL(raw)
+	if err != nil {
+		return Policy{}, err
+	}
+	addr, err := netip.ParseAddr(u.Hostname())
+	if err != nil || !addr.IsLoopback() || addr.Zone() != "" || u.Port() == "" || u.RawQuery != "" || u.ForceQuery ||
+		u.RawPath != "" || u.Path == "" || path.Clean(u.Path) != u.Path || strings.Contains(u.Path, "\\") ||
+		strings.HasPrefix(u.Path, "/internal/") || strings.HasPrefix(u.Path, "/api/") || strings.Contains(raw, "#") {
+		return Policy{}, &BlockedError{Reason: "agent services require an exact loopback IP, port and path"}
+	}
+	return p, nil
+}
+
+// AgentReturnPolicy permits the explicitly consented installation return
+// resource. TLS peer identity is required away from numeric loopback.
+func AgentReturnPolicy(raw string) (Policy, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.RawPath != "" || strings.Contains(raw, "#") {
+		return Policy{}, &BlockedError{Reason: "invalid designated return URL"}
+	}
+	ep, ok := strings.CutPrefix(u.Path, config.SelfReturnPath)
+	if !ok || !ids.Valid(ep) {
+		return Policy{}, &BlockedError{Reason: "invalid designated return endpoint"}
+	}
+	p := Policy{Origin: raw, RequireHTTPS: true}
+	ip, _ := netip.ParseAddr(u.Hostname())
+	if ip.IsLoopback() {
+		p.Mode, p.RequireHTTPS = "local", false
+	}
+	if _, err := p.CheckURL(raw); err != nil {
+		return Policy{}, err
+	}
+	p.SelfReturnEndpoint = func(candidate string) string {
+		if candidate == raw {
+			return ep
+		}
+		return ""
+	}
+	p.SelfReturnHost = func(host, scheme string) bool { return strings.EqualFold(host, u.Host) && scheme == u.Scheme }
+	// The normal public egress policy guards DNS results for HTTPS hosts.
+	// A numeric address is additionally checked against the dialed peer.
+	p.returnPublicPeer = true
+	return p, nil
+}
+
+// AgentHeaderAllowed admits end-to-end projected fields only. Agents repeat
+// this check before dispatching a grant received over their control channel.
+func AgentHeaderAllowed(name, value string) bool {
+	canon := http.CanonicalHeaderKey(name)
+	return rules.ValidHeaderName(name) && rules.ValidHeaderValue(value) && !IsHopHeader(canon) &&
+		!strings.HasPrefix(canon, "X-Wrongendpoint-") && canon != "Accept-Encoding" && canon != "Cookie" &&
+		canon != "Authorization" && !redact.IsSensitiveHeader(canon) && value != redact.Mask &&
+		!ids.ContainsControlCredential(value)
 }

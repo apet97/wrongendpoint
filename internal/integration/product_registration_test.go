@@ -74,11 +74,25 @@ var handlerAudits = []string{
 	"update-route route.update",
 	"update-workspace workspace.update",
 	"verify-destination destination.verify", "verify-destination destination.verify",
+	"create-publisher publisher.create", "add-publisher-topic publisher.topic_add",
+	"create-publisher-customer publisher.customer_create", "issue-subscriber-portal publisher.portal_issue",
+	"revoke-subscriber-portal publisher.portal_revoke", "create-publisher-subscription publisher.subscription_create",
+	"revoke-publisher-subscription publisher.subscription_revoke", "rotate-publisher-key publisher.key_rotate", "retire-publisher-key publisher.key_retire",
+	"publish-webhook publisher.publish", "retry-publisher-delivery publisher.delivery_retry",
+	"update-subscriber-subscription publisher.subscription_state",
+	"create-named-tunnel tunnel.create", "issue-tunnel-enrollment tunnel.enrollment_issue",
+	"revoke-tunnel-enrollment tunnel.revoke", "create-tunnel-binding tunnel.binding_create",
+	"revoke-tunnel-binding tunnel.binding_revoke", "start-tunnel-execution tunnel.job_start",
+	"start-tunnel-mirror tunnel.job_start", "start-tunnel-return tunnel.job_start",
+	"cancel-tunnel-job tunnel.job_cancel", "connect-tunnel-agent tunnel.connect",
+	"poll-tunnel-agent tunnel.dispatch", "report-tunnel-result tunnel.settle",
 }
 
 // Fields are keyed by the store operation that seals them. An event body can
 // also hold plaintext when workspace sealing is disabled.
 var ciphertextOwners = map[string][]string{
+	"internal/store.RotatePublisherKey":        {"publisher_signing_keys.ciphertext"},
+	"internal/store.Publish":                   {"publications.payload_ciphertext"},
 	"internal/store.sealEnvironmentCredential": {"environment_secrets.ciphertext"},
 	"internal/store.AddEndpointSecret":         {"endpoint_secrets.ciphertext"},
 	"internal/store.sealAuth":                  {"destinations.auth_ciphertext"},
@@ -98,6 +112,8 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/delivery.executePublication outbound.Request", "internal/delivery.executePublication outbound.Client.Do",
+	"internal/cli.dispatchTunnel outbound.Request", "internal/cli.dispatchTunnel outbound.Client.Do",
 	"internal/delivery.ExecuteProfileEffect outbound.Request",
 	"internal/delivery.ExecuteProfileEffect outbound.Client.Do",
 	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
@@ -117,4 +133,4 @@ var transportSites = []string{
 	"internal/httpapi.verifyOwnership outbound.Client.Do", "internal/httpapi.verifyOwnership outbound.Client.Do",
 }
 
-var configurationKinds = []string{"endpoint", "destination", "route", "mock", "mock_rule", "test_case"}
+var configurationKinds = []string{"endpoint", "destination", "route", "mock", "mock_rule", "test_case", "named_tunnel", "tunnel_binding"}

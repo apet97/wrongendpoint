@@ -523,6 +523,53 @@ components:
       required:
         - authorization_url
       type: object
+    BindingRequest:
+      additionalProperties: false
+      properties:
+        action:
+          enum:
+            - execute
+            - mirror
+            - return
+          type: string
+        local_url:
+          maxLength: 2048
+          type: string
+        method:
+          enum:
+            - GET
+            - HEAD
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        source_id:
+          format: uuid
+          type: string
+      required:
+        - local_url
+        - method
+        - action
+        - source_id
+        - name
+      type: object
+    CapabilityIssue:
+      additionalProperties: false
+      properties:
+        expires_at:
+          format: date-time
+          type: string
+        token:
+          type: string
+      required:
+        - token
+        - expires_at
+      type: object
     CircuitBreaker:
       additionalProperties: false
       properties:
@@ -1682,6 +1729,7 @@ components:
             endpoint_paused: Resume the endpoint before sending requests.
             error: Check the request ID with the operator.
             evidence_unavailable: Use independently retained receiver evidence if available.
+            execution_capacity: Wait for capacity or request a smaller operation.
             forbidden: Ask a workspace owner to review your access.
             fresh_session_required: Sign in again before changing account security.
             gone: Select a resource that is still available.
@@ -1692,6 +1740,7 @@ components:
             insufficient_scope: Use a token with the required scope.
             internal_error: Give the request ID to the operator.
             invalid_approval_body: Provide the JSON request reviewed by the approver.
+            invalid_capability: Supply a current enrollment, tunnel session or subscriber credential.
             invalid_credentials: Check the sign-in credentials.
             invalid_mfa: Check your authenticator time, or sign in again and use an unused recovery code.
             invalid_oidc: Start single sign-on again in the same browser.
@@ -1718,8 +1767,10 @@ components:
             reviewed_replay_required: Create a replay after reviewing the current destination and source projection.
             session_expired: Sign in again.
             session_required: Use a user session rather than an API token.
+            stale_tunnel_lease: Reconnect the named tunnel using its enrollment credential.
             timeout: Retry with backoff after checking the operation status.
             transform_failed: Correct the transformation and preview it again.
+            transmission_active: Wait until the current transmission window closes.
             unauthorized: Sign in or supply a valid bearer token.
             unavailable: Retry later with backoff.
             unsupported_media_type: Send a documented Content-Type.
@@ -1751,6 +1802,7 @@ components:
             - endpoint_paused
             - error
             - evidence_unavailable
+            - execution_capacity
             - forbidden
             - fresh_session_required
             - gone
@@ -1761,6 +1813,7 @@ components:
             - insufficient_scope
             - internal_error
             - invalid_approval_body
+            - invalid_capability
             - invalid_credentials
             - invalid_mfa
             - invalid_oidc
@@ -1787,8 +1840,10 @@ components:
             - reviewed_replay_required
             - session_expired
             - session_required
+            - stale_tunnel_lease
             - timeout
             - transform_failed
+            - transmission_active
             - unauthorized
             - unavailable
             - unsupported_media_type
@@ -2534,6 +2589,13 @@ components:
       required:
         - nonce
       type: object
+    JobRequest:
+      additionalProperties: false
+      properties:
+        event_id:
+          format: uuid
+          type: string
+      type: object
     LatencyStats:
       additionalProperties: false
       properties:
@@ -3010,6 +3072,37 @@ components:
         - incomplete
         - event_ids
       type: object
+    NamedInput:
+      additionalProperties: false
+      properties:
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+      required:
+        - name
+      type: object
+    NamedTunnel:
+      additionalProperties: false
+      properties:
+        expires_at:
+          format: date-time
+          type: string
+        generation:
+          format: int64
+          type: integer
+        id:
+          type: string
+        name:
+          type: string
+        revoked_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - generation
+      type: object
     NextAction:
       additionalProperties: false
       properties:
@@ -3372,6 +3465,16 @@ components:
         - scopes
         - operation_ids
       type: object
+    PollRequest:
+      additionalProperties: false
+      properties:
+        generation:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - generation
+      type: object
     PortablePreview:
       additionalProperties: false
       properties:
@@ -3435,6 +3538,123 @@ components:
         - name
         - description
         - created_at
+      type: object
+    Publication:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        delivery_count:
+          format: int64
+          type: integer
+        id:
+          type: string
+        topic:
+          type: string
+      required:
+        - id
+        - topic
+        - delivery_count
+        - created_at
+      type: object
+    PublishRequest:
+      additionalProperties: false
+      properties:
+        payload:
+          description: JSON text embedded verbatim as data in the outgoing message.
+          maxLength: 65536
+          type: string
+        topic:
+          maxLength: 80
+          minLength: 1
+          type: string
+      required:
+        - topic
+        - payload
+      type: object
+    Publisher:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
+      type: object
+    PublisherCustomer:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
+      type: object
+    PublisherDelivery:
+      additionalProperties: false
+      properties:
+        attempt_count:
+          format: int64
+          type: integer
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        publication_id:
+          type: string
+        status:
+          type: string
+        subscription_id:
+          type: string
+      required:
+        - id
+        - publication_id
+        - subscription_id
+        - status
+        - attempt_count
+        - created_at
+      type: object
+    PublisherKey:
+      additionalProperties: false
+      properties:
+        active_until:
+          format: date-time
+          type: string
+        id:
+          type: string
+      required:
+        - id
+      type: object
+    PublisherSubscription:
+      additionalProperties: false
+      properties:
+        customer_id:
+          type: string
+        deduplicates:
+          type: boolean
+        destination_id:
+          type: string
+        enabled:
+          type: boolean
+        id:
+          type: string
+        revoked_at:
+          format: date-time
+          type: string
+        topic:
+          type: string
+      required:
+        - id
+        - customer_id
+        - topic
+        - enabled
+        - deduplicates
       type: object
     QueueStats:
       additionalProperties: false
@@ -3973,6 +4193,17 @@ components:
       required:
         - revision
       type: object
+    RotateRequest:
+      additionalProperties: false
+      properties:
+        overlap_seconds:
+          format: int64
+          maximum: 86400
+          minimum: 0
+          type: integer
+      required:
+        - overlap_seconds
+      type: object
     RotateSecretRequest:
       additionalProperties: false
       properties:
@@ -4437,6 +4668,17 @@ components:
       required:
         - headers
       type: object
+    SigningKeyIssue:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        secret:
+          type: string
+      required:
+        - id
+        - secret
+      type: object
     SigningSpec:
       additionalProperties: false
       properties:
@@ -4491,6 +4733,63 @@ components:
       required:
         - op
         - value
+      type: object
+    SubscribeRequest:
+      additionalProperties: false
+      properties:
+        deduplicates:
+          description: The customer deduplicates repeated requests using webhook-id.
+          type: boolean
+        destination_id:
+          format: uuid
+          type: string
+        topic:
+          maxLength: 80
+          minLength: 1
+          type: string
+      required:
+        - destination_id
+        - topic
+        - deduplicates
+      type: object
+    SubscriberAnalytics:
+      additionalProperties: false
+      properties:
+        counts:
+          additionalProperties:
+            format: int64
+            type: integer
+          type: object
+        customer:
+          $ref: "#/components/schemas/PublisherCustomer"
+        deliveries:
+          items:
+            $ref: "#/components/schemas/PublisherDelivery"
+          type:
+            - array
+            - "null"
+        subscriptions:
+          items:
+            $ref: "#/components/schemas/PublisherSubscription"
+          type:
+            - array
+            - "null"
+      required:
+        - customer
+        - subscriptions
+        - deliveries
+        - counts
+      type: object
+    SubscriptionIssue:
+      additionalProperties: false
+      properties:
+        key:
+          $ref: "#/components/schemas/SigningKeyIssue"
+        subscription:
+          $ref: "#/components/schemas/PublisherSubscription"
+      required:
+        - subscription
+        - key
       type: object
     Template:
       additionalProperties: false
@@ -4933,6 +5232,206 @@ components:
         - failed
         - retries
       type: object
+    TopicRequest:
+      additionalProperties: false
+      properties:
+        topic:
+          maxLength: 80
+          minLength: 1
+          type: string
+      required:
+        - topic
+      type: object
+    TunnelBinding:
+      additionalProperties: false
+      properties:
+        action:
+          type: string
+        id:
+          type: string
+        local_url:
+          type: string
+        method:
+          type: string
+        name:
+          type: string
+        revoked_at:
+          format: date-time
+          type: string
+        source_id:
+          type: string
+        source_revision:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - local_url
+        - method
+        - action
+        - source_id
+      type: object
+    TunnelConnect:
+      additionalProperties: false
+      properties:
+        bindings:
+          items:
+            $ref: "#/components/schemas/TunnelConsent"
+          maxItems: 16
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - bindings
+      type: object
+    TunnelConsent:
+      additionalProperties: false
+      properties:
+        action:
+          enum:
+            - execute
+            - mirror
+            - return
+          type: string
+        id:
+          format: uuid
+          type: string
+        local_url:
+          maxLength: 2048
+          type: string
+        method:
+          enum:
+            - GET
+            - HEAD
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+          type: string
+        source_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - local_url
+        - method
+        - action
+        - source_id
+      type: object
+    TunnelDispatch:
+      additionalProperties: false
+      properties:
+        assertions:
+          items:
+            $ref: "#/components/schemas/Assertion"
+          type:
+            - array
+            - "null"
+        attempt_id:
+          type: string
+        binding:
+          $ref: "#/components/schemas/TunnelConsent"
+        body:
+          contentEncoding: base64
+          type: string
+        content_type:
+          type: string
+        generation:
+          format: int64
+          type: integer
+        headers:
+          items:
+            $ref: "#/components/schemas/Header"
+          type:
+            - array
+            - "null"
+        job_id:
+          type: string
+        return_envelope:
+          type: string
+      required:
+        - job_id
+        - attempt_id
+        - generation
+        - binding
+        - content_type
+        - body
+      type: object
+    TunnelJob:
+      additionalProperties: false
+      properties:
+        attempt_id:
+          type: string
+        binding_id:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        response_status:
+          format: int64
+          type: integer
+        status:
+          type: string
+      required:
+        - id
+        - binding_id
+        - status
+        - created_at
+      type: object
+    TunnelLease:
+      additionalProperties: false
+      properties:
+        expires_at:
+          format: date-time
+          type: string
+        generation:
+          format: int64
+          minimum: 1
+          type: integer
+        token:
+          type: string
+      required:
+        - token
+        - generation
+        - expires_at
+      type: object
+    TunnelPoll:
+      additionalProperties: false
+      properties:
+        dispatch:
+          $ref: "#/components/schemas/TunnelDispatch"
+      type: object
+    TunnelResult:
+      additionalProperties: false
+      properties:
+        attempt_id:
+          format: uuid
+          type: string
+        generation:
+          format: int64
+          minimum: 1
+          type: integer
+        outcome:
+          enum:
+            - succeeded
+            - failed
+            - ambiguous
+            - denied
+          type: string
+        response_status:
+          format: int64
+          maximum: 599
+          minimum: 0
+          type: integer
+      required:
+        - attempt_id
+        - generation
+        - outcome
+        - response_status
+      type: object
     UpdateMeRequest:
       additionalProperties: false
       properties:
@@ -5003,6 +5502,14 @@ components:
           maxLength: 100
           minLength: 1
           type: string
+      type: object
+    UpdateRequest:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+      required:
+        - enabled
       type: object
     UpdateWorkspaceRequest:
       additionalProperties: false
@@ -5350,6 +5857,21 @@ components:
       description: Browser session. Requires the X-WrongEndpoint-Workspace header for workspace operations.
       in: cookie
       name: we_session
+      type: apiKey
+    subscriberCapability:
+      description: Subscriber followed by a customer portal credential.
+      in: header
+      name: Authorization
+      type: apiKey
+    tunnelEnrollment:
+      description: Tunnel-Enrollment followed by a named tunnel enrollment credential.
+      in: header
+      name: Authorization
+      type: apiKey
+    tunnelSession:
+      description: Tunnel-Session followed by a current named tunnel session credential.
+      in: header
+      name: Authorization
       type: apiKey
 info:
   description: |
@@ -10490,6 +11012,669 @@ paths:
         - Projects
       x-required-role: member
       x-required-scope: workspace:admin
+  /publishers:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+      operationId: list-publishers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/Publisher"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List publishing applications
+      tags:
+        - Publishing
+      x-required-role: viewer
+      x-required-scope: publishing:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: create-publisher
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NamedInput"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Publisher"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create a publishing application
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/customers:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+      operationId: list-publisher-customers
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/PublisherCustomer"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List publishing customers
+      tags:
+        - Publishing
+      x-required-role: viewer
+      x-required-scope: publishing:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: create-publisher-customer
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NamedInput"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublisherCustomer"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create a publishing customer
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/customers/{customer_id}:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+      operationId: get-publisher-customer
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: customer_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberAnalytics"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read customer subscriptions and delivery analytics
+      tags:
+        - Publishing
+      x-required-role: viewer
+      x-required-scope: publishing:read
+  /publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/retry:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: retry-publisher-delivery
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: customer_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: path
+          name: delivery_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Retry a settled delivery with a customer deduplication contract
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/customers/{customer_id}/portal:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: revoke-subscriber-portal
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: customer_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke a customer portal credential
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: issue-subscriber-portal
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: customer_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilityIssue"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Issue or replace a customer portal credential
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/customers/{customer_id}/subscriptions:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: create-publisher-subscription
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: customer_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubscribeRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionIssue"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Bind a verified destination and issue its signing key
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/publications:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+      operationId: list-publications
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/Publication"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List recent publication receipts
+      tags:
+        - Publishing
+      x-required-role: viewer
+      x-required-scope: publishing:read
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `publishing:send` scope.
+      operationId: publish-webhook
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Publication"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Publish a catalog event
+      tags:
+        - Publishing
+      x-required-role: member
+      x-required-scope: publishing:send
+  /publishers/{id}/subscriptions/{subscription_id}:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: revoke-publisher-subscription
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: subscription_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke a subscription and retire its signing keys
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/subscriptions/{subscription_id}/keys:
+    get:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: list-publisher-keys
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: subscription_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/PublisherKey"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List active signing key metadata
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: rotate-publisher-key
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: subscription_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RotateRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SigningKeyIssue"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Rotate a subscriber signing key
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/subscriptions/{subscription_id}/keys/{key_id}:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: retire-publisher-key
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: subscription_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: path
+          name: key_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Retire an overlap signing key
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
+  /publishers/{id}/topics:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
+      operationId: list-publisher-topics
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  type: string
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List catalog topics
+      tags:
+        - Publishing
+      x-required-role: viewer
+      x-required-scope: publishing:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: add-publisher-topic
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TopicRequest"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Add a catalog topic
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
   /replays:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
@@ -11066,6 +12251,72 @@ paths:
         - Testing
       x-required-role: member
       x-required-scope: tests:write
+  /subscriber-portal:
+    get:
+      operationId: get-subscriber-portal
+      parameters:
+        - description: Subscriber followed by the issued portal credential.
+          in: header
+          name: Authorization
+          schema:
+            description: Subscriber followed by the issued portal credential.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriberAnalytics"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - subscriberCapability: []
+      summary: Read subscriptions and analytics for the authenticated customer
+      tags:
+        - Subscriber portal
+      x-capability-auth: subscriberCapability
+  /subscriber-portal/subscriptions/{subscription_id}:
+    put:
+      operationId: update-subscriber-subscription
+      parameters:
+        - description: Subscriber followed by the issued portal credential.
+          in: header
+          name: Authorization
+          schema:
+            description: Subscriber followed by the issued portal credential.
+            type: string
+        - in: path
+          name: subscription_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRequest"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - subscriberCapability: []
+      summary: Pause or enable a subscription for the authenticated customer
+      tags:
+        - Subscriber portal
+      x-capability-auth: subscriberCapability
   /templates:
     get:
       description: |-
@@ -11781,6 +13032,599 @@ paths:
         - API tokens
       x-required-role: viewer
       x-required-scope: workspace:admin
+  /tunnel-agent/{id}/connect:
+    post:
+      operationId: connect-tunnel-agent
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: header
+          name: Authorization
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TunnelConnect"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TunnelLease"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - tunnelEnrollment: []
+      summary: Enroll a CLI with locally consented service bindings
+      tags:
+        - Tunnel agent
+      x-capability-auth: tunnelEnrollment
+  /tunnel-agent/{id}/jobs/{job_id}/report:
+    post:
+      operationId: report-tunnel-result
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: job_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Authorization
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TunnelResult"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - tunnelSession: []
+      summary: Settle a reserved transmission under its current named session
+      tags:
+        - Tunnel agent
+      x-capability-auth: tunnelSession
+  /tunnel-agent/{id}/poll:
+    post:
+      operationId: poll-tunnel-agent
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: header
+          name: Authorization
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PollRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TunnelPoll"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - tunnelSession: []
+      summary: Renew the current lease and reserve at most one local transmission
+      tags:
+        - Tunnel agent
+      x-capability-auth: tunnelSession
+  /tunnels:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `tunnels:read` scope.
+      operationId: list-named-tunnels
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/NamedTunnel"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List named tunnels and their leases
+      tags:
+        - Named tunnels
+      x-required-role: viewer
+      x-required-scope: tunnels:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+      operationId: create-named-tunnel
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NamedInput"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NamedTunnel"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create a named tunnel
+      tags:
+        - Named tunnels
+      x-required-role: admin
+      x-required-scope: tunnels:admin
+  /tunnels/{id}/bindings:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `tunnels:read` scope.
+      operationId: list-tunnel-bindings
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/TunnelBinding"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List approved local service bindings
+      tags:
+        - Named tunnels
+      x-required-role: viewer
+      x-required-scope: tunnels:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+      operationId: create-tunnel-binding
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BindingRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TunnelBinding"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Approve a fixed local service for a saved test or capture endpoint
+      tags:
+        - Named tunnels
+      x-required-role: admin
+      x-required-scope: tunnels:admin
+  /tunnels/{id}/bindings/{binding_id}:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+      operationId: revoke-tunnel-binding
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: binding_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke a local service binding and cancel queued work for it
+      tags:
+        - Named tunnels
+      x-required-role: admin
+      x-required-scope: tunnels:admin
+  /tunnels/{id}/bindings/{binding_id}/execute:
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `tunnels:execute` scope.
+      operationId: start-tunnel-execution
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: binding_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TunnelJob"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Queue the bound saved test case
+      tags:
+        - Named tunnels
+      x-required-role: member
+      x-required-scope: tunnels:execute
+  /tunnels/{id}/bindings/{binding_id}/mirror:
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `tunnels:mirror` scope.
+      operationId: start-tunnel-mirror
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: binding_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TunnelJob"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Queue a projected capture from the bound endpoint
+      tags:
+        - Named tunnels
+      x-required-role: member
+      x-required-scope: tunnels:mirror
+  /tunnels/{id}/bindings/{binding_id}/return:
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `tunnels:mirror` scope.
+      operationId: start-tunnel-return
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: binding_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobRequest"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TunnelJob"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Queue a single enrolled return of a projected capture
+      tags:
+        - Named tunnels
+      x-required-role: member
+      x-required-scope: tunnels:mirror
+  /tunnels/{id}/enrollment:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+      operationId: revoke-tunnel-enrollment
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke enrollment and the current named session
+      tags:
+        - Named tunnels
+      x-required-role: admin
+      x-required-scope: tunnels:admin
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+      operationId: issue-tunnel-enrollment
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilityIssue"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Issue or replace a named tunnel enrollment credential
+      tags:
+        - Named tunnels
+      x-required-role: admin
+      x-required-scope: tunnels:admin
+  /tunnels/{id}/jobs:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `tunnels:read` scope.
+      operationId: list-tunnel-jobs
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/TunnelJob"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List local execution and mirror receipts
+      tags:
+        - Named tunnels
+      x-required-role: viewer
+      x-required-scope: tunnels:read
+  /tunnels/{id}/jobs/{job_id}:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+      operationId: cancel-tunnel-job
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: job_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Cancel a local job before its transmission is reserved
+      tags:
+        - Named tunnels
+      x-required-role: admin
+      x-required-scope: tunnels:admin
   /workspace:
     delete:
       description: |-

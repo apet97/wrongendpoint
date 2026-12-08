@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,6 +54,14 @@ func run() error {
 	cmd := exec.CommandContext(ctx, "./bin/wrongendpoint-server", "serve", "-listen-fd=3")
 	cmd.ExtraFiles = []*os.File{listener}
 	cmd.Env = append(os.Environ(), "WE_DATABASE_URL="+raw, "WE_OIDC_ISSUER="+issuer.URL, "WE_OIDC_CLIENT_ID=fixture-client", "WE_OIDC_CLIENT_SECRET=fixture-secret")
+	if os.Getenv("WE_E2E_PUBLISHING") == "1" {
+		closeReceiver, err := startBrowserSubscriber(os.Getenv("WE_FIXTURE_SINK_PORT"), port)
+		if err != nil {
+			return err
+		}
+		defer closeReceiver()
+		cmd.Env = append(cmd.Env, "WE_OUTBOUND_ALLOW_PORTS="+port+","+os.Getenv("WE_FIXTURE_SINK_PORT"))
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -77,6 +88,48 @@ func run() error {
 		}
 	}
 }
+
+// The browser canary uses a separate loopback receiver on its allocated
+// fixture port. It neither stores request bodies nor forwards traffic.
+func startBrowserSubscriber(port, appPort string) (func(), error) {
+	if port == appPort {
+		return nil, errors.New("subscriber receiver needs a distinct fixture port")
+	}
+	fd, _, err := fixture.ListenerFile(port)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.FileListener(fd)
+	_ = fd.Close()
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	challenges := make(map[string]string)
+	server := &http.Server{ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.URL.Path, "/subscriber/") || r.Method != http.MethodPost {
+				w.WriteHeader(404)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			code := r.Header.Get("X-Fixture-Challenge")
+			switch {
+			case code != "" && len(code) <= 256 && len(challenges) < 10:
+				challenges[r.URL.Path] = code
+			case r.Header.Get("X-Wrongendpoint-Verification-Request") == "1":
+				w.Header().Set("X-Wrongendpoint-Verification", challenges[r.URL.Path])
+			case r.Header.Get("webhook-id") == "" || r.Header.Get("webhook-signature") == "":
+				w.WriteHeader(400)
+				return
+			}
+			w.WriteHeader(204)
+		})}
+	go server.Serve(ln) //nolint:errcheck
+	return func() { _ = server.Close() }, nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

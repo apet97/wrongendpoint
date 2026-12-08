@@ -1,0 +1,72 @@
+package api
+
+import "time"
+
+type NamedTunnel struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Generation int64      `json:"generation"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+}
+
+type TunnelBinding struct {
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	LocalURL       string     `json:"local_url"`
+	Method         string     `json:"method"`
+	Action         string     `json:"action"`
+	SourceID       string     `json:"source_id"`
+	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	SourceRevision *time.Time `json:"source_revision,omitempty"`
+}
+
+type TunnelConsent struct {
+	ID       string `json:"id" format:"uuid"`
+	LocalURL string `json:"local_url" maxLength:"2048"`
+	Method   string `json:"method" enum:"GET,HEAD,POST,PUT,PATCH,DELETE"`
+	Action   string `json:"action" enum:"execute,mirror,return"`
+	SourceID string `json:"source_id" format:"uuid"`
+}
+
+type TunnelConnect struct {
+	Bindings []TunnelConsent `json:"bindings" minItems:"1" maxItems:"16"`
+}
+
+type TunnelLease struct {
+	Token      string    `json:"token"`
+	Generation int64     `json:"generation" minimum:"1"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+type TunnelJob struct {
+	ID             string    `json:"id"`
+	BindingID      string    `json:"binding_id"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+	AttemptID      *string   `json:"attempt_id,omitempty"`
+	ResponseStatus *int      `json:"response_status,omitempty"`
+}
+
+type TunnelDispatch struct {
+	JobID          string        `json:"job_id"`
+	AttemptID      string        `json:"attempt_id"`
+	Generation     int64         `json:"generation"`
+	Binding        TunnelConsent `json:"binding"`
+	ReturnEnvelope string        `json:"return_envelope,omitempty"`
+	ContentType    string        `json:"content_type"`
+	Headers        []Header      `json:"headers,omitempty"`
+	Body           []byte        `json:"body"`
+	Assertions     []Assertion   `json:"assertions,omitempty"`
+}
+
+type TunnelPoll struct {
+	Dispatch *TunnelDispatch `json:"dispatch,omitempty"`
+}
+
+type TunnelResult struct {
+	AttemptID      string `json:"attempt_id" format:"uuid"`
+	Generation     int64  `json:"generation" minimum:"1"`
+	Outcome        string `json:"outcome" enum:"succeeded,failed,ambiguous,denied"`
+	ResponseStatus int    `json:"response_status" minimum:"0" maximum:"599"`
+}

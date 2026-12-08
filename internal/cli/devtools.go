@@ -330,11 +330,12 @@ func (f *forwarder) forward(ctx context.Context, ev *api.EventDetail, body []byt
 }
 
 func (a *app) listenCmd() *cobra.Command {
-	var forwardTo string
+	var forwardTo, bindings string
+	var namedTunnel bool
 	var forwardPath, allowPrivate, printBody bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
-		Use:   "listen <endpoint>",
+		Use:   "listen <endpoint or tunnel ID>",
 		Short: "Watch events live and optionally forward them to a local service",
 		Long: `Open an authenticated outbound connection to WrongEndpoint, print every event that
 arrives at the endpoint, and optionally forward each one to a service on this machine.
@@ -350,11 +351,25 @@ are skipped, and at most 4 requests are in flight. Events that arrived while the
 connection was interrupted are fetched and forwarded after reconnecting.
 
 The API token needs the events:read scope, and events:reveal to forward credential
-headers such as Authorization (without it those headers are omitted).`,
+headers such as Authorization (without it those headers are omitted).
+
+For a named tunnel, use --tunnel with its ID. Save the approved manifest
+locally and set WRONGENDPOINT_TUNNEL_ENROLLMENT to its issued credential.
+The agent connects out and only runs bindings reviewed in --bindings.`,
 		Example: `  wrongendpoint listen "Stripe test"
-  wrongendpoint listen "Stripe test" --forward-to http://localhost:3000/webhooks/stripe`,
-		Args: exactArgs(1, "<endpoint id or name>"),
+  wrongendpoint listen "Stripe test" --forward-to http://localhost:3000/webhooks/stripe
+  wrongendpoint listen --tunnel 0192... --bindings consent.json`,
+		Args: exactArgs(1, "<endpoint or tunnel ID>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if namedTunnel {
+				if forwardTo != "" || forwardPath || allowPrivate || printBody || cmd.Flags().Changed("timeout") {
+					return &exitError{ExitUsage, "named tunnels use only their consented bindings"}
+				}
+				return a.listenTunnel(cmd.Context(), args[0], bindings)
+			}
+			if bindings != "" {
+				return &exitError{ExitUsage, "--bindings requires --tunnel"}
+			}
 			c, err := a.client()
 			if err != nil {
 				return err
@@ -520,6 +535,8 @@ headers such as Authorization (without it those headers are omitted).`,
 		},
 	}
 	f := cmd.Flags()
+	f.BoolVar(&namedTunnel, "tunnel", false, "connect a named tunnel using its enrollment credential")
+	f.StringVar(&bindings, "bindings", "", "JSON file of locally consented service bindings for --tunnel")
 	f.StringVar(&forwardTo, "forward-to", "", "local URL that receives every event, for example http://localhost:3000/webhooks")
 	f.BoolVar(&forwardPath, "forward-path", false, "append the path the event was received on to the target URL")
 	f.BoolVar(&allowPrivate, "allow-private-network", false, "also allow targets on private (RFC 1918) addresses")

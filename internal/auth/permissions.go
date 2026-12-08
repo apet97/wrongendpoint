@@ -16,9 +16,10 @@ var AllScopes = []string{
 	"mocks:read", "mocks:write",
 	"tests:read", "tests:write",
 	"workspace:read", "workspace:admin", "portable:review",
+	"publishing:read", "publishing:admin", "publishing:send", "tunnels:read", "tunnels:admin", "tunnels:execute", "tunnels:mirror",
 }
 
-var ReadScopes = []string{"events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}
+var ReadScopes = []string{"publishing:read", "tunnels:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}
 
 func ValidScope(s string) bool { return s == "*" || slices.Contains(AllScopes, s) }
 
@@ -31,6 +32,7 @@ func RoleAtLeast(role, min string) bool {
 func ValidRole(role string) bool { return roleRank[role] > 0 }
 
 type Permission struct {
+	Capability    string
 	Principal     PrincipalKind
 	InstanceAdmin bool
 	Public        bool
@@ -90,6 +92,9 @@ func (p *Principal) HasScope(scope string) bool {
 }
 
 func (p *Principal) Allows(perm Permission) bool {
+	if perm.Capability != "" {
+		return false
+	}
 	if perm.Public {
 		return true
 	}

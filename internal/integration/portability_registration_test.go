@@ -38,7 +38,10 @@ func TestPortabilityRegistration(t *testing.T) {
 			t.Fatal("denied destination test reached the receiver")
 		}
 
-		want := map[string]string{"endpoint": ep, "destination": dest, "route": route, "mock": mock, "mock_rule": rule, "test_case": tc}
+		tunnel := f.c.Post("/tunnels", map[string]string{"name": "Export tunnel"}).Want(201).Str("id")
+		binding := tunnelBinding(f, tunnel, "Mirror", "mirror", ep, "http://127.0.0.1:8080/inventory")
+
+		want := map[string]string{"endpoint": ep, "destination": dest, "route": route, "mock": mock, "mock_rule": rule, "test_case": tc, "named_tunnel": tunnel, "tunnel_binding": binding.ID}
 		rawExport := f.c.Get("/export?type=configuration").Want(200).Raw
 		if bytes.Contains(rawExport, []byte(secret)) {
 			t.Fatal("secret present in configuration export")

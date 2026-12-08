@@ -401,3 +401,20 @@ mark { background: color-mix(in srgb, var(--amber) 35%, transparent); color: inh
   .cond-row { grid-template-columns: minmax(0, 1fr) 110px; }
 }
 @media (min-width: 861px) { .only-mobile { display: none !important; } }
+
+.feature-page { min-width: 0; }
+.feature-content { display: grid; gap: 16px; padding: 16px; width: min(100%, 960px); min-width: 0; }
+.subscriber-page { margin-inline: auto; }
+.feature-panel { min-width: 0; overflow-wrap: anywhere; }
+.feature-panel h2 { margin-block: 4px; font-size: 15px; }
+.feature-panel p { margin: 0 0 10px; }
+.feature-form { display: grid; gap: 10px; margin-block-start: 12px; }
+.feature-form input:not([type=checkbox]), .feature-form select, .feature-form textarea { width: 100%; }
+.feature-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-block: 8px; }
+.feature-list { list-style: none; padding: 0; margin: 4px 0 12px; }
+.feature-list > li { border-block-end: 1px solid var(--border); padding: 10px 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px; }
+.feature-list > li > div { min-width: 0; }
+.feature-counts { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
+.feature-counts > div { border: 1px solid var(--border); padding: 8px; border-radius: var(--radius); }
+.feature-counts dt { font-size: 12px; text-transform: capitalize; }
+.feature-counts dd { margin-inline-start: 0; font-size: 19px; }

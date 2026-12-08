@@ -37,6 +37,7 @@ export type CallInit<P extends keyof paths, M extends HttpMethod> = RequestOptio
 export interface ClientOptions {
   baseUrl?: string;
   token?: string;
+  subscriberToken?: string;
   workspaceId?: string;
   maxRetries?: number;
   timeoutMs?: number;
@@ -69,6 +70,7 @@ export class HttpClient {
 
   workspaceId: string | undefined;
   private readonly token: string | undefined;
+  private readonly subscriberToken: string | undefined;
   private readonly maxRetries: number;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
@@ -76,7 +78,9 @@ export class HttpClient {
 
   constructor(options: ClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+    if (options.token && options.subscriberToken) throw new TypeError('Choose one authorization credential.');
     this.token = options.token;
+    this.subscriberToken = options.subscriberToken;
     this.workspaceId = options.workspaceId;
     this.maxRetries = options.maxRetries ?? 2;
     this.timeoutMs = options.timeoutMs ?? 30_000;
@@ -103,7 +107,8 @@ export class HttpClient {
   headers(extra?: Record<string, string>): Headers {
     const headers = new Headers({ Accept: 'application/json', ...extra });
     if (this.token) headers.set('Authorization', `Bearer ${this.token}`);
-    if (this.workspaceId) headers.set('X-WrongEndpoint-Workspace', this.workspaceId);
+    if (this.subscriberToken) headers.set('Authorization', `Subscriber ${this.subscriberToken}`);
+    if (this.workspaceId && !this.subscriberToken) headers.set('X-WrongEndpoint-Workspace', this.workspaceId);
     if (typeof window === 'undefined') headers.set('User-Agent', this.userAgent);
     return headers;
   }
@@ -146,7 +151,7 @@ export class HttpClient {
           headers,
           body: payload,
           signal,
-          credentials: this.token ? 'omit' : 'same-origin',
+          credentials: this.token || this.subscriberToken ? 'omit' : 'same-origin',
           redirect: 'error',
         });
         if (response.ok) return response;

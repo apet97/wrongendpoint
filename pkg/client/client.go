@@ -59,11 +59,12 @@ func WithApproval(ctx context.Context, nonce string) context.Context {
 }
 
 type Client struct {
-	BaseURL    string
-	Token      string
-	HTTP       *http.Client
-	UserAgent  string
-	MaxRetries int
+	BaseURL             string
+	Token               string
+	HTTP                *http.Client
+	UserAgent           string
+	MaxRetries          int
+	authorizationScheme string
 }
 
 func New(baseURL, token string) *Client {
@@ -99,7 +100,9 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", c.UserAgent)
 		if c.Token != "" {
-			if nonce, bound := ctx.Value(approvalKey{}).(string); bound && method != http.MethodGet && path != "/replays/preview" {
+			if c.authorizationScheme != "" {
+				req.Header.Set("Authorization", c.authorizationScheme+" "+c.Token)
+			} else if nonce, bound := ctx.Value(approvalKey{}).(string); bound && method != http.MethodGet && path != "/replays/preview" {
 				req.Header.Set("Authorization", "WE-Approved "+c.Token)
 				req.Header.Set("X-WrongEndpoint-Approval", nonce)
 			} else {

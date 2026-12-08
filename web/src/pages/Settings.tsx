@@ -9,7 +9,7 @@ import { useSession, useWorkspace } from '../session';
 import { AlertsTab } from './Alerts';
 import { EnvironmentsTab, SecretsTab } from '../components/EnvironmentSettings';
 
-const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'endpoint-secrets:sign', 'destinations:read', 'destinations:write', 'destinations:verify', 'auth-profiles:use', 'effects:reconcile', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'receiver-results:reveal', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin', 'portable:review'];
+const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'endpoints:read', 'endpoints:write', 'endpoint-secrets:sign', 'destinations:read', 'destinations:write', 'destinations:verify', 'auth-profiles:use', 'effects:reconcile', 'routes:read', 'routes:write', 'deliveries:read', 'deliveries:write', 'receiver-results:reveal', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'tests:read', 'tests:write', 'workspace:read', 'workspace:admin', 'portable:review', 'publishing:read', 'publishing:admin', 'publishing:send', 'tunnels:read', 'tunnels:admin', 'tunnels:execute', 'tunnels:mirror'];
 const READ_ONLY = SCOPES.filter((s) => s.endsWith(':read'));
 
 function WorkspaceTab() {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -19,6 +20,7 @@ type ReturnRequest struct {
 	Endpoint, Host, Method, ContentType string
 	Body                                []byte
 	Envelope                            string
+	Diagnostic                          bool
 }
 
 func (s *Store) EnrollReturnDestination(ctx context.Context, ws string, d *api.Destination) error {
@@ -80,16 +82,70 @@ func (s *Store) writeReturnEnvelope(ctx context.Context, tx pgx.Tx, c *ClaimedDe
 		hashReturn(r.Envelope), c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, r.Endpoint, c.AttemptID, r.Host, r.Method, r.ContentType, hashReturn(string(r.Body))))
 }
 
+func (s *Store) writeTunnelReturn(ctx context.Context, tx pgx.Tx, a *TunnelAuthority, attempt, generation string, until time.Time, r ReturnRequest) error {
+	return affected(tx.Exec(ctx, `INSERT INTO self_return_envelopes(digest,workspace_id,endpoint_id,attempt_id,generation,
+		return_host,endpoint_method,content_type,body_digest,expires_at,tunnel_generation)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 FROM endpoints
+		WHERE workspace_id=$2 AND id=$3 AND archived_at IS NULL FOR SHARE`,
+		hashReturn(r.Envelope), a.WorkspaceID, r.Endpoint, attempt, generation, r.Host, r.Method, r.ContentType, hashReturn(string(r.Body)), until, a.Generation))
+}
+
+// A tunnel return spends the grant of an already charged physical attempt.
+// The source event remains the root or ancestor and is never reclassified as
+// external traffic.
+func (s *Store) consumeTunnelReturn(ctx context.Context, tx pgx.Tx, e *EventRow, r *ReturnRequest) error {
+	var initiating ExecutionActor
+	err := tx.QueryRow(ctx, `SELECT coalesce(src.execution_root_id,src.id),src.id,coalesce(src.execution_root_origin,src.origin),
+		coalesce(src.initiating_actor_kind,''),coalesce(src.initiating_actor_id::text,''),src.execution_approval,
+		j.actor_kind,j.actor_id,coalesce(j.session_id::text,'')
+		FROM self_return_envelopes r
+		JOIN delivery_attempts a ON (a.workspace_id,a.id)=(r.workspace_id,r.attempt_id)
+		JOIN deliveries d ON (d.workspace_id,d.id)=(a.workspace_id,a.delivery_id)
+		JOIN named_tunnels t ON (t.workspace_id,t.id)=(d.workspace_id,d.tunnel_id)
+		JOIN tunnel_bindings b ON (b.workspace_id,b.tunnel_id,b.id)=(d.workspace_id,d.tunnel_id,d.tunnel_binding_id)
+		JOIN tunnel_jobs j ON (j.workspace_id,j.id)=(d.workspace_id,d.id)
+		JOIN events src ON (src.workspace_id,src.id)=(j.workspace_id,j.source_event_id)
+		CROSS JOIN execution_cutover c
+		WHERE r.digest=$1 AND r.workspace_id=$2 AND r.endpoint_id=$3 AND r.return_host=$4 AND r.endpoint_method=$5
+		AND r.content_type=$6 AND r.body_digest=$7 AND r.expires_at>clock_timestamp()
+		AND r.tunnel_generation=t.generation AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()
+		AND b.revoked_at IS NULL AND b.action='return' AND b.source_id=src.endpoint_id
+		AND d.trigger='tunnel' AND d.status='running' AND d.lease_expires_at>clock_timestamp()
+		AND a.status='running' AND a.transmission_reserved_at IS NOT NULL
+		AND r.generation=t.execution_generation AND r.generation=coalesce(c.generation,c.bootstrap_generation)
+		AND capture_actor_current(src.workspace_id,src.initiating_actor_kind,src.initiating_actor_id,
+			CASE coalesce(src.execution_root_origin,src.origin) WHEN 'test' THEN 'tests:write' ELSE 'events:write' END)
+		FOR UPDATE OF r FOR SHARE OF t,b FOR KEY SHARE OF src`,
+		hashReturn(r.Envelope), e.WorkspaceID, r.Endpoint, r.Host, r.Method, r.ContentType, hashReturn(string(r.Body))).
+		Scan(&e.ExecutionRootID, &e.ExecutionParentID, &e.ExecutionRootOrigin, &e.ActorKind, &e.ActorID, &e.executionApproval,
+			&initiating.Kind, &initiating.ID, &initiating.Session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrReturnDenied
+	}
+	if err != nil {
+		return err
+	}
+	if !r.Diagnostic {
+		return ErrReturnDenied
+	}
+	if err := liveExecutionActor(ctx, tx, e.WorkspaceID, initiating, "tunnels:mirror", "events:read"); err != nil {
+		return ErrReturnDenied
+	}
+	e.ActorKind, e.ActorID = initiating.Kind, initiating.ID
+	e.executionApproval = nil
+	return affected(tx.Exec(ctx, `DELETE FROM self_return_envelopes WHERE digest=$1`, hashReturn(r.Envelope)))
+}
+
 func hashReturn(value string) string { return hex.EncodeToString(ids.Hash(value)) }
 
 // ReturnToken locates the target only after the server-issued nonce has been
 // presented. Admission repeats these checks and spends it in the capture transaction.
 func (s *Store) ReturnToken(ctx context.Context, r *ReturnRequest) (string, error) {
 	var token string
-	err := s.DB(ctx).QueryRow(ctx, `SELECT ep.token FROM self_return_envelopes r
+	err := s.DB(ctx).QueryRow(ctx, `SELECT ep.token,r.tunnel_generation IS NOT NULL FROM self_return_envelopes r
 		JOIN endpoints ep ON (ep.workspace_id,ep.id)=(r.workspace_id,r.endpoint_id)
 		WHERE r.digest=$1 AND r.endpoint_id=$2 AND r.return_host=$3 AND r.expires_at>clock_timestamp()`,
-		hashReturn(r.Envelope), r.Endpoint, r.Host).Scan(&token)
+		hashReturn(r.Envelope), r.Endpoint, r.Host).Scan(&token, &r.Diagnostic)
 	return token, err
 }
 
@@ -115,7 +171,7 @@ func (s *Store) consumeReturn(ctx context.Context, tx pgx.Tx, e *EventRow, r *Re
 		FOR UPDATE OF r FOR SHARE OF dest FOR KEY SHARE OF src`, hashReturn(r.Envelope), e.WorkspaceID, r.Endpoint, r.Host, r.Method, r.ContentType, hashReturn(string(r.Body))).
 		Scan(&e.ExecutionRootID, &e.ExecutionParentID, &e.ExecutionRootOrigin, &e.ActorKind, &e.ActorID, &e.executionApproval)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrReturnDenied
+		return s.consumeTunnelReturn(ctx, tx, e, r)
 	}
 	if err != nil {
 		return err

@@ -15,7 +15,11 @@ import (
 )
 
 func TestWorkspaceIsolation(t *testing.T) {
-	env := testutil.Start(t, testutil.Options{Config: func(c *testutilConfig) { c.Registration = "open" }})
+	env := testutil.Start(t, testutil.Options{Config: func(c *testutilConfig) {
+		c.Registration = "open"
+		// Exercise every authorization boundary on the same fixture IP.
+		c.APIRatePerSec = 200
+	}})
 	a := env.Setup()
 	fa := &fixture{t: t, env: env, c: a}
 	sink := newSink(t)
@@ -62,6 +66,20 @@ func TestWorkspaceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	publisher, customer := publisherFixture(t, fa)
+	publisherID := strings.TrimPrefix(publisher, "/publishers/")
+	_, publishingDestination := verifiedPublishingDestination(t, fa, "Isolation publishing receiver",
+		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	sub := subscribe(fa, publisher, customer, publishingDestination, "invoice.paid", false)
+	publicationRequest(fa, a, publisher, "isolation-start", "invoice.paid", "{}").Want(201)
+	var publisherDelivery string
+	if err := env.App.Pool.QueryRow(t.Context(), `SELECT id FROM deliveries WHERE workspace_id=$1 AND subscription_id=$2`, a.Workspace, sub.Subscription.ID).Scan(&publisherDelivery); err != nil {
+		t.Fatal(err)
+	}
+	tunnel := a.Post("/tunnels", map[string]string{"name": "Tenant A tunnel"}).Want(201).Str("id")
+	binding := tunnelBinding(fa, tunnel, "Tenant A mirror", "mirror", epID, sink.URL+"/isolated")
+	job := tunnelStart(a, tunnel, binding, "isolation-job", eventID).Want(201).Str("id")
+
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
 	b.Workspace = me["workspaces"].([]any)[0].(map[string]any)["id"].(string)
@@ -81,6 +99,22 @@ func TestWorkspaceIsolation(t *testing.T) {
 	idFor := func(path, param string) string {
 		path = strings.TrimPrefix(path, "/previews")
 		switch {
+		case param == "binding_id":
+			return binding.ID
+		case param == "job_id":
+			return job
+		case param == "customer_id":
+			return customer
+		case param == "subscription_id":
+			return sub.Subscription.ID
+		case param == "delivery_id":
+			return publisherDelivery
+		case param == "key_id":
+			return sub.Key.ID
+		case strings.HasPrefix(path, "/publishers/"):
+			return publisherID
+		case strings.HasPrefix(path, "/tunnels/") || strings.HasPrefix(path, "/tunnel-agent/"):
+			return tunnel
 		case param == "other_id":
 			return event2
 		case param == "secret_id":
@@ -148,6 +182,18 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"update-auth-profile": profileBinding, "revoke-auth-profile": map[string]int{"revision": 1},
 		"test-auth-profile": map[string]any{"destination_id": destID, "revision": 1}, "reconcile-effect": map[string]string{"evidence": "invalid"},
 		"approve-portable-resource": map[string]string{"fingerprint": strings.Repeat("0", 64)}, "attest-destination": map[string]string{"evidence": "invalid"},
+		"add-publisher-topic":            map[string]string{"topic": "invoice.paid"},
+		"create-publisher-customer":      map[string]string{"name": "cross-tenant"},
+		"create-publisher-subscription":  map[string]any{"topic": "invoice.paid", "destination_id": publishingDestination, "deduplicates": false},
+		"rotate-publisher-key":           map[string]int{"overlap_seconds": 60},
+		"publish-webhook":                map[string]string{"topic": "invoice.paid", "payload": "{}"},
+		"update-subscriber-subscription": map[string]bool{"enabled": true},
+		"create-tunnel-binding":          map[string]string{"name": "cross-tenant", "local_url": binding.LocalURL, "method": "POST", "action": "mirror", "source_id": epID},
+		"start-tunnel-mirror":            map[string]string{"event_id": eventID},
+		"start-tunnel-return":            map[string]string{"event_id": eventID},
+		"connect-tunnel-agent":           map[string]any{"bindings": []any{binding}},
+		"poll-tunnel-agent":              map[string]int{"generation": 1},
+		"report-tunnel-result":           map[string]any{"generation": 1, "attempt_id": attemptID, "outcome": "denied", "response_status": 0},
 	}
 	param := regexp.MustCompile(`\{([a-z_]+)\}`)
 	attacked := 0
@@ -168,12 +214,16 @@ func TestWorkspaceIsolation(t *testing.T) {
 				}
 			}
 			requester := *client
-			if op.ID == "test-auth-profile" {
+			if op.ID == "test-auth-profile" || op.ID == "publish-webhook" || strings.HasPrefix(op.ID, "start-tunnel-") {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-profile-fixture"}
 			}
 			resp := requester.Do(op.Method, path, body)
 			attacked++
-			if resp.Status != 404 && resp.Status != 403 {
+			if op.Perm.Capability != "" {
+				if resp.Status != 401 {
+					t.Errorf("%s accepted the wrong credential family: status %d", op.ID, resp.Status)
+				}
+			} else if resp.Status != 404 && resp.Status != 403 {
 				t.Errorf("%s (%s %s) as %s from another workspace: status %d, want 404\n%.300s", op.ID, op.Method, path, name, resp.Status, resp.Raw)
 			}
 			if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), "A endpoint") {

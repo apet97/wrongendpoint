@@ -275,6 +275,31 @@ func (s *Server) exportConfiguration(ctx context.Context, ws string, emit func(a
 		}
 		return pg.NextCursor, ok && pg.HasMore, err
 	})
+	// Export declarations, omitting generation, enrollment and session state.
+	if firstErr == nil && ok && mustPrincipal(ctx).HasScope("tunnels:read") {
+		tunnels, err := s.store.NamedTunnels(ctx, ws)
+		if err != nil {
+			return err
+		}
+		for _, t := range tunnels {
+			if !line("named_tunnel", map[string]string{"id": t.ID, "name": t.Name}) {
+				return nil
+			}
+			bindings, err := s.store.TunnelBindings(ctx, ws, t.ID)
+			if err != nil {
+				return err
+			}
+			for _, b := range bindings {
+				if !line("tunnel_binding", struct {
+					TunnelID string `json:"tunnel_id"`
+					api.TunnelBinding
+				}{t.ID, b}) {
+					return nil
+				}
+			}
+		}
+	}
+
 	return firstErr
 }
 
@@ -326,6 +351,8 @@ func (s *Server) registerAll() {
 	s.registerRouting()
 	s.registerDestinationAttestation()
 	s.registerProfiles()
+	s.registerPublishing()
+	s.registerTunnels()
 	s.registerPortableReviews()
 	s.registerDeliveries()
 	s.registerMocks()

@@ -43,16 +43,28 @@ func APIToken() string { return APITokenPrefix + Token(apiTokenBytes) }
 // ContainsAPIToken looks for a complete issued-format credential. A producer
 // may embed one in a longer field, including immediately before a suffix.
 func ContainsAPIToken(text string) bool {
-	size := enc.EncodedLen(apiTokenBytes)
+	return containsIssuedToken(text, APITokenPrefix, apiTokenBytes)
+}
+
+// ContainsControlCredential covers account tokens and separately issued
+// subscriber and named-agent capabilities in data-plane content.
+func ContainsControlCredential(text string) bool {
+	return ContainsAPIToken(text) ||
+		containsIssuedToken(text, "we_portal_", 32) ||
+		containsIssuedToken(text, "we_enroll_", 32) ||
+		containsIssuedToken(text, "we_agent_", 32)
+}
+
+func containsIssuedToken(text, prefix string, bytes int) bool {
+	size := enc.EncodedLen(bytes)
 	for {
-		_, payload, found := strings.Cut(text, APITokenPrefix)
+		_, payload, found := strings.Cut(text, prefix)
 		if !found {
 			return false
 		}
 		if len(payload) >= size && strings.Trim(payload[:size], tokenAlphabet) == "" {
 			return true
 		}
-		// A later prefix can begin within this run of letters (we_we_...).
 		text = payload
 	}
 }

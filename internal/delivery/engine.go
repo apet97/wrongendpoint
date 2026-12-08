@@ -253,6 +253,12 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 
 func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 	log := e.log.With("delivery_id", c.ID, "workspace_id", c.WorkspaceID, "destination_id", c.Dest.ID, "attempt", c.Attempt)
+	if c.Trigger == "publish" {
+		if err := e.executePublication(ctx, c); err != nil {
+			log.Warn("publication delivery deferred", "error", err)
+		}
+		return
+	}
 	if c.Trigger == "effect" {
 		if _, err := ExecuteProfileEffect(ctx, e.store, e.client, c, e.cfg.WorkerID); err != nil {
 			log.Warn("profile effect execution deferred", "error", err)
