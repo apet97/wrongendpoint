@@ -18,14 +18,16 @@ import (
 const MaxDocumentBytes = 64 << 10
 
 var (
-	ErrDocument = errors.New("provide one version 1 document with unique named references and supported fields")
-	namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$`)
+	ErrDocument   = errors.New("provide one version 1 document with unique named references and supported fields")
+	regexpInteger = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
+	namePattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$`)
 )
 
 type Document struct {
-	Version  int       `json:"version"`
-	Profiles []Profile `json:"auth_profiles"`
-	Requests []Request `json:"http_requests"`
+	Version  int            `json:"version"`
+	Profiles []Profile      `json:"auth_profiles"`
+	Requests []Request      `json:"http_requests"`
+	Mocks    []PortableMock `json:"mocks,omitempty"`
 }
 
 type Profile struct {
@@ -65,7 +67,7 @@ func Parse(raw string) (Document, error) {
 	}
 	j := json.NewDecoder(bytes.NewReader(normalized))
 	j.DisallowUnknownFields()
-	if j.Decode(&out) != nil || !out.valid() {
+	if j.Decode(&out) != nil || !out.Valid() {
 		return Document{}, ErrDocument
 	}
 	out.Sort()
@@ -78,7 +80,7 @@ func portableNode(n *yaml.Node, depth int) bool {
 	}
 	switch n.Kind {
 	case yaml.ScalarNode:
-		return n.Tag == "!!str" || (n.Tag == "!!int" && n.Value == "1")
+		return n.Tag == "!!str" || (n.Tag == "!!int" && regexpInteger.MatchString(n.Value))
 	case yaml.MappingNode:
 		if n.Tag != "!!map" {
 			return false
@@ -108,9 +110,16 @@ func portableNode(n *yaml.Node, depth int) bool {
 
 func validName(s string) bool { return namePattern.MatchString(s) && strings.TrimSpace(s) == s }
 
-func (d Document) valid() bool {
+func (d Document) Valid() bool {
 	if d.Version != 1 {
 		return false
+	}
+	seen := make(map[string]bool)
+	for _, m := range d.Mocks {
+		if seen[m.Name] || !m.valid() {
+			return false
+		}
+		seen[m.Name] = true
 	}
 	profiles := make(map[string]Profile, len(d.Profiles))
 	for _, p := range d.Profiles {
@@ -144,6 +153,10 @@ func (d *Document) Sort() {
 	if d.Requests == nil {
 		d.Requests = []Request{}
 	}
+	for i := range d.Mocks {
+		slices.SortFunc(d.Mocks[i].Rules, func(a, b PortableMockRule) int { return strings.Compare(a.Name, b.Name) })
+	}
+	slices.SortFunc(d.Mocks, func(a, b PortableMock) int { return strings.Compare(a.Name, b.Name) })
 	slices.SortFunc(d.Profiles, func(a, b Profile) int { return strings.Compare(a.Name, b.Name) })
 	slices.SortFunc(d.Requests, func(a, b Request) int { return strings.Compare(a.Name, b.Name) })
 }
@@ -160,4 +173,40 @@ func Digest(v any) string {
 func FileSHA256(raw []byte) string {
 	h := sha256.Sum256(raw)
 	return hex.EncodeToString(h[:])
+}
+
+// CheckLiterals examines decoded scalars, including structured mock examples.
+func (d Document) CheckLiterals(protected func(string) bool) bool {
+	var contains func(any) bool
+	contains = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return protected(v)
+		case []any:
+			return slices.ContainsFunc(v, contains)
+		case map[string]any:
+			for key, value := range v {
+				if protected(key) || contains(value) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	raw, err := json.Marshal(d)
+	var decoded any
+	if err != nil || json.Unmarshal(raw, &decoded) != nil || contains(decoded) {
+		return false
+	}
+	for _, m := range d.Mocks {
+		for _, r := range m.Rules {
+			if r.ContentType == "application/json" {
+				var data any
+				if json.Unmarshal([]byte(r.Body), &data) != nil || contains(data) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }

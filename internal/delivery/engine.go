@@ -472,6 +472,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			}
 			break
 		}
+		o.Duration, o.DurationMeasured = resp.Duration, true
 		status = resp.Status
 		o.ResponseStatus = &status
 		o.ResponseBody, o.Truncated, o.RemoteAddr = resp.Body, resp.Truncated, resp.RemoteAddr
@@ -488,7 +489,6 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			o.ErrorKind = "http"
 		}
 	}
-	o.Duration = time.Since(start)
 
 	if e.CrashBeforeRecord != nil && e.CrashBeforeRecord(c) {
 		return
@@ -527,7 +527,9 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 	}
 
 	metrics.DeliveryAttempts.WithLabelValues(o.Status).Inc()
-	metrics.DeliveryDuration.Observe(o.Duration.Seconds())
+	if o.DurationMeasured {
+		metrics.DeliveryDuration.Observe(o.Duration.Seconds())
+	}
 	if applied {
 		if e.ObserveAttempt != nil {
 			e.ObserveAttempt(start)

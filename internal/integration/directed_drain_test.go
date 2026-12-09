@@ -222,7 +222,8 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 		t.Fatal(err)
 	}
 	token := ids.Token(24)
-	common := recovery.ServerEnv(verifiedURL, base, strconv.Itoa(receiver.Addr().(*net.TCPAddr).Port), token)
+	common := append(recovery.ServerEnv(verifiedURL, base, strconv.Itoa(receiver.Addr().(*net.TCPAddr).Port), token),
+		"WE_CONTINUITY_DIRECTORY="+t.TempDir())
 	apiSocket, err := recovery.NewAPIListener(bin, file, ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)

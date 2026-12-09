@@ -66,7 +66,7 @@ func (s *Store) DeleteExpiredEvents(ctx context.Context, t RetentionTarget, cuto
 			WHERE ev.workspace_id = $1 AND ev.id < $2 AND ($3::uuid IS NULL OR ev.endpoint_id = $3)
 			AND NOT EXISTS (
             SELECT FROM deliveries d WHERE d.workspace_id=ev.workspace_id AND d.event_id=ev.id AND d.status IN ('pending','running')
-            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id))
+            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id) AND h.settled_at IS NULL)
             AND NOT (d.status='pending' AND d.sequence_replay_item IS NOT NULL))
 			ORDER BY ev.id LIMIT $4 FOR UPDATE OF ev SKIP LOCKED`, t.WorkspaceID, bound, t.EndpointID, batch)
 		if err != nil {
@@ -97,7 +97,7 @@ func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string
 	rows, err := tx.Query(ctx, `SELECT ev.id::text FROM events ev
 		WHERE ev.workspace_id=$1 AND ev.id=ANY($2::uuid[]) AND NOT EXISTS (
             SELECT FROM deliveries d WHERE d.workspace_id=ev.workspace_id AND d.event_id=ev.id AND d.status IN ('pending','running')
-            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)))`, ws, eventIDs)
+            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id) AND h.settled_at IS NULL))`, ws, eventIDs)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -109,7 +109,7 @@ func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string
 			DELETE FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[])
 			AND NOT EXISTS (
             SELECT FROM deliveries d WHERE d.workspace_id=ev.workspace_id AND d.event_id=ev.id AND d.status IN ('pending','running')
-            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)))
+            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id) AND h.settled_at IS NULL))
 			RETURNING ev.body_size::bigint+ev.exchange_bytes AS storage_size)
 		SELECT count(*)::int, coalesce(sum(storage_size), 0)::bigint FROM del`, ws, eventIDs).Scan(&deleted, &bytes)
 	return deleted, bytes, err

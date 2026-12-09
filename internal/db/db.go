@@ -23,14 +23,14 @@ const lastBaselineMigration = 19
 const earliestFencedBaselineMigration = 14
 
 func Connect(ctx context.Context, url string, maxConns int) (*pgxpool.Pool, error) {
-	return connect(ctx, url, maxConns, false, nil)
+	return connect(ctx, url, maxConns, false, nil, nil)
 }
 
-func ConnectRuntime(ctx context.Context, url string, maxConns int, fence *RuntimeFence) (*pgxpool.Pool, error) {
-	return connect(ctx, url, maxConns, true, fence)
+func ConnectRuntime(ctx context.Context, url string, maxConns int, fence *RuntimeFence, local *ContinuityLatch) (*pgxpool.Pool, error) {
+	return connect(ctx, url, maxConns, true, fence, local)
 }
 
-func connect(ctx context.Context, url string, maxConns int, runtime bool, fence *RuntimeFence) (*pgxpool.Pool, error) {
+func connect(ctx context.Context, url string, maxConns int, runtime bool, fence *RuntimeFence, local *ContinuityLatch) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
@@ -72,13 +72,19 @@ func connect(ctx context.Context, url string, maxConns int, runtime bool, fence 
 		}
 		cfg.ConnConfig.DialFunc = fence.Dial
 		cfg.AfterConnect = fence.VerifyConnection
-		cfg.PrepareConn = func(_ context.Context, _ *pgx.Conn) (bool, error) {
-			err := fence.Check()
+		cfg.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+			err := fence.VerifyContinuity(ctx, conn)
 			return err == nil, err
 		}
 	} else if runtime {
 		if err := pinConnectionContinuity(cfg); err != nil {
 			return nil, err
+		}
+		if local != nil {
+			cfg.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+				err := local.Verify(ctx, conn)
+				return err == nil, err
+			}
 		}
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

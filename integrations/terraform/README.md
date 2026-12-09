@@ -23,6 +23,5 @@ Use `terraform plan -out=reviewed.plan` and review the proposed version
 before `terraform apply reviewed.plan`. Refresh re-reads current server
 state. A new plan detects out-of-band edits and can restore the declared
 state. Import with `terraform import wrongendpoint_configuration.integration
-<environment-uuid>`. Destroy removes the managed resources by applying a new
-empty configuration version. You can continue using the environment and its
-separately provisioned destinations and credentials.
+<environment-uuid>`. Destroy detaches Terraform ownership. To remove the managed resources, review
+and apply an empty configuration document before detaching the environment.

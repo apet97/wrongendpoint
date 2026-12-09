@@ -13,7 +13,8 @@ type CorrelationResult struct {
 }
 
 type CorrelationGrants struct {
-	Captures, Workflows, Deliveries, Connectors, Publications, Incidents bool
+	Captures, Workflows, Deliveries, Publications, Incidents bool
+	ConnectorActions                                         []string
 }
 
 func (s *Store) Correlation(ctx context.Context, ws, kind, id string, g CorrelationGrants) (CorrelationResult, error) {
@@ -40,10 +41,10 @@ func (s *Store) Correlation(ctx context.Context, ws, kind, id string, g Correlat
 			SELECT s.run_id,s.delivery_id,s.publication_id FROM workflow_steps s JOIN runs r ON r.id=s.run_id
 			WHERE s.workspace_id=$1 AND (s.delivery_id IS NOT NULL OR s.publication_id IS NOT NULL)
 		), effects AS MATERIALIZED (
-			SELECT d.id,d.connector_id,d.replay_id,$3::uuid AS via_id FROM deliveries d
-			WHERE d.workspace_id=$1 AND $5 AND $2='capture' AND event_id=$3
+			SELECT d.id,d.replay_id,$3::uuid AS via_id FROM deliveries d
+			WHERE d.workspace_id=$1 AND $5 AND $2='capture' AND event_id=$3 AND d.connector_id IS NULL AND d.destination_id IS NOT NULL
 			UNION
-			SELECT d.id,d.connector_id,d.replay_id,s.run_id FROM steps s JOIN deliveries d ON (d.workspace_id,d.id)=($1,s.delivery_id) WHERE $5
+			SELECT d.id,d.replay_id,s.run_id FROM steps s JOIN deliveries d ON (d.workspace_id,d.id)=($1,s.delivery_id) WHERE $5 AND d.event_id IS NOT NULL AND d.connector_id IS NULL AND d.destination_id IS NOT NULL
 		), links AS (
 			SELECT 'workflow' AS kind,r.id,$3::uuid AS via_id FROM runs r WHERE r.id<>$3
 			UNION
@@ -52,7 +53,10 @@ func (s *Store) Correlation(ctx context.Context, ws, kind, id string, g Correlat
 			UNION
 			SELECT 'delivery',e.id,e.via_id FROM effects e
 			UNION
-			SELECT 'connector',e.connector_id,e.id FROM effects e WHERE $7 AND e.connector_id IS NOT NULL
+			SELECT 'connector',b.id,s.run_id FROM steps s
+			JOIN deliveries d ON (d.workspace_id,d.id)=($1,s.delivery_id)
+			JOIN connector_bindings b ON (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
+			WHERE b.action=ANY($7::text[])
 			UNION
 			SELECT 'publication',p.id,s.run_id FROM steps s JOIN publications p ON (p.workspace_id,p.id)=($1,s.publication_id) WHERE $8
 			UNION
@@ -65,7 +69,7 @@ func (s *Store) Correlation(ctx context.Context, ws, kind, id string, g Correlat
 			WHERE i.workspace_id=$1 AND $5 AND $2='capture' AND i.event_id=$3
 		)
 		SELECT kind,id,via_id FROM links ORDER BY kind,id,via_id LIMIT 101`, ws, kind, id,
-		g.Workflows, g.Deliveries, g.Captures, g.Connectors, g.Publications, g.Incidents)
+		g.Workflows, g.Deliveries, g.Captures, g.ConnectorActions, g.Publications, g.Incidents)
 	if err != nil {
 		return result, err
 	}

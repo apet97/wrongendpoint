@@ -10,11 +10,10 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,9 +46,9 @@ func safeGitPath(path string) bool {
 // readGit runs without global configuration, credentials, ambient Git variables,
 // hooks or replace refs. Git stderr may contain untrusted repo bytes.
 func readGit(ctx context.Context, repo string, limit int64, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "-c", "core.hooksPath=/dev/null",
+	cmd := gitCommand(ctx, append([]string{"--no-replace-objects", "-c", "core.hooksPath=/dev/null",
 		"-c", "protocol.allow=never", "-c", "protocol.http.allow=always", "-c", "http.followRedirects=false",
-		"-c", "credential.helper=", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-C", repo}, args...)...)
+		"-c", "pack.threads=1", "-c", "core.deltaBaseCacheLimit=16m", "-c", "credential.helper=", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-C", repo}, args...))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C"}
 	var out boundedGitOutput
@@ -105,7 +104,7 @@ func LocalGit(ctx context.Context, repo, commit, path string) (configuration.Doc
 // RemoteGit fetches one exact approved smart-HTTP repository through the guarded
 // transport. Git sees only an ephemeral local server with two fixed routes.
 func RemoteGit(ctx context.Context, client *outbound.Client, approved []string, remote, ref, commit, path string) (configuration.Document, error) {
-	if !slices.Contains(approved, remote) || !gitRef.MatchString(ref) || strings.Contains(ref, "..") ||
+	if (runtime.GOOS != "linux" && runtime.GOOS != "darwin") || !slices.Contains(approved, remote) || !gitRef.MatchString(ref) || strings.Contains(ref, "..") ||
 		!gitCommit.MatchString(commit) || !safeGitPath(path) {
 		return configuration.Document{}, ErrGit
 	}
@@ -182,21 +181,20 @@ func RemoteGit(ctx context.Context, client *outbound.Client, approved []string, 
 				http.Error(w, "Git upstream unavailable", 502)
 				return
 			}
-			w.Header().Set("Content-Type", contentType)
-			if resp.ContentLength >= 0 {
-				w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
-			}
-			n, err := io.Copy(w, io.LimitReader(resp.Body, maxGitPack+1))
-			if err != nil || n > maxGitPack {
+			wire, err := io.ReadAll(io.LimitReader(resp.Body, maxGitPack+1))
+			if err != nil || len(wire) > maxGitPack || (r.Method == http.MethodPost && validateUpload(ctx, wire) != nil) {
 				upstreamFailed.Store(true)
-				panic(http.ErrAbortHandler)
+				http.Error(w, "Git upstream unavailable", 502)
+				return
 			}
+			w.Header().Set("Content-Type", contentType)
+			_, _ = w.Write(wire)
 		}),
 	}
 	defer proxy.Close()
 	go func() { _ = proxy.Serve(node) }()
 	mirror := &url.URL{Scheme: "http", Host: node.Addr().String(), Path: prefix}
-	if _, err := readGit(ctx, dir, 4096, "-c", "protocol.version=0", "-c", "fetch.fsckObjects=true",
+	if _, err := readGit(ctx, dir, 4096, "-c", "protocol.version=0", "-c", "fetch.fsckObjects=true", "-c", "fetch.unpackLimit=1",
 		"fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", mirror.String(), ref+":refs/heads/approved"); err != nil || upstreamFailed.Load() {
 		return configuration.Document{}, ErrGit
 	}

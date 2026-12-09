@@ -373,6 +373,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"start-tunnel-return":            map[string]string{"event_id": eventID},
 		"connect-tunnel-agent":           map[string]any{"nonce": "we_connect_" + strings.Repeat("a", 52), "bindings": []any{binding}},
 		"poll-tunnel-agent":              map[string]int{"generation": 1},
+		"check-tunnel-dispatch":          api.TunnelDispatchCheck{AttemptID: attemptID, Generation: 1, InstallationGeneration: ids.New()},
 		"report-tunnel-result":           map[string]any{"generation": 1, "attempt_id": attemptID, "outcome": "denied", "response_status": 0},
 	}
 	param := regexp.MustCompile(`\{([a-z_]+)\}`)

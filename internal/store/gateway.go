@@ -330,7 +330,7 @@ func (s *Store) GatewayDispositions(ctx context.Context, ws, route, event string
 	rows, err := queryAll[api.GatewayDisposition](ctx, s.DB(ctx), `SELECT m.id,m.event_id,m.route_id,m.destination_id,m.revision,m.delivery_id,
 		m.disposition,m.at,CASE WHEN h.delivery_id IS NOT NULL THEN 'held' ELSE coalesce(d.status,'') END AS delivery_state
 		FROM gateway_dispositions m LEFT JOIN deliveries d ON (d.workspace_id,d.id)=(m.workspace_id,m.delivery_id)
-		LEFT JOIN delivery_upgrade_holds h ON (h.workspace_id,h.delivery_id)=(m.workspace_id,m.delivery_id)
+		LEFT JOIN delivery_upgrade_holds h ON (h.workspace_id,h.delivery_id)=(m.workspace_id,m.delivery_id) AND h.settled_at IS NULL
 			AND h.gateway_partition IS NOT NULL AND h.settled_at IS NULL
 		WHERE m.workspace_id=$1 AND ($2::uuid IS NULL OR m.id<$2) AND ($3::uuid IS NULL OR m.route_id=$3)
 		AND ($4::uuid IS NULL OR m.event_id=$4) ORDER BY m.id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(route), nullable(event), p.limit()+1)

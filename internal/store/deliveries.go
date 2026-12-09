@@ -42,7 +42,7 @@ const deliveryCols = `dl.id, dl.event_id, dl.destination_id, ds.name AS destinat
 	dl.last_error_kind, dl.manual_retries,dl.release_original, (dl.gateway_partition IS NOT NULL) AS gateway_ordered, dl.ordered_cancel_requested AS cancel_requested, (dl.request_override IS NOT NULL) AS modified, dl.created_at, dl.updated_at, dl.completed_at`
 
 const deliveryFrom = ` FROM deliveries dl JOIN destinations ds ON ds.id = dl.destination_id
-    LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=dl.id
+    LEFT JOIN delivery_upgrade_holds h ON (h.workspace_id,h.delivery_id)=(dl.workspace_id,dl.id) AND h.settled_at IS NULL
     LEFT JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id,a.id)=(dl.workspace_id,dl.id,dl.settled_attempt_id)
         AND sequence_capture_visible(dl.workspace_id,dl.event_id) `
 
@@ -358,7 +358,7 @@ func (s *Store) DueDestinations(ctx context.Context, limit int, includeConnector
 			SELECT 1 FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'pending' AND x.next_attempt_at <= now()
 			  AND (x.event_id IS NOT NULL OR x.trigger='publish' OR (x.trigger IN ('gateway','workflow') AND x.body_override IS NOT NULL) OR (x.trigger='effect' AND x.effect_retry_until IS NULL
 				AND (x.attempt_count>0 OR x.created_at<=now()-interval '2 seconds')))
-			  AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=x.id)
+			  AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=x.id AND h.settled_at IS NULL)
 			  AND (x.gateway_partition IS NULL OR NOT EXISTS (SELECT 1 FROM deliveries prior
 			      WHERE prior.destination_id=x.destination_id AND prior.gateway_route_id=x.gateway_route_id
 			        AND prior.gateway_partition=x.gateway_partition AND prior.gateway_seq<x.gateway_seq
@@ -467,7 +467,7 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
               AND (next_attempt_at AT TIME ZONE 'UTC') - make_interval(secs=>gateway_priority*5) <= (now() AT TIME ZONE 'UTC')
               AND (($7::uuid IS NULL AND (event_id IS NOT NULL OR trigger='publish' OR (trigger IN ('gateway','workflow') AND body_override IS NOT NULL) OR (trigger='effect' AND effect_retry_until IS NULL
                   AND (attempt_count>0 OR created_at<=now()-interval '2 seconds')))) OR ($7 IS NOT NULL AND id=$7 AND trigger IN ('effect','synchronous')))
-              AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=deliveries.id)
+              AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=deliveries.id AND h.settled_at IS NULL)
             AND (sequence_replay_item IS NULL OR NOT EXISTS (SELECT FROM sequence_replay_items item JOIN sequence_replay_items before
 				ON (before.workspace_id,before.replay_id)=(item.workspace_id,item.replay_id) AND before.position<item.position
 				LEFT JOIN deliveries prior ON (prior.workspace_id,prior.id)=(before.workspace_id,before.delivery_id)
@@ -750,7 +750,8 @@ type AttemptOutcome struct {
 	Status               string
 	NextStatus           string
 	NextAttemptAt        time.Time
-	Duration             time.Duration
+	Duration             time.Duration // Zero means unmeasured unless DurationMeasured is set.
+	DurationMeasured     bool
 	RequestMethod        string
 	RequestURL           string
 	RequestHeaders       []api.Header
@@ -762,6 +763,14 @@ type AttemptOutcome struct {
 	RemoteAddr           string
 	ErrorKind            string
 	ErrorMessage         string
+}
+
+func (o AttemptOutcome) durationMillis() *int {
+	if !o.DurationMeasured && o.Duration <= 0 {
+		return nil
+	}
+	ms := int(o.Duration.Milliseconds())
+	return &ms
 }
 
 // A protected request may contain derived values in ordinary fields. Keep
@@ -844,7 +853,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15,protected_response_status=$21,publisher_write_until=NULL,publisher_key_ids=NULL,certificate_expires_at=$22
 			WHERE id=$1 AND status IN ('running', 'lost') AND workspace_id=$17 AND delivery_id=$18
 			  AND attempt=$19 AND worker_id=$20`,
-			c.AttemptID, o.Status, int(o.Duration.Milliseconds()), o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize,
+			c.AttemptID, o.Status, o.durationMillis(), o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize,
 			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry, projection,
 			c.WorkspaceID, c.ID, c.Attempt, workerID, protectedStatus, o.CertificateExpiresAt)
 		if err != nil || tag.RowsAffected() == 0 {
@@ -935,7 +944,7 @@ func (s *Store) reapExpiredLeases(ctx context.Context, q DBTX, limit int) ([]Rea
 				(dl.effect_retry_until<=clock_timestamp() OR dl.deadline_at<=clock_timestamp() OR dl.attempt_count>=dl.max_attempts))) AS hold
             FROM deliveries dl LEFT JOIN destinations ds ON ds.id=dl.destination_id CROSS JOIN fence
 			WHERE dl.status = 'running' AND dl.lease_expires_at < now()
-			  AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=dl.id)
+			  AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=dl.id AND h.settled_at IS NULL)
 			ORDER BY dl.lease_expires_at LIMIT $1 FOR NO KEY UPDATE OF dl SKIP LOCKED),
 		upd AS (
 			UPDATE deliveries dl SET
@@ -1028,7 +1037,7 @@ func (s *Store) BulkRecoverDeliveries(ctx context.Context, ws string, requested 
 		err := q.QueryRow(ctx, `SELECT d.destination_id,d.status IN ('dead','cancelled') AND d.trigger IN ('route','replay')
 			AND NOT d.release_original AND d.sequence_replay_item IS NULL
 			AND NOT EXISTS(SELECT FROM delivery_attempts a WHERE (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id))
-			AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id))
+			AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id) AND h.settled_at IS NULL)
 			FROM deliveries d WHERE workspace_id=$1 AND id=$2 AND event_id IS NOT NULL FOR NO KEY UPDATE OF d`, ws, id).Scan(&dest, &allowed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

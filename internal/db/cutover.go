@@ -20,6 +20,7 @@ var ErrCutoverClosed = errors.New("execution is closed by the database cutover f
 // FenceControls records the independent operator's observations. The
 // migrator additionally verifies PostgreSQL credentials and live sessions.
 type FenceControls struct {
+	AgentEgressClosed          bool `json:"agent_egress_closed"`
 	IngressClosed              bool `json:"ingress_closed"`
 	EgressClosed               bool `json:"egress_closed"`
 	BaselineRestartDisabled    bool `json:"baseline_restart_disabled"`
@@ -40,6 +41,7 @@ type Fence struct {
 	RuntimeRoles  []string           `json:"runtime_roles"`
 	ExpiresAt     time.Time          `json:"expires_at"`
 	Recovery      bool               `json:"recovery,omitempty"`
+	Batch         int                `json:"batch,omitempty"`
 	Selection     *RecoverySelection `json:"selection,omitempty"`
 	Controls      FenceControls      `json:"controls"`
 }
@@ -77,7 +79,7 @@ func decodeFence(raw []byte, out any) error {
 }
 
 func (f Fence) valid() bool {
-	if !f.Controls.IngressClosed || !f.Controls.EgressClosed || !f.Controls.BaselineRestartDisabled || !f.Controls.OutstandingSendsClassified {
+	if !f.Controls.AgentEgressClosed || !f.Controls.IngressClosed || !f.Controls.EgressClosed || !f.Controls.BaselineRestartDisabled || !f.Controls.OutstandingSendsClassified {
 		return false
 	}
 	id, err := uuid.Parse(f.Generation)
@@ -93,10 +95,14 @@ func (f Fence) valid() bool {
 		}
 		seen[role] = true
 	}
-	if f.Phase == "reconcile" {
-		return f.Recovery && f.Selection.valid()
+	switch f.Phase {
+	case "reconcile-batch":
+		return f.Recovery && f.Batch > 0 && f.Batch <= 10000 && f.Selection.valid()
+	case "reconcile":
+		return f.Recovery && ((f.Batch == 0 && f.Selection.valid()) ||
+			(f.Batch > 0 && f.Batch <= 10000 && f.Selection == nil))
 	}
-	return f.Selection == nil && (f.Phase == "close" || f.Phase == "migrate" || f.Phase == "activate")
+	return f.Batch == 0 && f.Selection == nil && (f.Phase == "close" || f.Phase == "migrate" || f.Phase == "activate")
 }
 
 // ApplyCutover requires a direct, separately credentialed connection. A close
@@ -156,7 +162,7 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 		case f.Phase == "close" && (phase == "legacy" || phase == "active"):
 			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='closed',generation=$1,cluster_id=$2,timeline=$3,
                 database_oid=$4,migrator=$5,baseline_roles=$6,runtime_roles=$7,reconciled_at=NULL,recovery_required=$8,recovery_reconciled_at=NULL,
-				primary_authority_required=(primary_authority_required OR $8)
+				primary_authority_required=true
                 WHERE phase='legacy' OR (phase='active' AND (migrator=$5 OR $8) AND generation<>$1
                 AND runtime_roles<@$6::text[] AND coalesce(baseline_roles,'{}')<@$6::text[])`,
 				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles, f.Recovery)
@@ -190,6 +196,10 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 			if _, err := tx.Exec(ctx, `WITH observed AS(SELECT workspace_id,count(*) AS n,sum(body_size) AS bytes FROM events GROUP BY workspace_id)
 				UPDATE workspace_usage u SET event_count=coalesce(o.n,0),storage_bytes=coalesce(o.bytes,0),reconciled_at=clock_timestamp()
 				FROM workspaces w LEFT JOIN observed o ON o.workspace_id=w.id WHERE u.workspace_id=w.id`); err != nil {
+				return err
+			}
+		case f.Phase == "reconcile-batch" && phase == "closed" && current == len(migrations):
+			if err := stageRecoveryBatch(ctx, tx, f); err != nil {
 				return err
 			}
 		case f.Phase == "reconcile" && phase == "closed" && current == len(migrations):

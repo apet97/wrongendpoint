@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -36,6 +35,21 @@ func (s *Server) configurationMAC(ws, env, actor, hash, expiry string) string {
 	h := hmac.New(sha256.New, s.cfg.SecretKey)
 	h.Write([]byte("wrongendpoint.configuration.plan.v1\x00" + ws + "\x00" + env + "\x00" + actor + "\x00" + hash + "\x00" + expiry))
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Server) checkPortableDocument(doc configuration.Document) error {
+	if !doc.CheckLiterals(s.cfg.DataCredentials().ContainsOutputCredential) {
+		return errInvalid("document", "The configuration contains installation credential material.")
+	}
+	return nil
+}
+
+func checkConfigurationMocks(ctx context.Context, required, write bool) error {
+	p := mustPrincipal(ctx)
+	if required && (!p.HasScope("mocks:read") || (write && !p.HasScope("mocks:write"))) {
+		return errForbidden("Portable mock configuration requires access to its mock resources.")
+	}
+	return nil
 }
 
 func (s *Server) configurationPlan(ctx context.Context, ws, env string, input ConfigurationInput, write bool) (*store.ConfigurationPlan, error) {
@@ -71,6 +85,12 @@ func (s *Server) configurationPlan(ctx context.Context, ws, env string, input Co
 			return nil, s.mapStoreErr(err, "configuration version")
 		}
 		document = v.Definition
+		if err := checkConfigurationMocks(ctx, len(document.Mocks) > 0, write); err != nil {
+			return nil, err
+		}
+		if err := s.checkPortableDocument(document); err != nil {
+			return nil, err
+		}
 		if source != env {
 			current, err := s.store.PlanConfiguration(ctx, ws, source, document, write, origin)
 			if err != nil {
@@ -84,9 +104,20 @@ func (s *Server) configurationPlan(ctx context.Context, ws, env string, input Co
 	default:
 		return nil, errInvalid("document", "Provide one document, a source environment and version, or a rollback version.")
 	}
+	if err := checkConfigurationMocks(ctx, len(document.Mocks) > 0, write); err != nil {
+		return nil, err
+	}
+	if err := s.checkPortableDocument(document); err != nil {
+		return nil, err
+	}
 	p, err := s.store.PlanConfiguration(ctx, ws, env, document, write, origin)
 	if err != nil {
 		return nil, s.mapConfigurationErr(err)
+	}
+	for _, change := range p.Changes {
+		if err := checkConfigurationMocks(ctx, change.Kind == "mock", write); err != nil {
+			return nil, err
+		}
 	}
 	p.Digest = configuration.Digest([]any{p.Digest, input.SourceEnvironmentID, input.SourceVersion, sourceBinding})
 	return p, nil
@@ -248,6 +279,14 @@ func (s *Server) registerConfiguration() {
 			if err != nil {
 				return nil, s.mapConfigurationErr(err)
 			}
+			for _, version := range h {
+				if err := checkConfigurationMocks(ctx, len(version.Definition.Mocks) > 0, false); err != nil {
+					return nil, err
+				}
+				if err := s.checkPortableDocument(version.Definition); err != nil {
+					return nil, err
+				}
+			}
 			return out(h), nil
 		})
 }
@@ -271,7 +310,12 @@ func (s *Server) registerConfigurationGit() {
 				!slices.Contains(repositories, b.Repository) {
 				return nil, errForbidden("This repository is unavailable to the workspace.")
 			}
-			err := s.atomic(ctx, func(c context.Context) error {
+			release, err := s.store.HoldConfigurationGit(ctx)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "configuration Git fetch")
+			}
+			defer release()
+			err = s.atomic(ctx, func(c context.Context) error {
 				if err := s.store.ReserveConfigurationGit(c, p.WorkspaceID); err != nil {
 					return err
 				}
@@ -289,12 +333,11 @@ func (s *Server) registerConfigurationGit() {
 			if err != nil {
 				return nil, errInvalid("repository", "The approved Git ref did not yield the pinned portable document.")
 			}
-			raw, err := json.Marshal(doc)
-			if err != nil {
-				return nil, s.mapStoreErr(err, "portable document")
+			if err := checkConfigurationMocks(ctx, len(doc.Mocks) > 0, false); err != nil {
+				return nil, err
 			}
-			if s.cfg.DataCredentials().ContainsOutputCredential(string(raw)) {
-				return nil, errInvalid("repository", "The portable document contains installation credential material.")
+			if err := s.checkPortableDocument(doc); err != nil {
+				return nil, err
 			}
 			return out(doc), nil
 		}, maxBody(16<<10))

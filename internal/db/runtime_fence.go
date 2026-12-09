@@ -26,6 +26,7 @@ type PrimaryAuthority struct {
 	ClusterID         string    `json:"cluster_id"`
 	Timeline          string    `json:"timeline"`
 	DatabaseOID       uint32    `json:"database_oid"`
+	Continuity        string    `json:"continuity"`
 	Schema            string    `json:"schema"`
 	Peer              string    `json:"peer"`
 	PostmasterStarted time.Time `json:"postmaster_started"`
@@ -51,7 +52,7 @@ func NewRuntimeFence(path string, key ed25519.PublicKey, generation string) (*Ru
 	id, idErr := uuid.Parse(v.Generation)
 	if err != nil || peerErr != nil || !peer.IsValid() || peer.Port() == 0 || v.Phase != "active" ||
 		idErr != nil || id == uuid.Nil || id.String() != generation || v.PostmasterStarted.IsZero() ||
-		v.ClusterID == "" || v.Timeline == "" || v.Schema == "" || v.DatabaseOID == 0 {
+		v.ClusterID == "" || v.Timeline == "" || v.Schema == "" || v.DatabaseOID == 0 || len(v.Continuity) != 64 {
 		return nil, ErrCutoverClosed
 	}
 	f.primary, f.peer = v, peer
@@ -133,8 +134,26 @@ func (f *RuntimeFence) VerifyConnection(ctx context.Context, conn *pgx.Conn) err
 		f.closed.Store(true)
 		return ErrCutoverClosed
 	}
+	if err := f.VerifyContinuity(ctx, conn); err != nil {
+		return err
+	}
 	_, err = ExecutionAccess(ctx, conn, v.Generation)
 	if err != nil {
+		return ErrCutoverClosed
+	}
+	return nil
+}
+
+func (f *RuntimeFence) VerifyContinuity(ctx context.Context, q continuityQuery) error {
+	if err := f.Check(); err != nil {
+		return err
+	}
+	_, observed, err := PrimaryContinuity(ctx, q)
+	if err != nil {
+		return err
+	}
+	if observed != f.primary.Continuity {
+		f.closed.Store(true)
 		return ErrCutoverClosed
 	}
 	return nil

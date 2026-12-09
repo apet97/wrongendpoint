@@ -2,18 +2,29 @@ package db
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
 // RecoverySelection is an independently reviewed allowlist from outside the backup.
 type RecoverySelection struct {
+	Identities           []RecoveryIdentity   `json:"identities,omitempty"`
 	Memberships          []RecoveryMembership `json:"memberships"`
 	RetainInstanceAdmins []string             `json:"retain_instance_admins"`
 	Effects              []RecoveryEffect     `json:"effects"`
+}
+
+type RecoveryIdentity struct {
+	UserID                string `json:"user_id"`
+	CredentialFingerprint string `json:"credential_fingerprint"`
+	PasswordVerifier      string `json:"password_verifier,omitempty"`
 }
 
 type RecoveryMembership struct {
@@ -30,7 +41,7 @@ type RecoveryEffect struct {
 }
 
 func (r *RecoverySelection) valid() bool {
-	if r == nil || len(r.Memberships)+len(r.RetainInstanceAdmins)+len(r.Effects) > 100 {
+	if r == nil || len(r.Memberships)+len(r.RetainInstanceAdmins)+len(r.Effects)+len(r.Identities) > 100 {
 		return false
 	}
 	validID := func(id string) bool {
@@ -38,6 +49,18 @@ func (r *RecoverySelection) valid() bool {
 		return err == nil && u != uuid.Nil && u.String() == id
 	}
 	seen := map[string]bool{}
+	for _, identity := range r.Identities {
+		key := "credential:" + identity.UserID
+		decoded, err := hex.DecodeString(identity.CredentialFingerprint)
+		if !validID(identity.UserID) || seen[key] || err != nil || len(decoded) != 32 ||
+			identity.CredentialFingerprint != strings.ToLower(identity.CredentialFingerprint) {
+			return false
+		}
+		if identity.PasswordVerifier != "" && !auth.IsRecoveryPasswordVerifier(identity.PasswordVerifier) {
+			return false
+		}
+		seen[key] = true
+	}
 	for _, m := range r.Memberships {
 		key := m.WorkspaceID + "/" + m.UserID
 		if !validID(m.WorkspaceID) || !validID(m.UserID) || seen[key] ||
@@ -62,13 +85,62 @@ func (r *RecoverySelection) valid() bool {
 	return true
 }
 
+// RecoveryCredentialFingerprint binds a retained sign-in identity to its
+// current verifier, MFA enrollment and issuer bindings. The optional verifier
+// is a replacement supplied under the independently signed recovery approval.
+func RecoveryCredentialFingerprint(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, user, verifier string) (string, error) {
+	var fingerprint string
+	err := q.QueryRow(ctx, `SELECT encode(sha256(convert_to(jsonb_build_array(
+		u.id,lower(u.email),coalesce(nullif($2,''),u.password_hash),u.mfa_enabled,u.oidc_provisioned,
+		encode(m.secret,'hex'),coalesce((SELECT jsonb_agg(jsonb_build_array(o.issuer,o.subject) ORDER BY o.issuer,o.subject)
+			FROM oidc_identities o WHERE o.user_id=u.id),'[]'::jsonb))::text,'UTF8')),'hex')
+		FROM users u LEFT JOIN user_mfa m ON m.user_id=u.id WHERE u.id=$1 AND u.disabled_at IS NULL AND NOT u.is_demo`, user, verifier).Scan(&fingerprint)
+	return fingerprint, err
+}
+
+func stageRecoveryBatch(ctx context.Context, tx pgx.Tx, f Fence) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO recovery_review_batches(generation,sequence,selection)
+		SELECT generation,$1::integer,$2::jsonb FROM execution_cutover WHERE recovery_required AND reconciled_at IS NOT NULL
+		AND recovery_reconciled_at IS NULL
+		AND (generation,cluster_id,timeline,database_oid,migrator,baseline_roles,runtime_roles)=($3,$4,$5,$6,$7,$8,$9)
+		AND $1::integer=1+(SELECT count(*) FROM recovery_review_batches b WHERE b.generation=execution_cutover.generation)`,
+		f.Batch, f.Selection, f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrCutoverClosed
+	}
+	return nil
+}
+
 func reconcileRecovery(ctx context.Context, tx pgx.Tx, f Fence) error {
-	r := f.Selection
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM recovery_review_batches WHERE generation=$1`, f.Generation).Scan(&count); err != nil {
+		return err
+	}
+	if count != f.Batch {
+		return errors.New("recovery batch count does not match the reviewed selection")
+	}
+	if f.Batch == 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO recovery_review_batches(generation,sequence,selection) VALUES($1,1,$2)`,
+			f.Generation, f.Selection); err != nil {
+			return err
+		}
+	}
+	if err := reconcileRecoveryIdentities(ctx, tx, f.Generation); err != nil {
+		return err
+	}
+
 	for _, stmt := range []string{
 		`DELETE FROM sessions`,
+		`DELETE FROM mfa_recovery_codes`,
 		`DELETE FROM password_reset_links`,
 		`DELETE FROM oidc_logins`,
-		`UPDATE user_mfa SET challenge_hash=NULL,challenge_until=NULL,enrollment_session=NULL,enrollment_until=NULL WHERE challenge_hash IS NOT NULL OR enrollment_session IS NOT NULL`,
+		`UPDATE user_mfa SET challenge_hash=NULL,challenge_until=NULL,enrollment_session=NULL,enrollment_until=NULL,
+			last_step=greatest(last_step,floor(extract(epoch FROM clock_timestamp())/30)::bigint)`,
 		`DELETE FROM action_approvals`,
 		`DELETE FROM execution_approvals`,
 		`UPDATE api_tokens SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL`,
@@ -105,7 +177,21 @@ func reconcileRecovery(ctx context.Context, tx pgx.Tx, f Fence) error {
 		ON CONFLICT(delivery_id) DO UPDATE SET generation=excluded.generation,settled_at=NULL`, f.Generation); err != nil {
 		return err
 	}
-	for _, e := range r.Effects {
+	effects, err := tx.Query(ctx, `SELECT e.workspace_id,e.delivery_id,e.attempt_id,e.disposition
+		FROM recovery_review_batches b CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(b.selection->'effects')='array' THEN b.selection->'effects' ELSE '[]'::jsonb END)
+		AS e(workspace_id uuid,delivery_id uuid,attempt_id uuid,disposition text) WHERE b.generation=$1 ORDER BY b.sequence`, f.Generation)
+	if err != nil {
+		return err
+	}
+	effectRows, err := pgx.CollectRows(effects, func(row pgx.CollectableRow) (RecoveryEffect, error) {
+		var e RecoveryEffect
+		err := row.Scan(&e.WorkspaceID, &e.DeliveryID, &e.AttemptID, &e.Disposition)
+		return e, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, e := range effectRows {
 		tag, err := tx.Exec(ctx, `UPDATE delivery_upgrade_holds h SET settled_at=clock_timestamp()
 			WHERE h.workspace_id=$1 AND h.delivery_id=$2 AND h.generation=$4 AND h.settled_at IS NULL AND
 			EXISTS (SELECT FROM deliveries d JOIN delivery_attempts a
@@ -120,9 +206,16 @@ func reconcileRecovery(ctx context.Context, tx pgx.Tx, f Fence) error {
 		if _, err := tx.Exec(ctx, `SELECT set_config('wrongendpoint.automation_settle','1',true)`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE deliveries SET status=CASE WHEN $4='applied' THEN 'succeeded' ELSE 'cancelled' END,
+		tag, err = tx.Exec(ctx, `UPDATE deliveries SET status=CASE WHEN $4='applied' THEN 'succeeded' ELSE 'cancelled' END,
 			lease_owner=NULL,lease_expires_at=NULL,completed_at=clock_timestamp(),updated_at=clock_timestamp(),settled_attempt_id=$3
-			WHERE (workspace_id,id)=($1,$2)`, e.WorkspaceID, e.DeliveryID, e.AttemptID, e.Disposition); err != nil {
+			WHERE (workspace_id,id)=($1,$2)`, e.WorkspaceID, e.DeliveryID, e.AttemptID, e.Disposition)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("reviewed effect could not transition out of its hold")
+		}
+		if err := CloseUnobservedAttempts(ctx, tx, e.WorkspaceID, e.DeliveryID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO installation_audit(workspace_id,action,request_id,target_id,database_actor)
@@ -131,28 +224,72 @@ func reconcileRecovery(ctx context.Context, tx pgx.Tx, f Fence) error {
 		}
 	}
 
-	if _, err := tx.Exec(ctx, `DELETE FROM memberships m WHERE NOT EXISTS (
-		SELECT FROM jsonb_to_recordset($1::jsonb) AS r(workspace_id uuid,user_id uuid,role text)
-		WHERE (r.workspace_id,r.user_id,r.role)=(m.workspace_id,m.user_id,m.role))`, nonNilMemberships(r.Memberships)); err != nil {
-		return err
-	}
-
-	admins := append([]string{}, r.RetainInstanceAdmins...)
-	if _, err := tx.Exec(ctx, `UPDATE users SET is_instance_admin=false WHERE is_instance_admin AND NOT (id=ANY($1::uuid[]))`, admins); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE users u SET disabled_at=clock_timestamp()
-		WHERE NOT u.is_instance_admin AND u.disabled_at IS NULL AND NOT EXISTS(SELECT FROM memberships m WHERE m.user_id=u.id)`); err != nil {
-		return err
-	}
-	return nil
+	_, err = tx.Exec(ctx, `DELETE FROM recovery_review_batches WHERE generation=$1`, f.Generation)
+	return err
 }
 
-func nonNilMemberships(in []RecoveryMembership) []RecoveryMembership {
-	if in == nil {
-		return []RecoveryMembership{}
+// CloseUnobservedAttempts records loss of the local observation. The signed
+// disposition settles the effect, but supplies no fabricated response.
+func CloseUnobservedAttempts(ctx context.Context, tx pgx.Tx, ws, delivery string) error {
+	_, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status='lost',lease_expires_at=clock_timestamp(),
+		finished_at=coalesce(finished_at,clock_timestamp()),will_retry=false
+		WHERE (workspace_id,delivery_id)=($1,$2) AND status='running'`, ws, delivery)
+	return err
+}
+
+func reconcileRecoveryIdentities(ctx context.Context, tx pgx.Tx, generation string) error {
+	rows, err := tx.Query(ctx, `SELECT p.user_id,p.credential_fingerprint,coalesce(p.password_verifier,'')
+		FROM recovery_review_batches b CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(b.selection->'identities')='array' THEN b.selection->'identities' ELSE '[]'::jsonb END)
+		AS p(user_id uuid,credential_fingerprint text,password_verifier text) WHERE b.generation=$1`, generation)
+	if err != nil {
+		return err
 	}
-	return in
+	identities, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RecoveryIdentity, error) {
+		var i RecoveryIdentity
+		err := row.Scan(&i.UserID, &i.CredentialFingerprint, &i.PasswordVerifier)
+		return i, err
+	})
+	if err != nil {
+		return err
+	}
+	verified := make([]string, 0, len(identities))
+	seen := make(map[string]bool)
+	for _, i := range identities {
+		if seen[i.UserID] {
+			return errors.New("recovery sign-in evidence was supplied more than once")
+		}
+		seen[i.UserID] = true
+		actual, err := RecoveryCredentialFingerprint(ctx, tx, i.UserID, i.PasswordVerifier)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && actual != i.CredentialFingerprint) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if i.PasswordVerifier != "" {
+			if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2 WHERE id=$1`, i.UserID, i.PasswordVerifier); err != nil {
+				return err
+			}
+		}
+		verified = append(verified, i.UserID)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM memberships m WHERE NOT EXISTS (
+		SELECT FROM recovery_review_batches b CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(b.selection->'memberships')='array' THEN b.selection->'memberships' ELSE '[]'::jsonb END)
+			AS r(workspace_id uuid,user_id uuid,role text) WHERE b.generation=$1
+			AND (r.workspace_id,r.user_id,r.role)=(m.workspace_id,m.user_id,m.role))`, generation); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users u SET is_instance_admin=false WHERE is_instance_admin AND NOT EXISTS (
+		SELECT FROM recovery_review_batches b CROSS JOIN LATERAL jsonb_array_elements_text(
+			CASE WHEN jsonb_typeof(b.selection->'retain_instance_admins')='array' THEN b.selection->'retain_instance_admins' ELSE '[]'::jsonb END) a(id)
+		WHERE b.generation=$1 AND a.id=u.id::text)`, generation); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users u SET disabled_at=clock_timestamp() WHERE u.disabled_at IS NULL
+		AND (NOT(u.id=ANY($1::uuid[])) OR (NOT u.is_instance_admin AND NOT EXISTS(SELECT FROM memberships m WHERE m.user_id=u.id)))`, verified); err != nil {
+		return fmt.Errorf("close unverified sign-in: %w", err)
+	}
+	return nil
 }
 
 func RequiresPrimaryAuthority(ctx context.Context, q interface {

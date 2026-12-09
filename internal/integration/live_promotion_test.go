@@ -95,11 +95,15 @@ func TestLivePromotionFence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	authority := func(peer string, started time.Time) db.PrimaryAuthority {
-		return db.PrimaryAuthority{Phase: "active", Generation: f.Generation, Schema: roles.schema, Peer: peer,
+	authority := func(q *pgx.Conn, peer string, started time.Time) db.PrimaryAuthority {
+		_, continuity, err := db.PrimaryContinuity(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db.PrimaryAuthority{Continuity: continuity, Phase: "active", Generation: f.Generation, Schema: roles.schema, Peer: peer,
 			ClusterID: f.ClusterID, Timeline: f.Timeline, DatabaseOID: f.DatabaseOID, PostmasterStarted: started, ExpiresAt: f.ExpiresAt}
 	}
-	doc := authority(primaryPeer, initialStart)
+	doc := authority(move, primaryPeer, initialStart)
 	write(doc)
 	configure := func(generation, role string) func(*testutilConfig) {
 		return func(c *testutilConfig) {
@@ -155,7 +159,7 @@ func TestLivePromotionFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer suspect.Close()
-	if p, err := db.ConnectRuntime(ctx, roles.url(previous, suspect.Addr().String()), 1, apiNode.env.App.Fence); err == nil {
+	if p, err := db.ConnectRuntime(ctx, roles.url(previous, suspect.Addr().String()), 1, apiNode.env.App.Fence, nil); err == nil {
 		p.Close()
 		t.Fatal("unannounced database peer admitted")
 	}
@@ -172,6 +176,10 @@ func TestLivePromotionFence(t *testing.T) {
 	}
 	defer oldConn.Release()
 
+	credentialFingerprint, err := db.RecoveryCredentialFingerprint(ctx, move, owner, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Stop replication at an independently verified flush position. This
 	// standby retains the token and claim, but cannot receive later writes.
 	var lsn string
@@ -319,14 +327,14 @@ func TestLivePromotionFence(t *testing.T) {
 	}
 	apply(recovered, "close")
 	apply(recovered, "migrate")
-	f.Selection = &db.RecoverySelection{Memberships: []db.RecoveryMembership{{WorkspaceID: ws, UserID: owner, Role: "owner"}},
+	f.Selection = &db.RecoverySelection{Identities: []db.RecoveryIdentity{{UserID: owner, CredentialFingerprint: credentialFingerprint}}, Memberships: []db.RecoveryMembership{{WorkspaceID: ws, UserID: owner, Role: "owner"}},
 		RetainInstanceAdmins: []string{owner}, Effects: []db.RecoveryEffect{
 			{WorkspaceID: ws, DeliveryID: first.ID, AttemptID: first.AttemptID, Disposition: "applied"},
 		}}
 	apply(recovered, "reconcile")
 	f.Selection = nil
 	apply(recovered, "activate")
-	write(authority(standbyPeer, started))
+	write(authority(recovered, standbyPeer, started))
 	opts := func(role string) testutil.Options {
 		base := configure(f.Generation, role)
 		return testutil.Options{DBURL: newRoleURL(candidate), Config: func(c *testutilConfig) {

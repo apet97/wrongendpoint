@@ -75,8 +75,9 @@ type App struct {
 }
 
 type Options struct {
-	SkipMigrate bool
-	Engine      delivery.Config
+	SkipMigrate       bool
+	RequireContinuity bool
+	Engine            delivery.Config
 }
 
 func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options) (*App, error) {
@@ -88,7 +89,11 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			return nil, fmt.Errorf("check primary authority: %w", err)
 		}
 	}
-	pool, err := db.ConnectRuntime(ctx, cfg.DatabaseURL, cfg.DBMaxConns, fence)
+	var continuity *db.ContinuityLatch
+	if fence == nil && (opts.RequireContinuity || cfg.ContinuityDirectory != "") {
+		continuity = new(db.ContinuityLatch)
+	}
+	pool, err := db.ConnectRuntime(ctx, cfg.DatabaseURL, cfg.DBMaxConns, fence, continuity)
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +119,12 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	if err != nil || (required && fence == nil) {
 		pool.Close()
 		return nil, fmt.Errorf("check recovery authority: %w", db.ErrCutoverClosed)
+	}
+	if continuity != nil {
+		if err := continuity.Establish(ctx, pool, cfg.PrimaryContinuityDirectory()); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("check installation continuity: %w", err)
+		}
 	}
 	box, err := cfg.EncryptionBox()
 	if err != nil {

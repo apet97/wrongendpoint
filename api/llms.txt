@@ -283,6 +283,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - DELETE /tokens/{id} (revoke-token): Revoke an API token
 - POST /tokens/{id}/rotate (rotate-token): Replace the secret of an API token
 - POST /tunnel-agent/{id}/connect (connect-tunnel-agent): Enroll a CLI with locally consented service bindings
+- POST /tunnel-agent/{id}/dispatch-check (check-tunnel-dispatch): Verify an issued transmission immediately before sending
 - POST /tunnel-agent/{id}/jobs/{job_id}/report (report-tunnel-result): Settle a reserved transmission under its current named session
 - POST /tunnel-agent/{id}/poll (poll-tunnel-agent): Renew the current lease and reserve at most one local transmission
 - GET /tunnels (list-named-tunnels): List named tunnels and their leases

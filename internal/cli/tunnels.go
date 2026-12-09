@@ -97,7 +97,9 @@ func (a *app) listenTunnel(ctx context.Context, id, manifest string, takeover bo
 			continue
 		}
 		if d := poll.Dispatch; d != nil {
-			result := dispatchTunnel(ctx, *d, lease.Generation, services, start)
+			result := dispatchTunnel(ctx, *d, lease, services, start, func(ctx context.Context) error {
+				return c.CheckTunnelDispatch(ctx, id, lease, *d)
+			})
 			if err := c.ReportTunnel(ctx, id, lease, d.JobID, result); err != nil {
 				fmt.Fprintf(a.errOut, "Settlement could not be confirmed for %s\n", d.JobID)
 			} else if a.json() {
@@ -168,11 +170,15 @@ func validTunnelMethod(method string) bool {
 	return false
 }
 
-func dispatchTunnel(ctx context.Context, d api.TunnelDispatch, generation int64, services map[string]api.TunnelConsent, started time.Time) api.TunnelResult {
-	r := api.TunnelResult{AttemptID: d.AttemptID, Generation: generation, Outcome: "denied"}
+func dispatchTunnel(ctx context.Context, d api.TunnelDispatch, lease api.TunnelLease, services map[string]api.TunnelConsent, started time.Time, check func(context.Context) error) api.TunnelResult {
+	r := api.TunnelResult{AttemptID: d.AttemptID, Generation: lease.Generation, Outcome: "denied"}
 	consent, ok := services[d.Binding.ID]
 	deadline := started.Add(5 * time.Second)
-	if !ok || !equalTunnelConsent(consent, d.Binding) || d.Generation != generation || len(d.Body) > 64<<10 || !time.Now().Before(deadline) || ctx.Err() != nil {
+	if d.ExpiresAt.Before(deadline) {
+		deadline = d.ExpiresAt
+	}
+	if !ok || !equalTunnelConsent(consent, d.Binding) || d.Generation != lease.Generation || lease.InstallationGeneration == "" ||
+		d.InstallationGeneration != lease.InstallationGeneration || len(d.Body) > 64<<10 || !time.Now().Before(deadline) || ctx.Err() != nil {
 		return r
 	}
 	policy, err := outbound.AgentServicePolicy(consent.LocalURL)
@@ -204,6 +210,9 @@ func dispatchTunnel(ctx context.Context, d api.TunnelDispatch, generation int64,
 	}
 	wire, stop := context.WithDeadline(ctx, deadline)
 	defer stop()
+	if err := check(wire); err != nil {
+		return r
+	}
 	response, err := c.Do(wire, outbound.Request{URL: consent.LocalURL, Method: consent.Method,
 		Body: d.Body, Headers: headers, Timeout: 5 * time.Second, MaxResponseBytes: 64 << 10, ReturnEnvelope: d.ReturnEnvelope})
 	if err != nil {

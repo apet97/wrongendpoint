@@ -234,7 +234,7 @@ func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
 			return err
 		}
 		var unresolved bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries d LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=d.id
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries d LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=d.id AND h.settled_at IS NULL
             WHERE d.workspace_id=$1 AND d.destination_id=$2 AND (h.delivery_id IS NOT NULL OR
              (d.event_id IS NULL AND d.completed_at IS NULL AND (d.status='held' OR EXISTS(SELECT FROM delivery_attempts a
                 WHERE a.delivery_id=d.id AND a.transmission_reserved_at IS NOT NULL)))))

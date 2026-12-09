@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/configuration"
+	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ type ConfigurationBindings struct {
 	Collection   string            `json:"collection"`
 	Dependencies string            `json:"dependencies"`
 	Profiles     map[string]string `json:"profiles"`
+	Mocks        map[string]string `json:"mocks,omitempty"`
 	Requests     map[string]string `json:"requests"`
 }
 
@@ -59,6 +61,7 @@ type ConfigurationPlan struct {
 	currentProfiles map[string]*AuthProfile
 	currentRequests map[string]*api.ClientRequestDefinition
 	dependencies    string
+	currentMocks    map[string]configurationMockState
 }
 
 type ConfigurationDestination struct {
@@ -263,6 +266,9 @@ func (s *Store) PlanConfiguration(ctx context.Context, ws, env string, d configu
 		}
 	}
 
+	if err := s.planConfigurationMocks(ctx, p, write); err != nil {
+		return nil, err
+	}
 	slices.SortFunc(p.Changes, func(a, b ConfigurationChange) int {
 		if kind := strings.Compare(a.Kind, b.Kind); kind != 0 {
 			return kind
@@ -275,7 +281,7 @@ func (s *Store) PlanConfiguration(ctx context.Context, ws, env string, d configu
 		// A changed symbolic reference can resolve to the same dispatch binding.
 		change("configuration", "document", "update")
 	}
-	p.Digest = configuration.Digest([]any{"configuration.v1", ws, env, p.Version, d, p.prior, p.profiles, p.destinations, p.currentProfiles, p.currentRequests, p.Changes})
+	p.Digest = configuration.Digest([]any{"configuration.v1", ws, env, p.Version, d, p.prior, p.profiles, p.destinations, p.currentProfiles, p.currentRequests, p.currentMocks, p.Changes})
 	return p, nil
 }
 
@@ -396,7 +402,32 @@ func (s *Store) applyConfigurationResources(ctx context.Context, p *Configuratio
 			}
 		}
 	}
-	return b, nil
+	return b, s.applyConfigurationMocks(ctx, p, &b)
+}
+
+// Hold one fetch slot per installation database across API replicas. Closing
+// the connection releases the slot even after cancellation or process loss.
+func (s *Store) HoldConfigurationGit(ctx context.Context) (func(), error) {
+	conn, err := db.ConnectDedicated(ctx, s.Pool)
+	if err != nil {
+		return nil, err
+	}
+	const lockKey int64 = 0x5745476974466574
+	closeConn := func() {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		_ = conn.Close(release)
+	}
+	var acquired bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&acquired); err != nil {
+		closeConn()
+		return nil, err
+	}
+	if !acquired {
+		closeConn()
+		return nil, ErrTransmissionBudget
+	}
+	return closeConn, nil
 }
 
 func (s *Store) ReserveConfigurationGit(ctx context.Context, ws string) error {

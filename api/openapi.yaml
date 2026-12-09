@@ -2426,6 +2426,12 @@ components:
           type:
             - array
             - "null"
+        mocks:
+          items:
+            $ref: "#/components/schemas/PortableMock"
+          type:
+            - array
+            - "null"
         version:
           format: int64
           type: integer
@@ -6436,6 +6442,46 @@ components:
       required:
         - generation
       type: object
+    PortableMock:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        name:
+          type: string
+        rules:
+          items:
+            $ref: "#/components/schemas/PortableMockRule"
+          type:
+            - array
+            - "null"
+      required:
+        - name
+        - rules
+      type: object
+    PortableMockRule:
+      additionalProperties: false
+      properties:
+        body:
+          type: string
+        content_type:
+          type: string
+        method:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        status:
+          format: int64
+          type: integer
+      required:
+        - name
+        - method
+        - path
+        - status
+        - content_type
+      type: object
     PortablePreview:
       additionalProperties: false
       properties:
@@ -9288,6 +9334,9 @@ components:
           type: string
         content_type:
           type: string
+        expires_at:
+          format: date-time
+          type: string
         generation:
           format: int64
           type: integer
@@ -9297,6 +9346,9 @@ components:
           type:
             - array
             - "null"
+        installation_generation:
+          format: uuid
+          type: string
         job_id:
           type: string
         return_envelope:
@@ -9304,12 +9356,32 @@ components:
         return_policy:
           $ref: "#/components/schemas/TunnelReturnPolicy"
       required:
+        - installation_generation
+        - expires_at
         - job_id
         - attempt_id
         - generation
         - binding
         - content_type
         - body
+      type: object
+    TunnelDispatchCheck:
+      additionalProperties: false
+      properties:
+        attempt_id:
+          format: uuid
+          type: string
+        generation:
+          format: int64
+          minimum: 1
+          type: integer
+        installation_generation:
+          format: uuid
+          type: string
+      required:
+        - attempt_id
+        - generation
+        - installation_generation
       type: object
     TunnelJob:
       additionalProperties: false
@@ -9344,9 +9416,13 @@ components:
           format: int64
           minimum: 1
           type: integer
+        installation_generation:
+          format: uuid
+          type: string
         token:
           type: string
       required:
+        - installation_generation
         - token
         - generation
         - expires_at
@@ -22698,6 +22774,43 @@ paths:
       tags:
         - Tunnel agent
       x-capability-auth: tunnelEnrollment
+  /tunnel-agent/{id}/dispatch-check:
+    post:
+      operationId: check-tunnel-dispatch
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: header
+          name: Authorization
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TunnelDispatchCheck"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - tunnelSession: []
+      summary: Verify an issued transmission immediately before sending
+      tags:
+        - Tunnel agent
+      x-capability-auth: tunnelSession
   /tunnel-agent/{id}/jobs/{job_id}/report:
     post:
       operationId: report-tunnel-result

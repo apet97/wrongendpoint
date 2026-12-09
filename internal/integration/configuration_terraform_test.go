@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestTerraformProviderLifecycle(t *testing.T) {
@@ -142,4 +143,27 @@ func TestTerraformProviderLifecycle(t *testing.T) {
 	if countRows(f, `SELECT count(*) FROM client_requests WHERE definition->>'method'='OPTIONS'`) != 1 {
 		t.Fatal("post-rollback repair did not converge to the desired receiver request")
 	}
+	run("plan", "-destroy", "-out=detach.plan", "-no-color")
+	inspectPlan("detach.plan")
+	var requestID string
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM client_requests WHERE definition->>'method'='OPTIONS'`).Scan(&requestID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/http-client/requests/" + requestID
+	request, err := f.env.App.Store.ClientRequest(t.Context(), f.c.Workspace, requestID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := struct {
+		api.ClientRequestInput
+		Revision int64 `json:"revision"`
+	}{request.ClientRequestInput, request.Revision}
+	edit.Name = "edited after saved destroy plan"
+	f.c.Do("PUT", path, edit).Want(200)
+	run("apply", "-no-color", "detach.plan")
+
+	if countRows(f, `SELECT count(*) FROM client_requests WHERE id=$1 AND definition->>'name'='edited after saved destroy plan'`, requestID) != 1 {
+		t.Fatal("saved destroy plan removed or rewrote the out-of-band edit")
+	}
+
 }

@@ -135,6 +135,7 @@ def run(mode, binary, out):
             "WE_BASE_URL": base,
             "WE_INGEST_BASE_URL": base,
             "WE_ROLE": "api",
+            "WE_CONTINUITY_DIRECTORY": str(out / "primary-continuity"),
             "WE_SECRET_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
             "WE_SETUP_TOKEN": setup,
             "WE_LOG_LEVEL": "warn",

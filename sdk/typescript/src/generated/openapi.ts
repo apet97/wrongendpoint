@@ -4455,6 +4455,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tunnel-agent/{id}/dispatch-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify an issued transmission immediately before sending */
+        post: operations["check-tunnel-dispatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tunnel-agent/{id}/jobs/{job_id}/report": {
         parameters: {
             query?: never;
@@ -6087,6 +6104,7 @@ export interface components {
         Document: {
             auth_profiles: components["schemas"]["Profile"][] | null;
             http_requests: components["schemas"]["Request"][] | null;
+            mocks?: components["schemas"]["PortableMock"][] | null;
             /** Format: int64 */
             version: number;
         };
@@ -7780,6 +7798,20 @@ export interface components {
             /** Format: int64 */
             generation: number;
         };
+        PortableMock: {
+            description?: string;
+            name: string;
+            rules: components["schemas"]["PortableMockRule"][] | null;
+        };
+        PortableMockRule: {
+            body?: string;
+            content_type: string;
+            method: string;
+            name: string;
+            path: string;
+            /** Format: int64 */
+            status: number;
+        };
         PortablePreview: {
             data: unknown;
             fingerprint: string;
@@ -8957,12 +8989,24 @@ export interface components {
             binding: components["schemas"]["TunnelConsent"];
             body: string;
             content_type: string;
+            /** Format: date-time */
+            expires_at: string;
             /** Format: int64 */
             generation: number;
             headers?: components["schemas"]["Header"][] | null;
+            /** Format: uuid */
+            installation_generation: string;
             job_id: string;
             return_envelope?: string;
             return_policy?: components["schemas"]["TunnelReturnPolicy"];
+        };
+        TunnelDispatchCheck: {
+            /** Format: uuid */
+            attempt_id: string;
+            /** Format: int64 */
+            generation: number;
+            /** Format: uuid */
+            installation_generation: string;
         };
         TunnelJob: {
             attempt_id?: string;
@@ -8979,6 +9023,8 @@ export interface components {
             expires_at: string;
             /** Format: int64 */
             generation: number;
+            /** Format: uuid */
+            installation_generation: string;
             token: string;
         };
         TunnelPoll: {
@@ -19595,6 +19641,42 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TunnelLease"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "check-tunnel-dispatch": {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TunnelDispatchCheck"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

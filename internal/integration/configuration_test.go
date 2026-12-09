@@ -200,3 +200,60 @@ func TestConfigurationPromotionAndRollback(t *testing.T) {
 		t.Fatal("persisted configuration differs from the rollback version")
 	}
 }
+
+func TestConfigPlanRejectsDecodedInstallationCredential(t *testing.T) {
+	const canary = "m10-escaped-installation-canary"
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.MetricsToken = canary }})
+	f.destination("Orders", newSink(t).URL, nil)
+	env, _ := createConfigEnvironment(f, "Encoded")
+	path := configBase(env)
+	d := strings.Replace(portableFixture, "name: List", `name: "\x6d10-escaped-installation-canary"`, 1)
+	r := f.c.Post(path+"/plan", map[string]string{"document": d}).Want(422)
+	if bytes.Contains(r.Raw, []byte(canary)) || countRows(f, "SELECT count(*) FROM configuration_versions") != 0 ||
+		countRows(f, "SELECT count(*) FROM client_requests") != 0 {
+		t.Fatal("decoded installation credential reached a public response or PostgreSQL")
+	}
+}
+
+func TestConfigPlanReviewedMockProducerPromotionRollback(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	source, _ := createConfigEnvironment(f, "Producer source")
+	target, _ := createConfigEnvironment(f, "Producer target")
+	m := f.c.Post("/mocks", map[string]any{"name": "Reviewed receiver", "record_requests": false}).Want(201).Str("id")
+	r := f.c.Post("/mocks/"+m+"/rules", map[string]any{"name": "Products", "method": "GET", "path": "/products",
+		"responses": []map[string]any{{"status": 200, "body": "static example", "headers": map[string]string{"Content-Type": "text/plain"}}}}).Want(201).Str("id")
+	for _, path := range []string{"/portable-reviews/mock/" + m, "/portable-reviews/mock_rule/" + r + "?parent_id=" + m} {
+		preview := f.c.Get(path).Want(200)
+		f.c.Do("PUT", path, map[string]string{"fingerprint": preview.Str("fingerprint")}).Want(204)
+	}
+	var document string
+	for _, line := range bytes.Split(f.c.Get("/export?type=portable_credentials").Want(200).Raw, []byte{'\n'}) {
+		var exported struct {
+			Kind string
+			Data json.RawMessage
+		}
+		if json.Unmarshal(line, &exported) == nil && exported.Kind == "configuration_document" {
+			document = string(exported.Data)
+		}
+	}
+	if document == "" || strings.Contains(document, m) || strings.Contains(document, r) || !strings.Contains(document, "static example") {
+		t.Fatal("producer did not export its symbolic reviewed definition")
+	}
+	src, dst := configBase(source), configBase(target)
+	configApplyClient(f.c, "apply-reviewed-producer").Post(src+"/apply", reviewedConfig(f.c, src, map[string]any{"document": document})).Want(200)
+	promote := map[string]any{"source_environment_id": source, "source_version": 1}
+	configApplyClient(f.c, "promote-reviewed-producer").Post(dst+"/apply", reviewedConfig(f.c, dst, promote)).Want(200)
+	verify := func(count int) {
+		t.Helper()
+		if n := countRows(f, `SELECT count(*) FROM mock_rules WHERE name='Products' AND responses->0->>'body'='static example'`); n != count {
+			t.Fatalf("expected %d real producer rules, got %d", count, n)
+		}
+	}
+	verify(3)
+	empty := map[string]any{"document": "version: 1"}
+	configApplyClient(f.c, "remove-reviewed-producer").Post(dst+"/apply", reviewedConfig(f.c, dst, empty)).Want(200)
+	verify(2)
+	rollback := map[string]any{"source_version": 1}
+	configApplyClient(f.c, "restore-reviewed-producer").Post(dst+"/apply", reviewedConfig(f.c, dst, rollback)).Want(200)
+	verify(3)
+}

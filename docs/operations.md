@@ -128,6 +128,9 @@ Restore to an isolated database with the matching installation key and retained
 keyring. Keep baseline and candidate services off the ingress and egress networks
 during restoration. Stop admission and claims on the old installation, drain
 known transmissions and preserve independent evidence of uncertain writes.
+Fence receiver egress at agent hosts as well as at the API and workers. An
+already-issued tunnel dispatch can still exist on a paused agent. The signed
+closure includes `controls.agent_egress_closed` based on those external controls.
 Disable automatic baseline restart, set the old database roles to `NOLOGIN`,
 remove their passwords and terminate established sessions. Keep the restored
 database reachable only by the separate schema-owning migrator until activation.
@@ -146,12 +149,21 @@ applies to a promoted standby. Keep network fencing active while running these s
 3. Reconcile with the signed `selection` from independently retained evidence.
    Its `memberships` list contains exact `workspace_id`, `user_id` and `role`
    tuples. Its `retain_instance_admins` list contains reviewed administrator
-   UUIDs. Keep those identities only when their current sign-in and MFA
-   authority is known. The `effects` list binds `workspace_id`, `delivery_id`,
+   UUIDs. Its `identities` list binds each verified user ID to the
+   `credential_fingerprint` collected against current authority with
+   `wrongendpoint-server recovery-identity -user <UUID>`. An independently
+   approved replacement may include a current-format `password_verifier`.
+   Keep signed files containing a verifier private. Identities with missing
+   or mismatched sign-in evidence remain disabled. Recovery codes and pending
+   challenges expire at recovery. The `effects` list binds `workspace_id`, `delivery_id`,
    `attempt_id` and `disposition` to a retained last attempt. Use `applied`
    or `no_effect` to settle that delivery. Missing or uncertain deliveries
    stay held. Reconciliation invalidates old sessions, tokens, invitations,
    grants and enrollment capabilities and disables stored schedules and triggers.
+   For a larger selection, sign `reconcile-batch` documents with consecutive
+   `batch` numbers starting at one. Finalize with `reconcile` and the total
+   batch count in `batch`. The complete reviewed set is applied atomically
+   while serving is still closed.
 4. Run the signed `activate` phase. Distribute the external primary authority
    document to the candidate API and worker processes and start them with the
    new generation. Open network access only to those roles after confirming
@@ -166,8 +178,8 @@ an absolute read-only mounted path, `WE_PRIMARY_AUTHORITY_KEY` to the operator
 Ed25519 public key in base64 and `WE_CUTOVER_GENERATION` to the new UUID.
 The payload contains `phase` (`active`), `generation`, `cluster_id`, `timeline`,
 `database_oid`, `schema`, `peer` (the direct numeric PostgreSQL address and
-port), `postmaster_started` from `pg_postmaster_start_time()`, and
-`expires_at` within 15 minutes. Use a numeric connection host with verified TLS
+port), `postmaster_started` from `pg_postmaster_start_time()`, `continuity`
+from `wrongendpoint-server primary-identity`, and `expires_at` within 15 minutes. Use a numeric connection host with verified TLS
 for non-loopback peers. Replace signed files atomically. A renewal may extend the
 expiry for the same primary. Withdrawal or changed identity closes surviving
 processes and their streams. Only the same primary process may reconnect
@@ -179,6 +191,15 @@ database credential. Keep old credentials disabled on the candidate database.
 Any future serving cutover requires new authorization, generation and evidence
 review. The workspace's portable configuration rollback runs independently.
 
+For ordinary startup, keep `WE_CONTINUITY_DIRECTORY` on a persistent filesystem
+outside PostgreSQL and its backups. The default Compose service uses a separate
+named volume. A native run defaults to `~/.cache/wrongendpoint/primary-continuity`
+and can override that location. API and worker roles share the installation's
+record. A missing record can initialize only on an empty installation. Replaced
+relations, an unknown postmaster incarnation, and restored data require a fresh
+audited cutover. Keep the serving authority volume with the installation across
+process and container replacement.
+
 ## Upgrade
 
 Read the release notes, back up PostgreSQL and retain the matching encryption
@@ -188,10 +209,11 @@ procedure. For a restore or a change of primary, follow the
 [recovery procedure](#restore-and-live-promotion) before starting the API or
 worker. A baseline rollback runs inside the external fence.
 
-An ordinary migration on the same authorized primary uses a transaction and
-an advisory lock. Run `wrongendpoint-server migrate` to apply it without starting
-a runtime. Then start a candidate process, verify readiness, and start the other
-API and worker replicas.
+For an installation with a matching local continuity record, compatible
+migrations use a transaction and an advisory lock. Run `wrongendpoint-server
+migrate` to apply them without starting a runtime. Use signed cutover for an
+installation already serving under signed authority. Verify candidate readiness
+before starting the other API and worker replicas.
 
 For a fenced deployment using Compose, supply a deployment override with the
 dedicated runtime `WE_DATABASE_URL`, `WE_CUTOVER_GENERATION`, and the primary

@@ -161,7 +161,7 @@ func cutoverPrimary(t *testing.T, c *pgx.Conn, f *db.Fence) time.Time {
 	return started
 }
 
-var observedCutoverControls = db.FenceControls{IngressClosed: true, EgressClosed: true, BaselineRestartDisabled: true, OutstandingSendsClassified: true}
+var observedCutoverControls = db.FenceControls{AgentEgressClosed: true, IngressClosed: true, EgressClosed: true, BaselineRestartDisabled: true, OutstandingSendsClassified: true}
 
 // The receiver and TCP probes run outside the API/worker namespace. The
 // receiver holds its response after recording the legacy transmission.
@@ -398,8 +398,9 @@ func TestQuiescedForwardUpgradeAndRollbackFence(t *testing.T) {
 	if status, _ := req("GET", path, nil, token); status == 200 {
 		t.Fatal("old ingress served the protected resource after activation")
 	}
+	authorityPath := forwardAuthority(t, move, roles.uri, f, key)
 	cfg := func(c *testutilConfig) {
-		c.CutoverGeneration = f.Generation
+		c.CutoverGeneration, c.PrimaryAuthorityFile, c.PrimaryAuthorityKey = f.Generation, authorityPath, pub
 		c.SecretKey = []byte(baselineKey)
 	}
 	current := testutil.Start(t, testutil.Options{DBURL: roles.url(candidate, ""), Config: cfg})

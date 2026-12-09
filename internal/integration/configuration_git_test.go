@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/configuration/gitsync"
 	"github.com/apet97/wrongendpoint/internal/outbound"
@@ -44,8 +46,20 @@ func TestManagedGitSync(t *testing.T) {
 	commit := git("", "commit-tree", tree, "-m", "portable fixture")
 	git("", "update-ref", "refs/heads/main", commit)
 	var received atomic.Int32
+	var block atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received.Add(1)
+		if r.Method == "GET" && block.CompareAndSwap(true, false) {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 			t.Error("ambient Git authority reached the controlled origin")
 		}
@@ -114,13 +128,37 @@ func TestManagedGitSync(t *testing.T) {
 	f.destination("Orders", newSink(t).URL, nil)
 	token := f.c.Post("/tokens", map[string]any{"name": "Git synchronization", "scopes": []string{"*"}}).Want(201).Str("secret")
 	ws := f.c.Workspace
+	other := *f.c
+	other.Workspace = f.c.Post("/workspaces", map[string]string{"name": "Concurrent Git workspace"}).Want(201).Str("id")
+	otherToken := other.Post("/tokens", map[string]any{"name": "concurrent git", "scopes": []string{"*"}}).Want(201).Str("secret")
 	f.env.Stop()
 	server := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) {
-		c.GitRepositories = map[string][]string{ws: {remote}}
+		c.GitRepositories = map[string][]string{ws: {remote}, other.Workspace: {remote}}
 	}})
 	c := server.NewClient().WithToken(token)
 	cfg := map[string]string{"repository": remote, "ref": "refs/heads/main", "commit": commit, "path": "desired.yaml"}
-	document := c.Post("/configuration/git", cfg).Want(200)
+	block.Store(true)
+	results := make(chan *testutil.Resp, 1)
+	go func() { results <- c.Post("/configuration/git", cfg) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first workspace never occupied the installation's Git slot")
+	}
+	second := server.NewClient().WithToken(otherToken)
+	second.Post("/configuration/git", cfg).Want(429)
+	second.Get("/workspace").Want(200)
+	if received.Load() != 1 {
+		t.Fatal("a second workspace reached the receiver while the fetch slot was held")
+	}
+	unblock()
+	var document *testutil.Resp
+	select {
+	case result := <-results:
+		document = result.Want(200)
+	case <-time.After(10 * time.Second):
+		t.Fatal("approved fetch did not finish")
+	}
 	if received.Load() != 2 || bytes.Contains(document.Raw, []byte(portableSecret)) || denied.Count() != 0 {
 		t.Fatal("managed Git sync crossed the approved source or exposed a canary")
 	}
@@ -129,4 +167,14 @@ func TestManagedGitSync(t *testing.T) {
 	review := reviewedConfig(c, base, input)
 	configApplyClient(c, "git").Post(base+"/apply", review).Want(200)
 	configApplyClient(c, "stale-git").Post(base+"/apply", review).Want(409)
+	// A valid Git commit with a small desired document and one adjacent,
+	// highly compressible fixture must fail the expanded-object budget.
+	large := git(strings.Repeat("fixture\n", 9<<20), "hash-object", "-w", "--stdin")
+	expandingTree := git("100644 blob "+doc+"\tdesired.yaml\n100644 blob "+large+"\tfixture.txt\n", "mktree")
+	expandingCommit := git("", "commit-tree", expandingTree, "-m", "oversized portable fixture")
+	git("", "update-ref", "refs/heads/expansion", expandingCommit)
+	second.Post("/configuration/git", map[string]string{"repository": remote, "ref": "refs/heads/expansion",
+		"commit": expandingCommit, "path": "desired.yaml"}).Want(422)
+	second.Get("/workspace").Want(200)
+
 }

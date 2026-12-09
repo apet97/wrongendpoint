@@ -326,6 +326,21 @@ func TestCorrelationAccessWorkflowEffectsAndIncidents(t *testing.T) {
 		}
 	}
 
+	receipt := workflowConnectorReceipt(f, b, run)
+	for _, role := range []string{api.RoleViewer, api.RoleMember} {
+		actor := invite(t, f.env, f.c, role+"-correlation@example.org", role)
+		scopes := []string{"workspace:read", "workflows:read", "deliveries:read", "connectors:read"}
+		if role == api.RoleViewer {
+			scopes = append(scopes, "connectors:http")
+		}
+		key := actor.Post("/tokens", map[string]any{"name": "scoped correlation", "scopes": scopes}).Want(201).Str("secret")
+		c := actor.WithToken(key)
+		projection := c.Get("/correlation/" + run + "?kind=workflow").Want(200)
+		if bytes.Contains(projection.Raw, []byte(b.ID)) || bytes.Contains(projection.Raw, []byte(receipt.ID)) {
+			t.Fatalf("%s observed another API's protected connector linkage", role)
+		}
+	}
+
 	_, failedDestination := verifiedPublishingDestination(t, f.fixture, "Monitor correlation receiver", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
@@ -338,4 +353,45 @@ func TestCorrelationAccessWorkflowEffectsAndIncidents(t *testing.T) {
 		res := f.c.Get("/correlation/" + *obs[0].WorkflowRunID + "?kind=workflow").Want(200)
 		return bytes.Contains(res.Raw, []byte(`"kind":"incident"`))
 	})
+}
+
+func TestSplitRoleMetricsMeasuredZeroAndUnmeasured(t *testing.T) {
+	f := automationAPI(t)
+	d := f.destination("duration population receiver", newSink(t).URL, nil)
+	ep, hook := f.endpoint(nil)
+	f.route(ep, []string{d}, nil)
+	for range 2 {
+		send(t, hook, `{}`, nil)
+	}
+	st := f.env.App.Store
+	claims, err := st.ClaimForDestination(t.Context(), d, "metric samples", 2, time.Minute)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("prepare duration populations: %v", err)
+	}
+	for i, c := range claims {
+		ok, err := st.CompleteAttempt(t.Context(), &c, "metric samples", store.AttemptOutcome{
+			Status: "failed", NextStatus: "dead", DurationMeasured: i == 1,
+		})
+		if err != nil || !ok {
+			t.Fatalf("record duration population: %v", err)
+		}
+	}
+	var absent, measured int
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT count(*) FILTER(WHERE duration_ms IS NULL),count(*) FILTER(WHERE duration_ms=0) FROM delivery_attempts`).Scan(&absent, &measured); err != nil || absent != 1 || measured != 1 {
+		t.Fatalf("lost distinction between unmeasured and measured zero: %d %d %v", absent, measured, err)
+	}
+	res, err := http.Get(f.env.BaseURL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	samples, err := io.ReadAll(res.Body)
+	if err != nil || !bytes.Contains(samples, []byte("\nwrongendpoint_cluster_delivery_attempt_duration_seconds_count 1\n")) {
+		t.Fatal("cluster scrape included an unmeasured duration")
+	}
+	var overview api.Overview
+	f.c.Get("/metrics/overview").Want(200).JSON(&overview)
+	if overview.Latency.Count != 1 || overview.Latency.P99 != 0 {
+		t.Fatal("tenant percentiles excluded measured zero or included unmeasured latency")
+	}
 }

@@ -44,6 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /out/wrongendpoint-server /usr/local/bin/wrongendpoint-server
 COPY --from=build /out/wrongendpoint /usr/local/bin/wrongendpoint
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/wrongendpoint/
+COPY --chown=65532:65532 LICENSE /var/lib/wrongendpoint/NOTICE
 USER 65532:65532
 EXPOSE 8080
 ENV WE_LISTEN_ADDR=:8080
@@ -59,6 +60,7 @@ LABEL org.opencontainers.image.title="WrongEndpoint" \
 COPY --from=build /out/wrongendpoint-server /usr/local/bin/wrongendpoint-server
 COPY --from=build /out/wrongendpoint /usr/local/bin/wrongendpoint
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/wrongendpoint/
+COPY --chown=65532:65532 LICENSE /var/lib/wrongendpoint/NOTICE
 USER nonroot:nonroot
 EXPOSE 8080
 ENV WE_LISTEN_ADDR=:8080

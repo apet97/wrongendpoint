@@ -148,9 +148,11 @@ func TestProtectedBootstrap(t *testing.T) {
 	q.Set("application_name", childName)
 	childURL.RawQuery = q.Encode()
 	const authority = "bootstrap.example.invalid"
+	continuityDir := t.TempDir()
 	serve := func(ctx context.Context, role, setup string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, bin, "serve")
 		cmd.Env = []string{"WE_DATABASE_URL=" + childURL.String(), "WE_SECRET_KEY=" + values["WE_SECRET_KEY"],
+			"WE_CONTINUITY_DIRECTORY=" + continuityDir,
 			"WE_BASE_URL=http://" + authority, "WE_REGISTRATION=open", "WE_LISTEN_ADDR=127.0.0.1:0", "WE_ROLE=" + role, "WE_SETUP_TOKEN=" + setup, "WE_LOG_LEVEL=debug"}
 		return cmd
 	}

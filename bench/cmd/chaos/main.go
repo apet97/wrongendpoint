@@ -462,7 +462,8 @@ func run() {
 
 	base := "http://" + apiAddr
 	setupToken := ids.Token(24)
-	common := recovery.ServerEnv(scopedURL, base, os.Getenv("WE_FIXTURE_SINK_PORT"), setupToken)
+	common := append(recovery.ServerEnv(scopedURL, base, os.Getenv("WE_FIXTURE_SINK_PORT"), setupToken),
+		"WE_CONTINUITY_DIRECTORY="+filepath.Join(*out, "primary-continuity"))
 	procs := []*proc{{name: "api", bin: *bin, apiSocket: apiSocket, env: append(append([]string{}, common...), "WE_ROLE=api", "WE_LISTEN_ADDR="+apiAddr)}}
 	for i := 0; i < *workers; i++ {
 		procs = append(procs, &proc{name: fmt.Sprintf("worker-%d", i+1), bin: *bin,

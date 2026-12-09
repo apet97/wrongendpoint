@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/app"
+	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/outbound"
@@ -104,6 +105,12 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	ws := f.c.Workspace
 	createConfigEnvironment(f, "restored secret evidence")
 	owner := f.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+	mfaSecret, recoveryCodes := enrollFixture(t, f.c)
+	const currentPassword = "current reviewed owner password"
+	passwordVerifier, err := auth.HashPassword(currentPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
 	oldToken := f.c.Post("/tokens", map[string]any{"name": "surviving grant", "scopes": []string{"*"}}).Want(201).Str("secret")
 	sink := newSink(t)
 	d := f.destination("restored receiver", sink.URL, nil)
@@ -143,7 +150,46 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	if err != nil {
 		t.Fatal("unable to establish the baseline agent session")
 	}
+	const additionalMemberships = 105
+	if _, err := move.Exec(ctx, `WITH inserted AS (
+		INSERT INTO users(id,email,password_hash) SELECT gen_random_uuid(),
+		format('reviewed-%s@example.test',i),'fixture' FROM generate_series(1,$2::integer) i RETURNING id)
+		INSERT INTO memberships(workspace_id,user_id,role) SELECT $1,id,'viewer' FROM inserted`, ws, additionalMemberships); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := move.Query(ctx, `SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id
+		WHERE m.workspace_id=$1 AND u.email LIKE 'reviewed-%' ORDER BY u.id`, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewedGrants, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (db.RecoveryMembership, error) {
+		v := db.RecoveryMembership{WorkspaceID: ws, Role: "viewer"}
+		err := row.Scan(&v.UserID)
+		return v, err
+	})
+	if err != nil || len(reviewedGrants) != additionalMemberships {
+		t.Fatalf("collect reviewed grants: %v", err)
+	}
 	restoreSnapshot := backupCutoverFixture(t, ctx, location, schema)
+	recoveryLogin := f.env.NewClient()
+	challenge := recoveryLogin.Post("/auth/login", map[string]string{"email": "owner@example.com", "password": "correct horse battery"}).Want(401).Str("challenge")
+	recoveryLogin.Post("/auth/mfa/complete", map[string]any{"challenge": challenge, "code": recoveryCodes[0]}).Want(200)
+	if _, err := move.Exec(ctx, `UPDATE users SET password_hash=$2 WHERE id=$1`, owner, passwordVerifier); err != nil {
+		t.Fatal(err)
+	}
+	credentialFingerprint, err := db.RecoveryCredentialFingerprint(ctx, move, owner, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnelStart(f.c, tunnel, consent, "paused-recovery-agent", event).Want(201)
+	agent := client.New(f.env.BaseURL, "")
+	dispatched, err := agent.PollTunnel(ctx, tunnel, lease)
+	if err != nil || dispatched.Dispatch == nil || dispatched.Dispatch.InstallationGeneration != lease.InstallationGeneration {
+		t.Fatalf("issue a generation-bound dispatch before recovery: %v", err)
+	}
+	if err := agent.CheckTunnelDispatch(ctx, tunnel, lease, *dispatched.Dispatch); err != nil {
+		t.Fatal("current issued dispatch did not pass live authority check")
+	}
 	f.c.Delete("/workspace/members/" + memberID).Want(204)
 	f.c.Delete("/workspace/invitations/" + invitation.Str("id")).Want(204)
 	first := &claims[0]
@@ -171,7 +217,7 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fence := db.Fence{Phase: "close", Controls: db.FenceControls{IngressClosed: true, EgressClosed: true, BaselineRestartDisabled: true, OutstandingSendsClassified: true}, Recovery: true, Generation: ids.New(), Schema: schema, Migrator: migrator,
+	fence := db.Fence{Phase: "close", Controls: db.FenceControls{AgentEgressClosed: true, IngressClosed: true, EgressClosed: true, BaselineRestartDisabled: true, OutstandingSendsClassified: true}, Recovery: true, Generation: ids.New(), Schema: schema, Migrator: migrator,
 		BaselineRoles: []string{baseline}, RuntimeRoles: []string{candidate}, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	var started time.Time
 	if err := move.QueryRow(ctx, `SELECT p.cluster_id,p.timeline,d.oid,pg_postmaster_start_time()
@@ -202,9 +248,21 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		AND (SELECT transmission_reserved_at IS NULL FROM delivery_attempts WHERE id=$1)`, first.AttemptID, ws).Scan(&forgotten); err != nil || !forgotten {
 		t.Fatal("rewound snapshot did not omit revocation and dispatch intent")
 	}
+	fence.Controls.AgentEgressClosed = false
+	if err := step(); err == nil {
+		t.Fatal("closed without independent fencing of the paused agent")
+	}
+	fence.Controls.AgentEgressClosed = true
 	if err := step(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
+	func() {
+		probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		if err := agent.CheckTunnelDispatch(probe, tunnel, lease, *dispatched.Dispatch); err == nil || automatedTraffic.Load() != 0 {
+			t.Fatal("paused agent regained write authority during closure")
+		}
+	}()
 	if _, err := old.Exec(ctx, "SELECT 1 FROM events"); err == nil {
 		t.Fatal("stale database session survived the fence")
 	}
@@ -245,8 +303,10 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		t.Fatal("restored authority activated before reconciliation")
 	}
 	fence.Phase = "reconcile"
-	fence.Selection = &db.RecoverySelection{Memberships: []db.RecoveryMembership{{WorkspaceID: ws, UserID: owner, Role: "owner"}}, RetainInstanceAdmins: []string{owner},
+	ownerSelection := &db.RecoverySelection{Identities: []db.RecoveryIdentity{{UserID: owner, CredentialFingerprint: credentialFingerprint, PasswordVerifier: passwordVerifier}},
+		Memberships: []db.RecoveryMembership{{WorkspaceID: ws, UserID: owner, Role: "owner"}}, RetainInstanceAdmins: []string{owner},
 		Effects: []db.RecoveryEffect{{WorkspaceID: ws, DeliveryID: first.ID, AttemptID: first.AttemptID, Disposition: "applied"}}}
+	fence.Selection = ownerSelection
 	if _, err := move.Exec(ctx, `ALTER TABLE installation_audit ADD CONSTRAINT reject_recovery_audit
 		CHECK(action<>'cutover.reconcile') NOT VALID`); err != nil {
 		t.Fatal(err)
@@ -261,10 +321,29 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	if _, err := move.Exec(ctx, `ALTER TABLE installation_audit DROP CONSTRAINT reject_recovery_audit`); err != nil {
 		t.Fatal(err)
 	}
+	fence.Phase, fence.Batch = "reconcile-batch", 1
+	ownerSelection.Memberships = append(ownerSelection.Memberships, reviewedGrants[:52]...)
+	if err := step(); err != nil {
+		t.Fatalf("first signed batch: %v", err)
+	}
+	fence.Phase, fence.Batch, fence.Selection = "reconcile", 2, nil
+	if err := step(); err == nil {
+		t.Fatal("finalization accepted an incomplete reviewed selection")
+	}
+	fence.Phase = "reconcile-batch"
+	fence.Selection = &db.RecoverySelection{Memberships: reviewedGrants[52:]}
+	if err := step(); err != nil {
+		t.Fatalf("second signed batch: %v", err)
+	}
+	fence.Phase, fence.Selection = "reconcile", nil
 	if err := step(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	fence.Phase, fence.Selection = "activate", nil
+	var members int
+	if err := move.QueryRow(ctx, `SELECT count(*) FROM memberships WHERE workspace_id=$1`, ws).Scan(&members); err != nil || members != additionalMemberships+1 {
+		t.Fatalf("reviewed memberships lost across finalized batches: %d, %v", members, err)
+	}
+	fence.Phase, fence.Batch, fence.Selection = "activate", 0, nil
 	if err := step(); err != nil {
 		t.Fatalf("activate: %v", err)
 	}
@@ -280,7 +359,11 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		}
 		t.Fatalf("activated recovery without the external primary authority: %v", err)
 	}
-	doc := db.PrimaryAuthority{Phase: "active", Generation: fence.Generation, Schema: schema, Peer: peer, ClusterID: fence.ClusterID,
+	_, continuity, err := db.PrimaryContinuity(ctx, move)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := db.PrimaryAuthority{Continuity: continuity, Phase: "active", Generation: fence.Generation, Schema: schema, Peer: peer, ClusterID: fence.ClusterID,
 		Timeline: fence.Timeline, DatabaseOID: fence.DatabaseOID, PostmasterStarted: started, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	path := filepath.Join(t.TempDir(), "primary.json")
 	writeAuthority := func(doc db.PrimaryAuthority) {
@@ -332,7 +415,11 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		t.Fatal("unknown receiver outcome was not held")
 	}
 
-	if _, err := client.New(candidateAPI.BaseURL, "").PollTunnel(ctx, tunnel, lease); err == nil {
+	resumedAgent := client.New(candidateAPI.BaseURL, "")
+	if err := resumedAgent.CheckTunnelDispatch(ctx, tunnel, lease, *dispatched.Dispatch); err == nil || automatedTraffic.Load() != 0 {
+		t.Fatal("cached dispatch retained authority or reached the receiver")
+	}
+	if _, err := resumedAgent.PollTunnel(ctx, tunnel, lease); err == nil {
 		t.Fatal("rewound tunnel lease regained authority")
 	}
 	var staleClosed bool
@@ -358,7 +445,7 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		unknown.User = url.UserPassword(candidate, password)
 		cctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 		defer cancel()
-		if p, err := db.ConnectRuntime(cctx, unknown.String(), 1, guard); err == nil {
+		if p, err := db.ConnectRuntime(cctx, unknown.String(), 1, guard, nil); err == nil {
 			p.Close()
 			t.Fatal("accepted an unapproved database peer")
 		}
@@ -376,7 +463,33 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		}
 		fresh := candidateAPI.NewClient()
 		fresh.Workspace = ws
-		fresh.Post("/auth/login", map[string]string{"email": "owner@example.com", "password": "correct horse battery"}).Want(200)
+		if obsolete := fresh.Post("/auth/login", map[string]string{"email": "owner@example.com", "password": "correct horse battery"}).Want(401); obsolete.Map()["challenge"] != nil {
+			t.Fatal("obsolete password established an MFA challenge")
+		}
+		challenge := fresh.Post("/auth/login", map[string]string{"email": "owner@example.com", "password": currentPassword}).Want(401).Str("challenge")
+		fresh.Post("/auth/mfa/complete", map[string]any{"challenge": challenge, "code": recoveryCodes[0]}).Want(401)
+		fresh.Post("/auth/mfa/complete", map[string]any{"challenge": challenge, "code": fixtureCode(t, mfaSecret, time.Now().Unix()/30+1)}).Want(200)
+		checkProjection := func(reader *testutil.Client) {
+			t.Helper()
+			var detail api.DeliveryDetail
+			reader.Get("/deliveries/" + first.ID).Want(200).JSON(&detail)
+			if detail.Status != "succeeded" || len(detail.Attempts) != 1 || detail.Attempts[0].Status == "running" ||
+				detail.Attempts[0].ResponseStatus != nil {
+				t.Fatalf("reviewed effect projection was inconsistent: delivery=%s, attempts=%d", detail.Status, len(detail.Attempts))
+			}
+			if reader.Get("/deliveries/"+claims[1].ID).Want(200).Str("status") != "held" {
+				t.Fatal("unclassified effect left hold")
+			}
+		}
+		checkProjection(fresh)
+		verifiedSession := fresh.HTTP.Jar.Cookies(mustCutoverURL(t, candidateAPI.BaseURL))
+		candidateAPI.Stop()
+		candidateAPI = testutil.Start(t, testutil.Options{DBURL: roleURL(candidate), Config: func(c *testutilConfig) { cfg(c); c.Role = "api" }})
+		fresh = candidateAPI.NewClient()
+		fresh.HTTP.Jar.SetCookies(mustCutoverURL(t, candidateAPI.BaseURL), verifiedSession)
+		fresh.Workspace = ws
+		checkProjection(fresh)
+
 		refused := configApplyClient(fresh, "try-restored-binding").Post(invocations(binding), spec(binding, api.ConnectorInput{Payload: textValue("stale")}))
 		if refused.Status < 400 || automatedTraffic.Load() != 0 {
 			t.Fatal("restored automation acquired receiver authority")
@@ -429,11 +542,64 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	reopened := cutoverFixtureConn(t, ctx, roleURL(migrator))
 	defer reopened.Close(context.Background())
 	var fromCLI []db.CutoverAuditEntry
-	if err := json.Unmarshal(operatorCommand("cutover-audit", "-generation", fence.Generation), &fromCLI); err != nil || len(fromCLI) != 5 {
+	if err := json.Unmarshal(operatorCommand("cutover-audit", "-generation", fence.Generation), &fromCLI); err != nil || len(fromCLI) != 7 {
 		t.Fatal("operator command could not read the durable cutover audit")
 	}
 	audit, err := db.CutoverAudit(ctx, reopened, fence.Generation)
-	if err != nil || len(audit) != 5 {
+	if err != nil || len(audit) != 7 {
 		t.Fatalf("installation audit did not survive tenant deletion and reconnect: %v, %d rows", err, len(audit))
+	}
+}
+
+func TestRecoveryStartupRefusesSameIdentityLogicalRewind(t *testing.T) {
+	ctx := t.Context()
+	target := testutil.NewDatabase(t)
+	dir := t.TempDir()
+	node := newFixture(t, testutil.Options{DBURL: target, Config: func(c *testutilConfig) {
+		c.Role = "api"
+		c.ContinuityDirectory = dir
+	}})
+	location := mustCutoverURL(t, target)
+	schema := strings.Split(location.Query().Get("search_path"), ",")[0]
+	token := node.c.Post("/tokens", map[string]any{"name": "before restore", "scopes": []string{"events:read"}}).Want(201)
+	dst := node.destination("continuity receiver", newSink(t).URL, nil)
+	ep, hook := node.endpoint(nil)
+	node.route(ep, []string{dst}, nil)
+	_, event := send(t, hook, `{"private":"continuity canary"}`, nil)
+	node.c.WithToken(token.Str("secret")).Get("/events/" + event).Want(200)
+	claims, err := node.env.App.Store.ClaimForDestination(ctx, dst, "continuity worker", 1, time.Minute)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim continuity fixture: %v", err)
+	}
+	restore := backupCutoverFixture(t, ctx, location, schema)
+	if reserved, err := node.env.App.Store.ReserveDeliveryTransmission(ctx, &claims[0], "continuity worker", false); err != nil || !reserved {
+		t.Fatalf("reserve intent absent from snapshot: %v", err)
+	}
+	node.c.Delete("/tokens/" + token.Str("id")).Want(204)
+	node.env.Stop()
+	cfg := testutil.BaseConfig(target)
+	cfg.Role, cfg.ContinuityDirectory = "api", dir
+	same, err := app.New(ctx, cfg, app.NewLogger(cfg), app.Options{RequireContinuity: true})
+	if err != nil {
+		t.Fatalf("restart on proven primary: %v", err)
+	}
+	same.Close()
+	restore()
+	admin := cutoverFixtureConn(t, ctx, target)
+	defer admin.Close(ctx)
+	var rewound bool
+	if err := admin.QueryRow(ctx, `SELECT EXISTS(SELECT FROM api_tokens WHERE revoked_at IS NULL)
+		AND EXISTS(SELECT FROM delivery_attempts WHERE id=$1 AND transmission_reserved_at IS NULL)`, claims[0].AttemptID).Scan(&rewound); err != nil || !rewound {
+		t.Fatalf("logical rewind canaries absent: %v", err)
+	}
+	for _, stateDir := range []string{dir, t.TempDir()} {
+		cfg.ContinuityDirectory = stateDir
+		started, err := app.New(ctx, cfg, app.NewLogger(cfg), app.Options{RequireContinuity: true})
+		if started != nil {
+			started.Close()
+		}
+		if !errors.Is(err, db.ErrCutoverClosed) {
+			t.Fatalf("same-identity rewind retained startup authority: %v", err)
+		}
 	}
 }

@@ -166,7 +166,7 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := db.Fence{Phase: "close", Controls: db.FenceControls{IngressClosed: true, EgressClosed: true, BaselineRestartDisabled: true, OutstandingSendsClassified: true}, Schema: schema, Generation: ids.New(), Migrator: migrator,
+	f := db.Fence{Phase: "close", Controls: db.FenceControls{AgentEgressClosed: true, IngressClosed: true, EgressClosed: true, BaselineRestartDisabled: true, OutstandingSendsClassified: true}, Schema: schema, Generation: ids.New(), Migrator: migrator,
 		BaselineRoles: []string{baseline}, RuntimeRoles: []string{runtime}, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	if err := move.QueryRow(ctx, `SELECT p.system_identifier::text,left(pg_walfile_name(pg_current_wal_lsn()),8),d.oid FROM pg_control_system() p CROSS JOIN pg_database d WHERE d.datname=current_database()`).
 		Scan(&f.ClusterID, &f.Timeline, &f.DatabaseOID); err != nil {
@@ -243,7 +243,10 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	if _, err := db.ExecutionAccess(ctx, node, ids.New()); !errors.Is(err, db.ErrCutoverClosed) {
 		t.Fatal("a stale runtime generation was admitted")
 	}
-	env := testutil.Start(t, testutil.Options{DBURL: roleURL(runtime), Config: func(c *testutilConfig) { c.CutoverGeneration = f.Generation }})
+	authorityPath := forwardAuthority(t, move, dbURL, f, key)
+	env := testutil.Start(t, testutil.Options{DBURL: roleURL(runtime), Config: func(c *testutilConfig) {
+		c.CutoverGeneration, c.PrimaryAuthorityFile, c.PrimaryAuthorityKey = f.Generation, authorityPath, pub
+	}})
 	client := env.Setup()
 	who := client.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"]
 	if _, err := move.Exec(ctx, `INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,'owner')`, ws, who); err != nil {
@@ -334,4 +337,23 @@ func backupCutoverFixture(t *testing.T, ctx context.Context, u *url.URL, schema 
 			t.Fatalf("fixture baseline restore: %v: %s", err, message)
 		}
 	}
+}
+
+func forwardAuthority(t *testing.T, conn *pgx.Conn, raw string, f db.Fence, key ed25519.PrivateKey) string {
+	t.Helper()
+	_, continuity, err := db.PrimaryContinuity(t.Context(), conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started time.Time
+	if err := conn.QueryRow(t.Context(), "SELECT pg_postmaster_start_time()").Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "authority.json")
+	authority := db.PrimaryAuthority{Phase: "active", Generation: f.Generation, ClusterID: f.ClusterID, Timeline: f.Timeline,
+		DatabaseOID: f.DatabaseOID, Schema: f.Schema, Peer: mustCutoverURL(t, raw).Host, Continuity: continuity, PostmasterStarted: started, ExpiresAt: f.ExpiresAt}
+	if err := os.WriteFile(path, signedM10(t, key, authority), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

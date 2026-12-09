@@ -212,25 +212,9 @@ func (r *configurationResource) Read(ctx context.Context, req resource.ReadReque
 	out.Diagnostics.Append(out.State.Set(ctx, &m)...)
 }
 
-func (r *configurationResource) Delete(ctx context.Context, req resource.DeleteRequest, out *resource.DeleteResponse) {
-	var m configurationModel
-	out.Diagnostics.Append(req.State.Get(ctx, &m)...)
-	if out.Diagnostics.HasError() {
-		return
-	}
-	env := m.Environment.ValueString()
-	in := client.ConfigurationInput{Document: `{"version":1}`}
-	plan, err := r.client.PlanConfiguration(ctx, env, in)
-	if err != nil || plan.Version != m.Version.ValueInt64() {
-		out.Diagnostics.AddError("Configuration changed before removal", "Refresh and review the environment before removing its managed resources.")
-		return
-	}
-	if len(plan.Changes) > 0 {
-		_, err = r.client.ApplyConfiguration(ctx, env, "terraform-destroy:"+plan.Digest, in, plan)
-		if err != nil {
-			out.Diagnostics.AddError("Configuration removal failed", "Refresh and review the installation state.")
-		}
-	}
+// Destroy detaches Terraform ownership. An empty configuration document is
+// the explicit, revision-bound removal plan.
+func (*configurationResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
 }
 
 func (*configurationResource) ImportState(ctx context.Context, req resource.ImportStateRequest, out *resource.ImportStateResponse) {

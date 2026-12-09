@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ type Config struct {
 	Role                      string
 	WorkerHealthSocket        string
 	CutoverGeneration         string
+	ContinuityDirectory       string
 	PrimaryAuthorityFile      string
 	PrimaryAuthorityKey       []byte
 	GitRepositories           map[string][]string
@@ -81,6 +83,17 @@ func env(key, def string) string {
 		return strings.TrimSpace(v)
 	}
 	return def
+}
+
+func (c *Config) PrimaryContinuityDirectory() string {
+	if c.ContinuityDirectory != "" {
+		return c.ContinuityDirectory
+	}
+	root, err := os.UserHomeDir()
+	if err != nil || root == "" {
+		return ""
+	}
+	return filepath.Join(root, ".cache", "wrongendpoint", "primary-continuity")
 }
 
 func envInt(key string, def int) (int, error) {
@@ -140,6 +153,7 @@ func Load() (*Config, error) {
 		Role:                    env("WE_ROLE", "all"),
 		WorkerHealthSocket:      env("WE_WORKER_HEALTH_SOCKET", ""),
 		CutoverGeneration:       env("WE_CUTOVER_GENERATION", ""),
+		ContinuityDirectory:     env("WE_CONTINUITY_DIRECTORY", ""),
 		PrimaryAuthorityFile:    env("WE_PRIMARY_AUTHORITY_FILE", ""),
 		KeyringFile:             env("WE_ENCRYPTION_KEYRING", ""),
 		Registration:            env("WE_REGISTRATION", "invite"),

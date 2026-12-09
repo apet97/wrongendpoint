@@ -21,7 +21,8 @@ type UserAuth struct {
 
 func SetupComplete(ctx context.Context, db DBTX) (bool, error) {
 	var complete bool
-	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE is_instance_admin AND NOT is_demo)`).Scan(&complete)
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE is_instance_admin AND NOT is_demo)
+		OR EXISTS(SELECT 1 FROM execution_cutover WHERE recovery_required)`).Scan(&complete)
 	return complete, err
 }
 

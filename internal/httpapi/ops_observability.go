@@ -391,8 +391,15 @@ func (s *Server) registerCorrelation() {
 		perm(api.RoleViewer, "workspace:read"), func(ctx context.Context, in *correlationIn) (*Out[store.CorrelationResult], error) {
 			p := mustPrincipal(ctx)
 			grants := store.CorrelationGrants{Captures: p.HasScope("events:read"), Workflows: p.HasScope("workflows:read"),
-				Deliveries: p.HasScope("deliveries:read"), Connectors: p.HasScope("connectors:read"), Publications: p.HasScope("publishing:read"),
+				Deliveries: p.HasScope("deliveries:read"), Publications: p.HasScope("publishing:read"),
 				Incidents: p.HasScope("workspace:read")}
+			if p.Allows(perm(api.RoleMember, "connectors:read")) {
+				for _, driver := range s.connectorDrivers {
+					if connectorAllowed(p, driver) {
+						grants.ConnectorActions = append(grants.ConnectorActions, driver.ID)
+					}
+				}
+			}
 			if (in.Kind == "capture" && !grants.Captures) || (in.Kind == "workflow" && !grants.Workflows) {
 				return nil, errForbidden("The correlation root requires read access.")
 			}

@@ -143,9 +143,11 @@ base64 Ed25519 public key. Each proof is a JSON object containing base64
 `payload` and `signature`. Sign the exact JSON payload bytes. Include
 `phase`, `generation`, `cluster_id`, `timeline`, `database_oid`, `schema`,
 `migrator`, `baseline_roles`, `runtime_roles`, and `expires_at`. The external
-authority sets each of `controls.ingress_closed`, `controls.egress_closed`,
-`controls.baseline_restart_disabled` and
-`controls.outstanding_sends_classified` after verifying it.
+authority verifies and signs `controls.ingress_closed`, `controls.egress_closed`,
+`controls.agent_egress_closed`, `controls.baseline_restart_disabled` and
+`controls.outstanding_sends_classified`. Agent fencing covers the receiver-side
+network of every agent that could already hold a dispatch, including agents
+outside the installation network. Keep it in place through activation.
 Use matching
 bindings throughout the cutover and an expiry within 15 minutes.
 
@@ -155,8 +157,8 @@ cannot be proved. Find it under Deliveries → Held or list deliveries with
 action `delivery.upgrade`, the delivery ID, its latest attempt ID, the cutover
 generation, and either `applied` or `no_effect`. Settlement preserves the
 delivery and attempt history. If a phase fails after close, execution stays closed. Start
-the new runtime using the signed generation in `WE_CUTOVER_GENERATION` after
-activation. Keep the baseline roles fenced.
+the new runtime with the [signed primary authority](operations.md#restore-and-live-promotion) and
+its generation in `WE_CUTOVER_GENERATION` after activation. Keep the baseline roles fenced.
 
 ### Credential encryption rotation
 
@@ -285,16 +287,28 @@ The source must still match its current version. Profile credentials
 resolve by name in the target environment. To restore a previous definition,
 submit `source_version` alone. Applying a previous definition creates a new
 version and resolves current references. Removed managed profiles are revoked.
-Runtime artifacts, credential values, approvals, URL literals, request headers,
-bodies, mappings and other workspace resources are outside this format.
-Reviewed legacy resources are available through the portable review export.
+Reviewed mocks with exact GET or HEAD routes and static text or JSON response
+bodies can travel in the `mocks` section. Review the mock and each rule through
+Portable Reviews. The `portable_credentials` export adds a `configuration_document`
+record for complete supported producers. Use its `data` as the plan document.
+Mock names identify each managed producer in the environment. Its routes are
+owned by symbolic rule names and receive fresh IDs on creation. Live counters,
+tokens, recorded requests, dynamic templates, conditions, scenarios, wildcard
+routes, and transport faults are installation-specific. Credential values,
+approvals, destination URLs, HTTP Client request headers and bodies, mappings,
+and other workspace resources are excluded. The reviewed export still includes
+their eligible individual projections for review and manual provisioning.
 
 ### Git synchronization
 
 Configure `WE_GIT_REPOSITORIES` with comma-separated
 `workspace-uuid=https://git.example.test/team/config.git` bindings. Managed
 Git uses an exact allowlisted repository, fully qualified ref, pinned commit
-and regular file path. Fetch and blob reads have size and time limits.
+and regular file path. One Git fetch can run at a time across API replicas.
+The fetch verifies compressed bytes, expanded object sizes, delta targets and
+object counts before Git sees the pack. Subprocess execution and temporary
+files have additional CPU, elapsed time and file-size limits. Linux also sets
+an address-space limit.
 The runtime uses the existing outbound policy and ignores ambient Git
 rewrites, credentials, hooks and filters. Use a Git-enabled server
 installation, or add `deploy/compose.git.yml` to the standard Compose
