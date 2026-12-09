@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const monitorCols = `id,name,kind,schedule_id,heartbeat_seconds,heartbeat_due,tls_warning_days,incident_window_seconds,enabled`
+const monitorCols = `id,name,kind,schedule_id,heartbeat_seconds,heartbeat_due,tls_warning_days,incident_window_seconds,enabled,retired_at`
 const observationCols = `id,observed_at,status,reason,maintenance,workflow_run_id,certificate_expires_at`
 const incidentCols = `id,monitor_id,opened_at,group_until,last_seen_at,failures,resolved_at`
 
@@ -20,7 +20,7 @@ var ErrMonitorInput = errors.New("Choose an unconditional workflow containing HT
 func (s *Store) Monitors(ctx context.Context, ws string, p PageParams) (api.Page[api.Monitor], error) {
 	rows, err := queryAll[api.Monitor](ctx, s.DB(ctx), `SELECT `+monitorCols+`,EXISTS(SELECT FROM status_pages p
 		WHERE (p.workspace_id,p.monitor_id)=(m.workspace_id,m.id)) AS status_published FROM monitors m
-		WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), p.limit()+1)
+		WHERE workspace_id=$1 AND retired_at IS NULL AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), p.limit()+1)
 	return page(rows, p.limit(), func(m api.Monitor) string { return m.ID }), err
 }
 
@@ -30,7 +30,7 @@ func (s *Store) CreateMonitor(ctx context.Context, ws string, b api.MonitorInput
 		return nil, err
 	}
 	var count int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM monitors WHERE workspace_id=$1`, ws).Scan(&count); err != nil {
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM monitors WHERE workspace_id=$1 AND retired_at IS NULL`, ws).Scan(&count); err != nil {
 		return nil, err
 	}
 	if count >= 64 {
@@ -74,6 +74,9 @@ func (s *Store) CreateMonitor(ctx context.Context, ws string, b api.MonitorInput
 			return nil, ErrMonitorInput
 		}
 		schedule, err := s.SaveWorkflowSchedule(ctx, ws, *b.Schedule, actor)
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrFeatureBudget
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -109,13 +112,49 @@ func (s *Store) SetMonitorEnabled(ctx context.Context, ws, id string, enabled bo
 	}
 	return queryOne[api.Monitor](ctx, q, `UPDATE monitors m SET enabled=$3,
 		heartbeat_due=CASE WHEN kind='heartbeat' AND $3 AND NOT enabled THEN clock_timestamp()+make_interval(secs=>heartbeat_seconds)
-			WHEN NOT $3 THEN NULL ELSE heartbeat_due END
-		WHERE workspace_id=$1 AND id=$2 RETURNING `+monitorCols+`,
+			WHEN NOT $3 THEN NULL ELSE heartbeat_due END,
+		heartbeat_deferred_until=CASE WHEN $3 AND enabled THEN heartbeat_deferred_until END
+		WHERE workspace_id=$1 AND id=$2 AND retired_at IS NULL RETURNING `+monitorCols+`,
 		EXISTS(SELECT FROM status_pages p WHERE (p.workspace_id,p.monitor_id)=(m.workspace_id,m.id)) AS status_published`, ws, id, enabled)
 }
 
+// RetireMonitor fences and removes the schedule in the same transaction as
+// capability revocation. The monitor and observations still own their history.
+func (s *Store) RetireMonitor(ctx context.Context, ws, id string) error {
+	q := s.DB(ctx)
+	var schedule *string
+	err := q.QueryRow(ctx, `SELECT schedule_id FROM monitors WHERE workspace_id=$1 AND id=$2 AND retired_at IS NULL`, ws, id).Scan(&schedule)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if schedule != nil {
+		if _, err := q.Exec(ctx, `SELECT id FROM workflow_schedules WHERE workspace_id=$1 AND id=$2 FOR UPDATE`, ws, schedule); err != nil {
+			return err
+		}
+	}
+	if err := affected(q.Exec(ctx, `UPDATE monitors SET retired_at=clock_timestamp(),enabled=false,schedule_id=NULL,
+		heartbeat_digest=NULL,heartbeat_due=NULL,heartbeat_deferred_until=NULL
+		WHERE workspace_id=$1 AND id=$2 AND retired_at IS NULL`, ws, id)); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM status_pages WHERE workspace_id=$1 AND monitor_id=$2`, ws, id); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `UPDATE alert_rules SET enabled=false,updated_at=clock_timestamp()
+		WHERE workspace_id=$1 AND monitor_id=$2 AND enabled`, ws, id); err != nil {
+		return err
+	}
+	if schedule != nil {
+		_, err = q.Exec(ctx, `DELETE FROM workflow_schedules WHERE workspace_id=$1 AND id=$2`, ws, schedule)
+	}
+	return err
+}
+
 func (s *Store) RotateHeartbeat(ctx context.Context, ws, id, hash string) error {
-	return affected(s.DB(ctx).Exec(ctx, `UPDATE monitors SET heartbeat_digest=$3 WHERE workspace_id=$1 AND id=$2 AND kind='heartbeat'`, ws, id, hash))
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE monitors SET heartbeat_digest=$3 WHERE workspace_id=$1 AND id=$2 AND kind='heartbeat' AND retired_at IS NULL`, ws, id, hash))
 }
 
 func (s *Store) Observations(ctx context.Context, ws, id string, p PageParams) (api.Page[api.MonitorObservation], error) {
@@ -138,8 +177,12 @@ func (s *Store) monitor(ctx context.Context, q DBTX, ws, id string, lock bool) (
 
 func (s *Store) SaveMaintenance(ctx context.Context, ws, id string, b api.MaintenanceInput) (*api.Maintenance, error) {
 	q := s.DB(ctx)
-	if _, err := s.monitor(ctx, q, ws, id, true); err != nil {
+	m, err := s.monitor(ctx, q, ws, id, true)
+	if err != nil {
 		return nil, err
+	}
+	if m.RetiredAt != nil {
+		return nil, ErrNotFound
 	}
 	var allowed bool
 	if err := q.QueryRow(ctx, `SELECT count(*)<32 FROM monitor_maintenance WHERE workspace_id=$1 AND monitor_id=$2`, ws, id).Scan(&allowed); err != nil {
@@ -162,20 +205,37 @@ func (s *Store) Maintenance(ctx context.Context, ws, id string) ([]api.Maintenan
 
 func (s *Store) EndMaintenance(ctx context.Context, ws, id, window string) error {
 	q := s.DB(ctx)
-	if _, err := s.monitor(ctx, q, ws, id, true); err != nil {
+	m, err := s.monitor(ctx, q, ws, id, true)
+	if err != nil {
 		return err
 	}
-	tag, err := q.Exec(ctx, `DELETE FROM monitor_maintenance WHERE workspace_id=$1 AND monitor_id=$2 AND id=$3 AND starts_at>=clock_timestamp()`, ws, id, window)
+	if m.RetiredAt != nil {
+		return ErrNotFound
+	}
+	var now time.Time
+	if err := q.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return err
+	}
+	tag, err := q.Exec(ctx, `DELETE FROM monitor_maintenance
+		WHERE workspace_id=$1 AND monitor_id=$2 AND id=$3 AND starts_at>=$4`, ws, id, window, now)
 	if err != nil || tag.RowsAffected() > 0 {
 		return err
 	}
-	return affected(q.Exec(ctx, `UPDATE monitor_maintenance SET ends_at=clock_timestamp()
-		WHERE workspace_id=$1 AND monitor_id=$2 AND id=$3 AND starts_at<clock_timestamp() AND ends_at>clock_timestamp()`, ws, id, window))
+	if err := affected(q.Exec(ctx, `UPDATE monitor_maintenance SET ends_at=$4
+		WHERE workspace_id=$1 AND monitor_id=$2 AND id=$3 AND starts_at<$4 AND ends_at>$4`, ws, id, window, now)); err != nil {
+		return err
+	}
+	// A sender can already be overdue. Shorten its deferral only as far as
+	// the remaining active maintenance permits.
+	_, err = q.Exec(ctx, `UPDATE monitors SET heartbeat_deferred_until=least(heartbeat_deferred_until,coalesce((
+		SELECT max(ends_at) FROM monitor_maintenance WHERE workspace_id=$1 AND monitor_id=$2 AND starts_at<=$3 AND ends_at>$3
+	),$3)) WHERE workspace_id=$1 AND id=$2 AND heartbeat_deferred_until>$3`, ws, id, now)
+	return err
 }
 
 func (s *Store) PublishStatus(ctx context.Context, ws, monitorID, name, hash string) error {
 	return affected(s.DB(ctx).Exec(ctx, `INSERT INTO status_pages(workspace_id,monitor_id,public_name,capability_digest)
-		SELECT workspace_id,id,$3,$4 FROM monitors WHERE workspace_id=$1 AND id=$2
+		SELECT workspace_id,id,$3,$4 FROM monitors WHERE workspace_id=$1 AND id=$2 AND retired_at IS NULL FOR SHARE
 		ON CONFLICT(workspace_id,monitor_id) DO UPDATE SET public_name=excluded.public_name,capability_digest=excluded.capability_digest`,
 		ws, monitorID, name, hash))
 }
@@ -229,15 +289,28 @@ func (s *Store) observeHeartbeat(ctx context.Context, tx pgx.Tx, ws, id string, 
 		return err
 	}
 	due := m.HeartbeatDue
+	var deferred *time.Time
+	if err := tx.QueryRow(ctx, `SELECT heartbeat_deferred_until FROM monitors WHERE workspace_id=$1 AND id=$2`, ws, id).Scan(&deferred); err != nil {
+		return err
+	}
 	overdue := due != nil && !due.After(now)
-	if overdue {
-		if err := recordObservation(ctx, tx, ws, m, *due, "down", "heartbeat_overdue", nil, nil); err != nil {
+	at := due
+	if deferred != nil {
+		at = deferred
+	}
+	for at != nil && !at.After(now) {
+		if err := recordObservation(ctx, tx, ws, m, *at, "down", "heartbeat_overdue", nil, nil); err != nil {
 			return err
 		}
-		// If the deadline fell during maintenance, reconsider at its end.
+		// Each deferral advances to a window end. A late poll or ping can
+		// cross multiple overlapping windows before it sees an unmasked miss.
 		if err := tx.QueryRow(ctx, `SELECT max(ends_at) FROM monitor_maintenance WHERE workspace_id=$1 AND monitor_id=$2
-			AND starts_at<=$3 AND ends_at>$3`, ws, id, *due).Scan(&due); err != nil {
+			AND starts_at<=$3 AND ends_at>$3`, ws, id, *at).Scan(&deferred); err != nil {
 			return err
+		}
+		at = deferred
+		if at == nil {
+			due = nil
 		}
 	}
 	if ping {
@@ -253,9 +326,9 @@ func (s *Store) observeHeartbeat(ctx context.Context, tx pgx.Tx, ws, id string, 
 			}
 		}
 		next := now.Add(interval)
-		due = &next
+		due, deferred = &next, nil
 	}
-	_, err = tx.Exec(ctx, `UPDATE monitors SET heartbeat_due=$3 WHERE workspace_id=$1 AND id=$2`, ws, id, due)
+	_, err = tx.Exec(ctx, `UPDATE monitors SET heartbeat_due=$3,heartbeat_deferred_until=$4 WHERE workspace_id=$1 AND id=$2`, ws, id, due, deferred)
 	return err
 }
 
@@ -266,8 +339,9 @@ func (s *Store) PollMonitoring(ctx context.Context) error {
 		}
 		var ws, id string
 		err := tx.QueryRow(ctx, `SELECT m.workspace_id,m.id FROM monitors m JOIN workspaces w ON w.id=m.workspace_id
-			WHERE m.kind='heartbeat' AND m.enabled AND m.heartbeat_due<=now() AND coalesce(w.expires_at,'infinity')>now()
-			ORDER BY m.heartbeat_due,m.id LIMIT 1 FOR NO KEY UPDATE OF m SKIP LOCKED`).Scan(&ws, &id)
+			WHERE m.kind='heartbeat' AND m.enabled AND m.heartbeat_due IS NOT NULL
+			AND coalesce(m.heartbeat_deferred_until,m.heartbeat_due)<=now() AND coalesce(w.expires_at,'infinity')>now()
+			ORDER BY coalesce(m.heartbeat_deferred_until,m.heartbeat_due),m.id LIMIT 1 FOR NO KEY UPDATE OF m SKIP LOCKED`).Scan(&ws, &id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -278,24 +352,30 @@ func (s *Store) PollMonitoring(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	return s.projectSyntheticObservation(ctx)
+}
+
+// This predicate matches workflow_monitor_projection_ready. Previously
+// projected history and active runs do not participate in an idle poll.
+const dueMonitorProjection = `SELECT workspace_id,monitor_projection_id,id,scheduled_for,status FROM workflow_runs
+	WHERE monitor_projection_id IS NOT NULL AND status NOT IN ('running','waiting')
+	ORDER BY scheduled_for,id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED`
+
+func (s *Store) projectSyntheticObservation(ctx context.Context) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
 		if err := s.checkExecution(ctx, tx); err != nil {
 			return err
 		}
 		var ws, id, run, status string
 		var at time.Time
-		err := tx.QueryRow(ctx, `SELECT m.workspace_id,m.id,r.id,r.scheduled_for,r.status
-			FROM workflow_runs r JOIN monitors m ON (m.workspace_id,m.schedule_id)=(r.workspace_id,r.schedule_id)
-			WHERE r.source='schedule' AND r.status NOT IN ('running','waiting') AND r.scheduled_for>now()-interval '7 days'
-			AND NOT EXISTS(SELECT FROM monitor_observations o WHERE (o.workspace_id,o.workflow_run_id)=(r.workspace_id,r.id))
-			ORDER BY r.scheduled_for,r.id LIMIT 1 FOR NO KEY UPDATE OF m SKIP LOCKED`).Scan(&ws, &id, &run, &at, &status)
+		err := tx.QueryRow(ctx, dueMonitorProjection).Scan(&ws, &id, &run, &at, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		m, err := s.monitor(ctx, tx, ws, id, false)
+		m, err := s.monitor(ctx, tx, ws, id, true)
 		if err != nil {
 			return err
 		}
@@ -327,7 +407,11 @@ func (s *Store) PollMonitoring(ctx context.Context) error {
 		default:
 			status = "unknown"
 		}
-		return recordObservation(ctx, tx, ws, m, at, status, reason, &run, expiry)
+		if err := recordObservation(ctx, tx, ws, m, at, status, reason, &run, expiry); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE workflow_runs SET monitor_projection_id=NULL WHERE workspace_id=$1 AND id=$2`, ws, run)
+		return err
 	})
 }
 

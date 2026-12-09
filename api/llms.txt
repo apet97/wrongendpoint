@@ -150,6 +150,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /mocks/{id}/verify (verify-mock-requests): Verify that expected requests were received
 - GET /monitors (list-monitors): List synthetic checks and heartbeats
 - POST /monitors (create-monitor): Create a heartbeat or schedule a pinned synthetic check
+- DELETE /monitors/{id} (retire-monitor): Retire a monitor and preserve its history
 - PATCH /monitors/{id} (set-monitor-state): Pause or resume a monitor
 - GET /monitors/{id}/maintenance (list-maintenance-windows): List active and scheduled maintenance windows
 - POST /monitors/{id}/maintenance (create-maintenance-window): Schedule up to 30 days of maintenance

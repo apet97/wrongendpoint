@@ -105,6 +105,14 @@ func (s *Server) registerMonitoring() {
 			return out(*v), nil
 		})
 
+	regAtomic(s, http.MethodDelete, "/monitors/{id}", "retire-monitor", monitors, "Retire a monitor and preserve its history", manage,
+		func(ctx context.Context, in *IDIn) (*struct{}, error) {
+			if err := s.store.RetireMonitor(ctx, ws(ctx), in.ID); err != nil {
+				return nil, s.mapStoreErr(err, "Monitor")
+			}
+			return nil, s.audit(ctx, "monitor.retire", "monitor", in.ID, nil)
+		}, status(http.StatusNoContent))
+
 	type capability struct {
 		URL string `json:"url"`
 	}

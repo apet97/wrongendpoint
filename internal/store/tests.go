@@ -15,7 +15,7 @@ import (
 
 func (s *Store) CapturedTestRedaction(ctx context.Context, ws, event string) (api.Redaction, error) {
 	var r api.Redaction
-	err := s.DB(ctx).QueryRow(ctx, `SELECT coalesce(p.redaction,'{}') FROM events e LEFT JOIN endpoints p ON p.workspace_id=e.workspace_id AND p.id=e.endpoint_id WHERE e.workspace_id=$1 AND e.id=$2`, ws, event).Scan(&r)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT coalesce(p.redaction,'{}') FROM events e LEFT JOIN endpoints p ON p.workspace_id=e.workspace_id AND p.id=e.endpoint_id WHERE e.workspace_id=$1 AND e.id=$2 AND sequence_capture_visible(e.workspace_id,e.id)`, ws, event).Scan(&r)
 	return r, err
 }
 
@@ -39,7 +39,7 @@ func (s *Store) TestCaseSensitiveHeaders(ctx context.Context, ws, id string) ([]
 func (s *Store) TestCaseSensitiveHeadersAt(ctx context.Context, ws, id string, revision *string) ([]api.Header, error) {
 	var ct []byte
 	if err := s.DB(ctx).QueryRow(ctx, `SELECT sensitive_ciphertext FROM test_cases WHERE workspace_id = $1 AND id = $2
-     AND ($3::text IS NULL OR encode(sha256(sensitive_ciphertext),'hex')=$3)`, ws, id, revision).Scan(&ct); err != nil {
+     AND ($3::text IS NULL OR encode(sha256(sensitive_ciphertext),'hex')=$3) AND `+testCaptureVisible, ws, id, revision).Scan(&ct); err != nil {
 		return nil, err
 	}
 	return s.openTestCaseHeaders(ws, id, ct)
@@ -132,12 +132,14 @@ func (s *Store) MigrateTestCaseSensitiveHeaders(ctx context.Context, isSensitive
 	}
 }
 
+const testCaptureVisible = `sequence_capture_visible(workspace_id,source_event_id)`
+
 const testCaseCols = `id, project_id, name, description, target, request, signing, assertions, source_event_id, coalesce(capture_input, CASE WHEN source_event_id IS NOT NULL THEN 'unknown' ELSE '' END) AS capture_input, created_at, updated_at`
 
 func (s *Store) ListTestCases(ctx context.Context, ws, projectID string, p PageParams) (api.Page[api.TestCase], error) {
 	limit := p.limit()
 	rows, err := queryAll[api.TestCase](ctx, s.Pool, `SELECT `+testCaseCols+` FROM test_cases
-		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR project_id = $3)
+		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR project_id = $3) AND `+testCaptureVisible+`
 		ORDER BY id DESC LIMIT $4`, ws, nullable(p.Cursor), nullable(projectID), limit+1)
 	if err != nil {
 		return api.Page[api.TestCase]{}, err
@@ -146,7 +148,7 @@ func (s *Store) ListTestCases(ctx context.Context, ws, projectID string, p PageP
 }
 
 func (s *Store) GetTestCase(ctx context.Context, ws, id string) (*api.TestCase, error) {
-	return queryOne[api.TestCase](ctx, s.DB(ctx), `SELECT `+testCaseCols+` FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id)
+	return queryOne[api.TestCase](ctx, s.DB(ctx), `SELECT `+testCaseCols+` FROM test_cases WHERE workspace_id = $1 AND id = $2 AND `+testCaptureVisible, ws, id)
 }
 
 func (s *Store) CountTestCases(ctx context.Context, ws string) (int, error) {
@@ -208,6 +210,9 @@ func (s *Store) CaptureRunPolicy(ctx context.Context, ws string, tc *api.TestCas
 const testRunReceiver = `(SELECT row_to_json(op) FROM (SELECT ` + synchronousOperationCols + synchronousOperationFrom + `
     WHERE d.workspace_id=test_runs.workspace_id AND d.id=test_runs.id AND d.trigger='synchronous') op) AS receiver_operation`
 
+const testRunCaptureVisible = `NOT EXISTS (SELECT FROM test_cases c WHERE
+	(c.workspace_id,c.id)=(test_runs.workspace_id,test_runs.test_case_id) AND NOT sequence_capture_visible(c.workspace_id,c.source_event_id))`
+
 const sharedTestRun = `NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_id=test_runs.workspace_id
     AND c.id=test_runs.test_case_id AND c.source_event_id IS NOT NULL AND (c.capture_input IS DISTINCT FROM 'projected'
     OR test_runs.capture_policy IS NULL OR test_runs.capture_policy IS DISTINCT FROM test_capture_policy(c)))`
@@ -233,7 +238,7 @@ func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string,
 	limit := p.limit()
 	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+`, `+testRunReceiver+` FROM visible_test_runs test_runs
 		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR test_case_id = $3) AND ($4 = '' OR status = $4)
-		  AND ($6 OR `+sharedTestRun+`) AND ($7 OR NOT suite_fixture)
+		  AND ($6 OR `+sharedTestRun+`) AND ($7 OR NOT suite_fixture) AND `+testRunCaptureVisible+`
 		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1, includeProtected, includeFixture)
 	if err != nil {
 		return api.Page[api.TestRun]{}, err
@@ -248,7 +253,7 @@ type TestRunRecord struct {
 
 func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*TestRunRecord, error) {
 	const result = `SELECT ` + testRunCols + `, ` + sharedTestRun + ` AS shared`
-	const source = ` FROM visible_test_runs test_runs WHERE workspace_id=$1 AND id=$2`
+	const source = ` FROM visible_test_runs test_runs WHERE workspace_id=$1 AND id=$2 AND ` + testRunCaptureVisible
 	row, err := queryOne[TestRunRecord](ctx, s.DB(ctx), result+`, suite_fixture`+source, ws, id)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "42703" {
@@ -260,7 +265,7 @@ func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*TestRunRecord, 
 
 func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string, includeProtected, includeFixture bool) (map[string]*TestRunRecord, error) {
 	rows, err := queryAll[TestRunRecord](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+`, `+testRunReceiver+`, `+sharedTestRun+` AS shared, suite_fixture FROM visible_test_runs test_runs
-		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) AND ($3 OR `+sharedTestRun+`) AND ($4 OR NOT suite_fixture) ORDER BY test_case_id, id DESC`, ws, testCaseIDs, includeProtected, includeFixture)
+		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) AND ($3 OR `+sharedTestRun+`) AND ($4 OR NOT suite_fixture) AND `+testRunCaptureVisible+` ORDER BY test_case_id, id DESC`, ws, testCaseIDs, includeProtected, includeFixture)
 	if err != nil {
 		return nil, err
 	}
@@ -278,10 +283,10 @@ func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []strin
 // and only while its source still exists.
 func (s *Store) TestResultsVisible(ctx context.Context, ws string, ids, originals []string, includeFixture bool) (bool, error) {
 	var visible bool
-	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*)=cardinality($2::uuid[]) FROM test_runs WHERE workspace_id=$1 AND ($4 OR NOT suite_fixture) AND id=ANY($2)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*)=cardinality($2::uuid[]) FROM test_runs WHERE workspace_id=$1 AND ($4 OR NOT suite_fixture) AND id=ANY($2) AND `+testRunCaptureVisible+`
 		AND (`+sharedTestRun+` OR (id=ANY($3::uuid[]) AND EXISTS (
 			SELECT 1 FROM test_cases c JOIN events e ON e.workspace_id=c.workspace_id AND e.id=c.source_event_id
-			WHERE c.workspace_id=test_runs.workspace_id AND c.id=test_runs.test_case_id AND c.capture_input IS DISTINCT FROM 'projected')))`,
+			WHERE c.workspace_id=test_runs.workspace_id AND c.id=test_runs.test_case_id AND c.capture_input IS DISTINCT FROM 'projected' AND sequence_capture_visible(e.workspace_id,e.id))))`,
 		ws, ids, originals, includeFixture).Scan(&visible)
 	return visible, err
 }

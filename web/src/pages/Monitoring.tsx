@@ -109,6 +109,11 @@ function MonitorDetail({ monitor, admin, showURL }: { monitor: Monitor; admin: b
       <button className="btn sm" disabled={busy} onClick={() => setEditing('status')}>{monitor.status_published ? 'Rotate status page URL' : 'Publish status page'}</button>
       {monitor.status_published && <button className="btn sm" disabled={busy} onClick={() => void update(() =>
         call('post', '/monitors/{id}/status-page/unpublish', { path }))}>Unpublish status page</button>}
+      <button className="btn sm danger" disabled={busy} onClick={async () => {
+        if (!await confirm({ title: 'Retire this monitor?', label: 'Retire monitor', danger: true,
+          body: 'Retirement ends monitoring, revokes its public URLs, and preserves incident history.' })) return;
+        void update(() => call('delete', '/monitors/{id}', { path }));
+      }}>Retire monitor</button>
     </div>}
     <div>
       <h3>Maintenance</h3>

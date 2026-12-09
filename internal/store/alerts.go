@@ -35,6 +35,13 @@ func (s *Store) SaveAlert(ctx context.Context, ws, id string, b api.AlertInput) 
 		if err != nil {
 			return nil, err
 		}
+		monitor, err := s.monitor(ctx, s.DB(ctx), ws, *b.MonitorID, true)
+		if err != nil {
+			return nil, err
+		}
+		if monitor.RetiredAt != nil {
+			return nil, ErrNotFound
+		}
 		revision = &pinned
 	}
 	q := `update alert_rules set name=$3,kind=$4,threshold=$5,subject_destination_id=$6,destination_id=$7,format=$8,cooldown_seconds=$9,enabled=$10,monitor_id=$11,monitor_destination_revision=$12,next_check=now(),updated_at=clock_timestamp() where workspace_id=$1 and id=$2`
@@ -148,6 +155,16 @@ func (s *Store) FinishAlert(ctx context.Context, n AlertNotice, outcome string) 
 	return err
 }
 
+// The caller received a definite pre-reservation admission failure. Keep
+// the same firing eligible, with bounded spacing and its original expiry.
+func (s *Store) DeferIncidentAlert(ctx context.Context, n AlertNotice) error {
+	_, err := s.DB(ctx).Exec(ctx, `UPDATE alert_firings f SET
+		next_attempt_at=least(f.fired_at+interval '1 day',clock_timestamp()+interval '2 seconds')
+		WHERE (f.workspace_id,f.id)=($1,$2) AND f.incident_id IS NOT NULL AND f.outcome='reserved'
+		AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.id)=(f.workspace_id,f.id) AND d.trigger='synchronous')`, n.WorkspaceID, n.ID)
+	return err
+}
+
 func reserveIncidentAlert(ctx context.Context, tx pgx.Tx, r dueAlert) error {
 	tag, err := tx.Exec(ctx, `WITH eligible AS (
 		SELECT i.id,i.failures FROM incidents i JOIN monitors m ON (m.workspace_id,m.id)=(i.workspace_id,i.monitor_id)
@@ -182,12 +199,12 @@ func pendingIncidentAlerts(ctx context.Context, tx pgx.Tx) ([]AlertNotice, error
 			OR d.id IS NULL OR d.paused OR d.archived_at IS NOT NULL OR d.auth_type<>'none'
 			OR d.dispatch_version IS DISTINCT FROM r.monitor_destination_revision
 			OR NOT destination_proven(d.verified_at,d.verification_method,d.proof_revision,d.dispatch_version,d.operator_proof_expires_at)
-			OR f.fired_at<now()-interval '1 day') AS blocked
+			OR f.fired_at<=now()-interval '1 day') AS blocked
 		FROM alert_firings f LEFT JOIN alert_rules r ON (r.workspace_id,r.id)=(f.workspace_id,f.rule_id)
 		LEFT JOIN incidents i ON (i.workspace_id,i.id)=(f.workspace_id,f.incident_id)
 		LEFT JOIN monitors m ON (m.workspace_id,m.id)=(i.workspace_id,i.monitor_id)
 		LEFT JOIN destinations d ON (d.workspace_id,d.id)=(f.workspace_id,f.destination_id)
-		WHERE f.incident_id IS NOT NULL AND f.outcome='reserved'
+		WHERE f.incident_id IS NOT NULL AND f.outcome='reserved' AND f.next_attempt_at<=now()
 		AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.id)=(f.workspace_id,f.id) AND d.trigger='synchronous')
-		ORDER BY f.fired_at,f.id LIMIT 32`)
+		ORDER BY f.next_attempt_at,f.fired_at,f.id LIMIT 32`)
 }

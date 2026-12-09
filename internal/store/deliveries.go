@@ -115,7 +115,9 @@ func (s *Store) ListAttempts(ctx context.Context, ws, deliveryID string) ([]Atte
 				request_headers->0->>'projection' IS DISTINCT FROM 'public-v1',false) END AS protected_request, request_body_size, response_status,
 		coalesce(response_headers, '[]'::jsonb) AS response_headers, response_body, response_truncated, remote_addr, error_kind,
 		error_message, will_retry
-		FROM delivery_attempts WHERE workspace_id = $1 AND delivery_id = $2 ORDER BY attempt`, ws, deliveryID)
+		FROM delivery_attempts a WHERE workspace_id=$1 AND delivery_id=$2
+		 AND EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.id)=(a.workspace_id,a.delivery_id)
+			 AND sequence_capture_visible(d.workspace_id,d.event_id)) ORDER BY attempt`, ws, deliveryID)
 	// Intermediate workers persisted the full wire request in a protected
 	// object. Apply its classification before passing request fields to readers.
 	for i := range rows {
@@ -141,6 +143,7 @@ func (s *Store) ReceiverEvidence(ctx context.Context, ws, deliveryID, attemptID 
 		a.response_body,a.response_truncated,a.error_kind,a.error_message FROM delivery_attempts a
 		JOIN deliveries d ON (d.workspace_id,d.id)=(a.workspace_id,a.delivery_id)
 		WHERE a.workspace_id=$1 AND a.delivery_id=$2 AND a.id=$3 AND d.event_id IS NOT NULL
+		  AND sequence_capture_visible(d.workspace_id,d.event_id)
 		  AND a.finished_at > clock_timestamp()-interval '24 hours'
 		  AND (a.response_status IS NOT NULL OR a.response_body IS NOT NULL OR coalesce(a.response_headers,'[]'::jsonb)<>'[]'::jsonb)`, ws, deliveryID, attemptID)
 }

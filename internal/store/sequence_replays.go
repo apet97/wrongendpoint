@@ -27,7 +27,8 @@ type SequenceSource struct {
 	Projection api.Redaction
 }
 
-const sourceExpiry = `ev.received_at + interval '24 hours'*least(w.retention_days,coalesce(ep.retention_days,w.retention_days))`
+const sourceExpiry = `least(sequence_capture_cutoff(ev.workspace_id,ev.id),
+	ev.received_at + interval '24 hours'*least(w.retention_days,coalesce(ep.retention_days,w.retention_days)))`
 
 func (s *Store) SequenceSources(ctx context.Context, ws string, ids []string) ([]SequenceSource, error) {
 	return sequenceSources(ctx, s.DB(ctx), ws, ids, false)
@@ -41,7 +42,7 @@ func sequenceSources(ctx context.Context, q DBTX, ws string, ids []string, lock 
 			AND ev.source='endpoint' AND ev.accepted AND coalesce(w.expires_at,'infinity')>clock_timestamp() AND ` + sequenceEvidenceVisible + `
 		ORDER BY ev.received_at,ev.id`
 	if lock {
-		sql += ` FOR KEY SHARE OF ev`
+		sql += ` FOR SHARE OF ev`
 	}
 	return queryAll[SequenceSource](ctx, q, sql, ws, ids)
 }
@@ -226,58 +227,124 @@ func (s *Store) ExpireSequences(ctx context.Context) error {
 	return err
 }
 
-// The final guard takes the same locks as revocation, deletion and retention,
-// and is held until the HTTP transport reaches its write boundary.
-func (s *Store) GuardSequenceWrite(ctx context.Context, c *ClaimedDelivery, worker, target string) error {
+// GuardSequenceWrite returns the last authorized write time. The caller holds
+// this transaction through the write boundary.
+func (s *Store) GuardSequenceWrite(ctx context.Context, c *ClaimedDelivery, worker, target string) (time.Time, error) {
 	q := s.DB(ctx)
 	if err := s.checkExecution(ctx, q); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	revision, err := workflowDestinationRevision(ctx, q, c.WorkspaceID, c.Dest.ID)
-	if err != nil {
-		return err
-	}
-	if revision != c.Dest.DispatchVersion || c.Dest.URL != target {
-		return ErrSequenceChanged
-	}
-	var ready int
-	err = q.QueryRow(ctx, `SELECT 1 FROM destinations WHERE workspace_id=$1 AND id=$2 AND NOT paused FOR SHARE`,
-		c.WorkspaceID, c.Dest.ID).Scan(&ready)
+	var actorKind, actorID string
+	var environment bool
+	err := q.QueryRow(ctx, `SELECT r.actor_type,r.actor_id,i.environment_id IS NOT NULL
+		FROM sequence_replay_items i JOIN replays r ON (r.workspace_id,r.id)=(i.workspace_id,i.replay_id)
+		WHERE (i.workspace_id,i.delivery_id)=($1,$2) AND r.actor_id IS NOT NULL`, c.WorkspaceID, c.ID).Scan(&actorKind, &actorID, &environment)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrSequenceChanged
+		return time.Time{}, ErrExecutionApproval
 	}
 	if err != nil {
-		return err
+		return time.Time{}, err
+	}
+	// Requester mutations can update the workspace approval revision. Lock
+	// the requester before acquiring the workspace and approval locks.
+	tokenUntil, err := lockSequenceRequester(ctx, q, c.WorkspaceID, actorKind, actorID, environment)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var proofUntil time.Time
+	err = q.QueryRow(ctx, `SELECT verified_at+interval '720 hours' FROM destinations
+		WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3 AND url=$4
+		AND NOT paused AND archived_at IS NULL AND auth_type='none' AND position('?' in url)=0
+		AND verification_method IN ('challenge','well_known')
+		AND destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at)
+		FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, target).Scan(&proofUntil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, ErrSequenceChanged
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	// Fence endpoint retention changes and source deletion before locking the
+	// delivery, in the same order as capture deletion.
+	var endpoint string
+	err = q.QueryRow(ctx, `SELECT ep.id FROM events e JOIN endpoints ep ON (ep.workspace_id,ep.id)=(e.workspace_id,e.endpoint_id)
+		WHERE (e.workspace_id,e.id)=($1,$2) FOR SHARE OF ep`, c.WorkspaceID, c.EventID).Scan(&endpoint)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, ErrSequenceEvidence
+	}
+	if err != nil {
+		return time.Time{}, err
 	}
 	sources, err := sequenceSources(ctx, q, c.WorkspaceID, []string{c.EventID}, true)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if len(sources) != 1 {
-		return ErrSequenceEvidence
+		return time.Time{}, ErrSequenceEvidence
 	}
-	err = q.QueryRow(ctx, `SELECT 1 FROM sequence_replay_items i JOIN deliveries d ON (d.workspace_id,d.id)=(i.workspace_id,i.delivery_id)
-		JOIN replays r ON (r.workspace_id,r.id)=(i.workspace_id,i.replay_id)
+	var deadline time.Time
+	err = q.QueryRow(ctx, `SELECT least(d.deadline_at,d.lease_expires_at,a.lease_expires_at,ap.expires_at,w.expires_at)
+		FROM sequence_replay_items i JOIN deliveries d ON (d.workspace_id,d.id)=(i.workspace_id,i.delivery_id)
 		JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id)
 		JOIN execution_approvals ap ON (ap.workspace_id,ap.id)=(d.workspace_id,d.execution_approval)
 		JOIN workspaces w ON w.id=ap.workspace_id JOIN memberships m ON (m.workspace_id,m.user_id)=(ap.workspace_id,ap.approver_id)
 		JOIN users u ON u.id=m.user_id CROSS JOIN execution_cutover cut
-		WHERE (i.workspace_id,i.delivery_id)=($1,$2) AND i.archived_status IS NULL AND i.expires_at>clock_timestamp()
+		WHERE (i.workspace_id,i.delivery_id)=($1,$2) AND i.archived_status IS NULL
+		  AND (i.event_id,i.destination_id,i.destination_revision)=($5,$6,$7)
 		  AND i.generation=coalesce(cut.generation,cut.bootstrap_generation) AND d.status='running' AND d.lease_owner=$3
-		  AND NOT d.ordered_cancel_requested AND d.deadline_at>clock_timestamp() AND d.lease_expires_at>clock_timestamp()
+		  AND NOT d.ordered_cancel_requested
 		  AND a.id=$4 AND a.status='running' AND a.attempt=d.attempt_count AND a.transmission_reserved_at IS NOT NULL
-		  AND ap.expires_at>clock_timestamp() AND ap.revision=w.approval_revision AND m.role IN ('admin','owner') AND u.disabled_at IS NULL
-		  AND capture_actor_current(r.workspace_id,r.actor_type,r.actor_id,'replays:write')
-		  AND capture_actor_current(r.workspace_id,r.actor_type,r.actor_id,'events:read')
-		  AND capture_actor_current(r.workspace_id,r.actor_type,r.actor_id,'destinations:read')
-		  AND (i.environment_id IS NULL OR (capture_actor_current(r.workspace_id,r.actor_type,r.actor_id,'http-client:read')
-		    AND EXISTS(SELECT FROM environments e WHERE (e.workspace_id,e.id,e.client_variables_revision)=
-		     (i.workspace_id,i.environment_id,i.environment_revision) FOR SHARE)))
-		FOR NO KEY UPDATE OF d FOR SHARE OF i,a,ap,w,m,u`, c.WorkspaceID, c.ID, worker, c.AttemptID).Scan(&ready)
+		  AND ap.revision=w.approval_revision AND m.role IN ('admin','owner') AND u.disabled_at IS NULL
+		  AND (i.environment_id IS NULL OR EXISTS(SELECT FROM environments e WHERE (e.workspace_id,e.id,e.client_variables_revision)=
+			 (i.workspace_id,i.environment_id,i.environment_revision) FOR SHARE))
+		FOR NO KEY UPDATE OF d FOR SHARE OF i,a,ap,w,m,u`, c.WorkspaceID, c.ID, worker, c.AttemptID, c.EventID, c.Dest.ID, c.Dest.DispatchVersion).Scan(&deadline)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrExecutionApproval
+		return time.Time{}, ErrExecutionApproval
 	}
-	return err
+	if err != nil {
+		return time.Time{}, err
+	}
+	// Recompute against the now-locked workspace and source. The original
+	// expiry pinned on the item remains a ceiling after retention changes.
+	sources, err = sequenceSources(ctx, q, c.WorkspaceID, []string{c.EventID}, false)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if len(sources) != 1 {
+		return time.Time{}, ErrSequenceEvidence
+	}
+	deadline = minTime(minTime(deadline, proofUntil), sources[0].ExpiresAt)
+	if tokenUntil != nil {
+		deadline = minTime(deadline, *tokenUntil)
+	}
+	return deadline, nil
+}
+
+func lockSequenceRequester(ctx context.Context, q DBTX, ws, kind, actor string, environment bool) (*time.Time, error) {
+	var expires *time.Time
+	var err error
+	switch kind {
+	case "token":
+		scopes := []string{"replays:write", "events:read", "destinations:read"}
+		if environment {
+			scopes = append(scopes, "http-client:read")
+		}
+		err = q.QueryRow(ctx, `SELECT t.expires_at FROM api_tokens t
+			JOIN memberships m ON (m.workspace_id,m.user_id)=(t.workspace_id,t.user_id) JOIN users u ON u.id=t.user_id
+			WHERE (t.workspace_id,t.id)=($1,$2) AND t.revoked_at IS NULL AND u.disabled_at IS NULL
+			  AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp()) AND m.role IN ('admin','owner','member')
+			  AND ($3::text[] <@ t.scopes OR '*'=ANY(t.scopes)) FOR SHARE OF t,m,u`, ws, actor, scopes).Scan(&expires)
+	case "user":
+		err = q.QueryRow(ctx, `SELECT NULL::timestamptz FROM memberships m JOIN users u ON u.id=m.user_id
+			WHERE (m.workspace_id,m.user_id)=($1,$2) AND u.disabled_at IS NULL
+			  AND m.role IN ('admin','owner','member') FOR SHARE OF m,u`, ws, actor).Scan(&expires)
+	default:
+		return nil, ErrExecutionApproval
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrExecutionApproval
+	}
+	return expires, err
 }
 
 func (s *Store) ProtectedOutput(text string) bool {

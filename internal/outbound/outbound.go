@@ -300,6 +300,7 @@ func (p *Policy) underAllowedPrefix(u *url.URL) bool {
 
 type returnPeerKey struct{}
 type permitPeerKey struct{}
+type writeDeadlineKey struct{}
 
 func (p *Policy) control(ctx context.Context, network, address string, _ syscall.RawConn) error {
 	if !strings.HasPrefix(network, "tcp") {
@@ -413,6 +414,7 @@ type Request struct {
 	MaxResponseBytes int
 	ReturnEnvelope   string
 	WriteFinished    func()
+	WriteDeadline    time.Time
 	PermitPeer       func(netip.AddrPort) bool
 	CapturePartial   bool
 	// InspectResponseFields observes transport-bounded fields before evidence limits.
@@ -544,6 +546,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if !req.WriteDeadline.IsZero() {
+		ctx = context.WithValue(ctx, writeDeadlineKey{}, req.WriteDeadline)
+	}
 	if req.PermitPeer != nil {
 		ctx = context.WithValue(ctx, permitPeerKey{}, req.PermitPeer)
 	}

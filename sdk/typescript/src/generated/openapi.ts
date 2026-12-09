@@ -2430,7 +2430,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Retire a monitor and preserve its history
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        delete: operations["retire-monitor"];
         options?: never;
         head?: never;
         /**
@@ -6537,6 +6541,8 @@ export interface components {
             /** @enum {string} */
             kind: "synthetic" | "heartbeat";
             name: string;
+            /** Format: date-time */
+            retired_at?: string;
             /** Format: uuid */
             schedule_id?: string;
             status_published: boolean;
@@ -6557,6 +6563,8 @@ export interface components {
             /** @enum {string} */
             kind: "synthetic" | "heartbeat";
             name: string;
+            /** Format: date-time */
+            retired_at?: string;
             /** Format: uuid */
             schedule_id?: string;
             status_published: boolean;
@@ -13822,6 +13830,36 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MonitorCreated"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "retire-monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

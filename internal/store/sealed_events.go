@@ -99,7 +99,7 @@ func (s *Store) HistoricalAttemptSource(ctx context.Context, ws, deliveryID stri
 		ARRAY(SELECT jsonb_object_keys(dl.transform->'set_headers')
 			UNION ALL SELECT h->>'name' FROM jsonb_array_elements(dl.request_override->'set_headers') h) AS set_headers
 		FROM deliveries dl JOIN events ev ON (ev.workspace_id,ev.id)=(dl.workspace_id,dl.event_id)
-		WHERE dl.workspace_id=$1 AND dl.id=$2`, ws, deliveryID)
+		WHERE dl.workspace_id=$1 AND dl.id=$2 AND `+sequenceEvidenceVisible, ws, deliveryID)
 	if err != nil {
 		return AttemptSource{}, err
 	}

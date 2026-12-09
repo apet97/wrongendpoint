@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -91,6 +92,12 @@ func (a *Alerts) send(ctx context.Context, n store.AlertNotice) string {
 		StartIdentity: store.StartIdentity{WorkspaceID: n.WorkspaceID}, ActorKind: "system", FiringID: n.ID,
 	}, n.DestinationID, n.DispatchVersion, protected,
 		outbound.Request{Method: http.MethodPost, URL: n.URL, Headers: headers, Body: body, MaxResponseBytes: 1024})
+	if n.IncidentID != nil && (errors.Is(dispatchErr, store.ErrDestinationCapacity) || errors.Is(dispatchErr, store.ErrTransmissionBudget)) {
+		if err := a.Store.DeferIncidentAlert(ctx, n); err != nil && ctx.Err() == nil {
+			a.Log.Error("defer incident alert", "id", n.ID, "error", err)
+		}
+		return ""
+	}
 	if dispatchErr != nil {
 		return "blocked"
 	}

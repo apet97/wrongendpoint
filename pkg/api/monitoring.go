@@ -12,6 +12,7 @@ type MonitorInput struct {
 }
 
 type Monitor struct {
+	RetiredAt             *time.Time `json:"retired_at,omitempty"`
 	ID                    string     `json:"id" format:"uuid"`
 	Name                  string     `json:"name"`
 	Kind                  string     `json:"kind" enum:"synthetic,heartbeat"`

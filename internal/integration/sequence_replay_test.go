@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func approveSequence(t *testing.T, f *fixture, admin, actor *testutil.Client, actorKind, actorID, key string, body api.ReplayInput) *testutil.Client {
@@ -346,6 +349,168 @@ func TestSequenceReplayLostSettlementHoldsOnRestart(t *testing.T) {
 	select {
 	case <-got:
 		t.Fatal("receiver received the unsafe request twice")
+	default:
+	}
+}
+
+func TestReplayRetentionHidesPhysicalSourceAndBatchReads(t *testing.T) {
+	f := automationAPI(t)
+	admin := invite(t, f.env, f.c, "retained-source-reviewer@example.test", "admin")
+	ep, source := f.endpoint(nil)
+	_, dst := verifiedPublishingDestination(t, f, "Retention source receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	f.route(ep, []string{dst}, nil)
+	const marker = "expired-comparison-private-marker"
+	_, event := send(t, source, `{"marker":"`+marker+`"}`, nil)
+	_, independent := f.endpoint(nil)
+	_, visible := send(t, independent, `{"control":true}`, nil)
+	body := api.ReplayInput{EventIDs: []string{event}, DestinationID: dst, Sequence: &api.ReplaySequence{StartDelaySeconds: 60}}
+	actor := approveSequence(t, f, admin, f.c, "user", accountID(f), "physical-source-retention", body)
+	id := actor.Post("/replays", body).Want(201).Str("id")
+	page := f.c.Get("/events?limit=100").Want(200).Items()
+	var idsForBatch []string
+	for _, row := range page {
+		idsForBatch = append(idsForBatch, row["id"].(string))
+	}
+	if len(idsForBatch) != 2 {
+		t.Fatalf("unexpected export batch before expiry: %d", len(idsForBatch))
+	}
+	f.c.Get("/events/" + event + "/compare/" + visible).Want(200)
+
+	for _, scenario := range []string{"pinned retention", "shortened current retention"} {
+		t.Run(scenario, func(t *testing.T) {
+			if scenario == "pinned retention" {
+				sqlExec(f, `UPDATE sequence_replay_items SET expires_at=now()-interval '1 second' WHERE replay_id=$1`, id)
+			} else {
+				sqlExec(f, `UPDATE sequence_replay_items SET expires_at=now()+interval '30 days' WHERE replay_id=$1`, id)
+				sqlExec(f, `UPDATE endpoints SET retention_days=1 WHERE id=$1`, ep)
+				sqlExec(f, `UPDATE events SET received_at=now()-interval '2 days' WHERE id=$1`, event)
+			}
+			if countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1 AND trigger='route' AND status='pending'`, event) != 1 ||
+				countRows(f, `SELECT count(*) FROM events WHERE id=$1`, event) != 1 {
+				t.Fatal("retention regression requires a physically retained source and unrelated pending delivery")
+			}
+			rows, err := f.env.App.Store.GetEvents(t.Context(), f.c.Workspace, idsForBatch)
+			if err != nil || len(rows) != 1 || rows[0].ID != visible {
+				t.Fatalf("bulk read of pre-expiry IDs returned %d rows, err=%v", len(rows), err)
+			}
+			f.c.Get("/events/" + event).Want(404)
+			f.c.Get("/events/" + event + "/context").Want(404)
+			f.c.Get("/events/" + event + "/compare/" + visible).Want(404)
+			f.c.Get("/events/" + visible + "/compare/" + event).Want(404)
+			raw := f.c.Get("/export?type=events").Want(200).Raw
+			if bytes.Contains(raw, []byte(event)) || bytes.Contains(raw, []byte(marker)) ||
+				bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString([]byte(`{"marker":"`+marker+`"}`)))) ||
+				!bytes.Contains(raw, []byte(visible)) || !bytes.Contains(raw, []byte(`"complete":true`)) {
+				t.Fatal("export returned expired evidence or lost the visible control")
+			}
+		})
+	}
+}
+
+// Run the real engine with a trace that pauses transport after the guard
+// acquires its locks and TCP setup has completed.
+func startSequenceAtConnection(t *testing.T, f *fixture) (<-chan struct{}, func()) {
+	t.Helper()
+	arrived, proceed := make(chan struct{}), make(chan struct{})
+	var release sync.Once
+	resume := func() { release.Do(func() { close(proceed) }) }
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+		close(arrived)
+		select {
+		case <-proceed:
+		case <-t.Context().Done():
+		}
+	}}
+	ctx, cancel := context.WithCancel(httptrace.WithClientTrace(t.Context(), trace))
+	engine := delivery.NewEngine(delivery.Config{WorkerID: "sequence-connection-guard", Concurrency: 1, PollInterval: 25 * time.Millisecond},
+		f.env.App.Store, f.env.App.Outbound, slog.Default())
+	done := make(chan error, 1)
+	go func() { done <- engine.Run(ctx) }()
+	t.Cleanup(func() {
+		resume()
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return arrived, resume
+}
+
+func TestSequenceReplayDeadlineDuringConnectionSetup(t *testing.T) {
+	f := automationAPI(t)
+	admin := invite(t, f.env, f.c, "wire-expiry-reviewer@example.test", "admin")
+	_, src := f.endpoint(nil)
+	_, event := send(t, src, `{"confidential":"deadline"}`, nil)
+	dst, got := automationSink(t, f, nil)
+	body := api.ReplayInput{EventIDs: []string{event}, DestinationID: dst, Sequence: &api.ReplaySequence{}}
+	replay := approveSequence(t, f, admin, f.c, "user", accountID(f), "wire-expiry", body).Post("/replays", body).Want(201).Str("id")
+	item := sequenceRows(f, replay)[0]
+	var deadline time.Time
+	if err := f.env.App.Pool.QueryRow(t.Context(), `UPDATE execution_approvals ap SET expires_at=clock_timestamp()+interval '3 seconds'
+		FROM deliveries d WHERE (ap.workspace_id,ap.id)=(d.workspace_id,d.execution_approval) AND d.id=$1 RETURNING ap.expires_at`, item.DeliveryID).Scan(&deadline); err != nil {
+		t.Fatal(err)
+	}
+	arrived, resume := startSequenceAtConnection(t, f)
+	select {
+	case <-arrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection did not reach the guarded boundary before approval expired")
+	}
+	time.Sleep(time.Until(deadline) + 50*time.Millisecond)
+	resume()
+	testutil.Eventually(t, 6*time.Second, "expired connection attempt settled", func() bool {
+		return sequenceRows(f, replay)[0].Status == "held"
+	})
+	select {
+	case <-got:
+		t.Fatal("receiver saw HTTP bytes after approval expiry")
+	default:
+	}
+}
+
+func TestSequenceReplayRequesterLockedThroughGuardedWrite(t *testing.T) {
+	f := automationAPI(t)
+	admin := invite(t, f.env, f.c, "wire-lock-reviewer@example.test", "admin")
+	token := f.c.Post("/tokens", map[string]any{"name": "Guarded requester", "scopes": []string{"*"}}).Want(201)
+	_, src := f.endpoint(nil)
+	_, event := send(t, src, `{"guard":"live"}`, nil)
+	dst, got := automationSink(t, f, nil)
+	body := api.ReplayInput{EventIDs: []string{event}, DestinationID: dst, Sequence: &api.ReplaySequence{}}
+	actor := f.c.WithToken(token.Str("secret"))
+	replay := approveSequence(t, f, admin, actor, "token", token.Str("id"), "wire-actor-lock", body).Post("/replays", body).Want(201).Str("id")
+	arrived, resume := startSequenceAtConnection(t, f)
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("guard did not reach the receiver connection")
+	}
+	var tokenID string
+	err := f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM api_tokens WHERE id=$1 FOR NO KEY UPDATE NOWAIT`, token.Str("id")).Scan(&tokenID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("guard does not hold the requester token against revocation: %v", err)
+	}
+	revoked := make(chan error, 1)
+	revokeID := token.Str("id")
+	go func() { revoked <- f.env.App.Store.RevokeToken(t.Context(), f.c.Workspace, revokeID) }()
+	testutil.Eventually(t, 3*time.Second, "revocation waits for the guarded write", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND cardinality(pg_blocking_pids(pid))>0 AND query LIKE 'UPDATE api_tokens SET revoked_at%'`) > 0
+	})
+	resume()
+	mustReceive(t, got)
+	select {
+	case err := <-revoked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("revocation did not finish after the guarded write")
+	}
+	testutil.Eventually(t, 5*time.Second, "admitted write settled", func() bool { return sequenceRows(f, replay)[0].Status == "succeeded" })
+	select {
+	case <-got:
+		t.Fatal("duplicate physical request")
 	default:
 	}
 }

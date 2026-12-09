@@ -4517,6 +4517,9 @@ components:
           type: string
         name:
           type: string
+        retired_at:
+          format: date-time
+          type: string
         schedule_id:
           format: uuid
           type: string
@@ -4559,6 +4562,9 @@ components:
             - heartbeat
           type: string
         name:
+          type: string
+        retired_at:
+          format: date-time
           type: string
         schedule_id:
           format: uuid
@@ -15680,6 +15686,35 @@ paths:
       x-required-role: admin
       x-required-scope: workspace:admin
   /monitors/{id}:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: retire-monitor
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Retire a monitor and preserve its history
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
     patch:
       description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
       operationId: set-monitor-state

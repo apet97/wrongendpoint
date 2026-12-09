@@ -21,8 +21,7 @@ const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id
 
 // Once a replay source's approved retention ends, project it as unavailable
 // while the janitor waits for any other delivery to release its payload.
-const sequenceEvidenceVisible = `NOT EXISTS(SELECT FROM sequence_replay_items seq
-	WHERE (seq.workspace_id,seq.event_id)=(ev.workspace_id,ev.id) AND seq.expires_at<=statement_timestamp())`
+const sequenceEvidenceVisible = `sequence_capture_visible(ev.workspace_id,ev.id)`
 
 type EventRow struct {
 	InternalWorkflow      bool
@@ -477,7 +476,7 @@ func (s *Store) ReplayEvents(ctx context.Context, ws string, ids []string) ([]Ev
 
 func (s *Store) GetEvents(ctx context.Context, ws string, eventIDs []string) ([]EventRow, error) {
 	return s.readFullEvents(ctx, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
-		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
+		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) AND `+sequenceEvidenceVisible+` ORDER BY ev.id`, ws, eventIDs)
 }
 
 func (s *Store) DeleteEvents(ctx context.Context, ws string, eventIDs []string) (deleted int, bytes int64, kept int, err error) {

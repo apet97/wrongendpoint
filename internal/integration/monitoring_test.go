@@ -2,6 +2,8 @@ package integration
 
 import (
 	"bytes"
+	"context"
+
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -16,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -278,4 +281,182 @@ func TestIncidentTimelineDeduplicatesAlertsAndRetainsHistory(t *testing.T) {
 	c := *f.c
 	c.Workspace = other
 	c.Get("/incidents/" + id + "/timeline").Want(404)
+}
+
+func TestHeartbeatEarlyEndOverlappingMaintenance(t *testing.T) {
+	f := automationAPI(t)
+	m := createHeartbeat(t, f)
+	p := monitorPath(m.ID)
+	now := time.Now()
+	window := func(end time.Time) string {
+		t.Helper()
+		return f.c.Post(p+"/maintenance", api.MaintenanceInput{StartsAt: now, EndsAt: end}).Want(201).Str("id")
+	}
+	short, long := window(now.Add(time.Hour)), window(now.Add(2*time.Hour))
+	sqlExec(f, "UPDATE monitors SET heartbeat_due=clock_timestamp() WHERE id=$1", m.ID)
+	if err := f.env.App.Store.PollMonitoring(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if o := observations(t, f, m.ID); len(o) != 1 || !o[0].Maintenance {
+		t.Fatalf("expected an overdue observation under maintenance, got %+v", o)
+	}
+	f.c.Post(p+"/maintenance/"+short+"/end", nil).Want(204)
+	if err := f.env.App.Store.PollMonitoring(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, "SELECT count(*) FROM incidents") != 0 {
+		t.Fatal("ending one of the overlapping windows opened an incident")
+	}
+	f.c.Post(p+"/maintenance/"+long+"/end", nil).Want(204)
+	if err := f.env.App.Store.PollMonitoring(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, "SELECT count(*) FROM incidents WHERE monitor_id=$1", m.ID) != 1 {
+		t.Fatal("ending the last active window failed to open the overdue incident")
+	}
+	if got := observations(t, f, m.ID); len(got) != 2 || got[0].Maintenance || !got[1].Maintenance {
+		t.Fatalf("ending maintenance changed history or failed to resume evaluation: %+v", got)
+	}
+}
+
+func TestSyntheticProjectionUsesPendingIndex(t *testing.T) {
+	f := automationAPI(t)
+	_, dest := verifiedPublishingDestination(t, f, "Synthetic history receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	m := createSynthetic(t, f, "Indexed observations", []string{dest}, "once", time.Now(), 0)
+	if err := f.env.App.Store.ConsumeWorkflowSchedules(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, "SELECT count(*) FROM workflow_runs WHERE monitor_projection_id=$1", m.ID) != 1 {
+		t.Fatal("schedule did not persist its pending observation")
+	}
+	sqlExec(f, "UPDATE workflow_runs SET status='failed',completed_at=now() WHERE monitor_projection_id=$1", m.ID)
+	if err := f.env.App.Store.PollMonitoring(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, "SELECT count(*) FROM workflow_runs WHERE monitor_projection_id IS NOT NULL") != 0 ||
+		len(observations(t, f, m.ID)) != 1 {
+		t.Fatal("projection did not consume its pending row")
+	}
+	sqlExec(f, `INSERT INTO workflow_runs(workspace_id,id,workflow_id,revision,root_id,depth,source,schedule_id,scheduled_for,
+		actor_kind,actor_id,actor_user_id,remaining,remaining_children,generation,status,next_tick,created_at,expires_at,completed_at)
+		SELECT r.workspace_id,h.id,r.workflow_id,r.revision,h.id,0,'schedule',r.schedule_id,now()-h.n*interval '2 seconds',
+			r.actor_kind,r.actor_id,r.actor_user_id,0,0,r.generation,'succeeded',now(),now(),now(),now()
+		FROM workflow_runs r CROSS JOIN (SELECT gen_random_uuid() id,n FROM generate_series(1,10000) n) h WHERE r.schedule_id=$1`, m.ScheduleID)
+	sqlExec(f, "ANALYZE workflow_runs")
+	var plan []byte
+	if err := f.env.App.Pool.QueryRow(t.Context(), `EXPLAIN (ANALYZE, FORMAT JSON)
+		SELECT workspace_id,monitor_projection_id,id,scheduled_for,status FROM workflow_runs
+		WHERE monitor_projection_id IS NOT NULL AND status NOT IN ('running','waiting')
+		ORDER BY scheduled_for,id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED`).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(plan, []byte("workflow_monitor_projection_ready")) || bytes.Contains(plan, []byte("Seq Scan")) {
+		t.Fatalf("idle observation poll scanned workflow history: %s", plan)
+	}
+}
+
+func TestSyntheticRetirementReleasesMonitorAndScheduleCapacity(t *testing.T) {
+	f := automationAPI(t)
+	_, dest := verifiedPublishingDestination(t, f, "Retirement receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	m := createSynthetic(t, f, "Original synthetic", []string{dest}, "once", time.Now().Add(time.Hour), 0)
+	h := createHeartbeat(t, f)
+	dueHeartbeat(f, h.ID)
+	incident := f.c.Get("/incidents?monitor_id=" + h.ID).Want(200).Items()[0]["id"].(string)
+	statusURL := f.c.Post(monitorPath(m.ID)+"/status-page", map[string]string{"public_name": "Original service"}).Want(200).Str("url")
+	sqlExec(f, `INSERT INTO workflow_schedules(workspace_id,id,workflow_id,revision,name,first_at,every_seconds,next_at,misfire,enabled,actor_kind,actor_id,actor_user_id)
+		SELECT workspace_id,gen_random_uuid(),workflow_id,revision,'Existing schedule',first_at,every_seconds,next_at,misfire,false,actor_kind,actor_id,actor_user_id
+		FROM workflow_schedules CROSS JOIN generate_series(1,63) WHERE id=$1`, m.ScheduleID)
+	sqlExec(f, `INSERT INTO monitors(workspace_id,id,name,kind,heartbeat_seconds,heartbeat_digest,incident_window_seconds,enabled)
+		SELECT $1,gen_random_uuid(),'Existing paused heartbeat','heartbeat',60,encode(sha256(gen_random_uuid()::text::bytea),'hex'),180,false
+		FROM generate_series(1,62)`, f.c.Workspace)
+	list := f.c.Get("/workflows").Want(200).Items()
+	replacement := api.MonitorInput{Name: "Replacement", Kind: "synthetic", IncidentWindowSeconds: 180,
+		Schedule: &api.WorkflowScheduleInput{Name: "Replacement", WorkflowID: list[0]["id"].(string), Revision: 1,
+			FirstAt: time.Now().Add(time.Hour), Every: 60, Misfire: "once"}}
+	f.c.Post("/monitors", replacement).Want(429)
+
+	f.c.Delete(monitorPath(h.ID)).Want(204)
+	if code, _ := capabilityRequest(t, http.MethodPost, h.HeartbeatURL, ""); code != 404 {
+		t.Fatalf("retired heartbeat returned %d", code)
+	}
+	f.c.Get("/incidents/" + incident + "/timeline").Want(200)
+	f.c.Post("/monitors", replacement).Want(429) // The shared schedule budget is still full.
+
+	f.c.Delete(monitorPath(m.ID)).Want(204)
+	if code, _ := capabilityRequest(t, http.MethodGet, statusURL, ""); code != 404 {
+		t.Fatalf("retired status page returned %d", code)
+	}
+	f.c.Patch(monitorPath(m.ID), map[string]bool{"enabled": true}).Want(404)
+	f.c.Post(monitorPath(m.ID)+"/status-page", map[string]string{"public_name": "Republish"}).Want(404)
+	if countRows(f, "SELECT count(*) FROM workflow_schedules WHERE id=$1", m.ScheduleID) != 0 {
+		t.Fatal("retired schedule still consumes a slot")
+	}
+	f.c.Post("/monitors", replacement).Want(201)
+}
+
+func TestIncidentTimelineAlertWaitsForCapacity(t *testing.T) {
+	f := automationAPI(t)
+	m := createHeartbeat(t, f)
+	ep, source := f.endpoint(nil)
+	occupied, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	var notifications atomic.Int32
+	_, dst := verifiedPublishingDestination(t, f, "Capacity receiver", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-WrongEndpoint-Alert-Id") != "" {
+			notifications.Add(1)
+		} else {
+			close(occupied)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+		w.WriteHeader(204)
+	})
+	sqlExec(f, "UPDATE workspaces SET outbound_slots=1 WHERE id=$1", f.c.Workspace)
+	f.route(ep, []string{dst}, nil)
+	f.c.Post("/alert-rules", api.AlertInput{Kind: "monitor_incident", MonitorID: &m.ID, Name: "Capacity retry",
+		DestinationID: dst, Format: "generic", CooldownSeconds: 1, Enabled: true}).Want(201)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	engine := delivery.NewEngine(delivery.Config{WorkerID: "incident-capacity", Concurrency: 1, PollInterval: 50 * time.Millisecond},
+		f.env.App.Store, f.env.App.Outbound, slog.Default())
+	go func() { done <- engine.Run(ctx) }()
+	t.Cleanup(func() {
+		free()
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	send(t, source, "{}", nil)
+	select {
+	case <-occupied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fixture did not occupy the only slot")
+	}
+	dueHeartbeat(f, m.ID)
+	alerts := delivery.Alerts{Store: f.env.App.Store, Client: f.env.App.Outbound, Log: slog.Default()}
+	if err := alerts.Evaluate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM alert_firings WHERE kind='monitor_incident'
+		AND outcome='reserved' AND next_attempt_at>fired_at`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, "SELECT count(*) FROM deliveries WHERE id=$1", id) != 0 {
+		t.Fatal("capacity failure reserved a physical send")
+	}
+	free()
+	testutil.Eventually(t, 6*time.Second, "same firing delivered after capacity returned", func() bool {
+		if err := alerts.Evaluate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return countRows(f, "SELECT count(*) FROM alert_firings WHERE id=$1 AND outcome='sent'", id) == 1
+	})
+	if notifications.Load() != 1 || countRows(f, "SELECT count(*) FROM alert_firings WHERE kind='monitor_incident'") != 1 {
+		t.Fatal("capacity recovery duplicated the notification")
+	}
 }

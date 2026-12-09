@@ -58,6 +58,13 @@ test('heartbeat recovery, status publishing and incident history work on a narro
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   const incidentA11y = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   expect(incidentA11y.violations.filter(issue => issue.impact === 'serious' || issue.impact === 'critical').map(issue => issue.id)).toEqual([]);
+
+  await page.goto('/app/monitoring');
+  await page.getByRole('button', { name: 'Retire monitor' }).click();
+  await page.getByRole('dialog', { name: 'Retire this monitor?' }).getByRole('button', { name: 'Retire monitor' }).click();
+  await expect(monitor).toBeHidden();
+  expect((await page.request.post(heartbeat)).status()).toBe(404);
+  expect((await page.request.get(statusURL)).status()).toBe(404);
 });
 
 test('replays a captured sequence after independent review and displays its receipts', async ({ page, playwright, baseURL }) => {
@@ -115,4 +122,67 @@ test('replays a captured sequence after independent review and displays its rece
   } finally {
     await reviewer.dispose();
   }
+});
+
+test('retains replay selection across pages and submits the explicit recovery selection', async ({ page }) => {
+  const { workspaces } = await signIn(page);
+  const headers = { 'X-WrongEndpoint-Workspace': workspaces[0].id };
+  const create = async (path: string, data: object) => {
+    const response = await page.request.post('/api/v1' + path, { headers, data });
+    expect(response.status()).toBe(201);
+    return response.json();
+  };
+  const ep = await create('/endpoints', { name: 'Cross-page source' });
+  const mock = await create('/mocks', { name: 'Cross-page receiver', record_requests: false });
+  const dst = await create('/destinations', { name: 'Cross-page destination', url: mock.url });
+  const pause = await page.request.patch('/api/v1/destinations/' + dst.id, { headers, data: { paused: true } });
+  expect(pause.status()).toBe(200);
+  await create('/mocks/' + mock.id + '/rules', { method: 'POST', path: '/', responses: [
+    { status: 204, headers: { 'X-Wrongendpoint-Verification': dst.verification_code } },
+  ] });
+  const verification = await page.request.post('/api/v1/destinations/' + dst.id + '/verify', { headers });
+  expect((await verification.json()).method).toBe('challenge');
+  await create('/routes', { name: 'Cross-page route', endpoint_id: ep.id, destination_ids: [dst.id] });
+  for (let i = 0; i < 51; i++) {
+    expect((await page.request.post(ep.url, { data: { sequence: i } })).ok()).toBeTruthy();
+  }
+  const response = await page.request.get('/api/v1/deliveries?limit=100&destination_id=' + dst.id, { headers });
+  expect(response.status()).toBe(200);
+  const { items } = await response.json() as { items: Array<{ id: string }> };
+  expect(items).toHaveLength(51);
+  for (const item of items) {
+    expect((await page.request.post('/api/v1/deliveries/' + item.id + '/cancel', { headers })).status()).toBe(200);
+  }
+
+  await page.goto('/app/deliveries?status=cancelled&destination_id=' + dst.id);
+  const table = page.getByRole('table');
+  const checked = () => table.getByRole('checkbox').first();
+  const first = items[0]!.id;
+  const last = items[50]!.id;
+  const row = (id: string) => table.locator('tr').filter({ has: page.locator(`a[href*="/app/deliveries/${id}"]`) });
+  const older = page.getByRole('button', { name: 'Older' });
+  const newer = page.getByRole('button', { name: 'Newer' });
+  await expect(row(first)).toBeVisible();
+  await checked().check();
+  await older.click();
+  await row(last).getByRole('checkbox').check();
+  await newer.click();
+  await expect(row(first).getByRole('checkbox')).toBeChecked();
+  const preview = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/v1/replays/preview'));
+  await page.getByRole('button', { name: 'Replay selected' }).click();
+  expect((await preview).postDataJSON().delivery_ids.sort()).toEqual([first, last].sort());
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Select for recovery' }).click();
+  await expect(page.getByRole('status').filter({ hasText: '0 of 50 selected for recovery' })).toBeVisible();
+  await row(first).getByRole('checkbox').check();
+  await older.click();
+  await row(last).getByRole('checkbox').check();
+  await expect(page.getByRole('status').filter({ hasText: '2 of 50 selected for recovery' })).toBeVisible();
+  await page.getByRole('button', { name: 'Recover unsent' }).click();
+  const recovered = page.waitForResponse(r => r.url().endsWith('/api/v1/deliveries/recover') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Recover deliveries', exact: true }).click();
+  const recoveryResponse = await recovered;
+  expect(recoveryResponse.request().postDataJSON().delivery_ids.sort()).toEqual([first, last].sort());
+  expect(recoveryResponse.status()).toBe(200);
 });

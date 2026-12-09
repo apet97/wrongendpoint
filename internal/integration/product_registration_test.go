@@ -17,7 +17,7 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
-	"create-monitor monitor.create", "set-monitor-state monitor.state",
+	"create-monitor monitor.create", "set-monitor-state monitor.state", "retire-monitor monitor.retire",
 	"rotate-heartbeat monitor.rotate_heartbeat", "create-maintenance-window monitor.maintenance_create",
 	"end-maintenance-window monitor.maintenance_end", "publish-status-page monitor.status_publish",
 	"unpublish-status-page monitor.status_unpublish", "set-incident-state incident.state",
@@ -146,7 +146,7 @@ var otherBinaryFields = []string{
 
 var transportSites = []string{
 	"internal/httpapi.runProxy outbound.Request",
-	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeReserved outbound.Client.Do",
+	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeReservedBefore outbound.Client.Do",
 	"internal/connectors.SendHTTP outbound.Request",
 	"internal/connectors/testfixture.Proxy DialTimeout",
 	"internal/delivery.writePublication outbound.Request", "internal/delivery.writePublication outbound.Client.Do",

@@ -209,6 +209,10 @@ func (s *Store) ConsumeWorkflowSchedules(ctx context.Context) error {
 				return err
 			}
 			if run != nil {
+				if _, err := tx.Exec(ctx, `UPDATE workflow_runs r SET monitor_projection_id=m.id FROM monitors m
+					WHERE (m.workspace_id,m.schedule_id)=(r.workspace_id,r.schedule_id) AND (r.workspace_id,r.id)=($1,$2)`, row.WorkspaceID, run.ID); err != nil {
+					return err
+				}
 				if err := s.InsertAudit(ctx, tx, AuditRecord{WorkspaceID: row.WorkspaceID, ActorType: a.Kind, ActorID: a.ID,
 					Action: "schedule.occurrence", TargetType: "workflow_run", TargetID: run.ID, Detail: map[string]any{"schedule_id": row.ID, "scheduled_for": occurrence}}); err != nil {
 					return err

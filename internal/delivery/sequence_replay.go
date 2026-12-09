@@ -76,10 +76,12 @@ func (e *Engine) sendSequence(ctx context.Context, c *store.ClaimedDelivery, pre
 	if e.cfg.AfterAutomationReservation != nil {
 		e.cfg.AfterAutomationReservation(ctx, c)
 	}
-	resp, wireErr, started := e.writeReserved(ctx, c, prepared, outbound.Request{
+	resp, wireErr, started := e.writeReservedBefore(ctx, c, prepared, outbound.Request{
 		Method: req.Method, URL: req.URL, Headers: headers, Body: req.Body,
 		Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: 1,
-	}, func(ctx context.Context) error { return e.store.GuardSequenceWrite(ctx, c, e.cfg.WorkerID, req.URL) })
+	}, func(ctx context.Context) (time.Time, error) {
+		return e.store.GuardSequenceWrite(ctx, c, e.cfg.WorkerID, req.URL)
+	})
 	if !started {
 		if errors.Is(wireErr, store.ErrSequenceEvidence) {
 			o.ErrorKind = "evidence_unavailable"
