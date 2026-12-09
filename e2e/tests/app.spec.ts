@@ -159,6 +159,130 @@ test.describe('first run', () => {
 test.describe('signed in', () => {
   test.use({ storageState: async ({}, use) => { await use(ownerState); } });
 
+  test('publishes and runs a workflow from both editors and manages a schedule', async ({ page }) => {
+    await page.goto('/app/workflows');
+    await page.getByRole('button', { name: 'New workflow' }).click();
+    await page.getByLabel('Workflow name').fill('Match approved input');
+    await page.getByLabel('Condition (CEL)').fill('body.approved == true');
+    await page.getByRole('button', { name: 'Publish revision' }).click();
+    await expect(page.getByRole('heading', { name: 'Match approved input' })).toBeVisible();
+
+    const run = async () => {
+      await page.getByRole('button', { name: 'Run workflow' }).click();
+      await page.getByLabel('Run input (JSON)').fill('{"approved":true}');
+      await page.getByRole('button', { name: 'Start run' }).click();
+      await expect(page.getByRole('table').getByRole('row').filter({ hasText: 'start' })).toContainText('succeeded');
+    };
+    await run();
+    await page.getByRole('button', { name: 'Edit workflow' }).click();
+    await page.getByRole('button', { name: 'JSON', exact: true }).click();
+    await expect(page.getByLabel('Workflow definition')).toHaveValue(/body.approved == true/);
+    await page.getByRole('button', { name: 'Publish revision' }).click();
+    await expect(page.getByText('Revision 2', { exact: true })).toBeVisible();
+    await run();
+
+    await page.getByRole('link', { name: 'Schedules', exact: true }).click();
+    await page.getByRole('button', { name: 'New schedule' }).click();
+    await page.getByLabel('Schedule name').fill('Daily check');
+    await page.getByRole('dialog').getByLabel('Workflow', { exact: true }).selectOption({ label: 'Match approved input' });
+    await page.getByLabel('First run (local time)').fill('2090-01-01T10:00');
+    await page.getByRole('button', { name: 'Create schedule' }).click();
+    const schedule = page.getByRole('row', { name: /Daily check/ });
+    await expect(schedule).toContainText('revision 2');
+    await schedule.getByRole('button', { name: 'Pause' }).click();
+    await page.reload();
+    await expect(schedule).toContainText('Paused');
+
+    await page.getByRole('link', { name: 'Gateway', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Gateway' })).toBeVisible();
+    await expect(page.getByText('No gateway admissions for this filter.')).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expectAccessible(page, 'narrow gateway');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test('approval revocation follows the active workflow lineage', async ({ page, playwright, browser, baseURL }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    const definition = await page.request.post('/api/v1/workflows', { headers, data: {
+      name: 'Approval history', steps: [{ id: 'review', kind: 'approval' }],
+    } });
+    expect(definition.status()).toBe(201);
+    const workflow = await definition.json();
+    const started = await page.request.post(`/api/v1/workflows/${workflow.id}/runs`, {
+      headers: { ...headers, 'Idempotency-Key': 'e2e-approval-history' }, data: { revision: workflow.revision, input: {} },
+    });
+    expect(started.status()).toBe(201);
+    const run = await started.json();
+    await page.goto(`/app/workflows/${workflow.id}/${run.id}`);
+    const step = page.getByRole('row', { name: /review/ });
+    await expect(step).toContainText('blocked');
+
+    const email = 'workflow-reviewer@example.com';
+    const invitation = await page.request.post('/api/v1/workspace/invitations', { headers, data: { email, role: 'admin' } });
+    expect(invitation.status()).toBe(201);
+    const reviewer = await playwright.request.newContext({ baseURL });
+    try {
+      const registered = await reviewer.post('/api/v1/auth/register', { data: {
+        email, password: 'local reviewer fixture password', name: 'Workflow reviewer', invitation_token: (await invitation.json()).token,
+      } });
+      expect(registered.status()).toBe(200);
+      const approved = await reviewer.post(`/api/v1/workflow-runs/${run.id}/steps/review/approval`, { headers, data: {} });
+      expect(approved.status()).toBe(204);
+
+      await expect(step).toContainText('succeeded');
+      await expect(page.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Revoke approval' })).toHaveCount(0);
+
+      const parentDefinition = await page.request.post('/api/v1/workflows', { headers, data: {
+        name: 'Approval with dependent work', steps: [
+          { id: 'child', kind: 'subflow', workflow_id: workflow.id, revision: workflow.revision },
+          { id: 'delay', kind: 'delay', after: ['child'], seconds: 60 },
+        ],
+      } });
+      expect(parentDefinition.status()).toBe(201);
+      const parent = await parentDefinition.json();
+      const parentStart = await page.request.post(`/api/v1/workflows/${parent.id}/runs`, {
+        headers: { ...headers, 'Idempotency-Key': 'e2e-child-approval' }, data: { revision: parent.revision, input: {} },
+      });
+      expect(parentStart.status()).toBe(201);
+      const parentRun = await parentStart.json();
+      await page.goto(`/app/workflows/${parent.id}/${parentRun.id}`);
+      await page.getByRole('button', { name: 'Open subflow' }).click();
+      await expect(page).toHaveURL(new RegExp(`/app/workflows/${workflow.id}/[0-9a-f-]{36}$`));
+      const childURL = page.url();
+      const childID = new URL(childURL).pathname.split('/').pop();
+      await expect(step).toContainText('blocked');
+      await expect(step.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+      expect((await reviewer.post(`/api/v1/workflow-runs/${childID}/steps/review/approval`, { headers, data: {} })).status()).toBe(204);
+      await expect(step).toContainText('succeeded');
+      await expect(step.getByRole('button', { name: 'Revoke approval' })).toHaveCount(0);
+      const selfRevocation = await page.request.post(`/api/v1/workflow-runs/${childID}/steps/review/approval`, { headers, data: { revoke: true } });
+      expect(selfRevocation.status()).toBe(403);
+
+      const context = await browser.newContext({ baseURL, storageState: await reviewer.storageState() });
+      try {
+        const childPage = await context.newPage();
+        await childPage.goto(childURL);
+        await expect(childPage.getByRole('row', { name: /review/ })).toContainText('succeeded');
+        const revoke = childPage.getByRole('button', { name: 'Revoke approval' });
+        await expect(revoke).toBeVisible();
+        const result = childPage.waitForResponse(response =>
+          new URL(response.url()).pathname === `/api/v1/workflow-runs/${childID}/steps/review/approval` &&
+          response.request().method() === 'POST',
+        );
+        await revoke.click();
+        expect((await result).status()).toBe(204);
+        await expect(revoke).toHaveCount(0);
+      } finally {
+        await context.close();
+      }
+      expect((await page.request.post(`/api/v1/workflow-runs/${parentRun.id}/cancel`, { headers })).status()).toBe(204);
+    } finally {
+      await reviewer.dispose();
+    }
+  });
+
   test('operator can read installation deletion history and issue approval-only tokens', async ({ page }) => {
     await page.goto('/app/settings/account');
     const history = page.getByRole('region', { name: 'Installation deletion history' });
@@ -521,7 +645,20 @@ test.describe('signed in', () => {
     await expect(page.getByRole('row').filter({ hasText: 'Pushes to services' })).toBeVisible();
     await expectAccessible(page, 'endpoint routes');
 
-    await request.post(state.endpointUrl, { headers: { 'X-GitHub-Event': 'push' }, data: { ref: 'refs/heads/release', repository: { full_name: 'acme/checkout' } } });
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const producerKey = 'e2e-route-producer-secret';
+    const key = await page.request.post(`/api/v1/endpoints/${state.endpointId}/secrets`, {
+      headers: { 'X-WrongEndpoint-Workspace': who.workspaces[0].id },
+      data: { label: 'Route fixture producer', secret: producerKey, use_class: 'verification_only' },
+    });
+    expect(key.status()).toBe(201);
+    const body = JSON.stringify({ ref: 'refs/heads/release', repository: { full_name: 'acme/checkout' } });
+    const signature = 'sha256=' + createHmac('sha256', producerKey).update(body).digest('hex');
+    const capture = await request.post(state.endpointUrl, {
+      headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': 'push', 'X-Hub-Signature-256': signature },
+      data: body,
+    });
+    expect(capture.status()).toBe(200);
     await page.goto('/app/deliveries');
     await expect(page.getByRole('row').filter({ hasText: 'Order service' }).getByText('Delivered')).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: 'Broken service' }).getByText('Dead letter')).toBeVisible({ timeout: 20_000 });
@@ -535,6 +672,68 @@ test.describe('signed in', () => {
     await page.getByRole('row').filter({ hasText: 'Order service' }).click();
     await detail.getByRole('button', { name: 'Request' }).first().click();
     await expect(detail.getByText('X-Wrongendpoint-Delivery-Id')).toBeVisible();
+  });
+
+  test('a dead ordered delivery offers a reviewed replay', async ({ page, request }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    const endpoint = await page.request.post('/api/v1/endpoints', { headers, data: { name: 'Ordered replay source' } });
+    expect(endpoint.status()).toBe(201);
+    const ep = await endpoint.json();
+    const receiver = await page.request.post('/api/v1/destinations', { headers, data: {
+      name: 'Ordered receiver', url: `${state.mockUrl}/broken`, retry_policy: { max_attempts: 1 },
+    } });
+    expect(receiver.status()).toBe(201);
+    const destination = await receiver.json();
+    const route = await page.request.post('/api/v1/routes', { headers, data: {
+      name: 'Ordered replay', endpoint_id: ep.id, destination_ids: [destination.id],
+      gateway: { mode: 'single', ordered: true, key: "'orders'" },
+    } });
+    expect(route.status()).toBe(201);
+    expect((await request.post(ep.url)).status()).toBe(200);
+    await page.goto('/app/deliveries');
+    const row = page.getByRole('row').filter({ hasText: 'Ordered receiver' });
+    await expect(row).toContainText('Dead letter');
+    await row.click();
+    const detail = page.getByLabel('Delivery detail');
+    await expect(detail.getByRole('button', { name: 'Replay', exact: true })).toBeVisible();
+    await expect(detail.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  });
+
+  test('Gateway can resolve an ordered hold after the delivery is purged', async ({ page, request }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    async function create(path: string, data: object) {
+      const response = await page.request.post(`/api/v1${path}`, { headers, data });
+      expect(response.status()).toBe(201);
+      return response.json();
+    }
+    const mock = await create('/mocks', { name: 'Ambiguous receiver fixture' });
+    await create(`/mocks/${mock.id}/rules`, {
+      name: 'Drop the response', method: 'POST', path: '/', responses: [{ status: 200, fault: 'close_connection' }],
+    });
+    const destination = await create('/destinations', { name: 'Ambiguous receiver', url: mock.url });
+    const endpoint = await create('/endpoints', { name: 'Ordered hold source' });
+    await create('/routes', {
+      name: 'Ordered hold route', endpoint_id: endpoint.id, destination_ids: [destination.id],
+      gateway: { mode: 'single', ordered: true, key: "'holds'" },
+    });
+    const capture = await request.post(endpoint.url);
+    expect(capture.status()).toBe(200);
+    const event = capture.headers()['x-wrongendpoint-event-id'];
+    expect(event).toBeTruthy();
+
+    await page.goto('/app/gateway');
+    await page.getByRole('tab', { name: 'Holds', exact: true }).click();
+    const hold = page.getByRole('row', { name: /Ordered hold route/ });
+    await expect(hold).toContainText('Delivery retained');
+    expect((await page.request.delete(`/api/v1/events/${event}`, { headers })).status()).toBe(204);
+    await expect(hold).toContainText('Delivery purged');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expectAccessible(page, 'purged gateway hold');
+    await hold.getByRole('button', { name: 'Skip hold' }).click();
+    await page.getByRole('button', { name: 'Skip delivery' }).click();
+    await expect(hold).toHaveCount(0);
   });
 
   test('a destination circuit gates delivery and can be disabled', async ({ page, request }) => {
@@ -765,8 +964,10 @@ test.describe('signed in', () => {
     await expect(page.getByTestId('token-secret')).toContainText(/^we_[a-z2-7]{20,}/);
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByTestId('token-secret')).toHaveCount(0);
-    const scopes = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('cell', { name: '9 scopes', exact: true });
+    const scopes = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('cell', { name: '14 scopes', exact: true });
     await expect(scopes).toHaveAttribute('title', /\bconnectors:read\b/);
+    await expect(scopes).toHaveAttribute('title', /\bproxy:read\b/);
+    await expect(scopes).toHaveAttribute('title', /\bworkflows:read\b/);
     await expectAccessible(page, 'tokens');
 
     await page.goto('/app/settings/audit');

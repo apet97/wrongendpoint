@@ -10,7 +10,7 @@ var AllScopes = []string{
 	"diagnostics:original", "events:read", "events:write", "events:reveal", "events:share",
 	"endpoints:read", "endpoints:write", "endpoint-secrets:sign",
 	"destinations:read", "destinations:write", "destinations:verify", "auth-profiles:use", "effects:reconcile",
-	"routes:read", "routes:write", "http-client:read", "http-client:write", "http-client:run",
+	"routes:read", "routes:write", "workflows:read", "workflows:manage", "workflows:run", "workflows:approve", "workflows:trigger-internal", "http-client:read", "http-client:write", "http-client:run",
 	"deliveries:read", "deliveries:write", "receiver-results:reveal",
 	"replays:write", "replays:release-original",
 	"mocks:read", "mocks:write",
@@ -23,7 +23,7 @@ var AllScopes = []string{
 	"publishing:read", "publishing:admin", "publishing:send", "tunnels:read", "tunnels:admin", "tunnels:execute", "tunnels:mirror",
 }
 
-var ReadScopes = []string{"proxy:read", "connectors:read", "publishing:read", "tunnels:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "http-client:read", "workspace:read"}
+var ReadScopes = []string{"proxy:read", "workflows:read", "connectors:read", "publishing:read", "tunnels:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "http-client:read", "workspace:read"}
 
 func ValidScope(s string) bool { return s == "*" || slices.Contains(AllScopes, s) }
 

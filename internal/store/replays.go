@@ -14,6 +14,8 @@ const replayCols = `id, kind, target, destination_id, modified, modifications, n
 
 var ErrUpgradeDeliveryHeld = errors.New("Settle the held delivery with independent evidence before replaying it to the same receiver.")
 
+var ErrGatewayReplayDestination = errors.New("Choose and review a direct destination to replay captures from an endpoint with an active Gateway policy.")
+
 type NewReplay struct {
 	Kind          string
 	Target        string
@@ -35,10 +37,29 @@ func (s *Store) CreateReplay(ctx context.Context, ws string, r NewReplay, delive
 			events = append(events, d.EventID)
 			destinations = append(destinations, d.DestinationID)
 		}
+		if r.Target == "routes" {
+			routeIDs := make([]string, 0, len(deliveries))
+			for _, delivery := range deliveries {
+				if delivery.RouteID != nil {
+					routeIDs = append(routeIDs, *delivery.RouteID)
+				}
+			}
+			policies, err := queryAll[struct{ Gateway api.GatewayPolicy }](ctx, tx, `SELECT gateway FROM routes
+				WHERE workspace_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR SHARE`, ws, routeIDs)
+			if err != nil {
+				return err
+			}
+			for _, policy := range policies {
+				if policy.Gateway.Active() {
+					return ErrGatewayReplayDestination
+				}
+			}
+		}
 		var held bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM unnest($2::uuid[],$3::uuid[]) requested(event_id,destination_id)
             JOIN deliveries d ON (d.event_id,d.destination_id)=(requested.event_id,requested.destination_id)
-            JOIN delivery_upgrade_holds h ON h.delivery_id=d.id WHERE d.workspace_id=$1)`, ws, events, destinations).Scan(&held)
+            LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=d.id WHERE d.workspace_id=$1
+			AND (h.delivery_id IS NOT NULL OR d.status='held'))`, ws, events, destinations).Scan(&held)
 		if err != nil {
 			return err
 		}

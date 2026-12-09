@@ -62,7 +62,7 @@ describe('product navigation', () => {
     expect(sections).toEqual(['Develop', 'Automate', 'Verify', 'Operate', 'Manage']);
     const expected = {
       Develop: ['Inbox', 'HTTP Client', 'Proxy', 'Mocks', 'API reference', 'Tunnels'],
-      Automate: ['Routes', 'Destinations', 'Mappings', 'Publishing'],
+      Automate: ['Routes', 'Destinations', 'Mappings', 'Publishing', 'Gateway', 'Workflows', 'Schedules'],
       Verify: ['Tests', 'Replays'],
       Operate: ['Operations', 'Deliveries'],
       Manage: ['Settings'],

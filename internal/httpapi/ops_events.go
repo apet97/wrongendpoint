@@ -157,7 +157,13 @@ func (s *Server) buildSend(ctx context.Context, ws string, e *api.Endpoint, in a
 	}
 	if origin == "api" || origin == "test" {
 		p := mustPrincipal(ctx)
-		req.ActorKind, req.ActorID = string(p.Kind), p.ActorID()
+		req.ActorKind, req.ActorID, req.ActorUserID = string(p.Kind), p.ActorID(), p.UserID
+		if in.TriggerWorkflow {
+			if err := workflowGrant(p, "workflows:trigger-internal"); err != nil {
+				return nil, err
+			}
+			req.InternalWorkflow = true
+		}
 	}
 	return req, nil
 }

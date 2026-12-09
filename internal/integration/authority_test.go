@@ -159,9 +159,9 @@ func TestWorkspaceDeletionAudit(t *testing.T) {
 }
 
 func TestOfflinePreview(t *testing.T) {
-	// Attribute statement-level writes to the API under test. The all role
-	// starts a janitor pass that issues DELETEs even when no rows expire.
-	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	// Attribute every detected write to the HTTP requests under test. Search
+	// repair uses idempotency keys even in the API role.
+	f := newFixture(t, testutil.Options{HandlerOnly: true})
 	sink := newSink(t)
 	dest := f.destination("fixture", sink.URL, nil)
 	token := f.c.Post("/tokens", map[string]any{"name": "offline", "scopes": []string{"destinations:write"}}).Want(201)
@@ -174,6 +174,9 @@ func TestOfflinePreview(t *testing.T) {
 		PERFORM nextval('preview_writes'); RETURN NULL; END $$`)
 	for _, table := range []string{"sessions", "api_tokens", "destinations", "audit_log", "idempotency_keys", "action_approvals", "endpoints", "mocks", "routes"} {
 		sqlExec(f, "CREATE TRIGGER observe_preview BEFORE INSERT OR UPDATE OR DELETE ON "+table+" FOR EACH STATEMENT EXECUTE FUNCTION count_preview_writes()")
+	}
+	if countRows(f, `SELECT count(*) FROM preview_writes WHERE is_called`) != 0 {
+		t.Fatal("write detector fired before the preview requests")
 	}
 	var resolutions atomic.Int64
 	prior := net.DefaultResolver

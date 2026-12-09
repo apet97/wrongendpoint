@@ -184,7 +184,7 @@ type IngestEndpoint struct {
 }
 
 func (s *Store) IngestEndpointByToken(ctx context.Context, token string) (*IngestEndpoint, error) {
-	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointFields+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
+	return queryOne[IngestEndpoint](ctx, s.DB(ctx), `SELECT `+endpointFields+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate, w.max_events AS ws_max_events, w.max_storage_bytes AS ws_max_storage,
 		w.retention_days AS ws_retention_days, (w.expires_at IS NOT NULL AND w.expires_at < now()) AS workspace_expired
 		FROM endpoints e JOIN workspaces w ON w.id = e.workspace_id WHERE e.token = $1`, token)
@@ -207,7 +207,7 @@ type IngestDestination struct {
 }
 
 func (s *Store) IngestRoutes(ctx context.Context, ws, endpointID string, requireVerified bool) ([]IngestRoute, error) {
-	routes, err := queryAll[IngestRoute](ctx, s.DB(ctx), `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.cel_mode, r.created_at, r.updated_at
+	routes, err := queryAll[IngestRoute](ctx, s.DB(ctx), `SELECT r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.cel_mode, r.gateway, r.revision, r.created_at, r.updated_at
 		FROM routes r WHERE r.workspace_id = $1 AND r.endpoint_id = $2 AND r.enabled ORDER BY r.position, r.id`, ws, endpointID)
 	if err != nil || len(routes) == 0 {
 		return routes, err

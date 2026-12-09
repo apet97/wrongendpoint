@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -142,6 +143,8 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return errConflict("idempotency_in_progress", "A request with this Idempotency-Key is still in progress.")
 	case errors.Is(err, store.ErrExecutionApproval):
 		return errForbidden(err.Error())
+	case errors.Is(err, store.ErrGatewayReplayDestination):
+		return errConflict("gateway_replay_requires_destination", err.Error())
 	case errors.Is(err, store.ErrUpgradeDeliveryHeld):
 		return errConflict("conflict", err.Error())
 	case errors.Is(err, store.ErrDestinationBinding):
@@ -161,6 +164,10 @@ func (s *Server) mapStoreErr(err error, what string) error {
 	if errors.As(err, &pgErr) && pgErr.ConstraintName == "mock_rules_bytes_limit" {
 		return errLimit("A mock can store up to 8 MiB of rule configuration.")
 	}
+	var headerErr huma.HeadersError
+	if errors.As(err, &headerErr) {
+		return err
+	}
 	var apiErr *Error
 	if errors.As(err, &apiErr) {
 		return apiErr
@@ -174,4 +181,12 @@ func (s *Server) mapStoreErr(err error, what string) error {
 	}
 	s.log.Error("request failed", "error", err, "what", what)
 	return newError(http.StatusInternalServerError, "", "An internal error occurred.")
+}
+
+func captureRefusal(status int, code string, retryAfter int) error {
+	problem := newError(status, code, "The endpoint refused the request: "+code+".")
+	if retryAfter > 0 {
+		return huma.ErrorWithHeaders(problem, http.Header{"Retry-After": {strconv.Itoa(retryAfter)}})
+	}
+	return problem
 }

@@ -244,6 +244,9 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 							return nil, s.mapStoreErr(err, "routes")
 						}
 						for _, r := range er.routes {
+							if r.Gateway.Active() {
+								return nil, errConflict("gateway_replay_requires_destination", "Choose and review a direct destination to replay captures from an endpoint with an active Gateway policy.")
+							}
 							f, ferr := rules.CompileFilterProfile(r.Filter, r.CELMode)
 							if ferr != nil {
 								f = nil
@@ -674,12 +677,13 @@ func (s *Server) registerDeliveries() {
 		func(ctx context.Context, in *IDIn) (*Out[api.Delivery], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			if err := s.store.CancelDelivery(ctx, ws, in.ID); err != nil {
-				if _, gerr := s.store.GetDelivery(ctx, ws, in.ID); gerr == nil {
-					return nil, errConflict("not_cancellable", "The delivery has already finished.")
+				if errors.Is(err, store.ErrNotFound) {
+					if _, gerr := s.store.GetDelivery(ctx, ws, in.ID); gerr == nil {
+						return nil, errConflict("not_cancellable", "The delivery cannot be cancelled in its current state.")
+					}
 				}
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
-			afterEdit(ctx, func(context.Context) { s.notifier.DeliveryChanged(ws, in.ID, "cancelled") })
 			if err := s.audit(ctx, "delivery.cancel", "delivery", in.ID, nil); err != nil {
 				return nil, err
 			}
@@ -687,8 +691,9 @@ func (s *Server) registerDeliveries() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The delivery")
 			}
+			afterEdit(ctx, func(context.Context) { s.notifier.DeliveryChanged(ws, in.ID, d.Status) })
 			return out(*d), nil
-		}, describe("No further attempts are made. A request that is already in flight cannot be recalled; its outcome is recorded on the attempt but does not change the cancelled state."))
+		}, describe("Stops further attempts. An ordered partition stays blocked until an already claimed attempt settles. A possibly accepted send stays held for review."))
 
 	const rtag = "Replays"
 	rwrite := perm(api.RoleMember, "replays:write")
@@ -732,8 +737,8 @@ func (s *Server) registerDeliveries() {
 			if p.IsDemo && len(plan.deliveries) > 20 {
 				return nil, errLimit("Demo workspaces can replay at most 20 deliveries at a time.")
 			}
-			if recheck, ok := ctx.Value(recheckKey).(func() error); ok {
-				if err := recheck(); err != nil {
+			if recheck, ok := ctx.Value(recheckKey).(func(context.Context) error); ok {
+				if err := recheck(ctx); err != nil {
 					return nil, err
 				}
 			}

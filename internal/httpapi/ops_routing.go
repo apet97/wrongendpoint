@@ -560,6 +560,25 @@ func (s *Server) registerRouting() {
 		})
 
 	validateRoute := func(ctx context.Context, ws string, r *api.Route, dry *DryRun, profile rules.CELProfile) error {
+		if err := rules.ValidateGatewayPolicy(r.Gateway.Mode, r.Gateway.Key, r.Gateway.DedupKey, r.Gateway.DedupSeconds, r.Gateway.Ordered, r.Gateway.Priority, r.Gateway.WindowSeconds, r.Gateway.BatchSize); err != nil {
+			return errInvalid("gateway", err.Error())
+		}
+		if r.Gateway.Active() {
+			profile = rules.StrictCEL
+		}
+		grouped := r.Gateway.Mode != "single"
+		if r.Gateway.ReceiverDedup && !grouped {
+			return errInvalid("gateway.receiver_dedup", "Receiver deduplication applies to grouped sends.")
+		}
+		if grouped {
+			p := mustPrincipal(ctx)
+			if !p.Allows(perm(api.RoleAdmin, "destinations:write")) || p.ApprovalRequired {
+				return errForbidden("Grouped delivery requires an administrator with destinations:write.")
+			}
+			if !r.Transform.IsZero() {
+				return errInvalid("transform", "Grouped delivery uses a fixed batch or count representation.")
+			}
+		}
 		if _, err := rules.CompileFilterProfile(r.Filter, profile); err != nil {
 			return errInvalid("filter", err.Error())
 		}
@@ -596,6 +615,10 @@ func (s *Server) registerRouting() {
 			if d.ArchivedAt != nil {
 				return errInvalid("destination_ids", "Destination "+d.Name+" is archived.")
 			}
+			if grouped && (!d.Verified || d.VerificationMethod == "local_enrollment" || d.VerificationMethod == "operator_test" ||
+				d.VerificationMethod == "" || d.VerificationMethod == "not_required" || d.VerificationMethod == "built_in_sink") {
+				return errInvalid("destination_ids", "Grouped delivery requires a verified receiver with positive proof.")
+			}
 			if err := dry.checkURL(s, d.URL); err != nil {
 				return err
 			}
@@ -621,7 +644,10 @@ func (s *Server) registerRouting() {
 			if len(existing.Items) >= 50 {
 				return nil, errLimit("An endpoint can have at most 50 routes.")
 			}
-			r := &api.Route{EndpointID: b.EndpointID, Name: strings.TrimSpace(b.Name), Enabled: true, Position: b.Position, DestinationIDs: b.DestinationIDs}
+			r := &api.Route{EndpointID: b.EndpointID, Name: strings.TrimSpace(b.Name), Enabled: true, Position: b.Position, DestinationIDs: b.DestinationIDs, Gateway: api.GatewayPolicy{Mode: "single"}}
+			if b.Gateway != nil {
+				r.Gateway = *b.Gateway
+			}
 			if b.Enabled != nil {
 				r.Enabled = *b.Enabled
 			}
@@ -655,7 +681,7 @@ func (s *Server) registerRouting() {
 			}
 			classifyRoute(created)
 			return out(*created), nil
-		}, status(http.StatusCreated), idempotent(), describe("Every enabled route whose filter matches an event creates one delivery per destination. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O."))
+		}, status(http.StatusCreated), idempotent(), describe("Matching routes deliver individually by default. Opt-in gateway policies can deduplicate, order, batch, or count matching events. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O."))
 
 	regRead(s, http.MethodGet, "/routes/{id}", "get-route", rtag, "Get a route", rread,
 		func(ctx context.Context, in *IDIn) (*Out[api.Route], error) {
@@ -680,6 +706,9 @@ func (s *Server) registerRouting() {
 				return nil, s.mapStoreErr(err, "The route")
 			}
 			b := in.Body
+			if b.Gateway != nil {
+				r.Gateway = *b.Gateway
+			}
 			if b.Name != nil {
 				r.Name = strings.TrimSpace(*b.Name)
 			}

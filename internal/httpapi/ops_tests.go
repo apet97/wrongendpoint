@@ -341,7 +341,7 @@ type executedTestCase struct {
 	recovery *api.TestRunRecovery
 }
 
-func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string) (*executedTestCase, error) {
+func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string, triggerWorkflow bool) (*executedTestCase, error) {
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
@@ -432,7 +432,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		cp.Secret = secret
 		signing = &cp
 	}
-	send := api.SendInput{Method: tc.Request.Method, Path: tc.Request.Path, Query: tc.Request.Query, Headers: tc.Request.Headers,
+	send := api.SendInput{TriggerWorkflow: triggerWorkflow, Method: tc.Request.Method, Path: tc.Request.Path, Query: tc.Request.Query, Headers: tc.Request.Headers,
 		Body: tc.Request.Body, BodyEncoding: tc.Request.BodyEncoding, Signing: signing}
 
 	var authorizeDispatch func() error
@@ -467,9 +467,15 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			fail(err.Error())
 			break
 		}
+		if triggerWorkflow {
+			req.AfterCommit = func(f func()) { afterEdit(ctx, func(context.Context) { f() }) }
+		}
 		res, err := s.ingest.CaptureAuthorized(approvedDispatchContext(ctx), e.Token, req, authorizeDispatch)
 		if err != nil {
 			return nil, err
+		}
+		if triggerWorkflow && res.ErrorCode != "" {
+			return nil, captureRefusal(res.Status, res.ErrorCode, res.RetryAfter)
 		}
 		obs = testkit.Observation{Status: res.Status, Headers: headerList(res.Headers), Body: []byte(res.Body),
 			HasEvent: res.EventID != "", Verification: res.Verification, SchemaStatus: res.SchemaStatus, Deliveries: res.RouteCount}
@@ -589,6 +595,53 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		run.Response = &api.TestResponse{Status: obs.Status, Headers: maskHeaders(obs.Headers, api.Redaction{}), Body: view, DurationMs: obs.DurationMs, EventID: eventID}
 	}
 	return save()
+}
+
+// Bind the saved test result and its captured event in the transaction that
+// admits the workflow. The recovery entry contains the test run ID only.
+func (s *Server) runWorkflowTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string) (*api.TestRun, error) {
+	request, err := json.Marshal([2]string{tc.ID, secret})
+	if err != nil {
+		return nil, err
+	}
+	start := store.StartIdentity{WorkspaceID: p.WorkspaceID, Actor: p.ActorID(),
+		Key: "workflow-test:" + digest([]byte(key)), RequestHash: ids.Hash(string(request))}
+	var run *api.TestRun
+	err = s.atomic(ctx, func(ctx context.Context) error {
+		generation, prior, err := s.store.BeginIdempotent(ctx, start)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			if !bytes.Equal(prior.RequestHash, start.RequestHash) {
+				return errConflict("idempotency_key_reused", "This Idempotency-Key was already used with a different request.")
+			}
+			if !p.HasScope("tests:read") || !ids.Valid(string(prior.Response)) {
+				return errConflict("idempotency_response_unavailable", "The key still identifies the previous test run. Its saved result is unavailable.")
+			}
+			if err := s.checkDispatchAuthority(ctx); err != nil {
+				return err
+			}
+			run, err = s.readTestRun(ctx, string(prior.Response))
+			if errors.Is(err, store.ErrNotFound) {
+				return errConflict("idempotency_response_unavailable", "The key still identifies the previous test run. Its saved result is unavailable.")
+			}
+			return err
+		}
+		if !testRunLimiter.Allow(p.WorkspaceID) {
+			return newError(http.StatusTooManyRequests, "", "Too many test runs. Wait a moment.")
+		}
+		execution, err := s.runTestCase(ctx, p, tc, secret, "", true)
+		if err != nil {
+			return err
+		}
+		run = execution.run
+		if run.Response != nil && run.Response.EventID != "" {
+			return s.store.FinishCaptureStart(ctx, start, generation, run.Response.EventID, []byte(run.ID))
+		}
+		return s.store.FinishIdempotent(ctx, start, generation, http.StatusOK, []byte(run.ID), "")
+	})
+	return run, err
 }
 
 var signatureHeaders = map[string]bool{
@@ -996,22 +1049,41 @@ func (s *Server) registerTests() {
 
 	type runIn struct {
 		IDIn
-		Key  string `header:"Idempotency-Key" maxLength:"200" doc:"Recovery key for a destination test."`
+		Key  string `header:"Idempotency-Key" maxLength:"200" doc:"Recovery key for a destination test. Required with trigger_workflow."`
 		Body struct {
-			Secret string `json:"secret,omitempty" maxLength:"1024" doc:"Signing secret for this run only. It is not stored."`
+			Secret          string `json:"secret,omitempty" maxLength:"1024" doc:"Signing secret for this run only. It is not stored."`
+			TriggerWorkflow bool   `json:"trigger_workflow,omitempty" doc:"Allow configured internal workflow triggers. Requires workflows:trigger-internal."`
 		}
 	}
 	reg(s, http.MethodPost, "/test-cases/{id}/run", "run-test-case", tag, "Run a test case", write,
 		func(ctx context.Context, in *runIn) (*Out[any], error) {
 			p := mustPrincipal(ctx)
-			if !testRunLimiter.Allow(p.WorkspaceID) {
+			if in.Body.TriggerWorkflow {
+				if err := workflowGrant(p, "workflows:trigger-internal"); err != nil {
+					return nil, err
+				}
+			}
+			if in.Body.TriggerWorkflow && strings.TrimSpace(in.Key) == "" {
+				return nil, errBadRequest("An Idempotency-Key is required when a saved test triggers a workflow.")
+			}
+			if !in.Body.TriggerWorkflow && !testRunLimiter.Allow(p.WorkspaceID) {
 				return nil, newError(http.StatusTooManyRequests, "", "Too many test runs. Wait a moment.")
 			}
 			t, err := s.store.GetTestCase(ctx, p.WorkspaceID, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			execution, err := s.runTestCase(ctx, p, t, in.Body.Secret, in.Key)
+			if in.Body.TriggerWorkflow && t.Target.Type != "endpoint" {
+				return nil, errInvalid("trigger_workflow", "Internal workflow triggers require an endpoint test target.")
+			}
+			if in.Body.TriggerWorkflow {
+				run, err := s.runWorkflowTestCase(ctx, p, t, in.Body.Secret, in.Key)
+				if err != nil {
+					return nil, err
+				}
+				return out[any](run), nil
+			}
+			execution, err := s.runTestCase(ctx, p, t, in.Body.Secret, in.Key, false)
 			if err != nil {
 				return nil, err
 			}
@@ -1019,7 +1091,7 @@ func (s *Server) registerTests() {
 				return out[any](execution.recovery), nil
 			}
 			return out[any](execution.run), nil
-		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI."),
+		}, describe("Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI. An endpoint test that enables trigger_workflow requires Idempotency-Key. Recovery of its saved result requires tests:read and current history access."),
 		func(op *huma.Operation) {
 			schemas := s.OpenAPI().Components.Schemas
 			op.Responses = map[string]*huma.Response{
@@ -1102,7 +1174,7 @@ func (s *Server) registerTests() {
 				if err := s.checkDispatchAuthority(ctx); err != nil {
 					return nil, err
 				}
-				execution, err := s.runTestCase(ctx, p, &cases[i], "", "")
+				execution, err := s.runTestCase(ctx, p, &cases[i], "", "", false)
 				if err != nil {
 					return nil, err
 				}

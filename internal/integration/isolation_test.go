@@ -113,6 +113,25 @@ func TestWorkspaceIsolation(t *testing.T) {
 		t.Fatal("proxy isolation fixture did not record an exchange")
 	}
 
+	workflow := createWorkflow(fa, api.WorkflowStep{ID: "isolate", Kind: "approval"})
+	saveWorkflowTrigger(fa, workflow, epID, false, false)
+	workflowRun := runWorkflow(fa, a, workflow, "isolation-workflow", nil)
+	scheduleID := a.Post("/schedules", api.WorkflowScheduleInput{
+		Name: "Tenant A schedule", WorkflowID: workflow.ID, Revision: workflow.Revision,
+		FirstAt: time.Now().Add(time.Hour), Every: 3600, Misfire: "skip",
+	}).Want(201).Str("id")
+	groupEndpoint, groupURL := fa.endpoint(map[string]any{"name": "Tenant A gateway"})
+	groupRoute := fa.route(groupEndpoint, []string{publishingDestination}, map[string]any{
+		"gateway": api.GatewayPolicy{Mode: "count", Key: "'isolation'", WindowSeconds: 300},
+	})
+	send(t, groupURL, first, nil)
+	var hold string
+	if err := env.App.Pool.QueryRow(t.Context(), "SELECT id FROM gateway_groups WHERE workspace_id=$1 AND route_id=$2",
+		a.Workspace, groupRoute).Scan(&hold); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(fa, "UPDATE deliveries SET status='held' WHERE workspace_id=$1 AND id=$2", a.Workspace, hold)
+
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
 	b.Workspace = me["workspaces"].([]any)[0].(map[string]any)["id"].(string)
@@ -176,6 +195,16 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return epID
 		case strings.HasPrefix(path, "/events/"):
 			return eventID
+		case strings.HasPrefix(path, "/gateway/holds/"):
+			return hold
+		case strings.HasPrefix(path, "/workflows/"):
+			return workflow.ID
+		case strings.HasPrefix(path, "/workflow-runs/") && param == "step":
+			return "isolate"
+		case strings.HasPrefix(path, "/workflow-runs/"):
+			return workflowRun.ID
+		case strings.HasPrefix(path, "/schedules/"):
+			return scheduleID
 		case strings.HasPrefix(path, "/event-shares/"):
 			return shareID
 		case strings.HasPrefix(path, "/mapping-profiles/"):
@@ -225,7 +254,10 @@ func TestWorkspaceIsolation(t *testing.T) {
 		return ""
 	}
 	bodies := map[string]any{
-		"create-capture-share": map[string]int{"lifetime_seconds": 60}, "revise-mapping-profile": mappingBody,
+		"revise-workflow":       api.WorkflowDefinition{Name: "Foreign update", Steps: workflow.Steps},
+		"save-workflow-trigger": api.WorkflowTriggerInput{EndpointID: epID, Enabled: true},
+		"update-schedule":       map[string]bool{"enabled": false},
+		"create-capture-share":  map[string]int{"lifetime_seconds": 60}, "revise-mapping-profile": mappingBody,
 		"create-client-request": clientDefinition, "update-client-request": map[string]any{"revision": 1, "name": "Other", "destination_id": destID, "method": "GET", "protocol": "rest"},
 		"run-client-request": api.ClientRunInput{Revision: 1}, "export-client-request": map[string]any{"revision": 1, "format": "curl", "reviewed": true, "destination_revision": 1},
 		"export-client-collection":         map[string]any{"fingerprint": strings.Repeat("0", 64), "reviewed": true},
@@ -265,8 +297,11 @@ func TestWorkspaceIsolation(t *testing.T) {
 			continue
 		}
 		path := param.ReplaceAllStringFunc(op.Path, func(m string) string { return idFor(op.Path, m[1:len(m)-1]) })
-		if op.ID == "replace-proxy-route" || op.ID == "delete-proxy-route" {
+		switch op.ID {
+		case "replace-proxy-route", "delete-proxy-route":
 			path += "?revision=1"
+		case "revise-workflow":
+			path += "?from_revision=1"
 		}
 		for name, client := range map[string]*testutil.Client{"session": b, "token": bTok} {
 			if op.Perm.Account && name == "token" {
@@ -280,7 +315,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 				}
 			}
 			requester := *client
-			if op.ID == "test-auth-profile" || op.ID == "run-client-request" || op.ID == "publish-webhook" || strings.HasPrefix(op.ID, "start-tunnel-") {
+			if op.ID == "test-auth-profile" || op.ID == "run-client-request" || op.ID == "publish-webhook" || op.ID == "start-workflow" || strings.HasPrefix(op.ID, "start-tunnel-") {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-profile-fixture"}
 			}
 			if op.ID == "invoke-connector" {
