@@ -56,7 +56,8 @@ func (s *Store) Overview(ctx context.Context, ws string, window, bucket time.Dur
 	rows, err = s.Pool.Query(ctx, `SELECT date_bin($3::interval, started_at, $4::timestamptz) AS start,
 			count(*) FILTER (WHERE status = 'succeeded'), count(*) FILTER (WHERE status = 'failed'),
 			count(*) FILTER (WHERE attempt > 1), count(*) FILTER (WHERE status = 'lost')
-		FROM delivery_attempts WHERE workspace_id = $1 AND started_at >= $2 GROUP BY 1`, ws, since, bucket.String(), since)
+		FROM delivery_attempts a WHERE workspace_id = $1 AND started_at >= $2
+		AND EXISTS (SELECT FROM deliveries d WHERE d.id=a.delivery_id AND d.connector_id IS NULL) GROUP BY 1`, ws, since, bucket.String(), since)
 	if err != nil {
 		return nil, err
 	}
@@ -84,12 +85,13 @@ func (s *Store) Overview(ctx context.Context, ws string, window, bucket time.Dur
 	if err := s.Pool.QueryRow(ctx, `SELECT count(*), coalesce(percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms), 0),
 			coalesce(percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms), 0),
 			coalesce(percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms), 0), coalesce(max(duration_ms), 0)
-		FROM delivery_attempts WHERE workspace_id = $1 AND started_at >= $2 AND duration_ms IS NOT NULL AND status <> 'lost'`, ws, since).
+		FROM delivery_attempts a WHERE workspace_id = $1 AND started_at >= $2 AND duration_ms IS NOT NULL AND status <> 'lost'
+		AND EXISTS (SELECT FROM deliveries d WHERE d.id=a.delivery_id AND d.connector_id IS NULL)`, ws, since).
 		Scan(&out.Latency.Count, &out.Latency.P50, &out.Latency.P90, &out.Latency.P99, &out.Latency.Max); err != nil {
 		return nil, err
 	}
 
-	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id = $1 AND status = 'dead' AND completed_at >= $2`, ws, since).
+	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id = $1 AND connector_id IS NULL AND status = 'dead' AND completed_at >= $2`, ws, since).
 		Scan(&out.DeadLettered); err != nil {
 		return nil, err
 	}
@@ -110,7 +112,7 @@ func (s *Store) Overview(ctx context.Context, ws string, window, bucket time.Dur
 		FROM (SELECT dl.destination_id, count(*) AS total, count(*) FILTER (WHERE a.status = 'succeeded') AS succeeded,
 				count(*) FILTER (WHERE a.status IN ('failed', 'lost')) AS failed
 			FROM delivery_attempts a JOIN deliveries dl ON dl.id = a.delivery_id
-			WHERE a.workspace_id = $1 AND a.started_at >= $2 GROUP BY dl.destination_id ORDER BY count(*) DESC LIMIT 10) t
+			WHERE a.workspace_id = $1 AND a.started_at >= $2 AND dl.destination_id IS NOT NULL GROUP BY dl.destination_id ORDER BY count(*) DESC LIMIT 10) t
 		JOIN destinations d ON d.id = t.destination_id ORDER BY t.total DESC`, ws, since); err != nil {
 		return nil, err
 	}
@@ -124,9 +126,9 @@ func (s *Store) WorkspaceQueue(ctx context.Context, ws string) (*api.QueueStats,
 		count(*) FILTER (WHERE status = 'pending'),
 		count(*) FILTER (WHERE status = 'pending' AND next_attempt_at <= now()),
 		count(*) FILTER (WHERE status = 'running'),
-		(SELECT count(*) FROM deliveries WHERE workspace_id = $1 AND status = 'dead'),
+		(SELECT count(*) FROM deliveries WHERE workspace_id = $1 AND connector_id IS NULL AND status = 'dead'),
 		extract(epoch FROM now() - min(next_attempt_at) FILTER (WHERE status = 'pending' AND next_attempt_at <= now()))::float8
-		FROM deliveries WHERE workspace_id = $1 AND status IN ('pending', 'running')`, ws).Scan(&q.Pending, &q.Due, &q.Running, &q.Dead, &oldest)
+		FROM deliveries WHERE workspace_id = $1 AND connector_id IS NULL AND status IN ('pending', 'running')`, ws).Scan(&q.Pending, &q.Due, &q.Running, &q.Dead, &oldest)
 	q.OldestDueSeconds = oldest
 	return q, err
 }

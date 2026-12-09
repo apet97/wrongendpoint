@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import type { BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './test';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 let ownerState: Awaited<ReturnType<BrowserContext['storageState']>>;
 const state = { endpointUrl: '', endpointId: '', mockUrl: '', firstEvent: '' };
@@ -66,6 +67,73 @@ test.describe('first run', () => {
     await expect(page).toHaveURL(/\/app\/inbox/);
     await expect(page.getByRole('heading', { name: 'Create your first endpoint' })).toBeVisible();
     ownerState = await page.context().storageState();
+  });
+
+  test('connector catalog enrolls, invokes, and restores a versioned receipt', async ({ browser, baseURL }) => {
+    test.skip(!process.env.WE_E2E_CONNECTOR_DESCRIPTOR, 'requires the isolated connector receiver');
+    const context = await browser.newContext({ storageState: ownerState, baseURL });
+    try {
+      const page = await context.newPage();
+      await page.goto('/app/connectors');
+      const catalog = page.getByRole('list', { name: 'Action catalog' });
+      await expect(catalog.getByRole('listitem')).toHaveCount(12);
+      await expectAccessible(page, 'connector catalog');
+      const base: string = JSON.parse(readFileSync(process.env.WE_E2E_CONNECTOR_DESCRIPTOR!, 'utf8'));
+      const account = await (await page.request.get('/api/v1/auth/me')).json();
+      const proof = await page.request.get(base + '/proof?workspace=' + account.workspaces[0].id);
+      expect(proof.ok()).toBeTruthy();
+      await page.getByRole('button', { name: 'Enroll connector' }).click();
+      await page.getByLabel('Signed binding').fill(await proof.text());
+      await page.getByRole('button', { name: 'Enroll', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Browser test receiver' })).toBeVisible();
+      await expect(page.getByText('HTTP request · Version 1')).toBeVisible();
+      await page.getByLabel('Request body').fill('Browser connector test');
+      await expectAccessible(page, 'connector invocation');
+      await page.getByRole('button', { name: 'Invoke action' }).click();
+      await expect(page.getByRole('list', { name: 'Receipts' })).toContainText('Acknowledged');
+      await page.reload();
+      await expect(page.getByRole('list', { name: 'Receipts' })).toContainText('Acknowledged');
+      expect(await (await page.request.get(base + '/count')).json()).toBe(1);
+      await page.setViewportSize({ width: 320, height: 740 });
+      await expect(page.getByRole('button', { name: 'Invoke action' })).toBeVisible();
+      await expectAccessible(page, 'mobile connector invocation');
+      await expect(page.getByLabel('Request body')).toHaveValue('');
+      await page.getByRole('button', { name: 'Invoke action' }).click();
+      const invocation = page.locator('form').filter({ has: page.getByLabel('Request body') });
+      await expect(invocation.getByRole('status')).toHaveText('Acknowledged');
+      expect(await (await page.request.get(base + '/count?empty')).json()).toBe(1);
+
+      const originalPath = new URL(page.url()).pathname;
+      const workspace = account.workspaces[0].id;
+      for (let i = 0; i < 20; i++) {
+        const newerProof = await page.request.get(base + '/proof?workspace=' + workspace);
+        expect(newerProof.ok()).toBeTruthy();
+        const row = await page.request.post('/api/v1/connectors', {
+          headers: { 'X-WrongEndpoint-Workspace': workspace },
+          data: { evidence: await newerProof.text() },
+        });
+        expect(row.status()).toBe(201);
+      }
+      await page.getByRole('link', { name: 'All connectors' }).click();
+      const bindings = page.getByRole('list', { name: 'Connector bindings' });
+      await expect(bindings.getByRole('listitem')).toHaveCount(20);
+      await page.getByRole('button', { name: 'Older bindings' }).click();
+      await expect(bindings.getByRole('listitem')).toHaveCount(1);
+      await expect(bindings.getByRole('link')).toHaveAttribute('href', originalPath);
+      await expectAccessible(page, 'older connector bindings');
+      await page.getByRole('button', { name: 'Newest bindings' }).click();
+      await expect(bindings.getByRole('listitem')).toHaveCount(20);
+
+      let listReads = 0;
+      page.on('request', request => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/v1/connectors') listReads++;
+      });
+      await page.goto(originalPath);
+      await expect(page.getByRole('list', { name: 'Receipts' })).toContainText('Acknowledged');
+      expect(listReads).toBe(0);
+    } finally {
+      await context.close();
+    }
   });
 
   test('single sign-on validates a local issuer and links the existing account', async({page})=>{
@@ -697,7 +765,8 @@ test.describe('signed in', () => {
     await expect(page.getByTestId('token-secret')).toContainText(/^we_[a-z2-7]{20,}/);
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByTestId('token-secret')).toHaveCount(0);
-    await expect(page.getByRole('row').filter({ hasText: 'ci' })).toContainText('8 scopes');
+    const scopes = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('cell', { name: '9 scopes', exact: true });
+    await expect(scopes).toHaveAttribute('title', /\bconnectors:read\b/);
     await expectAccessible(page, 'tokens');
 
     await page.goto('/app/settings/audit');

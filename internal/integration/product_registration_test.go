@@ -25,6 +25,10 @@ var handlerAudits = []string{
 	"update-auth-profile auth_profile.update",
 	"revoke-auth-profile auth_profile.revoke",
 	"test-auth-profile auth_profile.test",
+	"enroll-connector connector.enroll",
+	"revoke-connector connector.revoke",
+	"invoke-connector connector.invoke",
+	"reconcile-connector-invocation connector.reconcile",
 	"reconcile-effect effect.reconcile",
 	"diagnose-auth-profile-effect auth_profile.receiver_diagnose",
 	"reveal-delivery-receiver delivery.receiver_reveal",
@@ -98,6 +102,8 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/connectors.SendHTTP outbound.Request",
+	"internal/connectors/testfixture.Proxy DialTimeout",
 	"internal/delivery.ExecuteProfileEffect outbound.Request",
 	"internal/delivery.ExecuteProfileEffect outbound.Client.Do",
 	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
@@ -105,7 +111,9 @@ var transportSites = []string{
 	// Verification can dispatch a challenge POST and a well-known GET.
 	"internal/httpapi.verifyOwnership outbound.Request", "internal/httpapi.verifyOwnership outbound.Request",
 	"internal/outbound.roundTrip RoundTrip",
-	"internal/outbound.NewClient net.Dialer", "internal/outbound.NewClient net/http.Transport",
+	"internal/outbound.NewClient net/http.Transport",
+	"internal/outbound.DoPinned outbound.Client.Do",
+	"internal/outbound.dialPinned net.Dialer", "internal/outbound.dialPinned DialContext",
 	"internal/outbound.HTTPClient net/http.Client", "cmd/wrongendpoint-server.healthcheck net/http.Client",
 	"cmd/wrongendpoint-server.healthcheck net/http.Client.Get",
 	"cmd/wrongendpoint-server.healthcheck DialTimeout",

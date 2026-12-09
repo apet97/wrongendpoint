@@ -32,7 +32,7 @@ func (s *Store) GetProfileEffect(ctx context.Context, start StartIdentity) (*Eff
 
 func (s *Store) RequireEffect(ctx context.Context, ws, id string) error {
 	var exists bool
-	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries WHERE workspace_id=$1 AND id=$2 AND (trigger IN ('effect','synchronous') OR EXISTS(SELECT FROM delivery_upgrade_holds WHERE delivery_id=$2)))`, ws, id).Scan(&exists)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries WHERE workspace_id=$1 AND id=$2 AND connector_id IS NULL AND (trigger IN ('effect','synchronous') OR EXISTS(SELECT FROM delivery_upgrade_holds WHERE delivery_id=$2)))`, ws, id).Scan(&exists)
 	if err == nil && !exists {
 		return ErrNotFound
 	}
@@ -169,7 +169,7 @@ func (s *Store) ReconcileProfileEffect(ctx context.Context, receipt EffectReceip
 	var trigger string
 	err := tx.QueryRow(ctx, `UPDATE deliveries d SET status=$5,completed_at=CASE WHEN $5<>'pending' THEN clock_timestamp() END,
 		next_attempt_at=clock_timestamp(),updated_at=clock_timestamp(),effect_retry_until=CASE WHEN $5='pending' THEN $6::timestamptz END,
-		last_error='',last_error_kind='' WHERE d.workspace_id=$1 AND d.id=$2 AND ((d.effect_generation=$3 AND d.trigger='effect' AND $10='destination.test') OR
+		last_error='',last_error_kind='' WHERE d.workspace_id=$1 AND d.id=$2 AND d.connector_id IS NULL AND ((d.effect_generation=$3 AND d.trigger='effect' AND $10='destination.test') OR
             (d.trigger='synchronous' AND d.synchronous_action=$10 AND $5<>'pending'
              AND $3=d.synchronous_generation))
 		AND (d.status='held' OR (d.status='pending' AND d.effect_retry_until IS NOT NULL

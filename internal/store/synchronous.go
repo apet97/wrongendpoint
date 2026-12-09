@@ -30,13 +30,13 @@ const synchronousOperationFrom = ` FROM deliveries d LEFT JOIN LATERAL (
 // SynchronousOperation returns the receipt identity and disposition only.
 func (s *Store) SynchronousOperation(ctx context.Context, ws, id string) (*api.ReceiverOperation, error) {
 	return queryOne[api.ReceiverOperation](ctx, s.DB(ctx), `SELECT `+synchronousOperationCols+synchronousOperationFrom+
-		` WHERE d.workspace_id=$1 AND d.id=$2 AND d.trigger='synchronous'`, ws, id)
+		` WHERE d.workspace_id=$1 AND d.id=$2 AND d.trigger='synchronous' AND d.connector_id IS NULL`, ws, id)
 }
 
 func (s *Store) HeldSynchronousOperations(ctx context.Context, ws string, params PageParams) (api.Page[api.ReceiverOperation], error) {
 	limit := params.limit()
 	rows, err := queryAll[api.ReceiverOperation](ctx, s.DB(ctx), `SELECT `+synchronousOperationCols+synchronousOperationFrom+
-		` WHERE d.workspace_id=$1 AND d.trigger='synchronous' AND d.status='held'
+		` WHERE d.workspace_id=$1 AND d.trigger='synchronous' AND d.connector_id IS NULL AND d.status='held'
 		AND ($2::uuid IS NULL OR d.id<$2) ORDER BY d.id DESC LIMIT $3`, ws, nullable(params.Cursor), limit+1)
 	return page(rows, limit, func(op api.ReceiverOperation) string { return op.ID }), err
 }
@@ -152,7 +152,13 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		      AND (NOT t.approval_required OR d.execution_approval IS NOT NULL)
 		      AND (NOT d.synchronous_reveal OR m.role IN ('admin','owner')
 		        AND (ARRAY['destinations:read','receiver-results:reveal']::text[] <@ t.scopes OR '*'=ANY(t.scopes)))
-		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes)) FOR SHARE OF t,u,m)
+		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes))
+		      AND (d.connector_id IS NULL OR EXISTS(SELECT FROM connector_bindings b
+		        WHERE (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
+		          AND ('*'=ANY(t.scopes) OR (
+		            ARRAY['connectors:read','connectors:'||split_part(b.action,'.',1)]::text[] <@ t.scopes
+		            AND (NOT b.document ? 'secret_id' OR 'auth-profiles:use'=ANY(t.scopes))))))
+		      FOR SHARE OF t,u,m)
 		  WHEN 'system' THEN d.synchronous_action='alert.send' AND EXISTS(SELECT FROM alert_firings a
 		    JOIN alert_rules r ON (r.workspace_id,r.id)=(a.workspace_id,a.rule_id)
 		    WHERE (a.workspace_id,a.id,a.destination_id)=(d.workspace_id,d.id,d.destination_id)

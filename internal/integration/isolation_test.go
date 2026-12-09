@@ -12,15 +12,21 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 func TestWorkspaceIsolation(t *testing.T) {
-	env := testutil.Start(t, testutil.Options{Config: func(c *testutilConfig) { c.Registration = "open" }})
-	a := env.Setup()
-	fa := &fixture{t: t, env: env, c: a}
+	fa := connectorTest(t, func(c *testutilConfig) { c.Registration = "open" })
+	env, a := fa.env, fa.c
 	sink := newSink(t)
 
 	const marker = "TENANT-A-SECRET-MARKER"
+	connector := fa.binding("http.post", sink.URL)
+	a.Post("/connectors", fa.proof(connector)).Want(201)
+	connectorInput := spec(connector, api.ConnectorInput{Payload: textValue(marker)})
+	invoker := *a
+	invoker.Headers = map[string]string{"Idempotency-Key": "workspace-a-connector"}
+	invocationID := invoker.Post(invocations(connector), connectorInput).Want(200).Str("id")
 	project := a.Post("/projects", map[string]any{"name": "A project"}).Want(201).Str("id")
 	epID, epURL := fa.endpoint(map[string]any{"name": "A endpoint", "verification": map[string]any{"provider": "github"}, "secret": "a-secret", "project_id": project})
 	secretID := a.Get("/endpoints/" + epID + "/secrets").Want(200).List()[0]["id"].(string)
@@ -89,6 +95,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return ruleID
 		case param == "attempt_id":
 			return attemptID
+		case param == "invocation_id":
+			return invocationID
 		case param == "kind":
 			return "endpoint"
 		case param == "user_id":
@@ -105,6 +113,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return destID
 		case strings.HasPrefix(path, "/routes/"):
 			return routeID
+		case strings.HasPrefix(path, "/connectors/"):
+			return connector.ID
 		case strings.HasPrefix(path, "/deliveries/"):
 			return delivery
 		case strings.HasPrefix(path, "/replays/"):
@@ -148,6 +158,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"update-auth-profile": profileBinding, "revoke-auth-profile": map[string]int{"revision": 1},
 		"test-auth-profile": map[string]any{"destination_id": destID, "revision": 1}, "reconcile-effect": map[string]string{"evidence": "invalid"},
 		"approve-portable-resource": map[string]string{"fingerprint": strings.Repeat("0", 64)}, "attest-destination": map[string]string{"evidence": "invalid"},
+		"invoke-connector": connectorInput, "reconcile-connector-invocation": map[string]string{"evidence": "invalid"},
 	}
 	param := regexp.MustCompile(`\{([a-z_]+)\}`)
 	attacked := 0
@@ -170,6 +181,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 			requester := *client
 			if op.ID == "test-auth-profile" {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-profile-fixture"}
+			}
+			if op.ID == "invoke-connector" {
+				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-connector"}
 			}
 			resp := requester.Do(op.Method, path, body)
 			attacked++

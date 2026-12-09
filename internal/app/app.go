@@ -199,16 +199,6 @@ func (a *App) Run(ctx context.Context) error {
 	if a.Server != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.Ingest.Usage.Run(bg) }()
-		srv = &http.Server{
-			Addr:              a.Config.ListenAddr,
-			Handler:           a.Server.Handler(),
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       60 * time.Second,
-			WriteTimeout:      90 * time.Second,
-			IdleTimeout:       120 * time.Second,
-			MaxHeaderBytes:    64 << 10,
-			ErrorLog:          slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn),
-		}
 		ln := a.Listener
 		if ln == nil {
 			var err error
@@ -217,6 +207,16 @@ func (a *App) Run(ctx context.Context) error {
 				wg.Wait()
 				return fmt.Errorf("listen on %s: %w", a.Config.ListenAddr, err)
 			}
+		}
+		srv = &http.Server{
+			Addr:              a.Config.ListenAddr,
+			Handler:           a.Server.Handler(ln.Addr()),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       60 * time.Second,
+			WriteTimeout:      90 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    64 << 10,
+			ErrorLog:          slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn),
 		}
 		a.Log.Info("http server listening", "addr", ln.Addr().String(), "base_url", a.Config.BaseURL.String(), "role", a.Config.Role, "version", config.Version)
 		go func() {

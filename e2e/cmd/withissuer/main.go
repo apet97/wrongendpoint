@@ -51,6 +51,15 @@ func run() error {
 	cmd := exec.CommandContext(ctx, "./bin/wrongendpoint-server", "serve", "-listen-fd=3")
 	cmd.ExtraFiles = []*os.File{listener}
 	cmd.Env = append(os.Environ(), "WE_DATABASE_URL="+raw, "WE_OIDC_ISSUER="+issuer.URL, "WE_OIDC_CLIENT_ID=fixture-client", "WE_OIDC_CLIENT_SECRET=fixture-secret")
+	var connectors *connectorFixture
+	if path := os.Getenv("WE_E2E_CONNECTOR_DESCRIPTOR"); path != "" {
+		connectors, err = startConnectorFixture(path)
+		if err != nil {
+			return err
+		}
+		defer connectors.close()
+		cmd.Env = append(cmd.Env, connectors.env(port)...)
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -70,6 +79,13 @@ func run() error {
 			if err == nil {
 				resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
+					if connectors != nil {
+						if err := connectors.publish(ctx, raw); err != nil {
+							_ = cmd.Process.Kill()
+							<-done
+							return errors.New("connector browser fixture failed")
+						}
+					}
 					fmt.Println("Fixture API ready")
 					return <-done
 				}

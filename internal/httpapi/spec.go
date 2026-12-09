@@ -18,7 +18,7 @@ func SpecServer() *Server {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ing := ingest.New(cfg, nil, nil, log)
 	s := New(Deps{Config: cfg, Log: log, Ingest: ing, Mocks: mock.New(cfg, nil, nil, ing.Usage, log)})
-	s.Handler()
+	s.Handler(nil)
 	return s
 }
 

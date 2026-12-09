@@ -54,12 +54,17 @@ func (s *Store) ListAuthProfiles(ctx context.Context, ws string) ([]AuthProfile,
 
 var ErrProfileLimit = errors.New("workspace credential resource limit reached")
 
+func lockWorkspaceResource(ctx context.Context, tx pgx.Tx, ws, resource string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(614482,hashtext($1 || $2))`, ws, resource)
+	return err
+}
+
 func (s *Store) profileCapacity(ctx context.Context, ws, table string) error {
 	tx, ok := s.DB(ctx).(pgx.Tx)
 	if !ok {
 		return errors.New("credential resource changes require a transaction")
 	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(614482,hashtext($1 || $2))`, ws, table); err != nil {
+	if err := lockWorkspaceResource(ctx, tx, ws, table); err != nil {
 		return err
 	}
 	var allowed bool

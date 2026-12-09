@@ -11,13 +11,16 @@ if (!path.isAbsolute(root) || !/^[\w-]{1,96}$/.test(owner) || !lstatSync(root).i
 
 // Playwright clears outputDir at startup. Give it a newly created child only.
 const outputDir = mkdtempSync(path.join(root, 'playwright-'));
+const probe = process.env.WE_ARTIFACT_PROBE === '1';
+const connectorFixture = !probe && process.env.WE_E2E_CONNECTORS === '1';
+// Keep the receiver descriptor outside Playwright's output cleanup.
+if (connectorFixture) process.env.WE_E2E_CONNECTOR_DESCRIPTOR ??= path.join(mkdtempSync(path.join(root, 'playwright-')), 'connectors.json');
+else delete process.env.WE_E2E_CONNECTOR_DESCRIPTOR;
 const port = Number(process.env.WE_E2E_PORT);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Allocated E2E port required');
 const engines = { chromium: devices['Desktop Chrome'], firefox: devices['Desktop Firefox'], webkit: devices['Desktop Safari'] };
 const engine = (process.env.WE_BROWSER ?? 'chromium') as keyof typeof engines;
 if (!Object.hasOwn(engines, engine)) throw new Error('Unsupported browser');
-const probe = process.env.WE_ARTIFACT_PROBE === '1';
-
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
 process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE = path.join(outputDir, '.last-run.json');
 export default defineConfig({

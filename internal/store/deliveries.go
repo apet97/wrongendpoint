@@ -266,6 +266,7 @@ type ClaimedDelivery struct {
 	EventID           string
 	Trigger           string
 	AmbiguousRetry    bool
+	ConnectorID       string `db:"-"`
 	SynchronousAction string
 	EffectProfileID   string
 	EffectRevision    int64
@@ -439,12 +440,9 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
 		b := &pgx.Batch{}
 		for i := range claimed {
 			claimed[i].SendBy = claimed[i].LeaseExpiresAt.Add(-time.Duration(dest.TimeoutMs) * time.Millisecond)
-			claimed[i].AttemptID = ids.New()
 			claimed[i].Dest = dest
 			claimed[i].Auth = auth
-			b.Queue(`INSERT INTO delivery_attempts (id, workspace_id, delivery_id, attempt, status, worker_id, lease_expires_at)
-				VALUES ($1, $2, $3, $4, 'running', $5, (SELECT lease_expires_at FROM deliveries WHERE id=$3))`,
-				claimed[i].AttemptID, claimed[i].WorkspaceID, claimed[i].ID, claimed[i].Attempt, workerID)
+			queueClaimAttempt(b, &claimed[i], workerID)
 		}
 		if dest.gate != nil && dest.gate.OpenUntil != nil && claimed[0].EventID != "" {
 			b.Queue(`update destination_breakers set probe_id=$2,probe_until=now()+$3::interval where destination_id=$1`, destinationID, claimed[0].AttemptID, lease.String())
@@ -460,19 +458,26 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
 	return claimed, nil
 }
 
+func queueClaimAttempt(b *pgx.Batch, claim *ClaimedDelivery, workerID string) {
+	claim.AttemptID = ids.New()
+	b.Queue(`INSERT INTO delivery_attempts (id, workspace_id, delivery_id, attempt, status, worker_id, lease_expires_at)
+		VALUES ($1, $2, $3, $4, 'running', $5, $6)`, claim.AttemptID, claim.WorkspaceID,
+		claim.ID, claim.Attempt, workerID, claim.LeaseExpiresAt)
+}
+
 // ReserveDeliveryTransmission is the last durable check before legacy
 // dispatch. The attempt ID serves as the transmission ID. A failed or
 // indeterminate commit aborts this send; the legacy reaper can later create
 // another visible attempt under the delivery's at-least-once policy.
 func (s *Store) ReserveDeliveryTransmission(ctx context.Context, c *ClaimedDelivery, workerID string, protected bool) (bool, error) {
-	return s.reserveDeliveryTransmission(ctx, c, workerID, protected, nil, c.Dest.URL, http.MethodPost)
+	return s.reserveDeliveryTransmission(ctx, c, workerID, protected, nil, c.Dest.URL, http.MethodPost, 0)
 }
 
 func (s *Store) ReserveRenderedDeliveryTransmission(ctx context.Context, c *ClaimedDelivery, workerID string, protected bool, target, method string) (bool, error) {
-	return s.reserveDeliveryTransmission(ctx, c, workerID, protected, nil, target, method)
+	return s.reserveDeliveryTransmission(ctx, c, workerID, protected, nil, target, method, 0)
 }
 
-func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDelivery, workerID string, protected bool, self *ReturnRequest, target, method string) (bool, error) {
+func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDelivery, workerID string, protected bool, self *ReturnRequest, target, method string, connectorBytes int) (bool, error) {
 	rejected := errors.New("delivery lease no longer covers the transmission timeout")
 	window := (time.Duration(c.Dest.TimeoutMs) * time.Millisecond).String()
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
@@ -481,32 +486,39 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		}
 		var approval *string
 		var actorAllowed bool
-		var boundURL, proof string
-		err := tx.QueryRow(ctx, `SELECT url, verification_method FROM destinations
-			WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3
-			  AND NOT paused AND archived_at IS NULL
-			  AND ($5=(verification_method='local_enrollment'))
-			  AND (verification_method<>'operator_test' OR ($6 AND operator_proof_issuer=$7))
-			  AND (NOT $4 AND NOT $5 AND verification_method IN ('','not_required','built_in_sink') OR
-			      destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at))
-			FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified, self != nil, (c.Trigger == "effect" || c.SynchronousAction == "destination.test"), s.attestationIssuer).Scan(&boundURL, &proof)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return rejected
+		if c.ConnectorID != "" {
+			if err := connectorReservationCurrent(ctx, tx, c, window); err != nil {
+				return err
+			}
+		} else {
+			var boundURL, proof string
+			err := tx.QueryRow(ctx, `SELECT url, verification_method FROM destinations
+				WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3
+				  AND NOT paused AND archived_at IS NULL
+				  AND ($5=(verification_method='local_enrollment'))
+				  AND (verification_method<>'operator_test' OR ($6 AND operator_proof_issuer=$7))
+				  AND (NOT $4 AND NOT $5 AND verification_method IN ('','not_required','built_in_sink') OR
+				      destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at))
+				FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified, self != nil, (c.Trigger == "effect" || c.SynchronousAction == "destination.test"), s.attestationIssuer).Scan(&boundURL, &proof)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return rejected
+			}
+			if err != nil {
+				return err
+			}
+			if !destinationResourceAllows(boundURL, proof, target, method) {
+				return ErrDestinationBinding
+			}
 		}
-		if err != nil {
-			return err
-		}
-		if !destinationResourceAllows(boundURL, proof, target, method) {
-			return ErrDestinationBinding
-		}
-		err = tx.QueryRow(ctx, `SELECT coalesce(execution_approval,CASE WHEN trigger='route' THEN
+		err := tx.QueryRow(ctx, `SELECT coalesce(execution_approval,CASE WHEN trigger='route' THEN
             (SELECT e.execution_approval FROM events e
                 WHERE (e.workspace_id,e.id)=(deliveries.workspace_id,deliveries.event_id)) END), ((trigger<>'route' OR EXISTS(SELECT FROM events e WHERE (e.workspace_id,e.id)=(deliveries.workspace_id,deliveries.event_id)
 				AND capture_actor_current(e.workspace_id,e.initiating_actor_kind,e.initiating_actor_id,
 					CASE coalesce(e.execution_root_origin,e.origin) WHEN 'test' THEN 'tests:write' ELSE 'events:write' END)))
               AND (trigger<>'replay' OR EXISTS(SELECT FROM replays r WHERE (r.workspace_id,r.id)=(deliveries.workspace_id,deliveries.replay_id)
                 AND capture_actor_current(r.workspace_id,r.actor_type,r.actor_id,'replays:write')))) FROM deliveries
-			WHERE workspace_id=$1 AND id=$2 AND destination_id=$3 AND event_id IS NOT DISTINCT FROM $4::uuid
+			WHERE workspace_id=$1 AND id=$2 AND destination_id IS NOT DISTINCT FROM $3::uuid AND event_id IS NOT DISTINCT FROM $4::uuid
+			  AND connector_id IS NOT DISTINCT FROM $9::uuid
 			  AND status='running' AND attempt_count=$5 AND lease_owner=$6
 			  AND lease_expires_at>clock_timestamp()+$7::interval
 			  AND (trigger<>'effect' OR effect_retry_until>clock_timestamp() OR NOT EXISTS(SELECT FROM delivery_attempts earlier
@@ -516,8 +528,8 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 				AND split_part(effect_actor,':',1) IN ('user','token')
 				AND capture_actor_current(workspace_id,split_part(effect_actor,':',1),split_part(effect_actor,':',2)::uuid,'auth-profiles:use')
 				AND capture_actor_current(workspace_id,split_part(effect_actor,':',1),split_part(effect_actor,':',2)::uuid,'destinations:write')))
-			FOR NO KEY UPDATE`, c.WorkspaceID, c.ID, c.Dest.ID, nullable(c.EventID), c.Attempt, workerID,
-			window, nullable(c.EffectGeneration)).Scan(&approval, &actorAllowed)
+			FOR NO KEY UPDATE`, c.WorkspaceID, c.ID, nullable(c.Dest.ID), nullable(c.EventID), c.Attempt, workerID,
+			window, nullable(c.EffectGeneration), nullable(c.ConnectorID)).Scan(&approval, &actorAllowed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return rejected
 		}
@@ -544,7 +556,7 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		if err != nil {
 			return err
 		}
-		if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID); err != nil {
+		if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID, connectorBytes); err != nil {
 			return err
 		}
 		if err := chargeExecutionRoot(ctx, tx, c); err != nil {
@@ -567,6 +579,11 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		// potential waits so the transaction rolls back every charge together.
 		if c.Trigger == "synchronous" {
 			if err := synchronousActorCurrent(ctx, tx, c); err != nil {
+				return err
+			}
+		}
+		if c.ConnectorID != "" {
+			if err := connectorReservationCurrent(ctx, tx, c, window); err != nil {
 				return err
 			}
 		}
@@ -685,7 +702,8 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		}
 		var live int
 		err := tx.QueryRow(ctx, `SELECT 1 FROM deliveries WHERE id=$1 AND workspace_id=$2
-			AND destination_id=$3 AND event_id IS NOT DISTINCT FROM $4::uuid FOR NO KEY UPDATE`, c.ID, c.WorkspaceID, c.Dest.ID, nullable(c.EventID)).Scan(&live)
+			AND destination_id IS NOT DISTINCT FROM $3::uuid AND event_id IS NOT DISTINCT FROM $4::uuid
+			AND connector_id IS NOT DISTINCT FROM $5::uuid FOR NO KEY UPDATE`, c.ID, c.WorkspaceID, nullable(c.Dest.ID), nullable(c.EventID), nullable(c.ConnectorID)).Scan(&live)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -757,25 +775,26 @@ type ReapedDelivery struct {
 
 func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDelivery, error) {
 	return queryAll[ReapedDelivery](ctx, s.Pool, `WITH expired AS (
-			SELECT dl.id, dl.trigger IN ('effect','synchronous') AND (EXISTS (
+			SELECT dl.id, ds.retry_policy, dl.trigger IN ('effect','synchronous') AND (EXISTS (
                 SELECT FROM delivery_attempts a WHERE a.delivery_id=dl.id AND a.attempt=dl.attempt_count
                     AND a.transmission_reserved_at IS NOT NULL) OR (dl.effect_retry_until IS NOT NULL AND
 				(dl.effect_retry_until<=clock_timestamp() OR dl.deadline_at<=clock_timestamp() OR dl.attempt_count>=dl.max_attempts))) AS hold
-            FROM deliveries dl WHERE dl.status = 'running' AND dl.lease_expires_at < now()
+            FROM deliveries dl LEFT JOIN destinations ds ON ds.id=dl.destination_id
+			WHERE dl.status = 'running' AND dl.lease_expires_at < now()
 			  AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=dl.id)
-			ORDER BY dl.lease_expires_at LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED),
+			ORDER BY dl.lease_expires_at LIMIT $1 FOR NO KEY UPDATE OF dl SKIP LOCKED),
 		upd AS (
 			UPDATE deliveries dl SET
 				status = CASE WHEN expired.hold THEN 'held' WHEN dl.attempt_count >= dl.max_attempts THEN 'dead' ELSE 'pending' END,
 				effect_retry_until=CASE WHEN NOT expired.hold THEN dl.effect_retry_until END,
 				lease_owner = NULL, lease_expires_at = NULL,
 				next_attempt_at = now() + make_interval(secs => least(
-					coalesce((ds.retry_policy->>'max_backoff_ms')::float8, 3600000),
-					coalesce((ds.retry_policy->>'initial_backoff_ms')::float8, 5000)
-						* power(coalesce((ds.retry_policy->>'multiplier')::float8, 2), least(dl.attempt_count - 1, 30))) / 1000.0),
+					coalesce((expired.retry_policy->>'max_backoff_ms')::float8, 3600000),
+					coalesce((expired.retry_policy->>'initial_backoff_ms')::float8, 5000)
+						* power(coalesce((expired.retry_policy->>'multiplier')::float8, 2), least(dl.attempt_count - 1, 30))) / 1000.0),
 				last_error = 'the worker stopped before recording the outcome of the attempt', last_error_kind = 'lost',
 				completed_at = CASE WHEN NOT expired.hold AND dl.attempt_count >= dl.max_attempts THEN now() END, updated_at = now()
-			FROM expired, destinations ds WHERE dl.id = expired.id AND ds.id = dl.destination_id
+			FROM expired WHERE dl.id = expired.id
 			RETURNING dl.id, dl.workspace_id, dl.attempt_count, dl.status, dl.trigger, expired.hold),
 		att AS (
 			UPDATE delivery_attempts a SET status = 'lost', finished_at = now(), error_kind = 'lost',

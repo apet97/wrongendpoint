@@ -369,7 +369,7 @@ func TestProductSurfaceInventory(t *testing.T) {
 		checkInventory(t, handlerAudits, handler, "get-test-case test_case.reveal")
 	})
 	t.Run("dial_sites", func(t *testing.T) {
-		checkInventory(t, transportSites, inv.transports, "internal/outbound.NewClient net.Dialer")
+		checkInventory(t, transportSites, inv.transports, "internal/outbound.dialPinned net.Dialer")
 		checkInventory(t, transportSites, inv.transports, "pkg/client.ExportStream net/http.Client.Do")
 	})
 	t.Run("ciphertext_owners", func(t *testing.T) {

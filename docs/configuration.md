@@ -207,6 +207,8 @@ the exact `url`, `protocol` (`http`), `action` (`destination.test`), and
 `/api/v1/destinations/{id}/operator-attestation`. The attestation authorizes
 destination tests, including profile tests, within the live outbound policy.
 
+The operator key also authorizes [versioned connector bindings](connectors.md).
+
 ### Portable configuration review
 
 Inspect a resource through `GET /api/v1/portable-reviews/{kind}/{id}`. Review

@@ -32,6 +32,14 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /auth/sessions (list-sessions): List active sessions
 - DELETE /auth/sessions/{id} (revoke-session): Revoke a session
 - POST /auth/setup (setup-instance): Create the first instance administrator
+- GET /connector-actions (list-connector-actions): Discover permitted connector action versions
+- GET /connectors (list-connectors): List connector bindings
+- POST /connectors (enroll-connector): Enroll an operator-approved connector binding
+- DELETE /connectors/{id} (revoke-connector): Revoke a connector binding
+- GET /connectors/{id} (get-connector): Get a connector binding
+- GET /connectors/{id}/invocations (list-connector-invocations): List protected connector receipts
+- POST /connectors/{id}/invocations (invoke-connector): Invoke an approved connector once
+- POST /connectors/{id}/invocations/{invocation_id}/reconcile (reconcile-connector-invocation): Settle a held connector invocation with independent evidence
 - GET /deliveries (list-deliveries): List deliveries
 - GET /deliveries/{id} (get-delivery): Get a delivery with its attempt history
 - GET /deliveries/{id}/attempts/{attempt_id}/receiver (reveal-delivery-receiver): Reveal a retained receiver response

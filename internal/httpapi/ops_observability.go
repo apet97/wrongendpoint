@@ -326,6 +326,7 @@ func (s *Server) registerAll() {
 	s.registerRouting()
 	s.registerDestinationAttestation()
 	s.registerProfiles()
+	s.registerConnectors()
 	s.registerPortableReviews()
 	s.registerDeliveries()
 	s.registerMocks()

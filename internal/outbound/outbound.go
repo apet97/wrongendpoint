@@ -318,14 +318,10 @@ type Client struct {
 
 func NewClient(policy Policy, userAgent string) *Client {
 	p := &policy
-	dialer := &net.Dialer{
-		Timeout:        10 * time.Second,
-		ControlContext: p.control,
-	}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	tr := &http.Transport{
-		DialContext:            dialer.DialContext,
+		DialContext:            p.dialPinned,
 		Protocols:              protocols,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:    10 * time.Second,

@@ -16,9 +16,12 @@ var AllScopes = []string{
 	"mocks:read", "mocks:write",
 	"tests:read", "tests:write",
 	"workspace:read", "workspace:admin", "portable:review",
+	"connectors:read", "connectors:manage", "connectors:invoke", "connectors:http", "connectors:postgres",
+	"connectors:kafka", "connectors:nats", "connectors:mqtt", "connectors:amqp", "connectors:s3", "connectors:smtp",
+	"connectors:slack", "connectors:pumble", "connectors:teams", "connectors:discord",
 }
 
-var ReadScopes = []string{"events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}
+var ReadScopes = []string{"connectors:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}
 
 func ValidScope(s string) bool { return s == "*" || slices.Contains(AllScopes, s) }
 

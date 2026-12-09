@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"reflect"
 	"runtime/debug"
 	"strings"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/connectors"
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/ingest"
@@ -45,12 +48,14 @@ type Server struct {
 	log      *slog.Logger
 	static   fs.FS
 
-	api          huma.API
-	ops          []OperationInfo
-	loginLimiter *netutil.KeyedLimiter
-	demoLimiter  *netutil.KeyedLimiter
-	apiLimiter   *netutil.KeyedLimiter
-	ready        func(context.Context) error
+	connectorDrivers []connectors.Driver
+	listenerAddr     netip.AddrPort
+	api              huma.API
+	ops              []OperationInfo
+	loginLimiter     *netutil.KeyedLimiter
+	demoLimiter      *netutil.KeyedLimiter
+	apiLimiter       *netutil.KeyedLimiter
+	ready            func(context.Context) error
 }
 
 type OperationInfo struct {
@@ -158,7 +163,10 @@ API requests are limited per client address (default 50 per second, burst 200; o
 to 1 MiB unless an operation documents otherwise. Rate-limited requests receive ` + "`429`" + ` with ` + "`Retry-After`" + `.
 `
 
-func (s *Server) Handler() http.Handler {
+func (s *Server) Handler(listener net.Addr) http.Handler {
+	if tcp, ok := listener.(*net.TCPAddr); ok {
+		s.listenerAddr = tcp.AddrPort()
+	}
 	apiMux := http.NewServeMux()
 	hc := huma.DefaultConfig("WrongEndpoint API", APIVersion)
 	hc.CreateHooks = nil
