@@ -41,6 +41,17 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /connectors/{id}/invocations (list-connector-invocations): List protected connector receipts
 - POST /connectors/{id}/invocations (invoke-connector): Invoke an approved connector once
 - POST /connectors/{id}/invocations/{invocation_id}/reconcile (reconcile-connector-invocation): Settle a held connector invocation with independent evidence
+- GET /contracts (list-customer-contracts): List customer OpenAPI contracts
+- POST /contracts (import-customer-contract): Import a draft OpenAPI contract
+- GET /contracts/{id} (get-customer-contract): Read a retained contract revision
+- PUT /contracts/{id} (revise-customer-contract): Create an immutable draft revision
+- POST /contracts/{id}/approve (approve-customer-contract): Approve a specific draft for future observations
+- PUT /contracts/{id}/binding (bind-customer-contract): Observe an endpoint or recording proxy with this contract
+- GET /contracts/{id}/compatibility (compare-contract-revisions): Compare request and response compatibility
+- POST /contracts/{id}/diagnose (diagnose-contract-event): Audit validation of an original Inbox request
+- GET /contracts/{id}/observations (list-contract-observations): Read directional findings by evidence source
+- POST /contracts/{id}/preview (preview-contract-event): Validate the visible Inbox request offline
+- POST /contracts/{id}/verify (verify-consumer-contract): Verify a pinned consumer contract against a proven provider
 - GET /deliveries (list-deliveries): List deliveries
 - POST /deliveries/recover (bulk-recover-deliveries): Recover selected dead letters without prior attempts
 - GET /deliveries/{id} (get-delivery): Get a delivery with its attempt history
@@ -147,6 +158,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - DELETE /mocks/{id}/rules/{rule_id} (delete-mock-rule): Delete a mock rule
 - GET /mocks/{id}/rules/{rule_id} (get-mock-rule): Get a mock rule
 - PATCH /mocks/{id}/rules/{rule_id} (update-mock-rule): Update a mock rule
+- GET /mocks/{id}/rules/{rule_id}/recording (get-mock-recording-provenance): Read the source receipt of a converted mock rule
 - POST /mocks/{id}/verify (verify-mock-requests): Verify that expected requests were received
 - GET /monitors (list-monitors): List synthetic checks and heartbeats
 - POST /monitors (create-monitor): Create a heartbeat or schedule a pinned synthetic check
@@ -159,6 +171,17 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /monitors/{id}/rotate-heartbeat (rotate-heartbeat): Rotate the heartbeat URL and revoke its previous capability
 - POST /monitors/{id}/status-page (publish-status-page): Publish approved availability and rotate the status page URL
 - POST /monitors/{id}/status-page/unpublish (unpublish-status-page): Revoke the public status page
+- GET /performance/grants/{id} (get-performance-grant): Read the load grant for a destination
+- PUT /performance/grants/{id} (save-performance-grant): Set a revision-bound load grant for a proven destination
+- GET /performance/profiles (list-performance-profiles): List saved performance profiles
+- POST /performance/profiles (create-performance-profile): Save a bounded performance profile
+- GET /performance/profiles/{id} (get-performance-profile): Reload an immutable profile revision
+- PUT /performance/profiles/{id} (revise-performance-profile): Create a performance profile revision
+- GET /performance/profiles/{id}/runs (list-performance-runs): List run receipts for a profile
+- POST /performance/profiles/{id}/runs (start-performance-run): Run a pinned performance profile
+- GET /performance/runs/{id} (get-performance-run): Read measured populations and logical request samples
+- POST /performance/runs/{id}/cancel (cancel-performance-run): Stop starting requests for an active performance run
+- GET /performance/runs/{id}/comparison (compare-performance-runs): Compare tail latency for matched complete runs
 - DELETE /portable-reviews/{kind}/{id} (revoke-portable-resource): Revoke approval for a portable resource
 - GET /portable-reviews/{kind}/{id} (inspect-portable-resource): Inspect the exact bytes eligible for portable export
 - PUT /portable-reviews/{kind}/{id} (approve-portable-resource): Approve this reviewed resource revision for portable export
@@ -177,6 +200,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /projects/{id} (get-project): Get a project
 - PATCH /projects/{id} (update-project): Update a project
 - GET /proxy/exchanges/{id} (get-proxy-exchange): Get an exchange receipt and its observer state
+- POST /proxy/exchanges/{id}/mock-rule (convert-proxy-recording): Create an editable mock draft from a complete upstream recording
 - POST /proxy/exchanges/{id}/reveal (reveal-proxy-exchange): Audit and reveal retained proxy evidence
 - GET /proxy/routes (list-proxy-routes): List recording proxy routes
 - POST /proxy/routes (create-proxy-route): Bind a recording proxy to a proven receiver
@@ -224,7 +248,8 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /schedules (list-schedules): List workflow schedules
 - POST /schedules (create-schedule): Schedule a pinned workflow revision
 - PATCH /schedules/{id} (update-schedule): Pause or resume a schedule
-- POST /schema/infer (infer-event-schema): Infer a JSON Schema from visible event fields
+- POST /schema/infer (infer-event-schema): Infer a JSON Schema from visible event samples
+- POST /schema/infer-original (infer-original-event-schema): Audit schema inference from original event samples
 - POST /schema/validate (validate-schema): Validate a document or event against a JSON Schema
 - POST /signatures (generate-signature): Generate signature headers for a payload
 - GET /subscriber-portal (get-subscriber-portal): Read subscriptions and analytics for the authenticated customer

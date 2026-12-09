@@ -57,6 +57,18 @@
       "verified": "TestRecordingProxyPersistsBeforeReceiver, TestProxyCallerAuthority, TestProxyInlineDisclosure, TestProxyPostAcceptCrash, TestProxyWireRetry, TestHeldProxyHousekeeping, TestProxySelfMirror"
     },
     {
+      "id": "9.contracts",
+      "name": "Customer OpenAPI approval, directional validation and drift, Inbox inference, provider verification, recording-to-mock conversion",
+      "status": "done",
+      "verified": "TestCustomerOpenAPIExchange, TestObservedDriftPinsCustomerRevision, TestContractObservationHandoffCrashAfterCommit, TestProtectedInferenceAndOriginalContractDiagnostic, TestCustomerOpenAPIBreakingChange, TestConsumerContractVerifiesPinnedProvider, TestProxyUnknownObservationAfterReceiverAcceptance, TestRecordingToMockWithProvenance"
+    },
+    {
+      "id": "9.performance",
+      "name": "Revision-pinned load profiles with bounded stages, shared wire budgets, logical latency percentiles and comparisons",
+      "status": "done",
+      "verified": "TestPerformanceProfileRevisionsHonorStages, TestPerformanceAuthorityEnforcesProofLoadGrantAndAudit, TestPerformanceWireBudgetDoesNotRepeatUnsafeSend, TestPerformancePercentilePopulationAndTailThreshold, TestPerformanceRegressionCancelKeepsSharedCapacity; e2e saved ramp and steady performance profiles"
+    },
+    {
       "id": "9.testing",
       "name": "Templates, signing, JSON Schema, assertions, saved tests, runs, CI output",
       "status": "done",

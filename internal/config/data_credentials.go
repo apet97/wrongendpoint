@@ -124,6 +124,22 @@ func (c DataCredentials) ContainsOutputCredential(value string) bool {
 		(c.setupToken != "" && strings.Contains(value, c.setupToken))
 }
 
+// ContainsOutputHeaderCredential recognizes credentials after HTTP header-name
+// canonicalization has changed their case.
+func (c DataCredentials) ContainsOutputHeaderCredential(name string) bool {
+	folded := strings.ToLower(name)
+	if c.ContainsOutputCredential(name) || ids.ContainsControlCredential(folded) {
+		return true
+	}
+	for secret := range c.cookieValues {
+		if strings.Contains(folded, strings.ToLower(secret)) {
+			return true
+		}
+	}
+	return (c.metricsToken != "" && strings.Contains(folded, strings.ToLower(c.metricsToken))) ||
+		(c.setupToken != "" && strings.Contains(folded, strings.ToLower(c.setupToken)))
+}
+
 // OutputHeader removes platform credential carriers without masking ordinary
 // receiver authentication echoes. Those echoes require separate disclosure authority.
 func (c DataCredentials) OutputHeader(name, value string) (string, bool) {

@@ -21,9 +21,22 @@ import (
 )
 
 func TestCaptureHandoffCrashAfterCommit(t *testing.T) {
+	testCaptureHandoffCrashAfterCommit(t, false)
+}
+
+func TestContractObservationHandoffCrashAfterCommit(t *testing.T) {
+	testCaptureHandoffCrashAfterCommit(t, true)
+}
+
+func testCaptureHandoffCrashAfterCommit(t *testing.T, customer bool) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
 	endpoint, u := f.endpoint(nil)
 	watch := observer(f, endpoint, true)
+	var contract string
+	if customer {
+		contract = importCustomer(t, f, `{"openapi":"3.1.0","paths":{"/":{"post":{"responses":{"200":{}}}}}}`)
+		bindCustomer(f, contract, "capture", endpoint)
+	}
 	token := u[strings.LastIndexByte(u, '/')+1:]
 	binary, err := os.Executable()
 	if err != nil {
@@ -67,6 +80,13 @@ func TestCaptureHandoffCrashAfterCommit(t *testing.T) {
 	testutil.Eventually(t, 5*time.Second, "crash-recovered admission work", func() bool {
 		return countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1 AND observer_id=$2 AND revision=1 AND observed_at IS NOT NULL`, event, watch.Str("id")) == 2
 	})
+	if customer {
+		rows := contractHistory(f, contract, "capture", 2)
+		request := findObservation(t, rows, event, "request")
+		if request.Revision != 1 || request.Finding.Outcome != "violation" || request.Finding.Operation != "POST /" {
+			t.Fatalf("replayed wake did not recover the pinned request: %+v", request)
+		}
+	}
 	if countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1`, event) != 2 {
 		t.Fatal("replayed wakes introduced duplicate work")
 	}

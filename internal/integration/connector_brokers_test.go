@@ -211,6 +211,14 @@ func amqpAction(t *testing.T, workflow bool) {
 	f.c.Post("/connectors", f.proof(b)).Want(201)
 	in := api.ConnectorInput{Payload: textValue("AMQP fixture payload")}
 	f.deniedInOtherWorkspace(b, in)
+	// Use an empty bucket that stays current across a wall-clock rollover.
+	// All of its charges must come from real connector transmissions.
+	sqlExec(f.fixture, `UPDATE workspaces SET outbound_per_minute=3 WHERE id=$1`, f.c.Workspace)
+	sqlExec(f.fixture, `CREATE FUNCTION fixture_amqp_budget_minute() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN NEW.minute := TG_ARGV[0]::timestamptz; RETURN NEW; END $$`)
+	sqlExec(f.fixture, `DO $$
+		BEGIN EXECUTE format('CREATE TRIGGER fixture_amqp_budget_minute BEFORE INSERT ON workspace_transmission_budget
+			FOR EACH ROW EXECUTE FUNCTION fixture_amqp_budget_minute(%L)', date_trunc('minute',clock_timestamp())); END $$`)
 	f.acknowledge(b, "confirm", in, workflow)
 	consume := func() {
 		t.Helper()
@@ -256,7 +264,13 @@ func amqpAction(t *testing.T, workflow bool) {
 	f.assertReceipt(lost, f.invoke(lost, "ack-lost", in), "held")
 	f.invoke(lost, "ack-lost", in).Want(200)
 	consume()
-	sqlExec(f.fixture, `UPDATE workspaces SET outbound_per_minute=3 WHERE id=$1`, f.c.Workspace)
+	if n := countRows(f.fixture, `SELECT transmissions FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace); n != 3 {
+		t.Fatalf("expected the shared budget to record three transmissions, got %d", n)
+	}
+	if n := countRows(f.fixture, `SELECT count(*) FROM delivery_attempts
+		WHERE workspace_id=$1 AND transmission_reserved_at IS NOT NULL`, f.c.Workspace); n != 3 {
+		t.Fatalf("expected three AMQP attempt reservations, got %d", n)
+	}
 	f.invoke(lost, "over-budget", in).Want(429)
 	if _, ok, err := ch.Get("inspection", true); err != nil || ok || dials.Load() != 1 {
 		t.Fatal("unroutable, repeated, or denied AMQP effect entered the queue")

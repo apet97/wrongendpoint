@@ -22,6 +22,13 @@ var handlerAudits = []string{
 	"end-maintenance-window monitor.maintenance_end", "publish-status-page monitor.status_publish",
 	"unpublish-status-page monitor.status_unpublish", "set-incident-state incident.state",
 	"settle-replay-sequence-item replay.sequence_settle", "bulk-recover-deliveries delivery.bulk_recover",
+	"import-customer-contract customer_contract.save", "revise-customer-contract customer_contract.save",
+	"approve-customer-contract customer_contract.approve", "bind-customer-contract customer_contract.bind",
+	"verify-consumer-contract customer_contract.verify", "diagnose-contract-event event.diagnose",
+	"infer-original-event-schema event.diagnose", "list-contract-observations customer_contract.proxy_findings", "list-contract-observations customer_contract.capture_response_findings", "convert-proxy-recording proxy_exchange.convert",
+	"save-performance-grant performance.grant", "create-performance-profile performance.profile_save",
+	"revise-performance-profile performance.profile_save", "start-performance-run performance.start",
+	"cancel-performance-run performance.cancel",
 	"create-test-suite test_suite.save", "revise-test-suite test_suite.save",
 	"run-test-matrix test_suite.run", "approve-suite-snapshot test_suite.snapshot_approve",
 	"reset-mock mock.reset",
@@ -145,6 +152,7 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/httpapi.verificationRequest outbound.Request",
 	"internal/httpapi.runProxy outbound.Request",
 	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeReservedBefore outbound.Client.Do",
 	"internal/connectors.SendHTTP outbound.Request",

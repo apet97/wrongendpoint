@@ -15,7 +15,7 @@ type JsonOf<R, S extends number> = R extends Record<S, { content: { 'application
 export type ResultOf<O> = O extends { responses: infer R }
   ? [JsonOf<R, 200>] extends [never]
     ? [JsonOf<R, 201>] extends [never]
-      ? void
+      ? [JsonOf<R, 202>] extends [never] ? void : JsonOf<R, 202>
       : JsonOf<R, 201>
     : JsonOf<R, 200>
   : never;

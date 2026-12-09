@@ -741,20 +741,61 @@ func (s *Server) registerTests() {
 
 	type inferIn struct {
 		Body struct {
-			EventID string `json:"event_id" format:"uuid"`
+			EventID  string   `json:"event_id,omitempty" format:"uuid"`
+			EventIDs []string `json:"event_ids,omitempty" minItems:"1" maxItems:"8"`
 		}
 	}
-	reg(s, http.MethodPost, "/schema/infer", "infer-event-schema", tag, "Infer a JSON Schema from visible event fields", read, func(ctx context.Context, in *inferIn) (*Out[map[string]any], error) {
-		ev, err := s.computationEvent(ctx, in.Body.EventID, false)
-		if err != nil {
-			return nil, err
+	infer := func(ctx context.Context, in *inferIn, original bool, authorize func(string) error) (*Out[map[string]any], error) {
+		eventIDs := in.Body.EventIDs
+		if in.Body.EventID != "" {
+			if len(eventIDs) > 0 {
+				return nil, errInvalid("event_ids", "Supply an event ID or a set of sample IDs.")
+			}
+			eventIDs = []string{in.Body.EventID}
 		}
-		inferred, err := schema.Infer(ev.Body)
+		if len(eventIDs) == 0 || len(eventIDs) > 8 {
+			return nil, errInvalid("event_ids", "Choose between one and eight samples.")
+		}
+		samples := make([][]byte, 0, len(eventIDs))
+		for _, id := range eventIDs {
+			if !ids.Valid(id) {
+				return nil, errInvalid("event_ids", "Each sample must have a valid event ID.")
+			}
+			ev, err := s.computationEvent(ctx, id, original)
+			if err != nil {
+				return nil, err
+			}
+			if authorize != nil {
+				if err = authorize(ev.ID); err != nil {
+					return nil, err
+				}
+			}
+			samples = append(samples, ev.Body)
+		}
+		mask := ""
+		if !original {
+			mask = redact.Mask
+		}
+		inferred, err := schema.InferSamples(samples, mask)
 		if err != nil {
-			return nil, errInvalid("event_id", err.Error())
+			return nil, errInvalid("event_ids", err.Error())
 		}
 		return out(inferred), nil
-	})
+	}
+	reg(s, http.MethodPost, "/schema/infer", "infer-event-schema", tag, "Infer a JSON Schema from visible event samples", read,
+		func(ctx context.Context, in *inferIn) (*Out[map[string]any], error) {
+			return infer(ctx, in, false, nil)
+		})
+	regAtomic(s, http.MethodPost, "/schema/infer-original", "infer-original-event-schema", tag, "Audit schema inference from original event samples", perm(api.RoleAdmin, "diagnostics:original"),
+		func(ctx context.Context, in *inferIn) (*Out[map[string]any], error) {
+			if !mustPrincipal(ctx).HasScope("tests:read") {
+				return nil, errForbidden("Inference requires tests:read.")
+			}
+			return infer(ctx, in, true, func(id string) error {
+				return s.audit(ctx, "event.diagnose", "event", id, map[string]any{"via": "schema_inference"})
+			})
+		})
+
 	type schemaIn struct {
 		Body api.SchemaValidateInput
 	}

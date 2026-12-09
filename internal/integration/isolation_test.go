@@ -115,6 +115,10 @@ func TestWorkspaceIsolation(t *testing.T) {
 	if proxyResponse.StatusCode != 202 || proxyOperation(proxyResponse) == "" {
 		t.Fatal("proxy isolation fixture did not record an exchange")
 	}
+	recordingMockID := a.Post("/mocks", api.MockInput{Name: "Tenant A recordings"}).Want(201).Str("id")
+	recordingRuleID := a.Post("/proxy/exchanges/"+proxyOperation(proxyResponse)+"/mock-rule", map[string]any{
+		"mock_id": recordingMockID, "name": "Tenant A recording", "approved": true,
+	}).Want(201).Str("rule_id")
 
 	workflow := createWorkflow(fa, api.WorkflowStep{ID: "isolate", Kind: "approval"})
 	saveWorkflowTrigger(fa, workflow, epID, false, false)
@@ -156,6 +160,15 @@ func TestWorkspaceIsolation(t *testing.T) {
 	sequenceItem := sequenceRows(fa, sequenceID)[0].DeliveryID
 	reviewerID := reviewer.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
 	a.Delete("/workspace/members/" + reviewerID).Want(204)
+
+	contractDocument := `{"openapi":"3.1.0","paths":{"/":{"post":{"responses":{"200":{}}}}}}`
+	contractID := importCustomer(t, fa, contractDocument)
+	bindCustomer(fa, contractID, "capture", epID)
+	performanceDest, _ := verifiedFixtureReceiver(t, fa, "/load", map[string]any{"timeout_ms": 500}, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	grantPerformance(fa, performanceDest, "POST", 2, 1)
+	performanceSettings := performanceInput(performanceDest, api.PerformanceStage{Kind: "steady", Rate: 1, Seconds: 1, Concurrency: 1})
+	profile := profileFrom(fa, performanceSettings)
+	performanceRunID := startPerformance(fa, profile, ids.New())
 
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
@@ -204,6 +217,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return event2
 		case param == "secret_id":
 			return secretID
+		case param == "rule_id" && strings.HasSuffix(path, "/recording"):
+			return recordingRuleID
 		case param == "rule_id":
 			return ruleID
 		case param == "fixture_id":
@@ -240,6 +255,14 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return scheduleID
 		case strings.HasPrefix(path, "/event-shares/"):
 			return shareID
+		case strings.HasPrefix(path, "/contracts/"):
+			return contractID
+		case strings.HasPrefix(path, "/performance/grants/"):
+			return performanceDest
+		case strings.HasPrefix(path, "/performance/profiles/"):
+			return profile.ID
+		case strings.HasPrefix(path, "/performance/runs/"):
+			return performanceRunID
 		case strings.HasPrefix(path, "/mapping-profiles/"):
 			return mappingID
 		case strings.HasPrefix(path, "/http-client/collections/"):
@@ -270,6 +293,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return effect.ID
 		case strings.HasPrefix(path, "/portable-reviews/"):
 			return epID
+		case strings.HasPrefix(path, "/mocks/") && strings.HasSuffix(path, "/recording"):
+			return recordingMockID
 		case strings.HasPrefix(path, "/mocks/"):
 			return mockID
 		case strings.HasPrefix(path, "/test-suites/"):
@@ -296,6 +321,16 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"set-monitor-state": map[string]bool{"enabled": false}, "create-maintenance-window": window,
 		"publish-status-page": map[string]string{"public_name": "Other service"}, "set-incident-state": map[string]bool{"resolved": true},
 		"settle-replay-sequence-item": map[string]string{"transmission_id": ids.New(), "disposition": "evidence_unavailable"},
+		"revise-customer-contract":    api.ContractInput{Name: "Foreign contract", Document: contractDocument},
+		"approve-customer-contract":   map[string]int{"revision": 1},
+		"bind-customer-contract":      api.ContractBindingInput{Kind: "capture", SourceID: bEndpoint},
+		"preview-contract-event":      map[string]any{"revision": 1, "event_id": eventID},
+		"diagnose-contract-event":     map[string]any{"revision": 1, "event_id": eventID},
+		"verify-consumer-contract":    api.ContractProviderInput{Revision: 1, DestinationID: performanceDest, Method: "POST"},
+		"convert-proxy-recording":     map[string]any{"name": "Foreign copy", "approved": true, "mock_id": mockID},
+		"save-performance-grant":      api.PerformanceGrantInput{Enabled: true, Method: "POST", MaxRate: 2, MaxConcurrency: 1, MaxTransmissions: 10},
+		"revise-performance-profile":  performanceSettings,
+		"start-performance-run":       api.PerformanceStartInput{Revision: 1},
 		"revise-test-suite":           suiteDef,
 		"run-test-matrix":             map[string]int64{"revision": 1},
 		"approve-suite-snapshot": api.SuiteSnapshotApproval{RunID: matrix.ID, Row: "default", Case: "case",
@@ -344,10 +379,16 @@ func TestWorkspaceIsolation(t *testing.T) {
 		}
 		path := param.ReplaceAllStringFunc(op.Path, func(m string) string { return idFor(op.Path, m[1:len(m)-1]) })
 		switch op.ID {
-		case "replace-proxy-route", "delete-proxy-route", "revise-test-suite":
+		case "replace-proxy-route", "delete-proxy-route", "revise-test-suite", "revise-customer-contract", "revise-performance-profile":
 			path += "?revision=1"
 		case "revise-workflow":
 			path += "?from_revision=1"
+		case "list-contract-observations":
+			path += "?source=capture"
+		case "compare-contract-revisions":
+			path += "?from=1&to=1"
+		case "compare-performance-runs":
+			path += "?baseline=" + performanceRunID
 		}
 		for name, client := range map[string]*testutil.Client{"session": b, "token": bTok} {
 			if op.Perm.Account && name == "token" {
@@ -364,7 +405,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 			if op.ID == "test-auth-profile" || op.ID == "run-client-request" || op.ID == "publish-webhook" || op.ID == "start-workflow" || strings.HasPrefix(op.ID, "start-tunnel-") {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-profile-fixture"}
 			}
-			if op.ID == "invoke-connector" || op.ID == "run-test-matrix" {
+			if op.ID == "invoke-connector" || op.ID == "run-test-matrix" || op.ID == "verify-consumer-contract" || op.ID == "start-performance-run" {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-connector"}
 			}
 			resp := requester.Do(op.Method, path, body)
@@ -399,14 +440,19 @@ func TestWorkspaceIsolation(t *testing.T) {
 	b.Post("/previews/mapping", map[string]any{"event_id": eventID, "definition": mappingBody["definition"]}).Want(404)
 	b.Post("/capture-observers", map[string]any{"endpoint_id": epID, "name": "Other observer", "enabled": true, "allow_unsigned": false}).Want(404)
 
+	b.Post("/schema/infer", map[string]string{"event_id": eventID}).Want(404)
+	b.Post("/schema/infer-original", map[string]string{"event_id": eventID}).Want(404)
 	b.Post("/schema/validate", map[string]any{"schema": map[string]any{}, "event_id": eventID}).Want(404)
 	b.Post("/endpoints", map[string]any{"name": "x", "project_id": project}).Want(422)
 	b.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github", "secret": "s"}, "endpoint_id": epID, "body": "x"}).Want(404)
 
-	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases", "/test-runs", "/test-suites", "/monitors", "/incidents", "/audit-log?limit=200"} {
+	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases",
+		"/test-runs", "/test-suites", "/monitors", "/incidents", "/contracts", "/performance/profiles", "/audit-log?limit=200"} {
 		resp := b.Get(path).Want(200)
-		if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), eventID) || strings.Contains(string(resp.Raw), monitor.ID) || strings.Contains(string(resp.Raw), incidentID) || strings.Contains(string(resp.Raw), "A endpoint") {
-			t.Errorf("%s of workspace B contains data of workspace A", path)
+		for _, foreign := range []string{marker, eventID, monitor.ID, incidentID, contractID, profile.ID, "A endpoint"} {
+			if strings.Contains(string(resp.Raw), foreign) {
+				t.Errorf("%s of workspace B contains data of workspace A", path)
+			}
 		}
 	}
 	if o := b.Get("/metrics/overview").Want(200).Map(); o["events"] != float64(0) || o["attempts"] != float64(0) {
@@ -466,6 +512,16 @@ loop:
 	a.Get("/mocks/" + mockID).Want(200)
 	if n := len(a.Get("/mocks/" + mockID + "/rules").Want(200).List()); n != 1 {
 		t.Errorf("mock rules of A changed: %d", n)
+	}
+	a.Get("/mocks/" + recordingMockID + "/rules/" + recordingRuleID + "/recording").Want(200)
+	if row := a.Get("/contracts/" + contractID).Want(200).Map(); row["revision"] != float64(1) || row["approved_revision"] != float64(1) {
+		t.Error("customer contract of A changed")
+	}
+	if row := a.Get("/performance/profiles/" + profile.ID).Want(200).Map(); row["revision"] != float64(1) {
+		t.Error("performance profile of A changed")
+	}
+	if row := a.Get("/performance/runs/" + performanceRunID).Want(200).Map(); row["cancelled"] != false {
+		t.Error("performance run of A was cancelled")
 	}
 	a.Get("/test-cases/" + testID).Want(200)
 	a.Get("/projects").Want(200)

@@ -101,6 +101,7 @@ func (s *Server) finishProxyRoute(route *api.ProxyRoute) *api.ProxyRoute {
 func (s *Server) registerProxy() {
 	const tag = "Proxy"
 	s.describeProxyForward()
+	s.registerRecordingMocks()
 	read, manage := perm(api.RoleViewer, "proxy:read"), perm(api.RoleAdmin, "proxy:manage")
 	type input struct{ Body api.ProxySettings }
 	reg(s, http.MethodGet, "/proxy/routes", "list-proxy-routes", tag, "List recording proxy routes", read,

@@ -278,6 +278,7 @@ func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveri
 	b := &pgx.Batch{}
 	queueEvent(b, &row, searchText)
 	queueCaptureObservers(b, e)
+	queueCaptureContract(b, e)
 	var gateway []NewDelivery
 	for _, d := range deliveries {
 		if d.Gateway != nil {

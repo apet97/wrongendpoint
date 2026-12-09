@@ -5,6 +5,7 @@ import { ago, clock, dateTime, ms } from '../lib/format';
 import { Link, navigate } from '../router';
 import { useWorkspace } from '../session';
 import { BodyView } from './BodyView';
+import { CaptureContractDialog } from './CaptureContractDialog';
 import { CaptureShares } from './CaptureShares';
 import { DeliveryActions, DeliveryDetail } from './DeliveryDetail';
 import { ReplayDialog, type ReplayRequest } from './ReplayDialog';
@@ -272,7 +273,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
   const [reveal, setReveal] = useState(false);
   const [tab, setTab] = useState<Tab>('payload');
   const [replay, setReplay] = useState<ReplayRequest | null>(null);
-  const [dialog, setDialog] = useState<'compare' | 'delete' | 'share' | null>(null);
+  const [dialog, setDialog] = useState<'compare' | 'delete' | 'share' | 'contract' | null>(null);
   const invalidate = useInvalidate();
   const q = useGet('/events/{id}', { path: { id: eventId }, query: { reveal: reveal || undefined } }, {
     refetchInterval: query => (query.state.data as EventDetail | undefined)?.exchange?.response_state === 'pending' ? 1000 : false,
@@ -363,6 +364,9 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
                 <button role="menuitem" onClick={() => { close(); setDialog('compare'); }}>
                   <GitCompareArrows /> Compare with…
                 </button>
+                <button role="menuitem" onClick={() => { close(); setDialog('contract'); }}>
+                  <FlaskConical /> Inspect request contract
+                </button>
                 {canWrite && (
                   <button role="menuitem" onClick={() => { close(); void saveTest(); }}>
                     <FlaskConical /> Save as test case
@@ -432,6 +436,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
         <CopyButton text={ev.id} label="Copy ID" className="btn ghost icon sm" />
       </div>
       {replay && <ReplayDialog request={replay} onClose={() => setReplay(null)} />}
+      {dialog === 'contract' && <CaptureContractDialog eventID={ev.id} originalAllowed={atLeast(ws, 'admin')} close={() => setDialog(null)} />}
       {dialog === 'compare' && <CompareWithDialog event={ev} onClose={() => setDialog(null)} />}
       {dialog === 'share' && <CaptureShares eventId={ev.id} close={() => setDialog(null)} />}
       {dialog === 'delete' && (

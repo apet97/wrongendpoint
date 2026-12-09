@@ -63,7 +63,7 @@ describe('product navigation', () => {
     const expected = {
       Develop: ['Inbox', 'HTTP Client', 'Proxy', 'Mocks', 'API reference', 'Tunnels'],
       Automate: ['Routes', 'Destinations', 'Mappings', 'Publishing', 'Gateway', 'Workflows', 'Schedules'],
-      Verify: ['Tests', 'Replays'],
+      Verify: ['Tests', 'Replays', 'Contracts', 'Performance'],
       Operate: ['Monitoring', 'Incidents', 'Operations', 'Deliveries'],
       Manage: ['Settings'],
     };

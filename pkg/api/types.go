@@ -891,7 +891,7 @@ type TestResponse struct {
 // ReceiverOperation identifies a reserved request for recovery and reconciliation.
 type ReceiverOperation struct {
 	ID             string    `json:"id" format:"uuid"`
-	Action         string    `json:"action" enum:"destination.test,alert.send,http_client.run,proxy.forward,proxy.mirror"`
+	Action         string    `json:"action" enum:"destination.test,alert.send,http_client.run,proxy.forward,proxy.mirror,contract.verify,performance.run"`
 	Generation     string    `json:"generation" format:"uuid"`
 	TransmissionID *string   `json:"transmission_id,omitempty" format:"uuid"`
 	Status         string    `json:"status" enum:"pending,held,settled,cancelled"`

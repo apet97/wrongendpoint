@@ -145,6 +145,10 @@ func (s *Store) BeginProxyExchange(ctx context.Context, ws, id string, route *ap
 	if errors.As(err, &pgerr) && pgerr.ConstraintName == "client_result_budget" {
 		return ErrCaptureBudget
 	}
+	if err != nil || dispatch.ParentID != "" {
+		return err
+	}
+	_, err = db.Exec(ctx, queueContractObservationSQL, ws, "proxy", route.ID, id, true)
 	return err
 }
 

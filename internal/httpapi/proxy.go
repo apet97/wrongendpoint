@@ -467,7 +467,8 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 		return txCtx, s.audit(txCtx, "proxy_exchange.dispatch", "proxy_exchange", id, map[string]any{"route_id": route.ID, "revision": route.Revision, "shadow": options.ParentID != ""})
 	}
 	result, err := delivery.SendPreparedDestination(ctx, s.store, s.outbound, start, d.ID, revision, true, &request,
-		func(txCtx context.Context, id string, resp *outbound.Response, sendErr error) error {
+		func(txCtx context.Context, result delivery.ReceiverResult) error {
+			id, resp, sendErr := result.Operation.ID, result.Response, result.SendError
 			evidence.Upstream = proxyObservedResponse(resp, sendErr, trailersComplete)
 			if resp != nil && trailersComplete {
 				projectProxyResponse(evidence.Upstream, responseCredentials, resp.ConnectionFields, encodedResponse)

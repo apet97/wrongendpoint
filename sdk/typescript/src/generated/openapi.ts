@@ -621,6 +621,194 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/contracts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List customer OpenAPI contracts
+         * @description Requires workspace role `viewer` or higher. API tokens need the `contracts:read` scope.
+         */
+        get: operations["list-customer-contracts"];
+        put?: never;
+        /**
+         * Import a draft OpenAPI contract
+         * @description Requires workspace role `admin` or higher. API tokens need the `contracts:manage` scope.
+         */
+        post: operations["import-customer-contract"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a retained contract revision
+         * @description Requires workspace role `viewer` or higher. API tokens need the `contracts:read` scope.
+         */
+        get: operations["get-customer-contract"];
+        /**
+         * Create an immutable draft revision
+         * @description Requires workspace role `admin` or higher. API tokens need the `contracts:manage` scope.
+         */
+        put: operations["revise-customer-contract"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a specific draft for future observations
+         * @description Requires workspace role `admin` or higher. API tokens need the `contracts:manage` scope.
+         */
+        post: operations["approve-customer-contract"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}/binding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Observe an endpoint or recording proxy with this contract
+         * @description Requires workspace role `admin` or higher. API tokens need the `contracts:manage` scope.
+         */
+        put: operations["bind-customer-contract"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}/compatibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare request and response compatibility
+         * @description Requires workspace role `viewer` or higher. API tokens need the `contracts:read` scope.
+         */
+        get: operations["compare-contract-revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}/diagnose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audit validation of an original Inbox request
+         * @description Requires workspace role `admin` or higher. API tokens need the `diagnostics:original` scope.
+         */
+        post: operations["diagnose-contract-event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read directional findings by evidence source
+         * @description Requires workspace role `viewer` or higher. API tokens need the `contracts:read` scope.
+         */
+        get: operations["list-contract-observations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate the visible Inbox request offline
+         * @description Requires workspace role `viewer` or higher. API tokens need the `contracts:read` scope.
+         */
+        post: operations["preview-contract-event"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/contracts/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify a pinned consumer contract against a proven provider
+         * @description Requires workspace role `member` or higher. API tokens need the `contracts:verify` scope.
+         */
+        post: operations["verify-consumer-contract"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deliveries": {
         parameters: {
             query?: never;
@@ -2374,6 +2562,26 @@ export interface paths {
         patch: operations["update-mock-rule"];
         trace?: never;
     };
+    "/mocks/{id}/rules/{rule_id}/recording": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the source receipt of a converted mock rule
+         * @description Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+         */
+        get: operations["get-mock-recording-provenance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mocks/{id}/verify": {
         parameters: {
             query?: never;
@@ -2562,6 +2770,162 @@ export interface paths {
          * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
          */
         post: operations["unpublish-status-page"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/performance/grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the load grant for a destination
+         * @description Requires workspace role `viewer` or higher. API tokens need the `performance:read` scope.
+         */
+        get: operations["get-performance-grant"];
+        /**
+         * Set a revision-bound load grant for a proven destination
+         * @description Requires workspace role `admin` or higher. API tokens need the `performance:manage` scope.
+         */
+        put: operations["save-performance-grant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/performance/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List saved performance profiles
+         * @description Requires workspace role `viewer` or higher. API tokens need the `performance:read` scope.
+         */
+        get: operations["list-performance-profiles"];
+        put?: never;
+        /**
+         * Save a bounded performance profile
+         * @description Requires workspace role `admin` or higher. API tokens need the `performance:manage` scope.
+         */
+        post: operations["create-performance-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/performance/profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reload an immutable profile revision
+         * @description Requires workspace role `viewer` or higher. API tokens need the `performance:read` scope.
+         */
+        get: operations["get-performance-profile"];
+        /**
+         * Create a performance profile revision
+         * @description Requires workspace role `admin` or higher. API tokens need the `performance:manage` scope.
+         */
+        put: operations["revise-performance-profile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/performance/profiles/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List run receipts for a profile
+         * @description Requires workspace role `viewer` or higher. API tokens need the `performance:read` scope.
+         */
+        get: operations["list-performance-runs"];
+        put?: never;
+        /**
+         * Run a pinned performance profile
+         * @description Requires workspace role `member` or higher. API tokens need the `performance:load` scope.
+         */
+        post: operations["start-performance-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/performance/runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read measured populations and logical request samples
+         * @description Requires workspace role `viewer` or higher. API tokens need the `performance:read` scope.
+         */
+        get: operations["get-performance-run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/performance/runs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop starting requests for an active performance run
+         * @description Requires workspace role `admin` or higher. API tokens need the `performance:manage` scope.
+         */
+        post: operations["cancel-performance-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/performance/runs/{id}/comparison": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare tail latency for matched complete runs
+         * @description Requires workspace role `viewer` or higher. API tokens need the `performance:read` scope.
+         */
+        get: operations["compare-performance-runs"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2844,6 +3208,26 @@ export interface paths {
         get: operations["get-proxy-exchange"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy/exchanges/{id}/mock-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create an editable mock draft from a complete upstream recording
+         * @description Requires workspace role `admin` or higher. API tokens need the `proxy:raw` scope.
+         */
+        post: operations["convert-proxy-recording"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3492,10 +3876,30 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Infer a JSON Schema from visible event fields
+         * Infer a JSON Schema from visible event samples
          * @description Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
          */
         post: operations["infer-event-schema"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/schema/infer-original": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audit schema inference from original event samples
+         * @description Requires workspace role `admin` or higher. API tokens need the `diagnostics:original` scope.
+         */
+        post: operations["infer-original-event-schema"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4694,6 +5098,10 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        ApprovalRequest: {
+            /** Format: int64 */
+            revision: number;
+        };
         ApprovePortableRequest: {
             fingerprint: string;
         };
@@ -5090,6 +5498,89 @@ export interface components {
             id: string;
             status: string;
         };
+        ContractBindingInput: {
+            allow_unsigned?: boolean;
+            /** @enum {string} */
+            kind: "capture" | "proxy";
+            /** Format: uuid */
+            source_id: string;
+        };
+        ContractCompatibility: {
+            /** @enum {string} */
+            request: "compatible" | "breaking" | "unknown";
+            /** @enum {string} */
+            response: "compatible" | "breaking" | "unknown";
+        };
+        ContractDocument: {
+            /** Format: int64 */
+            approved_revision?: number;
+            /** Format: date-time */
+            created_at: string;
+            document: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        ContractFinding: {
+            issues: components["schemas"]["ContractIssue"][] | null;
+            operation?: string;
+            /** @enum {string} */
+            outcome: "compatible" | "violation" | "indeterminate" | "evidence_unavailable";
+        };
+        ContractInput: {
+            document: string;
+            name: string;
+        };
+        ContractIssue: {
+            code: string;
+            location: string;
+        };
+        ContractObservation: {
+            /** @enum {string} */
+            direction: "request" | "response";
+            /** Format: uuid */
+            evidence_id: string;
+            finding: components["schemas"]["ContractFinding"];
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            observed_at: string;
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            source: "capture" | "proxy" | "consumer";
+            /** Format: uuid */
+            source_id: string;
+        };
+        ContractProviderInput: {
+            /** Format: uuid */
+            destination_id: string;
+            json?: string;
+            /** @enum {string} */
+            method: "GET" | "POST";
+            /** Format: int64 */
+            revision: number;
+        };
+        ContractRevision: {
+            /** Format: int64 */
+            approved_revision?: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        ConversionRequest: {
+            /** @description Confirm the complete, credential-free upstream response can be retained in this editable mock. */
+            approved: boolean;
+            /** Format: uuid */
+            mock_id: string;
+            name: string;
+        };
         CreateInvitationRequest: {
             email: string;
             /** @enum {string} */
@@ -5405,6 +5896,12 @@ export interface components {
             paused: boolean;
             verified: boolean;
         };
+        DiagnosticRequest: {
+            /** Format: uuid */
+            event_id: string;
+            /** Format: int64 */
+            revision: number;
+        };
         DiffEntry: {
             /** @enum {string} */
             kind: "added" | "removed" | "changed";
@@ -5681,6 +6178,7 @@ export interface components {
              *     idempotency_in_progress: Retry the same request after Retry-After.
              *     idempotency_key_reused: Use a new key for a different request.
              *     idempotency_response_unavailable: Inspect the original operation before starting another one.
+             *     incomplete_recording: Select a complete upstream recording without receiver credentials.
              *     insufficient_role: Ask an owner for a role that permits this operation.
              *     insufficient_scope: Use a token with the required scope.
              *     internal_error: Give the request ID to the operator.
@@ -5720,6 +6218,7 @@ export interface components {
              *     tunnel_session_active: Use explicit takeover to replace the active session.
              *     unauthorized: Sign in or supply a valid bearer token.
              *     unavailable: Retry later with backoff.
+             *     unrepresentable_recording: Select a recording whose fields can be safely reproduced as a mock.
              *     unsupported_media_type: Send a documented Content-Type.
              *     validation_failed: Correct the fields listed in the problem details.
              *     verification_budget_exhausted: Wait five minutes before requesting another verification probe.
@@ -5728,7 +6227,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gateway_capacity" | "gateway_replay_requires_destination" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "tunnel_lease_expired" | "tunnel_session_active" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gateway_capacity" | "gateway_replay_requires_destination" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "incomplete_recording" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "tunnel_lease_expired" | "tunnel_session_active" | "unauthorized" | "unavailable" | "unrepresentable_recording" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -6099,7 +6598,8 @@ export interface components {
         };
         InferRequest: {
             /** Format: uuid */
-            event_id: string;
+            event_id?: string;
+            event_ids?: string[] | null;
         };
         InputBody: {
             /** Format: uuid */
@@ -6685,6 +7185,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageContractObservation: {
+            has_more: boolean;
+            items: components["schemas"]["ContractObservation"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageDelivery: {
             has_more: boolean;
             items: components["schemas"]["Delivery"][] | null;
@@ -6766,6 +7272,12 @@ export interface components {
         PageNamedTunnel: {
             has_more: boolean;
             items: components["schemas"]["NamedTunnel"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PagePerformanceRunStart: {
+            has_more: boolean;
+            items: components["schemas"]["PerformanceRunStart"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
@@ -6870,6 +7382,195 @@ export interface components {
             items: components["schemas"]["WorkflowSchedule"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
+        };
+        PerformanceComparison: {
+            /** Format: double */
+            p99_change_ms: number | null;
+            /** @enum {string} */
+            verdict: "matched" | "threshold_regression" | "different_workloads" | "incomplete";
+        };
+        PerformanceCounts: {
+            /** Format: int64 */
+            admitted: number;
+            /** Format: int64 */
+            dispatches: number;
+            /** Format: int64 */
+            offered: number;
+            /** Format: int64 */
+            permits: number;
+            /** Format: int64 */
+            physical_sends: number;
+            /** Format: int64 */
+            pre_start_cancelled: number;
+            /** Format: int64 */
+            refused: number;
+            /** Format: int64 */
+            started: number;
+            /** Format: int64 */
+            terminal: number;
+            /**
+             * Format: int64
+             * @description Logical samples with an unknown terminal duration.
+             */
+            unknown: number;
+            /**
+             * Format: int64
+             * @description Committed dispatches whose physical write could not be confirmed after an unknown outcome.
+             */
+            unknown_physical_sends: number;
+            /**
+             * Format: int64
+             * @description Samples with a committed dispatch gate and an unconfirmed first invocation.
+             */
+            unknown_starts: number;
+        };
+        PerformanceGrant: {
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: int64 */
+            destination_revision: number;
+            enabled: boolean;
+            /** Format: int64 */
+            max_concurrency: number;
+            /** Format: int64 */
+            max_rate: number;
+            /** Format: int64 */
+            max_transmissions: number;
+            /** @enum {string} */
+            method: "GET" | "POST";
+            /** Format: int64 */
+            revision: number;
+        };
+        PerformanceGrantInput: {
+            enabled: boolean;
+            /** Format: int64 */
+            max_concurrency: number;
+            /** Format: int64 */
+            max_rate: number;
+            /** Format: int64 */
+            max_transmissions: number;
+            /** @enum {string} */
+            method: "GET" | "POST";
+        };
+        PerformancePopulation: {
+            /** Format: int64 */
+            count: number;
+            /** Format: double */
+            p50_ms: number | null;
+            /** Format: double */
+            p95_ms: number | null;
+            /** Format: double */
+            p99_ms: number | null;
+        };
+        PerformanceProfile: {
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: int64 */
+            destination_revision: number;
+            /** Format: int64 */
+            destination_timeout_ms?: number;
+            /** Format: uuid */
+            environment_id?: string;
+            /** Format: int64 */
+            grant_revision: number;
+            /** Format: uuid */
+            id: string;
+            method: string;
+            name: string;
+            /** Format: int64 */
+            p99_limit_ms: number;
+            /** @description Permit one GET retry on an observed 503 after at least 150 ms. Transport errors and POST are never retried. */
+            retry_503: boolean;
+            /** Format: int64 */
+            revision: number;
+            stages: components["schemas"]["PerformanceStage"][] | null;
+        };
+        PerformanceProfileInput: {
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: uuid */
+            environment_id?: string;
+            name: string;
+            /** Format: int64 */
+            p99_limit_ms: number;
+            /** @description Permit one GET retry on an observed 503 after at least 150 ms. Transport errors and POST are never retried. */
+            retry_503: boolean;
+            stages: components["schemas"]["PerformanceStage"][] | null;
+        };
+        PerformanceRun: {
+            all: components["schemas"]["PerformancePopulation"];
+            cancelled: boolean;
+            /** Format: date-time */
+            completed_at?: string;
+            counts: components["schemas"]["PerformanceCounts"];
+            /** Format: uuid */
+            id: string;
+            profile: components["schemas"]["PerformanceProfile"];
+            samples: components["schemas"]["PerformanceSample"][] | null;
+            /** Format: date-time */
+            stage_end_at: string;
+            /** Format: date-time */
+            starts_at: string;
+            success: components["schemas"]["PerformancePopulation"];
+            /** Format: double */
+            throughput_per_second: number;
+            timing_rule: string;
+            /** @enum {string} */
+            verdict: "pending" | "pass" | "fail" | "incomplete";
+        };
+        PerformanceRunStart: {
+            cancelled: boolean;
+            /** Format: date-time */
+            completed_at?: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            profile_revision: number;
+            /** Format: date-time */
+            starts_at: string;
+        };
+        PerformanceSample: {
+            /** Format: date-time */
+            admitted_at?: string;
+            /** Format: int64 */
+            dispatches: number;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: int64 */
+            duration_us: number | null;
+            /** Format: date-time */
+            finished_at?: string;
+            /** Format: int64 */
+            ordinal: number;
+            /** @enum {string} */
+            outcome: "queued" | "claimed" | "succeeded" | "failed" | "timeout" | "cancelled" | "refused" | "unknown";
+            /** Format: int64 */
+            permits: number;
+            /** Format: int64 */
+            physical_sends: number;
+            /** Format: int64 */
+            queue_us: number | null;
+            /** Format: int64 */
+            stage: number;
+            /** Format: date-time */
+            started_at?: string;
+        };
+        PerformanceStage: {
+            /** Format: int64 */
+            concurrency: number;
+            /** @enum {string} */
+            kind: "ramp" | "steady";
+            /**
+             * Format: int64
+             * @description Target logical requests per second.
+             */
+            rate: number;
+            /** Format: int64 */
+            seconds: number;
+        };
+        PerformanceStartInput: {
+            /** Format: int64 */
+            revision: number;
         };
         Permissions: {
             /** @description Operations allowed by role and scope; individual resource state and input constraints still apply. */
@@ -6982,6 +7683,20 @@ export interface components {
             shadow_state: "not_requested" | "pending" | "unknown" | "blocked" | "skipped" | "reserved";
             /** @enum {string} */
             upstream_state: "pending" | "complete" | "incomplete" | "unknown" | "blocked" | "expired";
+        };
+        ProxyMockConversion: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            exchange_id: string;
+            /** Format: uuid */
+            mock_id: string;
+            /** Format: uuid */
+            route_id: string;
+            /** Format: int64 */
+            route_revision: number;
+            /** Format: uuid */
+            rule_id: string;
         };
         ProxyOverride: {
             body: string;
@@ -7129,7 +7844,7 @@ export interface components {
         };
         ReceiverOperation: {
             /** @enum {string} */
-            action: "destination.test" | "alert.send" | "http_client.run" | "proxy.forward" | "proxy.mirror";
+            action: "destination.test" | "alert.send" | "http_client.run" | "proxy.forward" | "proxy.mirror" | "contract.verify" | "performance.run";
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
@@ -7156,6 +7871,21 @@ export interface components {
         ReconcileRequest: {
             /** @description Signed JSON receipt envelope with base64 payload and signature. */
             evidence: string;
+        };
+        RecordingConversion: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            exchange_id: string;
+            /** Format: uuid */
+            mock_id: string;
+            /** Format: uuid */
+            route_id: string;
+            /** Format: int64 */
+            route_revision: number;
+            rule: components["schemas"]["MockRule"];
+            /** Format: uuid */
+            rule_id: string;
         };
         Recovery: {
             recovery_codes: string[] | null;
@@ -9780,6 +10510,395 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectorReceipt"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-customer-contracts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractRevision"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "import-customer-contract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractRevision"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-customer-contract": {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractDocument"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revise-customer-contract": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractRevision"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "approve-customer-contract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractRevision"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "bind-customer-contract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractBindingInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractBindingInput"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "compare-contract-revisions": {
+        parameters: {
+            query: {
+                from: number;
+                to: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractCompatibility"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "diagnose-contract-event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractFinding"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-contract-observations": {
+        parameters: {
+            query: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+                source: "capture" | "proxy" | "consumer";
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageContractObservation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "preview-contract-event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractFinding"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "verify-consumer-contract": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractProviderInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiverOperation"];
                 };
             };
             /** @description Error */
@@ -13739,6 +14858,39 @@ export interface operations {
             };
         };
     };
+    "get-mock-recording-provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyMockConversion"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "verify-mock-requests": {
         parameters: {
             query?: never;
@@ -14130,6 +15282,379 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-performance-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceGrant"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "save-performance-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PerformanceGrantInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceGrant"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-performance-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceProfile"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-performance-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PerformanceProfileInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-performance-profile": {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revise-performance-profile": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PerformanceProfileInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-performance-runs": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PagePerformanceRunStart"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-performance-run": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PerformanceStartInput"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceRunStart"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-performance-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "cancel-performance-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "compare-performance-runs": {
+        parameters: {
+            query: {
+                baseline: string;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PerformanceComparison"];
+                };
             };
             /** @description Error */
             default: {
@@ -14805,6 +16330,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProxyExchange"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "convert-proxy-recording": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConversionRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingConversion"];
                 };
             };
             /** @description Error */
@@ -16570,6 +18131,41 @@ export interface operations {
         };
     };
     "infer-event-schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InferRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "infer-original-event-schema": {
         parameters: {
             query?: never;
             header?: never;
