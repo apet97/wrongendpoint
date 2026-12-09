@@ -407,6 +407,81 @@ func TestReplayRetentionHidesPhysicalSourceAndBatchReads(t *testing.T) {
 	}
 }
 
+func TestReplayRetentionExtensionCannotRestoreEvidence(t *testing.T) {
+	for _, scope := range []string{"endpoint", "workspace"} {
+		t.Run(scope, func(t *testing.T) {
+			f := automationAPI(t)
+			admin := invite(t, f.env, f.c, "retention-extension-reviewer@example.test", "admin")
+			ep, source := f.endpoint(nil)
+			pending, _ := automationSink(t, f, nil)
+			f.route(ep, []string{pending}, nil)
+			const marker = "never-restore-expired-sequence-evidence"
+			payload := `{"private":"` + marker + `"}`
+			_, event := send(t, source, payload, nil)
+			f.c.Patch("/destinations/"+pending, map[string]bool{"paused": true}).Want(200)
+			sqlExec(f, `UPDATE events SET received_at=now()-interval '2 days' WHERE id=$1`, event)
+			_, independent := f.endpoint(nil)
+			_, control := send(t, independent, `{"control":true}`, nil)
+			_, dst := verifiedPublishingDestination(t, f, "Ambiguous replay receiver", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(503)
+				_, _ = io.WriteString(w, payload)
+			})
+			body := api.ReplayInput{EventIDs: []string{event}, DestinationID: dst, Sequence: &api.ReplaySequence{}}
+			actor := approveSequence(t, f, admin, f.c, "user", accountID(f), "retention-extension", body)
+			id := actor.Post("/replays", body).Want(201).Str("id")
+			worker := automationWorker(t, f, delivery.Config{})
+			testutil.Eventually(t, 5*time.Second, "ambiguous replay with a durable receipt", func() bool {
+				return sequenceRows(f, id)[0].Status == "held"
+			})
+			worker.Stop()
+			before := sequenceRows(f, id)[0]
+			if before.TransmissionID == nil {
+				t.Fatal("missing transmission identity before retention edit")
+			}
+			path := "/endpoints/" + ep
+			if scope == "workspace" {
+				path = "/workspace"
+			}
+			f.c.Get("/events/" + event + "/compare/" + control).Want(200)
+			f.c.Patch(path, map[string]int{"retention_days": 1}).Want(200)
+			f.c.Get("/events/" + event).Want(404)
+			f.c.Patch(path, map[string]int{"retention_days": 30}).Want(200)
+			if countRows(f, `SELECT count(*) FROM events WHERE id=$1`, event) != 1 ||
+				countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1 AND trigger='route' AND status='pending'`, event) != 1 {
+				t.Fatal("expected a physically retained source and unrelated pending delivery")
+			}
+			f.c.Get("/events/" + event).Want(404)
+			f.c.Get("/events/" + event + "/context").Want(404)
+			f.c.Get("/events/" + event + "/compare/" + control).Want(404)
+			deliveryPath := "/deliveries/" + before.DeliveryID
+			var detail api.DeliveryDetail
+			f.c.Get(deliveryPath).Want(200).JSON(&detail)
+			if len(detail.Attempts) != 0 || detail.LastStatusCode != nil {
+				t.Fatal("extended retention restored expired delivery attempt evidence")
+			}
+			f.c.Get(deliveryPath + "/attempts/" + *before.TransmissionID + "/receiver").Want(404)
+			diagnostic, err := f.env.App.Store.RecentAttemptEvidence(t.Context(), f.c.Workspace, before.DeliveryID, 5, true)
+			if err != nil || len(diagnostic) != 0 {
+				t.Fatalf("extended retention restored expired diagnostic evidence: %v", err)
+			}
+			export := f.c.Get("/export?type=events").Want(200).Raw
+			timeline := f.c.Get("/replays/" + id + "/sequence").Want(200).Raw
+			if bytes.Contains(export, []byte(event)) || !bytes.Contains(export, []byte(control)) {
+				t.Fatal("export did not preserve the capture visibility boundary")
+			}
+			for _, raw := range [][]byte{export, timeline} {
+				if bytes.Contains(raw, []byte(marker)) || bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString([]byte(payload)))) {
+					t.Fatal("extended retention disclosed expired evidence")
+				}
+			}
+			after := sequenceRows(f, id)[0]
+			if after.Status != "held" || after.TransmissionID == nil || *before.TransmissionID != *after.TransmissionID {
+				t.Fatalf("retention edit lost the held transmission receipt: %+v", after)
+			}
+		})
+	}
+}
+
 // Run the real engine with a trace that pauses transport after the guard
 // acquires its locks and TCP setup has completed.
 func startSequenceAtConnection(t *testing.T, f *fixture) (<-chan struct{}, func()) {

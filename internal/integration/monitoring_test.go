@@ -17,15 +17,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/jackc/pgx/v5"
 )
 
 func monitorPath(id string) string { return "/monitors/" + id }
@@ -319,6 +324,76 @@ func TestHeartbeatEarlyEndOverlappingMaintenance(t *testing.T) {
 	}
 }
 
+func TestHeartbeatUpgradeFrom0064AfterEarlyMaintenanceEnd(t *testing.T) {
+	ctx := t.Context()
+	pool, err := db.Connect(ctx, testutil.NewDatabase(t), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	migrations, err := db.Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, missed, renewed, paused := ids.New(), ids.New(), ids.New(), ids.New()
+	err = db.InTx(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `CREATE TABLE schema_migrations(version int PRIMARY KEY,name text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+			return err
+		}
+		for _, m := range migrations[:64] {
+			if _, err := tx.Exec(ctx, m.SQL); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES ($1,$2)`, m.Version, m.Name); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO workspaces(id,name) VALUES ($1,'Heartbeat upgrade')`, ws); err != nil {
+			return err
+		}
+		for _, monitor := range []string{missed, renewed, paused} {
+			if _, err := tx.Exec(ctx, `INSERT INTO monitors(workspace_id,id,name,kind,heartbeat_seconds,heartbeat_digest,heartbeat_due,incident_window_seconds)
+				VALUES ($1,$2,'Legacy heartbeat','heartbeat',3600,$2::uuid::text,now()+interval '50 minutes',180)`, ws, monitor); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO monitor_maintenance(workspace_id,monitor_id,id,starts_at,ends_at)
+				VALUES ($1,$2,$3,now()-interval '30 minutes',now()-interval '10 minutes')`, ws, monitor, ids.New()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO monitor_observations(workspace_id,monitor_id,id,observed_at,status,reason,maintenance)
+				VALUES ($1,$2,$3,now()-interval '20 minutes','down','heartbeat_overdue',true)`, ws, monitor, ids.New()); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO monitor_observations(workspace_id,monitor_id,id,observed_at,status,reason,maintenance)
+			VALUES ($1,$2,$3,now()-interval '10 minutes','up','heartbeat_received',false)`, ws, renewed, ids.New()); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO audit_log(workspace_id,id,actor_type,action,target_type,target_id,detail,created_at)
+			VALUES ($1,$2,'user','monitor.state','monitor',$3,'{"enabled":false}',now()-interval '11 minutes')`, ws, ids.New(), paused)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := db.Migrate(ctx, pool); err != nil || len(applied) == 0 || applied[0] != migrations[64].Name {
+		t.Fatalf("upgrade from 0064: applied=%v err=%v", applied, err)
+	}
+	if err := store.New(pool, nil, &testutilConfig{}).PollMonitoring(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := pool.QueryRow(ctx, `SELECT coalesce(array_agg(monitor_id::text),'{}') FROM incidents WHERE workspace_id=$1`, ws).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != missed {
+		t.Fatalf("first upgraded poll must open only the missed heartbeat incident, got %v", got)
+	}
+}
+
 func TestSyntheticProjectionUsesPendingIndex(t *testing.T) {
 	f := automationAPI(t)
 	_, dest := verifiedPublishingDestination(t, f, "Synthetic history receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
@@ -394,6 +469,62 @@ func TestSyntheticRetirementReleasesMonitorAndScheduleCapacity(t *testing.T) {
 	f.c.Post("/monitors", replacement).Want(201)
 }
 
+func TestSyntheticRetirementSerializesAlertReplacement(t *testing.T) {
+	f := automationAPI(t)
+	m := createHeartbeat(t, f)
+	dst, _ := automationSink(t, f, nil)
+	input := api.AlertInput{Kind: "monitor_incident", MonitorID: &m.ID, Name: "Existing rule", DestinationID: dst,
+		Format: "generic", CooldownSeconds: 1, Enabled: true}
+	rule := f.c.Post("/alert-rules", input).Want(201).Str("id")
+	f.c.Post(monitorPath(m.ID)+"/status-page", map[string]string{"public_name": "Public heartbeat"}).Want(200)
+	ctx := t.Context()
+	blocker, err := f.env.App.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(context.WithoutCancel(ctx))
+	var pid int32
+	if err := blocker.QueryRow(ctx, `SELECT pg_backend_pid() FROM status_pages
+		WHERE workspace_id=$1 AND monitor_id=$2 FOR UPDATE`, f.c.Workspace, m.ID).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	retired := make(chan int, 1)
+	go func() { retired <- f.c.Delete(monitorPath(m.ID)).Status }()
+	var retiringPID int32
+	testutil.Eventually(t, 3*time.Second, "retirement is blocked at the public capability", func() bool {
+		return f.env.App.Pool.QueryRow(ctx, `SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
+			AND query ILIKE 'DELETE FROM status_pages%'`, pid).Scan(&retiringPID) == nil
+	})
+	input.Name = "Replacement during retirement"
+	replaced := make(chan int, 1)
+	go func() { replaced <- f.c.Do(http.MethodPut, "/alert-rules/"+rule, input).Status }()
+	testutil.Eventually(t, 3*time.Second, "replacement reaches the retirement lock", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))`, retiringPID) == 1
+	})
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case status := <-retired:
+		if status != http.StatusNoContent {
+			t.Errorf("retirement status %d", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("retirement did not settle")
+	}
+	select {
+	case status := <-replaced:
+		if status != http.StatusNotFound {
+			t.Errorf("replacement status %d, want retired monitor rejection", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement did not settle")
+	}
+	if f.c.Get("/alert-rules/" + rule).Want(200).Map()["enabled"] != false {
+		t.Fatal("retirement left the alert rule enabled")
+	}
+}
+
 func TestIncidentTimelineAlertWaitsForCapacity(t *testing.T) {
 	f := automationAPI(t)
 	m := createHeartbeat(t, f)
@@ -448,6 +579,21 @@ func TestIncidentTimelineAlertWaitsForCapacity(t *testing.T) {
 	}
 	if countRows(f, "SELECT count(*) FROM deliveries WHERE id=$1", id) != 0 {
 		t.Fatal("capacity failure reserved a physical send")
+	}
+	legacy := api.AlertInput{Kind: "destination_failing", SubjectDestinationID: &dst, Name: "Triggers history trim",
+		DestinationID: dst, Format: "generic", Threshold: 1, CooldownSeconds: 60, Enabled: true}
+	rule := f.c.Post("/alert-rules", legacy).Want(201).Str("id")
+	sqlExec(f, `INSERT INTO alert_firings(id,workspace_id,rule_id,kind,destination_id,observed,threshold,outcome)
+		SELECT ('f0000000-0000-0000-0000-'||lpad(i::text,12,'0'))::uuid,$1,$2,'destination_failing',$3,1,1,'sent'
+		FROM generate_series(1,1001) i`, f.c.Workspace, rule, dst)
+	sqlExec(f, `UPDATE destination_state SET consecutive_failures=1 WHERE destination_id=$1`, dst)
+	notices, err := f.env.App.Store.ReserveAlerts(t.Context(), true)
+	if err != nil || !slices.ContainsFunc(notices, func(n store.AlertNotice) bool { return n.RuleID == rule }) {
+		t.Fatalf("legacy evaluation did not trigger the history trim: %v", err)
+	}
+	if countRows(f, `SELECT count(*) FROM alert_firings WHERE id='f0000000-0000-0000-0000-000000000001'`) != 0 ||
+		countRows(f, `SELECT count(*) FROM alert_firings WHERE id=$1 AND outcome='reserved'`, id) != 1 {
+		t.Fatal("history trim must remove settled history and keep the original deferred firing")
 	}
 	free()
 	testutil.Eventually(t, 6*time.Second, "same firing delivered after capacity returned", func() bool {

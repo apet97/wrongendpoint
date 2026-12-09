@@ -119,6 +119,11 @@ func (s *Store) insertSequence(ctx context.Context, tx pgx.Tx, ws, replayID stri
 	for i, d := range deliveries {
 		sourceIDs[i] = d.EventID
 	}
+	// Both retention edits take this lock before pinning existing items.
+	// They must either see our new items or commit before we read the policy.
+	if _, err := tx.Exec(ctx, `SELECT id FROM workspaces WHERE id=$1 FOR SHARE`, ws); err != nil {
+		return err
+	}
 	sources, err := sequenceSources(ctx, tx, ws, sourceIDs, true)
 	if err != nil {
 		return err
@@ -282,6 +287,10 @@ func (s *Store) GuardSequenceWrite(ctx context.Context, c *ClaimedDelivery, work
 	if len(sources) != 1 {
 		return time.Time{}, ErrSequenceEvidence
 	}
+	// Retention edits lock the workspace before shortening sequence items.
+	if _, err := q.Exec(ctx, `SELECT id FROM workspaces WHERE id=$1 FOR SHARE`, c.WorkspaceID); err != nil {
+		return time.Time{}, err
+	}
 	var deadline time.Time
 	err = q.QueryRow(ctx, `SELECT least(d.deadline_at,d.lease_expires_at,a.lease_expires_at,ap.expires_at,w.expires_at)
 		FROM sequence_replay_items i JOIN deliveries d ON (d.workspace_id,d.id)=(i.workspace_id,i.delivery_id)
@@ -297,7 +306,7 @@ func (s *Store) GuardSequenceWrite(ctx context.Context, c *ClaimedDelivery, work
 		  AND ap.revision=w.approval_revision AND m.role IN ('admin','owner') AND u.disabled_at IS NULL
 		  AND (i.environment_id IS NULL OR EXISTS(SELECT FROM environments e WHERE (e.workspace_id,e.id,e.client_variables_revision)=
 			 (i.workspace_id,i.environment_id,i.environment_revision) FOR SHARE))
-		FOR NO KEY UPDATE OF d FOR SHARE OF i,a,ap,w,m,u`, c.WorkspaceID, c.ID, worker, c.AttemptID, c.EventID, c.Dest.ID, c.Dest.DispatchVersion).Scan(&deadline)
+		FOR NO KEY UPDATE OF d FOR SHARE OF i,a,ap,m,u`, c.WorkspaceID, c.ID, worker, c.AttemptID, c.EventID, c.Dest.ID, c.Dest.DispatchVersion).Scan(&deadline)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, ErrExecutionApproval
 	}

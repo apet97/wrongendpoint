@@ -43,7 +43,8 @@ const deliveryCols = `dl.id, dl.event_id, dl.destination_id, ds.name AS destinat
 
 const deliveryFrom = ` FROM deliveries dl JOIN destinations ds ON ds.id = dl.destination_id
     LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=dl.id
-    LEFT JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id,a.id)=(dl.workspace_id,dl.id,dl.settled_attempt_id) `
+    LEFT JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id,a.id)=(dl.workspace_id,dl.id,dl.settled_attempt_id)
+        AND sequence_capture_visible(dl.workspace_id,dl.event_id) `
 
 type DeliveryFilter struct {
 	Status        string
@@ -88,8 +89,10 @@ func (s *Store) RecentAttemptEvidence(ctx context.Context, ws, id string, limit 
 	return queryAll[api.AttemptEvidence](ctx, s.DB(ctx), `SELECT attempt,status,CASE
 		WHEN transmission_reserved_at IS NOT NULL AND transmission_protected IS FALSE THEN response_status
 		WHEN $4 AND finished_at>clock_timestamp()-interval '24 hours' THEN coalesce(protected_response_status,response_status)
-		END AS response_status, error_kind FROM delivery_attempts
-		WHERE workspace_id=$1 AND delivery_id=$2 ORDER BY attempt DESC LIMIT $3`, ws, id, limit, protected)
+		END AS response_status, error_kind FROM delivery_attempts a
+		WHERE workspace_id=$1 AND delivery_id=$2
+		AND EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.id)=(a.workspace_id,a.delivery_id)
+			AND sequence_capture_visible(d.workspace_id,d.event_id)) ORDER BY attempt DESC LIMIT $3`, ws, id, limit, protected)
 }
 
 type AttemptRow struct {

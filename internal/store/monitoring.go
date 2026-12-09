@@ -122,6 +122,9 @@ func (s *Store) SetMonitorEnabled(ctx context.Context, ws, id string, enabled bo
 // capability revocation. The monitor and observations still own their history.
 func (s *Store) RetireMonitor(ctx context.Context, ws, id string) error {
 	q := s.DB(ctx)
+	if err := lockMonitorAlertEdits(ctx, q, ws); err != nil {
+		return err
+	}
 	var schedule *string
 	err := q.QueryRow(ctx, `SELECT schedule_id FROM monitors WHERE workspace_id=$1 AND id=$2 AND retired_at IS NULL`, ws, id).Scan(&schedule)
 	if errors.Is(err, pgx.ErrNoRows) {

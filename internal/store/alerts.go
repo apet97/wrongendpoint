@@ -28,14 +28,28 @@ func (s *Store) AlertHistory(ctx context.Context, ws string, p PageParams) (api.
         FROM alert_firings f WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), n+1)
 	return page(v, n, func(v api.AlertFiring) string { return v.ID }), err
 }
+
+// Lock monitor and rule mutations before taking any of their row locks.
+// Retirement also uses this lock to fence new monitor bindings.
+func lockMonitorAlertEdits(ctx context.Context, q DBTX, ws string) error {
+	_, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(762454,hashtext($1))`, ws)
+	return err
+}
+
 func (s *Store) SaveAlert(ctx context.Context, ws, id string, b api.AlertInput) (*api.AlertRule, error) {
+	q := s.DB(ctx)
 	var revision *int64
 	if b.MonitorID != nil {
-		pinned, err := workflowDestinationRevision(ctx, s.DB(ctx), ws, b.DestinationID)
+		if id == "" {
+			if err := lockMonitorAlertEdits(ctx, q, ws); err != nil {
+				return nil, err
+			}
+		}
+		pinned, err := workflowDestinationRevision(ctx, q, ws, b.DestinationID)
 		if err != nil {
 			return nil, err
 		}
-		monitor, err := s.monitor(ctx, s.DB(ctx), ws, *b.MonitorID, true)
+		monitor, err := s.monitor(ctx, q, ws, *b.MonitorID, false)
 		if err != nil {
 			return nil, err
 		}
@@ -44,12 +58,12 @@ func (s *Store) SaveAlert(ctx context.Context, ws, id string, b api.AlertInput) 
 		}
 		revision = &pinned
 	}
-	q := `update alert_rules set name=$3,kind=$4,threshold=$5,subject_destination_id=$6,destination_id=$7,format=$8,cooldown_seconds=$9,enabled=$10,monitor_id=$11,monitor_destination_revision=$12,next_check=now(),updated_at=clock_timestamp() where workspace_id=$1 and id=$2`
+	sql := `update alert_rules set name=$3,kind=$4,threshold=$5,subject_destination_id=$6,destination_id=$7,format=$8,cooldown_seconds=$9,enabled=$10,monitor_id=$11,monitor_destination_revision=$12,next_check=now(),updated_at=clock_timestamp() where workspace_id=$1 and id=$2`
 	if id == "" {
 		id = ids.New()
-		q = `insert into alert_rules(workspace_id,id,name,kind,threshold,subject_destination_id,destination_id,format,cooldown_seconds,enabled,monitor_id,monitor_destination_revision) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`
+		sql = `insert into alert_rules(workspace_id,id,name,kind,threshold,subject_destination_id,destination_id,format,cooldown_seconds,enabled,monitor_id,monitor_destination_revision) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`
 	}
-	return queryOne[api.AlertRule](ctx, s.DB(ctx), q+` returning `+alertCols, ws, id, b.Name, b.Kind, b.Threshold, b.SubjectDestinationID, b.DestinationID, b.Format, b.CooldownSeconds, b.Enabled, b.MonitorID, revision)
+	return queryOne[api.AlertRule](ctx, q, sql+` returning `+alertCols, ws, id, b.Name, b.Kind, b.Threshold, b.SubjectDestinationID, b.DestinationID, b.Format, b.CooldownSeconds, b.Enabled, b.MonitorID, revision)
 }
 func (s *Store) DeleteAlert(ctx context.Context, ws, id string) error {
 	_, err := s.DB(ctx).Exec(ctx, `delete from alert_rules where workspace_id=$1 and id=$2`, ws, id)
@@ -118,6 +132,7 @@ func (s *Store) ReserveAlerts(ctx context.Context, requireVerified bool) ([]Aler
 			}
 			if _, err = tx.Exec(ctx, `DELETE FROM alert_firings f WHERE f.workspace_id=$1
 				AND f.id < (SELECT id FROM alert_firings WHERE workspace_id=$1 ORDER BY id DESC OFFSET 999 LIMIT 1)
+				AND NOT (f.incident_id IS NOT NULL AND f.outcome='reserved' AND f.fired_at>now()-interval '1 day')
 				AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.id)=(f.workspace_id,f.id)
 					AND d.synchronous_action='alert.send' AND d.status IN ('running','held'))`, r.WorkspaceID); err != nil {
 				return err
