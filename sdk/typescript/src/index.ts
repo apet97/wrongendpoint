@@ -242,6 +242,17 @@ export class WrongEndpoint {
     cancel: (id: string, o?: RequestOptions) => this.http.call('post', '/deliveries/{id}/cancel', { ...o, path: { id } }),
   };
 
+  readonly configuration = {
+    plan: (id: string, body: S['ConfigurationInput'], o?: RequestOptions) =>
+      this.http.call('post', '/environments/{id}/configuration/plan', { ...o, path: { id }, body }),
+    apply: (id: string, input: S['ConfigurationInput'], plan: S['ConfigurationPlanned'], idempotencyKey: string, o?: RequestOptions) =>
+      this.http.call('post', '/environments/{id}/configuration/apply', {
+        ...o, path: { id }, body: { ...input, approval: plan.approval, digest: plan.digest }, idempotencyKey,
+      }),
+    history: (id: string, before?: number, o?: RequestOptions) =>
+      this.http.call('get', '/environments/{id}/configuration/history', { ...o, path: { id }, query: { before } }),
+  };
+
   readonly replays = {
     preview: (body: ReplayInput, o?: RequestOptions) => this.http.call('post', '/replays/preview', { ...o, body }),
     create: (body: ReplayInput, o?: RequestOptions) => this.http.call('post', '/replays', { ...o, body }),

@@ -17,6 +17,8 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"apply-configuration configuration.apply",
+	"read-git-configuration configuration.git_read",
 	"create-monitor monitor.create", "set-monitor-state monitor.state", "retire-monitor monitor.retire",
 	"rotate-heartbeat monitor.rotate_heartbeat", "create-maintenance-window monitor.maintenance_create",
 	"end-maintenance-window monitor.maintenance_end", "publish-status-page monitor.status_publish",
@@ -152,6 +154,9 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/db.Dial net.Dialer", "internal/db.Dial DialContext",
+	"internal/configuration/gitsync.RemoteGit net/http.Client.Do",
+	"internal/metrics.export net/http.Client.Do",
 	"internal/httpapi.verificationRequest outbound.Request",
 	"internal/httpapi.runProxy outbound.Request",
 	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeReservedBefore outbound.Client.Do",

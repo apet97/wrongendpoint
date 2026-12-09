@@ -485,13 +485,24 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 		t.Fatalf("missing receiver fixture: %v", err)
 	}
 	applied, err := db.Migrate(ctx, pool)
-	if !errors.Is(err, db.ErrCutoverClosed) || len(applied) != 4 || applied[0] != "0016_test_capture_input" || applied[1] != "0017_dispatch_authority" || applied[2] != "0018_reviewed_dispatch" || applied[3] != "0019_api_compatibility" {
-		t.Fatalf("upgrade applied %v: %v", applied, err)
+	var version int
+	if queryErr := reader.QueryRow(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&version); queryErr != nil ||
+		version != 15 || !errors.Is(err, db.ErrCutoverClosed) || len(applied) != 0 {
+		t.Fatalf("ordinary upgrade advanced the historical schema: %d, %v, %v, %v", version, applied, err, queryErr)
+	}
+	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || hidden {
+		t.Fatalf("refused upgrade changed the historical response: %v", err)
+	}
+	// Execute the historical migrations as fixture SQL to test cached-reader
+	// compatibility. The Docker drill separately verifies their signed entry point.
+	for _, m := range migrations[15:19] {
+		exec(m.SQL)
+		exec(`INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name)
 	}
 	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || !hidden {
 		t.Fatalf("cached previous reader did not protect the response: %v", err)
 	}
-	// At the cutover fence only the historical schema is available.
+	// Check the projection before the remaining execution migrations.
 	var unclassified bool
 	if err := reader.QueryRow(ctx, `SELECT source_event_id IS NOT NULL AND capture_input IS NULL
 		AND assertions='[{"type":"status","value":"204"}]'::jsonb
@@ -506,10 +517,7 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM action_approvals`).Scan(&grants); err != nil || grants != 0 {
 		t.Fatal("historical self-approval survived")
 	}
-	// The ordinary path stops at the historical boundary while the reader
-	// is live. The dedicated cutover integration test checks the executable
-	// fence. Advance this compatibility fixture explicitly so the assertions
-	// below can also inspect the current API and historical projection.
+	// Advance the fixture so the assertions below can inspect the current API.
 	for _, m := range migrations[19:] {
 		exec(m.SQL)
 		exec(`INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name)

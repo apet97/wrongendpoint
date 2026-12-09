@@ -61,6 +61,7 @@ func WithApproval(ctx context.Context, nonce string) context.Context {
 type Client struct {
 	BaseURL             string
 	Token               string
+	WorkspaceID         string
 	HTTP                *http.Client
 	UserAgent           string
 	MaxRetries          int
@@ -98,6 +99,9 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Accept", "application/json")
+		if c.WorkspaceID != "" {
+			req.Header.Set("X-WrongEndpoint-Workspace", c.WorkspaceID)
+		}
 		req.Header.Set("User-Agent", c.UserAgent)
 		if c.Token != "" {
 			if c.authorizationScheme != "" {

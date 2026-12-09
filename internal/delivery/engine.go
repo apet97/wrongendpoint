@@ -65,6 +65,7 @@ type Engine struct {
 	wg           sync.WaitGroup
 
 	WorkflowConnectors *WorkflowConnectors
+	ObserveAttempt     func(time.Time)
 	OnAttempt          func(workspaceID, deliveryID, status string)
 	CrashBeforeRecord  func(*store.ClaimedDelivery) bool
 }
@@ -528,6 +529,9 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 	metrics.DeliveryAttempts.WithLabelValues(o.Status).Inc()
 	metrics.DeliveryDuration.Observe(o.Duration.Seconds())
 	if applied {
+		if e.ObserveAttempt != nil {
+			e.ObserveAttempt(start)
+		}
 		switch d.NextStatus {
 		case "pending":
 			metrics.DeliveryRetries.Inc()

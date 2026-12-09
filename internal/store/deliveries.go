@@ -909,8 +909,24 @@ type ReapedDelivery struct {
 }
 
 func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDelivery, error) {
-	return queryAll[ReapedDelivery](ctx, s.Pool, `WITH fence AS MATERIALIZED (
-			SELECT set_config('wrongendpoint.automation_settle','1',true)
+	if s.RuntimeFence != nil {
+		var reaped []ReapedDelivery
+		err := s.Tx(ctx, func(tx pgx.Tx) error {
+			if err := s.checkExecution(ctx, tx); err != nil {
+				return err
+			}
+			var err error
+			reaped, err = s.reapExpiredLeases(ctx, tx, limit)
+			return err
+		})
+		return reaped, err
+	}
+	return s.reapExpiredLeases(ctx, s.Pool, limit)
+}
+
+func (s *Store) reapExpiredLeases(ctx context.Context, q DBTX, limit int) ([]ReapedDelivery, error) {
+	return queryAll[ReapedDelivery](ctx, q, `WITH fence AS MATERIALIZED (
+			SELECT set_config('wrongendpoint.automation_settle','1',true),set_config('wrongendpoint.metrics_reap','1',true)
 		), expired AS (
 			SELECT dl.id, ds.retry_policy, (dl.trigger IN ('effect','synchronous','publish','tunnel','gateway','workflow') OR dl.gateway_partition IS NOT NULL
 					OR dl.sequence_replay_item IS NOT NULL) AND (EXISTS (

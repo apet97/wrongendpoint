@@ -3,12 +3,12 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"github.com/apet97/wrongendpoint/internal/db"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apet97/wrongendpoint/internal/redact"
@@ -174,7 +174,7 @@ func (n *Notifier) listenLoop(ctx context.Context) {
 func (n *Notifier) listen(ctx context.Context, reconnect bool) error {
 	// LISTEN owns its session until disconnect. Leave the query pool
 	// available for requests and for loading the events we receive here.
-	conn, err := pgx.ConnectConfig(ctx, n.pool.Config().ConnConfig)
+	conn, err := db.ConnectDedicated(ctx, n.pool)
 	if err != nil {
 		return err
 	}

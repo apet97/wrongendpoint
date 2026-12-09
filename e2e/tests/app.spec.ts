@@ -964,10 +964,12 @@ test.describe('signed in', () => {
     await expect(page.getByTestId('token-secret')).toContainText(/^we_[a-z2-7]{20,}/);
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByTestId('token-secret')).toHaveCount(0);
-    const scopes = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('cell', { name: '14 scopes', exact: true });
+    const scopes = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('cell', { name: '16 scopes', exact: true });
     await expect(scopes).toHaveAttribute('title', /\bconnectors:read\b/);
     await expect(scopes).toHaveAttribute('title', /\bproxy:read\b/);
     await expect(scopes).toHaveAttribute('title', /\bworkflows:read\b/);
+    await expect(scopes).toHaveAttribute('title', /\bcontracts:read\b/);
+    await expect(scopes).toHaveAttribute('title', /\bperformance:read\b/);
     await expectAccessible(page, 'tokens');
 
     await page.goto('/app/settings/audit');

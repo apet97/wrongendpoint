@@ -3,6 +3,7 @@ package outbound
 import (
 	"context"
 	"crypto/tls"
+	"github.com/apet97/wrongendpoint/internal/netutil"
 	"io"
 	"net"
 	"net/netip"
@@ -120,6 +121,11 @@ func (p *Policy) CheckStream(raw string, peer netip.Addr) error {
 }
 
 func (p *Policy) dialPinned(ctx context.Context, network, address string) (net.Conn, error) {
+	if p.CheckAuthority != nil {
+		if err := p.CheckAuthority(); err != nil {
+			return nil, err
+		}
+	}
 	if pin, ok := ctx.Value(pinnedPeerKey{}).(pinnedPeer); ok {
 		host, rawPort, err := net.SplitHostPort(address)
 		port, ok := TCPPort(rawPort)
@@ -138,8 +144,14 @@ func (p *Policy) dialPinned(ctx context.Context, network, address string) (net.C
 		ctx = dialCtx
 	}
 	conn, err := dialer.DialContext(ctx, network, address)
-	if err != nil || !bounded {
-		return conn, err
+	if err != nil {
+		return nil, err
+	}
+	if p.CheckAuthority != nil {
+		conn = netutil.GuardConnection(conn, p.CheckAuthority)
+	}
+	if !bounded {
+		return conn, nil
 	}
 	if err := conn.SetWriteDeadline(deadline); err != nil {
 		_ = conn.Close()

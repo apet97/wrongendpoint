@@ -17,19 +17,31 @@ import (
 
 var ErrCutoverClosed = errors.New("execution is closed by the database cutover fence")
 
+// FenceControls records the independent operator's observations. The
+// migrator additionally verifies PostgreSQL credentials and live sessions.
+type FenceControls struct {
+	IngressClosed              bool `json:"ingress_closed"`
+	EgressClosed               bool `json:"egress_closed"`
+	BaselineRestartDisabled    bool `json:"baseline_restart_disabled"`
+	OutstandingSendsClassified bool `json:"outstanding_sends_classified"`
+}
+
 // Fence is signed by the external authority that controls ingress, egress,
 // process restart and the evidence used to classify pre-upgrade work.
 type Fence struct {
-	Phase         string    `json:"phase"`
-	Generation    string    `json:"generation"`
-	ClusterID     string    `json:"cluster_id"`
-	Timeline      string    `json:"timeline"`
-	DatabaseOID   uint32    `json:"database_oid"`
-	Schema        string    `json:"schema"`
-	Migrator      string    `json:"migrator"`
-	BaselineRoles []string  `json:"baseline_roles"`
-	RuntimeRoles  []string  `json:"runtime_roles"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	Phase         string             `json:"phase"`
+	Generation    string             `json:"generation"`
+	ClusterID     string             `json:"cluster_id"`
+	Timeline      string             `json:"timeline"`
+	DatabaseOID   uint32             `json:"database_oid"`
+	Schema        string             `json:"schema"`
+	Migrator      string             `json:"migrator"`
+	BaselineRoles []string           `json:"baseline_roles"`
+	RuntimeRoles  []string           `json:"runtime_roles"`
+	ExpiresAt     time.Time          `json:"expires_at"`
+	Recovery      bool               `json:"recovery,omitempty"`
+	Selection     *RecoverySelection `json:"selection,omitempty"`
+	Controls      FenceControls      `json:"controls"`
 }
 
 // VerifyFence checks the signature over the exact bytes the operator signed.
@@ -65,6 +77,9 @@ func decodeFence(raw []byte, out any) error {
 }
 
 func (f Fence) valid() bool {
+	if !f.Controls.IngressClosed || !f.Controls.EgressClosed || !f.Controls.BaselineRestartDisabled || !f.Controls.OutstandingSendsClassified {
+		return false
+	}
 	id, err := uuid.Parse(f.Generation)
 	if err != nil || id == uuid.Nil || id.String() != f.Generation || f.DatabaseOID == 0 || f.ClusterID == "" || f.Timeline == "" ||
 		f.Schema == "" || f.Migrator == "" || len(f.BaselineRoles) == 0 || len(f.RuntimeRoles) == 0 ||
@@ -78,7 +93,10 @@ func (f Fence) valid() bool {
 		}
 		seen[role] = true
 	}
-	return f.Phase == "close" || f.Phase == "migrate" || f.Phase == "activate"
+	if f.Phase == "reconcile" {
+		return f.Recovery && f.Selection.valid()
+	}
+	return f.Selection == nil && (f.Phase == "close" || f.Phase == "migrate" || f.Phase == "activate")
 }
 
 // ApplyCutover requires a direct, separately credentialed connection. A close
@@ -103,14 +121,30 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 		if err != nil {
 			return err
 		}
-		if current < lastBaselineMigration || current > len(migrations) {
+		if current < earliestFencedBaselineMigration || current > len(migrations) ||
+			(current < lastBaselineMigration && f.Phase != "close") {
 			return ErrCutoverClosed
 		}
 		if err := checkFenceDB(ctx, tx, f); err != nil {
 			return err
 		}
+		if current < lastBaselineMigration {
+			// Install the audit prerequisites only after verifying the external
+			// fence and exclusive access. Leave the baseline untouched on refusal.
+			if err := applyCutoverMigrations(ctx, tx, migrations[current:lastBaselineMigration]); err != nil {
+				return err
+			}
+			current = lastBaselineMigration
+		}
 		if current < 24 && f.Phase == "close" {
 			if _, err := tx.Exec(ctx, migrations[23].SQL); err != nil {
+				return err
+			}
+		}
+		if f.Phase == "close" {
+			if _, err := tx.Exec(ctx, `ALTER TABLE execution_cutover ADD COLUMN IF NOT EXISTS recovery_required boolean NOT NULL DEFAULT false;
+				ALTER TABLE execution_cutover ADD COLUMN IF NOT EXISTS recovery_reconciled_at timestamptz;
+				ALTER TABLE execution_cutover ADD COLUMN IF NOT EXISTS primary_authority_required boolean NOT NULL DEFAULT false`); err != nil {
 				return err
 			}
 		}
@@ -121,10 +155,11 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 		switch {
 		case f.Phase == "close" && (phase == "legacy" || phase == "active"):
 			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='closed',generation=$1,cluster_id=$2,timeline=$3,
-                database_oid=$4,migrator=$5,baseline_roles=$6,runtime_roles=$7,reconciled_at=NULL
-                WHERE phase='legacy' OR (phase='active' AND migrator=$5 AND generation<>$1
+                database_oid=$4,migrator=$5,baseline_roles=$6,runtime_roles=$7,reconciled_at=NULL,recovery_required=$8,recovery_reconciled_at=NULL,
+				primary_authority_required=(primary_authority_required OR $8)
+                WHERE phase='legacy' OR (phase='active' AND (migrator=$5 OR $8) AND generation<>$1
                 AND runtime_roles<@$6::text[] AND coalesce(baseline_roles,'{}')<@$6::text[])`,
-				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles)
+				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles, f.Recovery)
 			if err != nil {
 				return err
 			}
@@ -133,22 +168,17 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 			}
 		case f.Phase == "migrate" && phase == "closed":
 			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET reconciled_at=clock_timestamp()
-				WHERE reconciled_at IS NULL AND
+				WHERE reconciled_at IS NULL AND recovery_required=$8 AND
 				(generation,cluster_id,timeline,database_oid,migrator,baseline_roles,runtime_roles)=($1,$2,$3,$4,$5,$6,$7)`,
-				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles)
+				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles, f.Recovery)
 			if err != nil {
 				return err
 			}
 			if tag.RowsAffected() != 1 {
 				return errors.New("migration does not match a closed cutover awaiting reconciliation")
 			}
-			for _, m := range migrations[current:] {
-				if _, err := tx.Exec(ctx, m.SQL); err != nil {
-					return fmt.Errorf("migration %s: %w", m.Name, err)
-				}
-				if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name); err != nil {
-					return err
-				}
+			if err := applyCutoverMigrations(ctx, tx, migrations[current:]); err != nil {
+				return err
 			}
 			// A baseline attempt has no reliable transmission boundary. Hold
 			// all executable legacy work with a previous attempt.
@@ -162,14 +192,28 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 				FROM workspaces w LEFT JOIN observed o ON o.workspace_id=w.id WHERE u.workspace_id=w.id`); err != nil {
 				return err
 			}
+		case f.Phase == "reconcile" && phase == "closed" && current == len(migrations):
+			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET recovery_reconciled_at=clock_timestamp()
+				WHERE recovery_required AND reconciled_at IS NOT NULL AND recovery_reconciled_at IS NULL
+				AND (generation,cluster_id,timeline,database_oid,migrator,baseline_roles,runtime_roles)=($1,$2,$3,$4,$5,$6,$7)`,
+				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrCutoverClosed
+			}
+			if err := reconcileRecovery(ctx, tx, f); err != nil {
+				return err
+			}
 		case f.Phase == "activate" && phase == "closed":
 			if current != len(migrations) {
 				return ErrCutoverClosed
 			}
 			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='active'
-				WHERE reconciled_at IS NOT NULL AND
+				WHERE reconciled_at IS NOT NULL AND recovery_required=$8 AND (NOT recovery_required OR recovery_reconciled_at IS NOT NULL) AND
 				(generation,cluster_id,timeline,database_oid,migrator,baseline_roles,runtime_roles)=($1,$2,$3,$4,$5,$6,$7)`,
-				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles)
+				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles, f.Recovery)
 			if err != nil {
 				return err
 			}
@@ -188,6 +232,18 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 			VALUES ('00000000-0000-0000-0000-000000000000',$1,$2,session_user)`, "cutover."+f.Phase, f.Generation)
 		return err
 	})
+}
+
+func applyCutoverMigrations(ctx context.Context, tx pgx.Tx, migrations []Migration) error {
+	for _, m := range migrations {
+		if _, err := tx.Exec(ctx, m.SQL); err != nil {
+			return fmt.Errorf("migration %s: %w", m.Name, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func checkFenceDB(ctx context.Context, tx pgx.Tx, f Fence) error {
@@ -237,6 +293,10 @@ func ExecutionAccess(ctx context.Context, conn interface {
 	var active, allowed bool
 	err := conn.QueryRow(ctx, `SELECT phase='active', CASE phase
 		WHEN 'legacy' THEN $1='' AND to_jsonb(c)->>'bootstrap_generation' IS NOT NULL
+			AND (NOT (to_jsonb(c) ? 'bootstrap_cluster_id') OR
+				(to_jsonb(c)->>'bootstrap_cluster_id',to_jsonb(c)->>'bootstrap_timeline',
+				 to_jsonb(c)->>'bootstrap_database_oid',to_jsonb(c)->>'bootstrap_schema')=
+				(p.cluster_id,p.timeline,(SELECT oid::text FROM pg_database WHERE datname=current_database()),current_schema()::text))
 		WHEN 'closed' THEN false
 		WHEN 'active' THEN c.generation::text=$1 AND session_user=ANY(runtime_roles)
 			AND (c.cluster_id,c.timeline,c.database_oid)=(p.cluster_id,p.timeline,(SELECT oid FROM pg_database WHERE datname=current_database()))

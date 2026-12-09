@@ -243,6 +243,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return epID
 		case strings.HasPrefix(path, "/events/"):
 			return eventID
+		case strings.HasPrefix(path, "/correlation/"):
+			return eventID
 		case strings.HasPrefix(path, "/gateway/holds/"):
 			return hold
 		case strings.HasPrefix(path, "/workflows/"):
@@ -317,7 +319,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("no identifier mapping for %s {%s}", path, param)
 		return ""
 	}
+	configInput := map[string]any{"document": "version: 1\n"}
 	bodies := map[string]any{
+		"plan-configuration": configInput, "apply-configuration": reviewedConfig(a, configBase(environmentID), configInput),
 		"set-monitor-state": map[string]bool{"enabled": false}, "create-maintenance-window": window,
 		"publish-status-page": map[string]string{"public_name": "Other service"}, "set-incident-state": map[string]bool{"resolved": true},
 		"settle-replay-sequence-item": map[string]string{"transmission_id": ids.New(), "disposition": "evidence_unavailable"},
@@ -407,6 +411,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 			}
 			if op.ID == "invoke-connector" || op.ID == "run-test-matrix" || op.ID == "verify-consumer-contract" || op.ID == "start-performance-run" {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-connector"}
+			}
+			if op.ID == "apply-configuration" {
+				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-configuration"}
 			}
 			resp := requester.Do(op.Method, path, body)
 			attacked++

@@ -370,6 +370,8 @@ func (s *Server) registerAll() {
 	s.registerHTTPClient()
 	s.registerClientInterchange()
 	s.registerPortableReviews()
+	s.registerConfiguration()
+	s.registerConfigurationGit()
 	s.registerDeliveries()
 	s.registerMocks()
 	s.registerProxy()
@@ -377,4 +379,27 @@ func (s *Server) registerAll() {
 	s.registerPerformance()
 	s.registerTests()
 	s.registerObservability()
+	s.registerCorrelation()
+}
+
+func (s *Server) registerCorrelation() {
+	type correlationIn struct {
+		IDIn
+		Kind string `query:"kind" enum:"capture,workflow" default:"capture"`
+	}
+	reg(s, http.MethodGet, "/correlation/{id}", "get-operation-correlation", "Observability", "Trace related workspace operations",
+		perm(api.RoleViewer, "workspace:read"), func(ctx context.Context, in *correlationIn) (*Out[store.CorrelationResult], error) {
+			p := mustPrincipal(ctx)
+			grants := store.CorrelationGrants{Captures: p.HasScope("events:read"), Workflows: p.HasScope("workflows:read"),
+				Deliveries: p.HasScope("deliveries:read"), Connectors: p.HasScope("connectors:read"), Publications: p.HasScope("publishing:read"),
+				Incidents: p.HasScope("workspace:read")}
+			if (in.Kind == "capture" && !grants.Captures) || (in.Kind == "workflow" && !grants.Workflows) {
+				return nil, errForbidden("The correlation root requires read access.")
+			}
+			r, err := s.store.Correlation(ctx, p.WorkspaceID, in.Kind, in.ID, grants)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "correlation root")
+			}
+			return out(r), nil
+		}, describe("Returns identifiers and parent edges for related resources within the current workspace and token scopes."))
 }

@@ -145,7 +145,7 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		}
 		ctx = huma.WithValue(ctx, approvalKey{}, use)
 	}
-	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-client-request" || ctx.Operation().OperationID == "run-test-suite" || ctx.Operation().OperationID == "run-test-case" || ctx.Operation().OperationID == "test-auth-profile" || ctx.Operation().OperationID == "send-to-endpoint" || ctx.Operation().OperationID == "create-replay" {
+	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-client-request" || ctx.Operation().OperationID == "run-test-suite" || ctx.Operation().OperationID == "run-test-case" || ctx.Operation().OperationID == "test-auth-profile" || ctx.Operation().OperationID == "send-to-endpoint" || ctx.Operation().OperationID == "create-replay" || ctx.Operation().OperationID == "apply-configuration" || ctx.Operation().OperationID == "read-git-configuration" {
 		recheck := func(ctx context.Context) error {
 			live, err := s.authenticate(r.WithContext(ctx), !perm.Account, false)
 			if err != nil {
@@ -183,7 +183,7 @@ func (c *captureContext) Unwrap() huma.Context { return c.humaContext }
 type replayStartKey struct{}
 
 func durableIdempotencyOperation(op string) bool {
-	return op == "create-replay" || op == "send-to-endpoint" || op == "test-auth-profile" || op == "run-client-request"
+	return op == "create-replay" || op == "send-to-endpoint" || op == "test-auth-profile" || op == "run-client-request" || op == "apply-configuration"
 }
 
 func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {

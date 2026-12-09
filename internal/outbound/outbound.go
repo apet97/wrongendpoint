@@ -27,6 +27,7 @@ import (
 )
 
 type Policy struct {
+	CheckAuthority   func() error
 	Mode             string
 	AllowCIDRs       []netip.Prefix
 	DenyCIDRs        []netip.Prefix
@@ -382,6 +383,14 @@ func (t guardedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (c *Client) roundTrip(r *http.Request) (*http.Response, error) {
+	if c.policy.CheckAuthority != nil {
+		if err := c.policy.CheckAuthority(); err != nil {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			return nil, err
+		}
+	}
 	if (r.Host != "" && r.Host != r.URL.Host) || r.Method == http.MethodConnect {
 		if r.Body != nil {
 			_ = r.Body.Close()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -165,7 +166,7 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := db.Fence{Phase: "close", Schema: schema, Generation: ids.New(), Migrator: migrator,
+	f := db.Fence{Phase: "close", Controls: db.FenceControls{IngressClosed: true, EgressClosed: true, BaselineRestartDisabled: true, OutstandingSendsClassified: true}, Schema: schema, Generation: ids.New(), Migrator: migrator,
 		BaselineRoles: []string{baseline}, RuntimeRoles: []string{runtime}, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	if err := move.QueryRow(ctx, `SELECT p.system_identifier::text,left(pg_walfile_name(pg_current_wal_lsn()),8),d.oid FROM pg_control_system() p CROSS JOIN pg_database d WHERE d.datname=current_database()`).
 		Scan(&f.ClusterID, &f.Timeline, &f.DatabaseOID); err != nil {
@@ -195,6 +196,12 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	}
 	assertBaselineAccess()
 	old.Close(ctx)
+	roundTripLegacyCutoverDump(t, ctx, u, schema)
+	unfenced := f
+	unfenced.Controls.EgressClosed = false
+	if err := db.ApplyCutover(ctx, move, proof(unfenced, key), pub); err == nil {
+		t.Fatal("cutover proceeded without confirmed egress fencing")
+	}
 	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err != nil {
 		t.Fatalf("close after draining the roles: %v", err)
 	}
@@ -288,4 +295,43 @@ func cutoverFixtureConn(t *testing.T, ctx context.Context, raw string) *pgx.Conn
 		t.Fatal("cutover fixture connection failed")
 	}
 	return c
+}
+
+func roundTripLegacyCutoverDump(t *testing.T, ctx context.Context, u *url.URL, schema string) {
+	t.Helper()
+	restore := backupCutoverFixture(t, ctx, u, schema)
+	restore()
+}
+
+func backupCutoverFixture(t *testing.T, ctx context.Context, u *url.URL, schema string) func() {
+	t.Helper()
+	// Keep both commands scoped to the explicitly allocated test schema in the
+	// stamped database. Restore also filters the contents of the archive.
+	if !strings.HasPrefix(schema, "we_test_") || u.Path != "/"+os.Getenv("WE_FIXTURE_DATABASE") {
+		t.Fatal("cutover backup requires an allocated schema")
+	}
+	password, _ := u.User.Password()
+	env := []string{"PATH=" + os.Getenv("PATH"), "PGHOST=" + u.Hostname(), "PGPORT=" + u.Port(),
+		"PGDATABASE=" + strings.TrimPrefix(u.Path, "/"), "PGUSER=" + u.User.Username(), "PGPASSWORD=" + password,
+		"PGSSLMODE=" + u.Query().Get("sslmode"), "LC_ALL=C"}
+	dump := filepath.Join(t.TempDir(), "baseline.dump")
+	dumpCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	backup := exec.CommandContext(dumpCtx, "pg_dump", "--no-password", "--format=custom", "--schema="+schema, "--file="+dump)
+	backup.Env = env
+	if err := backup.Run(); err != nil {
+		t.Fatalf("fixture baseline dump: %v", err)
+	}
+	return func() {
+		t.Helper()
+		restoreCtx, stop := context.WithTimeout(ctx, 15*time.Second)
+		defer stop()
+		restore := exec.CommandContext(restoreCtx, "pg_restore", "--no-password", "--single-transaction", "--exit-on-error",
+			"--clean", "--if-exists", "--schema="+schema, "--dbname="+strings.TrimPrefix(u.Path, "/"), dump)
+		restore.Env = env
+		if output, err := restore.CombinedOutput(); err != nil {
+			message, _, _ := strings.Cut(string(output), "\n")
+			t.Fatalf("fixture baseline restore: %v: %s", err, message)
+		}
+	}
 }

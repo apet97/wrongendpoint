@@ -122,51 +122,83 @@ A dump contains event payloads in clear text. Encrypt it and restrict access.
 Run the dump from cron or a systemd timer. Copy the files to another machine. A backup on
 the same disk is not a backup.
 
-## Restore
+## Restore and live promotion
 
-```sh
-docker compose stop server
-docker compose exec -T postgres psql -U wrongendpoint -d postgres \
-  -c 'DROP DATABASE wrongendpoint' -c 'CREATE DATABASE wrongendpoint'
-docker compose exec -T postgres pg_restore -U wrongendpoint -d wrongendpoint --no-owner < wrongendpoint-2026-01-31.dump
-docker compose start server
-```
+Restore to an isolated database with the matching installation key and retained
+keyring. Keep baseline and candidate services off the ingress and egress networks
+during restoration. Stop admission and claims on the old installation, drain
+known transmissions and preserve independent evidence of uncertain writes.
+Disable automatic baseline restart, set the old database roles to `NOLOGIN`,
+remove their passwords and terminate established sessions. Keep the restored
+database reachable only by the separate schema-owning migrator until activation.
 
-Use the `.env` file that belongs to the dump. With a different `WE_SECRET_KEY` the server
-starts, but stored signing secrets and destination credentials cannot be decrypted. Then
-signature verification reports an error and deliveries that need credentials fail. Enter
-the secrets again to repair this.
+Use signed `close`, `migrate`, `reconcile` and `activate` proofs with
+`"recovery": true` and the same new generation. Bind the proofs to the restored
+database identity and the baseline and candidate role lists. The `close` phase
+checks role state, exclusive sessions and the observed primary. The same procedure
+applies to a promoted standby. Keep network fencing active while running these steps.
 
-After a restore:
+1. Run `wrongendpoint-server cutover -proof <phase-file> -trust-key <public-key-file>`
+   for `close` and `migrate`.
+2. With migrator credentials and the restored keyring, run
+   `wrongendpoint-server recovery`. It checks a retained envelope per ciphertext
+   owner and key on the current schema.
+3. Reconcile with the signed `selection` from independently retained evidence.
+   Its `memberships` list contains exact `workspace_id`, `user_id` and `role`
+   tuples. Its `retain_instance_admins` list contains reviewed administrator
+   UUIDs. Keep those identities only when their current sign-in and MFA
+   authority is known. The `effects` list binds `workspace_id`, `delivery_id`,
+   `attempt_id` and `disposition` to a retained last attempt. Use `applied`
+   or `no_effect` to settle that delivery. Missing or uncertain deliveries
+   stay held. Reconciliation invalidates old sessions, tokens, invitations,
+   grants and enrollment capabilities and disables stored schedules and triggers.
+4. Run the signed `activate` phase. Distribute the external primary authority
+   document to the candidate API and worker processes and start them with the
+   new generation. Open network access only to those roles after confirming
+   their readiness. Reauthorize each receiver, schedule and binding that should
+   resume. Use fresh credentials and invitations.
+5. Retrieve installation records with `wrongendpoint-server cutover-audit
+   -generation <UUID>` using the migrator credential.
 
-- Deliveries that were `pending` or `running` at the time of the dump are sent again.
-  Destinations can receive duplicates. This is the at-least-once guarantee.
-- Check `/readyz` and the operations page.
+The signed external authority document lives outside PostgreSQL and its backups.
+Use the same signature envelope as cutover. Set `WE_PRIMARY_AUTHORITY_FILE` to
+an absolute read-only mounted path, `WE_PRIMARY_AUTHORITY_KEY` to the operator
+Ed25519 public key in base64 and `WE_CUTOVER_GENERATION` to the new UUID.
+The payload contains `phase` (`active`), `generation`, `cluster_id`, `timeline`,
+`database_oid`, `schema`, `peer` (the direct numeric PostgreSQL address and
+port), `postmaster_started` from `pg_postmaster_start_time()`, and
+`expires_at` within 15 minutes. Use a numeric connection host with verified TLS
+for non-loopback peers. Replace signed files atomically. A renewal may extend the
+expiry for the same primary. Withdrawal or changed identity closes surviving
+processes and their streams. Only the same primary process may reconnect
+automatically after a connection loss.
 
-**Test your restore.** The procedure above was tested on PostgreSQL 18.6 with a dump and
-a restore into an empty database: row counts and a hash over all event bodies were equal.
+For baseline rollback, retain the original binary, dump and keyring. Run them
+only with external ingress and egress blocked and give the operator a separate
+database credential. Keep old credentials disabled on the candidate database.
+Any future serving cutover requires new authorization, generation and evidence
+review. The workspace's portable configuration rollback runs independently.
 
 ## Upgrade
 
-1. Read the release notes.
-2. Make a backup.
-3. Get the new version and start it:
-   ```sh
-   git pull
-   docker compose up -d --build
-   ```
+Read the release notes, back up PostgreSQL and retain the matching encryption
+keys and server binary. For a supported baseline before the execution fence,
+follow the signed [quiesced cutover](configuration.md#quiesced-execution-cutover)
+procedure. For a restore or a change of primary, follow the
+[recovery procedure](#restore-and-live-promotion) before starting the API or
+worker. A baseline rollback runs inside the external fence.
 
-The server applies database migrations at start. Each migration runs in a transaction.
-An advisory lock makes concurrent starts safe. If a migration fails, the server stops and
-the database keeps the previous schema version.
+An ordinary migration on the same authorized primary uses a transaction and
+an advisory lock. Run `wrongendpoint-server migrate` to apply it without starting
+a runtime. Then start a candidate process, verify readiness, and start the other
+API and worker replicas.
 
-To apply migrations without starting the server: `wrongendpoint-server migrate`.
-
-Rollback: migrations are forward-only. To go back to an older version, restore the backup
-that you made in step 2.
-
-With more than one server process, stop all processes, start one process of the new
-version, wait until it is ready, then start the others.
+For a fenced deployment using Compose, supply a deployment override with the
+dedicated runtime `WE_DATABASE_URL`, `WE_CUTOVER_GENERATION`, and the primary
+authority file and key settings. Mount the authority directory read-only so
+the runtime observes atomic file replacements. Use a separate migrator invocation
+with its own network access and credential. Keep the network fence and restart
+controls outside the runtime containers.
 
 ## Health and monitoring
 
@@ -194,11 +226,31 @@ Metrics to alert on:
 |---|---|
 | `wrongendpoint_queue_oldest_due_seconds` | High for several minutes. Workers do not keep up, or a destination is down |
 | `wrongendpoint_queue_deliveries{state="dead"}` | It grows. Deliveries need attention |
-| `wrongendpoint_delivery_leases_reaped_total` | It grows. Workers stop during deliveries |
+| `wrongendpoint_cluster_delivery_leases_reaped_total` | It grows. Workers stop during deliveries |
 | `wrongendpoint_ingest_requests_total{result!="accepted"}` | It grows. Senders are rejected |
 | `wrongendpoint_outbound_blocked_total` | It grows. A destination points at a refused address |
 
-The operations page of the application shows the same data for one workspace.
+The protected API scrape publishes PostgreSQL-backed
+`wrongendpoint_cluster_delivery_*` counters and histograms and current
+`wrongendpoint_queue_*` gauges. Use one API replica's cluster series per
+installation. The legacy delivery, HTTP, ingest, Go and process series
+describe the process serving the scrape. Detached workers have a private
+health socket.
+
+Each recorded attempt and terminal delivery transition contributes one sharded
+counter update in the outcome transaction. A late observed result can follow a
+lost transition. Histograms include only observed durations. Empty histograms
+have count and sum zero. An empty due queue has age zero. Compare
+`wrongendpoint_cluster_delivery_metrics_epoch` across scrapes because a new
+installation or signed cutover starts a fresh epoch. Retention preserves
+previously counted outcomes.
+
+Workspace Operations samples delivery attempts independently of performance run
+samples. Its trace lookup returns related IDs within the current workspace
+and caller scopes. Set `WE_OTEL_TRACES_URL` to an installation-approved
+`/v1/traces` URL for optional OTLP/HTTP JSON traces. The exporter applies the
+outbound policy, rejects redirects, bounds the in-memory queue and carries
+locally generated IDs, timing and process role.
 
 Logs are JSON on standard output. Each API response has an `X-Request-Id` header, and the
 same identifier is in the log line and in the error body.
@@ -246,11 +298,11 @@ need the disk space back.
   worker uses one additional connection to hold the janitor lock.
 - Rate limits for ingest and for the API are per process.
 
-## PostgreSQL failover
+## PostgreSQL connection recovery
 
-For a multi-host pgx connection, set `WE_DATABASE_URL` to a DSN with a comma-separated `host` list, corresponding `port` list and `target_session_attrs=read-write`. Keep TLS and password settings appropriate for your installation. Only a promoted writable server is eligible for new connections. A request on an old connection can still fail. Retry safely; do not assume a failed response means a write was not committed.
-
-The [replication test](failure-testing.md#streaming-replica-and-promotion) includes a local primary/standby Compose example and the synchronous standby setting. It does not implement production fencing, election, backups or monitoring.
+Use a direct PostgreSQL endpoint per server. Reconnection on the same primary
+process preserves runtime authority after a socket interruption. Use the signed
+cutover procedure when the primary process or peer changes.
 
 ## Troubleshooting
 

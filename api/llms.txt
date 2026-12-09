@@ -33,6 +33,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - DELETE /auth/sessions/{id} (revoke-session): Revoke a session
 - POST /auth/setup (setup-instance): Create the first instance administrator
 - POST /capture-observers (save-capture-observer): Save a revisioned event observer
+- POST /configuration/git (read-git-configuration): Read portable configuration at a pinned Git commit
 - GET /connector-actions (list-connector-actions): Discover permitted connector action versions
 - GET /connectors (list-connectors): List connector bindings
 - POST /connectors (enroll-connector): Enroll an operator-approved connector binding
@@ -52,6 +53,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /contracts/{id}/observations (list-contract-observations): Read directional findings by evidence source
 - POST /contracts/{id}/preview (preview-contract-event): Validate the visible Inbox request offline
 - POST /contracts/{id}/verify (verify-consumer-contract): Verify a pinned consumer contract against a proven provider
+- GET /correlation/{id} (get-operation-correlation): Trace related workspace operations
 - GET /deliveries (list-deliveries): List deliveries
 - POST /deliveries/recover (bulk-recover-deliveries): Recover selected dead letters without prior attempts
 - GET /deliveries/{id} (get-delivery): Get a delivery with its attempt history
@@ -92,6 +94,9 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /environments (create-environment): Create an environment
 - POST /environments/import-postman (import-postman-environment): Import reviewed Postman environment variables
 - PUT /environments/{id}/client-variables (set-client-environment-variables): Save non-secret HTTP Client variables
+- POST /environments/{id}/configuration/apply (apply-configuration): Apply an approved configuration plan atomically
+- GET /environments/{id}/configuration/history (list-configuration-versions): List retained portable configuration versions
+- POST /environments/{id}/configuration/plan (plan-configuration): Plan portable configuration changes offline
 - POST /environments/{id}/export-postman (export-postman-environment): Export reviewed Postman environment variables
 - DELETE /event-shares/{id} (revoke-capture-share): Revoke an event share
 - GET /event-shares/{id} (get-shared-capture): Read a projected capture by share capability

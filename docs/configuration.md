@@ -125,10 +125,11 @@ tests require a current positive proof.
 
 ### Quiesced execution cutover
 
-Fresh schemas provision the execution tables in one transaction. An existing
-schema can apply compatible migrations through version 19. The ordinary
-`migrate` and `serve` commands stop at that boundary until the signed cutover
-has migrated and activated the installation. Close ingress and egress, stop the old roles and disable
+Fresh schemas provision the execution tables in one transaction. Existing
+baselines at schema versions 14 through 19 require a signed cutover before
+any changes. The signed `close` step applies the migrations needed to record
+the fence and its audit after verifying exclusive access. Close ingress and
+egress, stop the old roles and disable
 automatic restart before cutover. Revoke baseline logins and terminate remaining
 connections. Transfer the application schema and its tables, sequences, and
 functions to a dedicated migrator. The migrator needs `pg_read_all_stats` and permission to execute
@@ -141,7 +142,11 @@ and `activate`, in that order. The trust file contains the external authority's
 base64 Ed25519 public key. Each proof is a JSON object containing base64
 `payload` and `signature`. Sign the exact JSON payload bytes. Include
 `phase`, `generation`, `cluster_id`, `timeline`, `database_oid`, `schema`,
-`migrator`, `baseline_roles`, `runtime_roles`, and `expires_at`. Use matching
+`migrator`, `baseline_roles`, `runtime_roles`, and `expires_at`. The external
+authority sets each of `controls.ingress_closed`, `controls.egress_closed`,
+`controls.baseline_restart_disabled` and
+`controls.outstanding_sends_classified` after verifying it.
+Use matching
 bindings throughout the cutover and an expiry within 15 minutes.
 
 The migration holds previously attempted legacy work whose receiver outcome
@@ -231,3 +236,87 @@ that binding for an endpoint in the same workspace. This verification enables
 route delivery to that endpoint. The sender supplies a one-use envelope tied
 to the target, request bytes, originating actor, and transmission. All sends
 from a capture and its descendants share a finite PostgreSQL allowance.
+
+## Portable environment configuration
+
+Open **Settings → Configuration** or call
+`POST /api/v1/environments/{id}/configuration/plan`. A plan resolves
+destination names and credential metadata in a read-only snapshot. It performs
+no DNS resolution, connection or credential decryption.
+
+Version 1 manages auth profiles and saved read-only REST requests in one
+collection per environment. First provision the destination and the named
+credential in each receiving environment.
+
+```yaml
+version: 1
+auth_profiles:
+  - name: orders
+    credential: Orders credential
+    destination: Orders
+    action: http_client.run
+http_requests:
+  - name: List
+    destination: Orders
+    method: GET
+    auth_profile: orders
+  - name: Probe
+    destination: Orders
+    method: HEAD
+    auth_profile: orders
+```
+
+References are case-sensitive names. JSON carries the same fields. A request
+can omit `auth_profile`. Profiles can be declared for `destination.test`,
+`http_client.run` or `proxy.forward`. Only profiles with the HTTP Client
+action and the same destination can back a saved request in the document.
+A missing, ambiguous or invalid reference rejects the whole plan.
+
+After reviewing its changes and desired document, send the same input, digest
+and approval to `POST /api/v1/environments/{id}/configuration/apply` with an
+`Idempotency-Key`. Retry a lost response with the same key and body for up to
+24 hours. Plan approvals expire in 10 minutes and become stale when the
+configuration or its resolved bindings change. The apply and required audit
+commit together. The history endpoint returns recent versions and accepts
+a `before` version cursor.
+
+For promotion, submit `source_environment_id` and `source_version`.
+The source must still match its current version. Profile credentials
+resolve by name in the target environment. To restore a previous definition,
+submit `source_version` alone. Applying a previous definition creates a new
+version and resolves current references. Removed managed profiles are revoked.
+Runtime artifacts, credential values, approvals, URL literals, request headers,
+bodies, mappings and other workspace resources are outside this format.
+Reviewed legacy resources are available through the portable review export.
+
+### Git synchronization
+
+Configure `WE_GIT_REPOSITORIES` with comma-separated
+`workspace-uuid=https://git.example.test/team/config.git` bindings. Managed
+Git uses an exact allowlisted repository, fully qualified ref, pinned commit
+and regular file path. Fetch and blob reads have size and time limits.
+The runtime uses the existing outbound policy and ignores ambient Git
+rewrites, credentials, hooks and filters. Use a Git-enabled server
+installation, or add `deploy/compose.git.yml` to the standard Compose
+deployment to build the optional Git image.
+
+The CLI can also read a trusted local repository without checkout. Review
+the returned JSON plan before passing it to apply.
+
+```sh
+wrongendpoint configuration plan "$ENVIRONMENT_ID" \
+  --repository https://git.example.test/team/config.git \
+  --ref refs/heads/main --commit "$COMMIT" --path configuration.yaml > review.json
+wrongendpoint configuration apply "$ENVIRONMENT_ID" \
+  --reviewed-plan review.json --idempotency-key "$CHANGE_ID"
+```
+
+Use `--local-repository /absolute/path/to/repository` in place of the remote
+repository and ref for a local read. Keep the short-lived review file private.
+
+### Terraform
+
+The optional provider operates through the same plan and apply endpoints.
+The resource accepts an environment UUID and the reviewed document hash.
+It reads credentials from the provider process environment and opens the
+document from a local directory. [Provider setup and example](../integrations/terraform/README.md)

@@ -1,0 +1,202 @@
+package integration
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/apet97/wrongendpoint/internal/configuration"
+	"github.com/apet97/wrongendpoint/internal/testutil"
+)
+
+const portableFixture = `version: 1
+auth_profiles:
+  - {name: shared, destination: Orders, credential: Receiver, action: http_client.run}
+http_requests:
+  - {name: List, destination: Orders, method: GET, auth_profile: shared}
+  - {name: Probe, destination: Orders, method: HEAD, auth_profile: shared}
+`
+
+const portableSecret = "m10-credential-canary"
+
+func createConfigEnvironment(f *fixture, name string) (env, secret string) {
+	env = f.c.Post("/environments", map[string]string{"name": name}).Want(201).Str("id")
+	secret = f.c.Post("/environment-secrets", map[string]any{"environment_id": env, "name": "Receiver",
+		"auth": map[string]string{"type": "bearer", "token": portableSecret + "-" + name}}).Want(201).Str("id")
+	return
+}
+
+func configBase(env string) string { return "/environments/" + env + "/configuration" }
+
+func reviewedConfig(c *testutil.Client, path string, input map[string]any) map[string]any {
+	r := c.Post(path+"/plan", input).Want(200)
+	body := map[string]any{"digest": r.Str("digest"), "approval": r.Str("approval")}
+	for k, v := range input {
+		body[k] = v
+	}
+	return body
+}
+
+func configApplyClient(c *testutil.Client, key string) *testutil.Client {
+	copy := *c
+	copy.Headers = map[string]string{"Idempotency-Key": key}
+	return &copy
+}
+
+func TestConfigPlanAndAuthProfilePortability(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	sink := newSink(t)
+	f.destination("Orders", sink.URL+"/local-only-query?value="+portableSecret, nil)
+	env, _ := createConfigEnvironment(f, "Sandbox")
+	path := configBase(env)
+	d, err := configuration.Parse(portableFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yaml := f.c.Post(path+"/plan", map[string]string{"document": portableFixture}).Want(200)
+	jsonPlan := f.c.Post(path+"/plan", map[string]string{"document": string(canonical)}).Want(200)
+	if yaml.Str("digest") != jsonPlan.Str("digest") || len(yaml.Map()["changes"].([]any)) != 3 {
+		t.Fatal("equivalent plans disagree")
+	}
+	token := f.c.Post("/tokens", map[string]any{"name": "configuration without resource access", "scopes": []string{"workspace:admin"}}).Want(201).Str("secret")
+	f.c.WithToken(token).Post(path+"/plan", map[string]string{"document": portableFixture}).Want(403)
+	f.c.Post(path+"/plan", map[string]string{"document": strings.Replace(portableFixture, "credential: Receiver", "credential: Missing", 1)}).Want(422)
+	f.c.Post(path+"/plan", map[string]string{"document": strings.Replace(portableFixture, "auth_profile: shared", "auth_profile: List", 1)}).Want(422)
+	body := reviewedConfig(f.c, path, map[string]any{"document": portableFixture})
+	configApplyClient(f.c, "first").Post(path+"/apply", body).Want(200)
+	if countRows(f, `SELECT count(DISTINCT profile_id) FROM client_requests WHERE definition->>'environment_id'=$1`, env) != 1 ||
+		countRows(f, `SELECT count(*) FROM client_requests WHERE definition->>'environment_id'=$1 AND profile_id IS NOT NULL`, env) != 2 {
+		t.Fatal("saved requests did not share one live profile reference")
+	}
+	repeat := f.c.Post(path+"/plan", map[string]string{"document": portableFixture}).Want(200)
+	if len(repeat.Map()["changes"].([]any)) != 0 {
+		t.Fatal("unchanged resource has a nonempty plan")
+	}
+	history := f.c.Get(path + "/history").Want(200)
+	for _, b := range [][]byte{yaml.Raw, history.Raw} {
+		if bytes.Contains(b, []byte(portableSecret)) || bytes.Contains(b, []byte(sink.URL)) {
+			t.Fatal("portable surface exposed installation values")
+		}
+	}
+	if sink.Count() != 0 {
+		t.Fatal("offline plan or apply contacted receiver")
+	}
+}
+
+func TestConfigApplyAtomicAndRetry(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	f.destination("Orders", newSink(t).URL, nil)
+	env, _ := createConfigEnvironment(f, "Sandbox")
+	path := configBase(env)
+	body := reviewedConfig(f.c, path, map[string]any{"document": portableFixture})
+	// Sign an expired review with the fixture's installation key to exercise
+	// the database clock branch independently of invalid-signature handling.
+	expiry := strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
+	actor := f.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+	mac := hmac.New(sha256.New, f.env.Cfg.SecretKey)
+	mac.Write([]byte(strings.Join([]string{"wrongendpoint.configuration.plan.v1", f.c.Workspace, env, actor, body["digest"].(string), expiry}, "\x00")))
+	expired := map[string]any{"document": portableFixture, "digest": body["digest"], "approval": expiry + "." + hex.EncodeToString(mac.Sum(nil))}
+	configApplyClient(f.c, "expired").Post(path+"/apply", expired).Want(409)
+	sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT deny_configuration_audit CHECK(action<>'configuration.apply') NOT VALID`)
+	configApplyClient(f.c, "same").Post(path+"/apply", body).Want(503)
+	if countRows(f, `SELECT count(*) FROM configuration_versions`) != 0 || countRows(f, `SELECT count(*) FROM auth_profiles`) != 0 {
+		t.Fatal("configuration survived mandatory audit failure")
+	}
+	sqlExec(f, `ALTER TABLE audit_log DROP CONSTRAINT deny_configuration_audit`)
+	var concurrent sync.WaitGroup
+	for range 4 {
+		concurrent.Go(func() {
+			configApplyClient(f.c, "same").Post(path+"/apply", body).Want(200)
+		})
+	}
+	concurrent.Wait()
+	recovered := configApplyClient(f.c, "same").Post(path+"/apply", body).Want(200)
+	if recovered.Map()["version"] != float64(1) || countRows(f, `SELECT count(*) FROM audit_log WHERE action='configuration.apply'`) != 1 {
+		t.Fatal("retries did not recover exactly one audited version")
+	}
+	configApplyClient(f.c, "different").Post(path+"/apply", body).Want(409)
+	f.c.Post(path+"/apply", body).Want(http.StatusUnprocessableEntity)
+}
+
+func TestConfigApplyRecoversDiscardedResponse(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	f.destination("Orders", newSink(t).URL, nil)
+	env, _ := createConfigEnvironment(f, "Sandbox")
+	path := configBase(env)
+	body := reviewedConfig(f.c, path, map[string]any{"document": portableFixture})
+	wire, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.env.BaseURL+"/api/v1"+path+"/apply", bytes.NewReader(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "lost-configuration-response")
+	req.Header.Set("X-WrongEndpoint-Workspace", f.c.Workspace)
+	response, err := f.c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if countRows(f, `SELECT count(*) FROM configuration_versions WHERE environment_id=$1`, env) != 1 {
+		t.Fatal("response was lost before commit")
+	}
+	got := configApplyClient(f.c, "lost-configuration-response").Post(path+"/apply", body).Want(200)
+	if got.Map()["version"] != float64(1) || countRows(f, `SELECT count(*) FROM audit_log WHERE action='configuration.apply'`) != 1 {
+		t.Fatal("a discarded response produced a second version or audit")
+	}
+}
+
+func TestConfigurationPromotionAndRollback(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	f.destination("Orders", newSink(t).URL, nil)
+	staging, _ := createConfigEnvironment(f, "Staging")
+	prod, prodSecret := createConfigEnvironment(f, "Production")
+	source, target := configBase(staging), configBase(prod)
+	first := map[string]any{"document": portableFixture}
+	configApplyClient(f.c, "source-1").Post(source+"/apply", reviewedConfig(f.c, source, first)).Want(200)
+	promote := map[string]any{"source_environment_id": staging, "source_version": 1}
+	configApplyClient(f.c, "promote-1").Post(target+"/apply", reviewedConfig(f.c, target, promote)).Want(200)
+	if countRows(f, `SELECT count(*) FROM auth_profiles WHERE environment_id=$1 AND secret_id=$2 AND revoked_at IS NULL`, prod, prodSecret) != 1 {
+		t.Fatal("promotion did not rebind the shared profile in the destination environment")
+	}
+	changed := map[string]any{"document": strings.Replace(portableFixture, "method: HEAD", "method: OPTIONS", 1)}
+	configApplyClient(f.c, "target-2").Post(target+"/apply", reviewedConfig(f.c, target, changed)).Want(200)
+	rollback := map[string]any{"source_version": 1}
+	configApplyClient(f.c, "target-3").Post(target+"/apply", reviewedConfig(f.c, target, rollback)).Want(200)
+	sqlExec(f, `UPDATE client_requests SET definition=jsonb_set(definition,'{method}','"OPTIONS"'),revision=revision+1
+		WHERE definition->>'environment_id'=$1 AND definition->>'name'='Probe'`, staging)
+	f.c.Post(target+"/plan", promote).Want(409)
+	cookieURL, _ := url.Parse(f.env.BaseURL)
+	cookies := f.c.HTTP.Jar.Cookies(cookieURL)
+	f.env.Stop()
+	env := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL})
+	newURL, _ := url.Parse(env.BaseURL)
+	client := env.NewClient()
+	client.Workspace = f.c.Workspace
+	client.HTTP.Jar.SetCookies(newURL, cookies)
+	plan := client.Post(target+"/plan", first).Want(200)
+	if got := plan.Map()["changes"]; !reflect.DeepEqual(got, []any{}) {
+		t.Fatal("the active definition did not survive rollback and restart")
+	}
+	if countRows(&fixture{t: t, env: env, c: client}, `SELECT count(*) FROM client_requests
+		WHERE definition->>'environment_id'=$1 AND definition->>'name'='Probe' AND definition->>'method'='HEAD'`, prod) != 1 {
+		t.Fatal("persisted configuration differs from the rollback version")
+	}
+}

@@ -1,0 +1,8 @@
+services:
+  server:
+    build:
+      target: runtime-git
+    environment:
+      WE_GIT_REPOSITORIES: ${WE_GIT_REPOSITORIES:?configure workspace repository bindings}
+    tmpfs:
+      - /tmp:size=128m,mode=1777

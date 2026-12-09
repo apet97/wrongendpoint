@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"github.com/apet97/wrongendpoint/internal/db"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,7 +23,7 @@ const maintenanceNamespace = `COALESCE(
 func (s *Store) WithJanitorLock(ctx context.Context, fn func(ctx context.Context) error) (bool, error) {
 	// The advisory lock owns its session for the whole pass. The cleanup
 	// queries and transactions still need the application pool.
-	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
+	conn, err := db.ConnectDedicated(ctx, s.Pool)
 	if err != nil {
 		return false, err
 	}
@@ -275,7 +276,7 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 			return run(&c.AuditEntries, `DELETE FROM audit_log WHERE created_at < now() - $1::interval`, auditRetention.String())
 		},
 		func() error {
-			_, err := s.Pool.Exec(ctx, `DELETE FROM installation_audit WHERE created_at < now() - interval '1 year'`)
+			_, err := s.Pool.Exec(ctx, `DELETE FROM installation_audit WHERE action NOT LIKE 'cutover.%' AND created_at < now() - interval '1 year'`)
 			return err
 		},
 		func() error {

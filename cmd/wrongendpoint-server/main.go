@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -34,7 +35,9 @@ Usage:
 Commands:
   serve        Run the server. WE_ROLE selects all (default), api or worker.
   migrate      Apply database migrations and exit.
-  cutover      Close or activate execution using a signed operator fence.
+  cutover      Run a signed operator cutover phase.
+  recovery     Check a closed restore and its keyring without starting runtime roles.
+  cutover-audit Read installation-owned cutover records as the migrator.
   rotate-keys  Activate, rewrap, inspect, or retire encryption keys.
   init         Write a .env file with freshly generated secrets.
   seed         Fill a workspace with the synthetic demo dataset.
@@ -60,6 +63,10 @@ func main() {
 		err = migrate()
 	case "cutover":
 		err = cutover(args)
+	case "recovery":
+		err = recovery(args)
+	case "cutover-audit":
+		err = cutoverAudit(args)
 	case "rotate-keys":
 		err = rotateKeys(args)
 	case "init":
@@ -183,6 +190,71 @@ func cutover(args []string) error {
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
 	return db.ApplyCutover(ctx, conn, raw, pub)
+}
+
+func recovery(args []string) error {
+	if len(args) != 0 {
+		return errors.New("unexpected recovery argument")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	pool, err := db.Connect(ctx, cfg.DatabaseURL, 2)
+	if err != nil {
+		return errors.New("cannot connect with the migrator credential")
+	}
+	defer pool.Close()
+	var authorized bool
+	var generation string
+	if err := pool.QueryRow(ctx, `SELECT phase='closed' AND recovery_required AND migrator=session_user AND current_user=session_user,
+		generation::text FROM execution_cutover`).Scan(&authorized, &generation); err != nil || !authorized {
+		return db.ErrCutoverClosed
+	}
+	box, err := cfg.EncryptionBox()
+	if err != nil {
+		return err
+	}
+	current, expected, err := db.SchemaVersion(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if current == expected {
+		if err := store.New(pool, box, cfg).VerifyRecoveryKeyring(ctx); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"generation": generation, "schema_version": current,
+		"keys_checked": current == expected, "phase": "closed"})
+}
+
+func cutoverAudit(args []string) error {
+	fs := flag.NewFlagSet("cutover-audit", flag.ContinueOnError)
+	gen := fs.String("generation", "", "Cutover generation UUID")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected cutover audit argument")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	conn, err := pgx.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return errors.New("cannot connect with the migrator credential")
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	rows, err := db.CutoverAudit(ctx, conn, *gen)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(rows)
 }
 
 func signedProofFiles(proofPath, keyPath string) ([]byte, ed25519.PublicKey, error) {
