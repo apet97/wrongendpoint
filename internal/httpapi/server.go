@@ -296,17 +296,23 @@ func (s *Server) metricsHandler() http.Handler {
 
 type statusWriter struct {
 	http.ResponseWriter
-	status        int
-	sandbox       bool
-	proxyTrailers bool
+	status       int
+	sandbox      bool
+	proxyFraming bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
 	if w.sandbox {
-		trailers := w.Header().Values("Trailer")
-		ingest.ProtectResponse(w.Header())
-		if w.proxyTrailers && len(trailers) > 0 {
-			w.Header()["Trailer"] = trailers
+		headers := w.Header()
+		trailers, length := headers.Values("Trailer"), headers.Get("Content-Length")
+		ingest.ProtectResponse(headers)
+		if w.proxyFraming {
+			if len(trailers) > 0 {
+				headers["Trailer"] = trailers
+			}
+			if length != "" {
+				headers.Set("Content-Length", length)
+			}
 		}
 	}
 	if w.status == 0 {
@@ -404,7 +410,7 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 			info.DataCredentials, info.OmittedHeaders = credentials, omitted
 		}
 		sw.sandbox = p.Response == "sandbox"
-		sw.proxyTrailers = p == proxyPolicy
+		sw.proxyFraming = p == proxyPolicy
 		info.UserAgent = r.UserAgent()
 		r = r.WithContext(context.WithValue(r.Context(), infoKey, info))
 		if !sw.sandbox {

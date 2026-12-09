@@ -35,9 +35,12 @@ type Service struct {
 	usage    *ingest.UsageTracker
 	log      *slog.Logger
 
-	mu      sync.RWMutex
-	byToken map[string]*mockConfig
-	misses  map[string]time.Time
+	mu             sync.RWMutex
+	byToken        map[string]*mockConfig
+	misses         map[string]time.Time
+	compiled       map[mockRuleKey]*mockRuleSet
+	compiledWeight int64
+	compiler       chan struct{}
 }
 
 type mockConfig struct {
@@ -48,7 +51,8 @@ type mockConfig struct {
 
 func New(cfg *config.Config, st *store.Store, notifier *live.Notifier, usage *ingest.UsageTracker, log *slog.Logger) *Service {
 	return &Service{cfg: cfg, store: st, notifier: notifier, usage: usage, log: log.With("component", "mock"),
-		byToken: map[string]*mockConfig{}, misses: map[string]time.Time{}}
+		byToken: map[string]*mockConfig{}, misses: map[string]time.Time{},
+		compiled: map[mockRuleKey]*mockRuleSet{}, compiler: make(chan struct{}, 1)}
 }
 
 const configTTL = 30 * time.Second
@@ -81,7 +85,7 @@ func (s *Service) config(ctx context.Context, token string) (*mockConfig, error)
 	if missed && now.Before(missUntil) {
 		return nil, errUnknownMock
 	}
-	m, err := s.store.ServeMockByToken(ctx, token)
+	m, err := s.store.ServeMockByToken(ctx, token, false)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if errors.Is(err, store.ErrNotFound) {
@@ -158,12 +162,11 @@ func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest
 	var event *store.EventRow
 	var authorityErr error
 	var current *store.ServeMock
-	err := s.store.Atomic(ctx, func(txCtx context.Context) error {
-		if _, err := s.store.LockMock(txCtx, c.WorkspaceID, c.ID); err != nil {
-			return err
-		}
+	selectCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	selectResponse := func(txCtx context.Context) error {
 		var err error
-		current, err = s.store.ServeMockByToken(txCtx, token)
+		current, err = s.store.ServeMockByToken(txCtx, token, true)
 		if err != nil {
 			return err
 		}
@@ -178,23 +181,24 @@ func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest
 		if resp != nil {
 			return nil
 		}
+		compiled := s.cachedRules(rulesKey(current))
+		if compiled == nil {
+			return errMockSnapshot
+		}
 		if authorize != nil {
 			authorityErr = authorize()
 			if authorityErr != nil {
 				return authorityErr
 			}
 		}
-		env, err := s.store.MockEnvironment(txCtx, c.WorkspaceID, c.ID, current.EnvironmentID)
+		env, err := s.store.LockMockEnvironment(txCtx, current.WorkspaceID, current.ID, current.EnvironmentID)
 		if err != nil {
 			return err
 		}
-		rows, err := s.store.ListMockRules(txCtx, c.WorkspaceID, c.ID)
-		if err != nil {
-			return err
-		}
+
 		evalCtx, cancel := context.WithTimeout(txCtx, time.Second)
 		defer cancel()
-		resp, event, err = s.serve(evalCtx, req, current, env, rows)
+		resp, event, err = s.serve(evalCtx, req, current, env, compiled)
 		if err == nil && event != nil && current.RecordRequests &&
 			s.usage.Allow(txCtx, current.WorkspaceID, current.WsMaxEvents, current.WsMaxStorage, len(event.Body)) {
 			if captureErr := s.store.InsertEventWithDeliveries(txCtx, event, nil); captureErr == nil {
@@ -204,7 +208,17 @@ func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest
 			}
 		}
 		return err
-	})
+	}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		err = s.store.Atomic(selectCtx, selectResponse)
+		if !errors.Is(err, errMockSnapshot) || attempt == 2 {
+			break
+		}
+		if err = s.loadRules(selectCtx, current); err != nil {
+			break
+		}
+	}
 	if authorityErr != nil {
 		return nil, authorityErr
 	}
@@ -227,24 +241,7 @@ func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest
 	return resp, nil
 }
 
-func (s *Service) serve(ctx context.Context, req *ingest.Request, c *store.ServeMock, env *store.MockEnvironment, rows []api.MockRule) (*Response, *store.EventRow, error) {
-	var compiled []*compiledRule
-	for _, row := range rows {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		if !row.Enabled {
-			continue
-		}
-		rule, err := compileRuleProfile(row, c.Profile)
-		if err != nil {
-			s.log.Warn("mock rule does not compile; rule skipped", "rule_id", row.ID)
-			continue
-		}
-		compiled = append(compiled, rule)
-	}
-	sortRules(compiled)
-
+func (s *Service) serve(ctx context.Context, req *ingest.Request, c *store.ServeMock, env *store.MockEnvironment, compiled *mockRuleSet) (*Response, *store.EventRow, error) {
 	now := time.Now().UTC()
 	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID}
 	ev.ID = ids.New()
@@ -274,7 +271,7 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *store.Serve
 	if strict {
 		in.EventID, in.ReceivedAt = env.PinnedID, env.PinnedClock
 	}
-	rule, _ := resolveWhen(ctx, compiled, in, func(rule *compiledRule) bool {
+	rule, _ := resolveWhen(ctx, compiled.compiled, in, func(rule *compiledRule) bool {
 		if strict {
 			in.Pinned = map[string]any{"id": env.PinnedID, "clock": env.PinnedClock.UTC().Format(time.RFC3339Nano),
 				"seed": int64(env.Seed), "draw": mockDraw(env.Seed, env.Sequences[rule.ID])}
@@ -296,20 +293,14 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *store.Serve
 		if rendered {
 			count := hit + 1
 			// Prune deleted rules and renamed scenarios whenever we persist state.
-			activeRules, activeScenarios := map[string]bool{}, map[string]bool{}
-			for _, row := range rows {
-				activeRules[row.ID] = true
-				if row.Transition != nil {
-					activeScenarios[row.Transition.Scenario] = true
-				}
-			}
+
 			for id := range env.Sequences {
-				if !activeRules[id] {
+				if !compiled.rules[id] {
 					delete(env.Sequences, id)
 				}
 			}
 			for name := range env.Scenarios {
-				if !activeScenarios[name] {
+				if !compiled.scenarios[name] {
 					delete(env.Scenarios, name)
 				}
 			}

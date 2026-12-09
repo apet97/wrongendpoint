@@ -23,7 +23,7 @@ func (s *Server) finishMock(m *api.Mock) *api.Mock {
 	return m
 }
 
-func validateMockRule(r *api.MockRule, profile string) error {
+func validateMockRule(r *api.MockRule, profile string, newResponses bool) error {
 	if r.Method == "" {
 		r.Method = "*"
 	}
@@ -39,6 +39,11 @@ func validateMockRule(r *api.MockRule, profile string) error {
 		}
 		if r.Responses[i].Fault == "none" {
 			r.Responses[i].Fault = ""
+		}
+	}
+	if newResponses {
+		if err := mock.NormalizeResponseHeaders(r); err != nil {
+			return errInvalid("responses", err.Error())
 		}
 	}
 	if err := mock.ValidateRuleProfile(*r, profile); err != nil {
@@ -222,7 +227,7 @@ func (s *Server) registerMocks() {
 			if b.Conditions != nil {
 				r.Conditions = *b.Conditions
 			}
-			if err := validateMockRule(r, m.Profile); err != nil {
+			if err := validateMockRule(r, m.Profile, true); err != nil {
 				return nil, err
 			}
 			created, err := s.store.CreateMockRule(ctx, s.store.DB(ctx), ws, r)
@@ -291,7 +296,7 @@ func (s *Server) registerMocks() {
 			if b.Transition != nil || b.ClearTransition {
 				r.Transition = b.Transition
 			}
-			if err := validateMockRule(r, m.Profile); err != nil {
+			if err := validateMockRule(r, m.Profile, b.Responses != nil); err != nil {
 				return nil, err
 			}
 			updated, err := s.store.UpdateMockRule(ctx, ws, r, b)
@@ -345,7 +350,7 @@ func (s *Server) registerMocks() {
 				for i := range imported {
 					r := imported[i]
 					r.MockID = in.ID
-					if err := validateMockRule(&r, m.Profile); err != nil {
+					if err := validateMockRule(&r, m.Profile, true); err != nil {
 						warnings = append(warnings, r.Method+" "+r.Path+" skipped: "+err.Error())
 						continue
 					}

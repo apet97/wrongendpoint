@@ -605,7 +605,7 @@ type Replay struct {
 }
 
 type MockResponse struct {
-	Status   int               `json:"status" minimum:"100" maximum:"599"`
+	Status   int               `json:"status" minimum:"100" maximum:"599" doc:"New rules require a final status of 200–599. Existing definitions may retain informational statuses."`
 	Headers  map[string]string `json:"headers,omitempty"`
 	Body     string            `json:"body,omitempty" maxLength:"262144" doc:"Response body text."`
 	JSON     any               `json:"json,omitempty" doc:"JSON response body. String values may contain {{ expression }} placeholders when template is true. Mutually exclusive with body."`
@@ -622,6 +622,7 @@ type MockTransition struct {
 }
 
 type MockRule struct {
+	Revision     int64            `json:"revision" doc:"Configuration revision for conditional edits. Traffic and reset leave it unchanged."`
 	ID           string           `json:"id" format:"uuid"`
 	MockID       string           `json:"mock_id" format:"uuid"`
 	Name         string           `json:"name"`

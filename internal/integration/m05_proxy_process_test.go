@@ -20,6 +20,15 @@ import (
 )
 
 func TestProxyPostAcceptCrash(t *testing.T) {
+	testProxyProcessLoss(t, false)
+}
+
+func TestProxyPostAcceptCrashAfterUpstreamSettlement(t *testing.T) {
+	testProxyProcessLoss(t, true)
+}
+
+func testProxyProcessLoss(t *testing.T, settled bool) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("requires a separately launched API process")
 	}
@@ -36,10 +45,15 @@ func TestProxyPostAcceptCrash(t *testing.T) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		sends.Add(1)
 		accepted <- r.Header.Clone()
+		if settled {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, "completed upstream")
+			return
+		}
 		<-r.Context().Done()
 	})
-	route := createProxy(f, api.ProxySettings{DestinationID: destination})
-	token := proxyToken(f, "proxy:forward", "proxy:raw")
+	route := createProxy(f, api.ProxySettings{DestinationID: destination, DelayMs: 2000})
+	token := proxyToken(f, "proxy:forward", "proxy:raw", "proxy:mutate")
 
 	bin := filepath.Join(t.TempDir(), "wrongendpoint-server")
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../cmd/wrongendpoint-server").CombinedOutput(); err != nil {
@@ -85,7 +99,11 @@ func TestProxyPostAcceptCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, v := range proxyHeaders(token, key, "raw") {
+	options := []string{"raw"}
+	if settled {
+		options = append(options, "mutate")
+	}
+	for k, v := range proxyHeaders(token, key, options...) {
 		req.Header.Set(k, v)
 	}
 	req.Header.Set("X-Idempotency-Key", "untrusted replay claim")
@@ -106,7 +124,15 @@ func TestProxyPostAcceptCrash(t *testing.T) {
 		t.Fatal("independent receiver did not observe the physical send")
 	}
 	effect := wire.Get("X-Wrongendpoint-Effect-Id")
-	if effect == "" || countRows(f, `SELECT count(*) FROM proxy_exchanges WHERE id=$1 AND upstream_state='pending'`, effect) != 1 {
+	if effect == "" {
+		t.Fatal("receiver accepted before a durable exchange")
+	}
+	if settled {
+		testutil.Eventually(t, 2*time.Second, "settlement before client observation", func() bool {
+			return countRows(f, `SELECT count(*) FROM proxy_exchanges x JOIN deliveries d USING(workspace_id,id)
+				WHERE x.id=$1 AND x.upstream_state='complete' AND x.client_state='pending' AND d.completed_at IS NOT NULL`, effect) == 1
+		})
+	} else if countRows(f, `SELECT count(*) FROM proxy_exchanges WHERE id=$1 AND upstream_state='pending'`, effect) != 1 {
 		t.Fatal("receiver accepted before a durable pending exchange")
 	}
 	if err := proc.Process.Kill(); err != nil {
@@ -115,6 +141,23 @@ func TestProxyPostAcceptCrash(t *testing.T) {
 	_ = proc.Wait()
 	if err := <-done; err == nil {
 		t.Fatal("the terminated API replied after the upstream acceptance")
+	}
+	if settled {
+		sqlExec(f, `UPDATE proxy_exchanges SET expires_at=now()-interval '1 hour' WHERE id=$1`, effect)
+		sqlExec(f, `UPDATE deliveries SET completed_at=now()-interval '25 hours' WHERE id=$1`, effect)
+		sqlExec(f, `UPDATE idempotency_keys SET created_at=now()-interval '25 hours',finished_at=now()-interval '25 hours' WHERE effect_id=$1`, effect)
+		if _, err := f.env.App.Store.Housekeeping(t.Context(), 72*time.Hour, 72*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		f.c.Post("/proxy/exchanges/"+effect+"/reveal", nil).Want(404)
+		headers := proxyHeaders(token, key, options...)
+		retry, _ := raw(t, "POST", route.Str("url"), body, headers)
+		conflict, _ := raw(t, "POST", route.Str("url"), []byte("changed"), headers)
+		if retry.StatusCode != 202 || proxyOperation(retry) != effect || conflict.StatusCode != 409 || sends.Load() != 1 ||
+			countRows(f, `SELECT count(*) FROM delivery_attempts WHERE delivery_id=$1 AND transmission_reserved_at IS NOT NULL`, effect) != 1 {
+			t.Fatal("cleanup allowed a second send after losing the client response")
+		}
+		return
 	}
 	sqlExec(f, `UPDATE deliveries SET lease_expires_at=now()-interval '1 second' WHERE id=$1`, effect)
 	reaped, err := f.env.App.Store.ReapExpiredLeases(t.Context(), 10)

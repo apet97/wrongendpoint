@@ -157,7 +157,7 @@ function RuleEditor({ mockId, profile, rule: initial, onClose }: { mockId: strin
           </div>
           <div className="panel-body col">
             <div className="form-grid">
-              <Field label="Status">{(id) => <input id={id} className="input" type="number" min={100} max={599} value={r.status} onChange={(e) => setResp(i, { status: Number(e.target.value) })} />}</Field>
+              <Field label="Status">{(id) => <input id={id} className="input" type="number" min={200} max={599} value={r.status} onChange={(e) => setResp(i, { status: Number(e.target.value) })} />}</Field>
               <Field label="Latency (ms)">{(id) => <input id={id} className="input" type="number" min={0} max={30000} value={r.delay_ms} onChange={(e) => setResp(i, { delay_ms: Number(e.target.value) })} />}</Field>
               <Field label="Fault">
                 {(id) => (

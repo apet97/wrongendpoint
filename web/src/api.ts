@@ -77,7 +77,11 @@ export async function call<M extends HttpMethod, P extends PathsWith<M>>(method:
   if (!ifMatch) {
     const response = await api.send('get', api.url(path, init.path as Record<string, unknown>), undefined);
     const latest: unknown = await response.json();
-    if (replaceEqualDeep(baseline, latest) !== baseline) {
+    const same = path === '/mocks/{id}/rules/{rule_id}' && latest !== null && typeof latest === 'object' &&
+      'revision' in latest && 'revision' in baseline
+      ? latest.revision === baseline.revision
+      : replaceEqualDeep(baseline, latest) === baseline;
+    if (!same) {
       stale();
       throw new Error('Changed by someone else. Reload before saving.');
     }

@@ -206,6 +206,8 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
                           AND (d.completed_at IS NULL OR d.completed_at>=now()-interval '24 hours')))
                     AND (effect_id IS NULL OR NOT EXISTS (SELECT FROM deliveries e WHERE (e.workspace_id,e.id)=(k.workspace_id,k.effect_id) AND
 						  (e.completed_at IS NULL OR e.completed_at >= now()-interval '24 hours')))
+					AND NOT EXISTS (SELECT FROM proxy_exchanges x WHERE (x.workspace_id,x.id)=(k.workspace_id,k.effect_id)
+						AND x.parent_id IS NULL AND (x.client_confirmed_at IS NULL OR x.client_confirmed_at>=now()-interval '24 hours'))
 					AND (replay_id IS NULL OR NOT EXISTS (
 						SELECT 1 FROM deliveries d WHERE d.workspace_id=k.workspace_id AND d.replay_id=k.replay_id
 						  AND (d.completed_at IS NULL OR d.completed_at >= now() - interval '24 hours')))`)

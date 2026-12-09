@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"slices"
@@ -25,7 +26,7 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-func proxyReceiver(t *testing.T, f *fixture, peer http.HandlerFunc) (string, string) {
+func proxyReceiver(t *testing.T, f *fixture, peer http.HandlerFunc, options ...map[string]any) (string, string) {
 	t.Helper()
 	var proof atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +38,11 @@ func proxyReceiver(t *testing.T, f *fixture, peer http.HandlerFunc) (string, str
 		peer(w, r)
 	}))
 	t.Cleanup(server.Close)
-	d := f.destination("Proxy receiver", server.URL+"/exact?pin=1", nil)
+	var settings map[string]any
+	if len(options) > 0 {
+		settings = options[0]
+	}
+	d := f.destination("Proxy receiver", server.URL+"/exact?pin=1", settings)
 	path := "/destinations/" + d
 	proof.Store(f.c.Get(path).Want(200).Str("verification_code"))
 	if got := f.c.Post(path+"/verify", nil).Want(200).Str("method"); got != "challenge" {
@@ -123,7 +128,7 @@ func TestRecordingProxyPersistsBeforeReceiver(t *testing.T) {
 	}
 	id := proxyOperation(resp)
 	receipt := f.c.Get("/proxy/exchanges/" + id).Want(200)
-	if receipt.Str("client_state") != "complete" || receipt.Str("upstream_state") != "complete" || receipt.Str("client_outcome") != "raw" ||
+	if receipt.Str("client_state") != "unknown" || receipt.Map()["client_body_flushed"] != true || receipt.Str("upstream_state") != "complete" || receipt.Str("client_outcome") != "raw" ||
 		bytes.Contains(receipt.Raw, []byte("upstream body")) {
 		t.Fatalf("unexpected receipt %s", receipt.Raw)
 	}
@@ -366,7 +371,10 @@ func TestProxyWireRetry(t *testing.T) {
 		peer   string
 		header http.Header
 	}, 8)
-	d, _ := proxyReceiver(t, f, func(w http.ResponseWriter, r *http.Request) {
+	// The approved receiver is a gateway with its own pooled connection to
+	// the final receiver. Lose the actual response on that reused connection
+	// while the API continues to enforce a fresh send to the approved peer.
+	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		observed <- struct {
 			peer   string
@@ -382,17 +390,72 @@ func TestProxyWireRetry(t *testing.T) {
 			return
 		}
 		conn.Close()
+	}))
+	defer final.Close()
+	origin, _ := url.Parse(final.URL)
+	relay := httputil.NewSingleHostReverseProxy(origin)
+	pool := &http.Transport{}
+	defer pool.CloseIdleConnections()
+	relay.Transport = pool
+	relay.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}
+	hops := make(chan string, 4)
+	d, _ := proxyReceiver(t, f, func(w http.ResponseWriter, r *http.Request) {
+		hops <- r.RemoteAddr
+		relay.ServeHTTP(w, r)
 	})
 	route := createProxy(f, api.ProxySettings{DestinationID: d})
 	token := proxyToken(f, "proxy:forward", "proxy:raw")
-	raw(t, "POST", route.Str("url"), nil, proxyHeaders(token, "prime", "raw"))
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
+	send := func(key string) (*http.Response, bool) {
+		t.Helper()
+		var reused atomic.Bool
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			reused.Store(info.Reused)
+		}})
+		req, err := http.NewRequestWithContext(ctx, "POST", route.Str("url"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range proxyHeaders(token, key, "raw") {
+			req.Header.Set(k, v)
+		}
+		req.Header.Set("X-Idempotency-Key", "caller claims replayable")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, reused.Load()
+	}
+	if prime, _ := send("prime"); prime.StatusCode != 204 {
+		t.Fatalf("could not prime the reused connection: HTTP %d", prime.StatusCode)
+	}
 	first := <-observed
-	h := proxyHeaders(token, "wire-unsafe", "raw")
-	h["X-Idempotency-Key"] = "caller claims replayable"
-	r, _ := raw(t, "POST", route.Str("url"), nil, h)
+	firstHop := <-hops
+	r, reused := send("wire-unsafe")
+	if !reused {
+		t.Fatal("the response-loss request did not use the primed client connection")
+	}
+	if r.StatusCode != 502 {
+		t.Fatalf("lost upstream response returned HTTP %d", r.StatusCode)
+	}
 	second := <-observed
-	if first.peer == second.peer || sends.Load() != 2 || second.header.Get("X-Idempotency-Key") != "" || r.StatusCode != 502 {
-		t.Fatal("transport reused a possibly replayable connection or exposed its failure")
+	secondHop := <-hops
+	if first.peer != second.peer || firstHop == secondHop || sends.Load() != 2 || second.header.Get("X-Idempotency-Key") != "" {
+		t.Fatal("the gateway reuse, fresh proxy sends or exactly-once receiver observation failed")
 	}
 	effect := proxyOperation(r)
 	verifyHeldProxy(t, f, effect, second.header, route.Str("url"), token, "wire-unsafe", nil, 2, &sends, nil)

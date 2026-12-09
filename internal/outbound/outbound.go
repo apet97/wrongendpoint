@@ -418,17 +418,18 @@ type Request struct {
 }
 
 type Response struct {
-	CloseCode     int
-	Frames        []Frame
-	Termination   string
-	Trailers      [][2]string
-	Status        int
-	Headers       [][2]string
-	Body          []byte
-	Truncated     bool
-	OmittedFields int
-	RemoteAddr    string
-	Duration      time.Duration
+	CloseCode        int
+	Frames           []Frame
+	Termination      string
+	Trailers         [][2]string
+	Status           int
+	Headers          [][2]string
+	Body             []byte
+	Truncated        bool
+	OmittedFields    int
+	ConnectionFields map[string]bool
+	RemoteAddr       string
+	Duration         time.Duration
 }
 
 const (
@@ -493,6 +494,18 @@ var hopHeaders = map[string]bool{
 	"Connection": true, "Proxy-Connection": true, "Keep-Alive": true, "Proxy-Authenticate": true,
 	"Proxy-Authorization": true, "Te": true, "Trailer": true, "Transfer-Encoding": true, "Upgrade": true,
 	"Host": true, "Content-Length": true, "Expect": true,
+}
+
+// ConnectionFields identifies hop-specific nominations before bounded
+// observation can omit the Connection header itself.
+func ConnectionFields(h http.Header) map[string]bool {
+	names := make(map[string]bool)
+	for _, line := range h.Values("Connection") {
+		for name := range strings.SplitSeq(line, ",") {
+			names[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+		}
+	}
+	return names
 }
 
 func IsHopHeader(name string) bool { return hopHeaders[http.CanonicalHeaderKey(name)] }
@@ -572,6 +585,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	defer resp.Body.Close()
 
 	out := &Response{Status: resp.StatusCode, RemoteAddr: remote}
+	if req.CapturePartial {
+		out.ConnectionFields = ConnectionFields(resp.Header)
+	}
 	var partial error
 	if req.Mode == "sse" && resp.StatusCode == http.StatusOK {
 		contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))

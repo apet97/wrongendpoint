@@ -2615,37 +2615,37 @@ export interface paths {
         };
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         get: operations["forward-proxy-get"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         put: operations["forward-proxy-put"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         post: operations["forward-proxy-post"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         delete: operations["forward-proxy-delete"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         options: operations["forward-proxy-options"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         head: operations["forward-proxy-head"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         patch: operations["forward-proxy-patch"];
         trace?: never;
@@ -5529,7 +5529,10 @@ export interface components {
             };
             /** @description JSON response body. String values may contain {{ expression }} placeholders when template is true. Mutually exclusive with body. */
             json?: unknown;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description New rules require a final status of 200–599. Existing definitions may retain informational statuses.
+             */
             status: number;
             /** @description Render {{ expression }} placeholders in body, json and header values. */
             template?: boolean;
@@ -5556,6 +5559,11 @@ export interface components {
              */
             priority: number;
             responses: components["schemas"]["MockResponse"][] | null;
+            /**
+             * Format: int64
+             * @description Configuration revision for conditional edits. Traffic and reset leave it unchanged.
+             */
+            revision: number;
             /** @enum {string} */
             sequence_mode: "cycle" | "hold_last" | "random";
             transition?: components["schemas"]["MockTransition"];
@@ -5928,16 +5936,20 @@ export interface components {
             profile_revision?: number;
             /** @description Base64-encoded bytes. */
             request_body: string;
+            request_body_omitted: boolean;
             /** @description Permitted request fields before credential injection. */
             request_headers: components["schemas"]["Header"][] | null;
             upstream?: components["schemas"]["ProxyWireResponse"];
             url: string;
         };
         ProxyExchange: {
+            /** @description The server flushed status and body. HTTP trailer completion may still be unknown. */
+            client_body_flushed: boolean;
             /** @enum {string} */
             client_outcome?: "accepted" | "raw" | "override" | "fault" | "unavailable" | "audit_error" | "cancelled";
             /** @enum {string} */
             client_state: "pending" | "unknown" | "complete" | "incomplete" | "not_applicable";
+            evidence_available: boolean;
             /** Format: uuid */
             id: string;
             mirror_requested: boolean;
@@ -5959,6 +5971,10 @@ export interface components {
             body: string;
             /** Format: int64 */
             status: number;
+        };
+        ProxyReceipt: {
+            /** Format: uuid */
+            operation_id: string;
         };
         ProxyRoute: {
             /** Format: int64 */
@@ -6016,6 +6032,7 @@ export interface components {
         ProxyWireResponse: {
             /** @description Base64-encoded bytes. */
             body: string;
+            body_omitted: boolean;
             headers: components["schemas"]["Header"][] | null;
             incomplete: boolean;
             /** Format: int64 */
@@ -13040,14 +13057,18 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Local acceptance or a previously bound receipt. */
+            /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
                 headers: {
                     /** @description Durable exchange and effect identifier. */
                     "X-WrongEndpoint-Operation-Id"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "*/*": string;
+                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "text/plain": string;
+                };
             };
             /** @description A permitted receiver response, a local override, or a problem details response. */
             default: {
@@ -13085,14 +13106,18 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Local acceptance or a previously bound receipt. */
+            /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
                 headers: {
                     /** @description Durable exchange and effect identifier. */
                     "X-WrongEndpoint-Operation-Id"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "*/*": string;
+                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "text/plain": string;
+                };
             };
             /** @description A permitted receiver response, a local override, or a problem details response. */
             default: {
@@ -13130,14 +13155,18 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Local acceptance or a previously bound receipt. */
+            /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
                 headers: {
                     /** @description Durable exchange and effect identifier. */
                     "X-WrongEndpoint-Operation-Id"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "*/*": string;
+                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "text/plain": string;
+                };
             };
             /** @description A permitted receiver response, a local override, or a problem details response. */
             default: {
@@ -13175,14 +13204,18 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Local acceptance or a previously bound receipt. */
+            /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
                 headers: {
                     /** @description Durable exchange and effect identifier. */
                     "X-WrongEndpoint-Operation-Id"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "*/*": string;
+                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "text/plain": string;
+                };
             };
             /** @description A permitted receiver response, a local override, or a problem details response. */
             default: {
@@ -13220,14 +13253,18 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Local acceptance or a previously bound receipt. */
+            /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
                 headers: {
                     /** @description Durable exchange and effect identifier. */
                     "X-WrongEndpoint-Operation-Id"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "*/*": string;
+                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "text/plain": string;
+                };
             };
             /** @description A permitted receiver response, a local override, or a problem details response. */
             default: {
@@ -13261,7 +13298,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Local acceptance or a previously bound receipt. */
+            /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
                 headers: {
                     /** @description Durable exchange and effect identifier. */
@@ -13277,9 +13314,7 @@ export interface operations {
                     "X-WrongEndpoint-Operation-Id"?: string;
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/octet-stream": string;
-                };
+                content?: never;
             };
         };
     };
@@ -13306,14 +13341,18 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Local acceptance or a previously bound receipt. */
+            /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
                 headers: {
                     /** @description Durable exchange and effect identifier. */
                     "X-WrongEndpoint-Operation-Id"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "*/*": string;
+                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "text/plain": string;
+                };
             };
             /** @description A permitted receiver response, a local override, or a problem details response. */
             default: {

@@ -33,6 +33,13 @@ test('mock fixtures and recorded proxy exchanges survive reload', async ({ page,
   await dialog.getByLabel('Next state').fill('paid');
   await dialog.getByRole('button', { name: 'Add rule' }).click();
   await expect(dialog).toBeHidden();
+  await page.getByRole('button', { name: 'Edit rule POST /orders' }).click();
+  await dialog.getByLabel('Name (optional)', { exact: true }).fill('Checkout progression');
+  const mockId = new URL(page.url()).pathname.split('/')[3]!;
+  const defaultMock = await (await page.request.get('/api/v1/mocks/' + mockId, { headers })).json();
+  expect((await page.request.post(defaultMock.url + '/orders')).status()).toBe(200);
+  await dialog.getByRole('button', { name: 'Save rule' }).click();
+  await expect(dialog).toBeHidden();
   await page.getByRole('button', { name: 'Export OpenAPI' }).click();
   await expect(dialog.getByText('"/orders"', { exact: false })).toBeVisible();
   await page.keyboard.press('Escape');

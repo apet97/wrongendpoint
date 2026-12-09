@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,12 +40,7 @@ func proxyRequestHeader(name string) bool {
 }
 
 func proxyRequestHeaders(headers http.Header, credentials config.DataCredentials) ([]api.Header, int, error) {
-	connection := map[string]bool{}
-	for _, line := range headers.Values("Connection") {
-		for name := range strings.SplitSeq(line, ",") {
-			connection[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
-		}
-	}
+	connection := outbound.ConnectionFields(headers)
 	var result []api.Header
 	size, omitted := 0, 0
 	for _, name := range slices.Sorted(maps.Keys(headers)) {
@@ -93,6 +89,10 @@ func proxyOptions(r *http.Request, p *auth.Principal) (store.ProxyDispatch, erro
 }
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
+	received := time.Now()
+	workLimit, writeLimit := received.Add(70*time.Second), received.Add(85*time.Second)
+	workContext, stopWork := context.WithDeadline(r.Context(), workLimit)
+	defer stopWork()
 	fail := func(err error) {
 		var apiErr *Error
 		if !errors.As(s.mapStoreErr(err, "The proxy exchange"), &apiErr) {
@@ -108,7 +108,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		fail(newError(http.StatusUnauthorized, "invalid_token", "Supply a workspace API token."))
 		return
 	}
-	p, apiErr := s.authenticate(r, true, false)
+	p, apiErr := s.authenticate(r.WithContext(workContext), true, false)
 	if apiErr != nil {
 		fail(apiErr)
 		return
@@ -181,16 +181,17 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}{r.Method, headers, body, options})
 	hash := sha256.Sum256(append(start.RequestHash, content...))
 	start.RequestHash = hash[:]
-	prior, err := s.store.LookupSynchronousStart(ctx, start.StartIdentity)
+	preflight := context.WithValue(workContext, principalKey, p)
+	prior, err := s.store.LookupSynchronousStart(preflight, start.StartIdentity)
 	if err != nil {
 		fail(err)
 		return
 	}
 	if prior != nil {
-		writeProxyReceipt(w, prior.ID)
+		s.writeProxyReceipt(ctx, w, r, p.WorkspaceID, prior.ID)
 		return
 	}
-	route, err := s.store.ProxyRoute(ctx, p.WorkspaceID, path, false)
+	route, err := s.store.ProxyRoute(preflight, p.WorkspaceID, path, false)
 	if err != nil {
 		fail(err)
 		return
@@ -208,7 +209,20 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		fail(errForbidden("The receiver credential requires auth-profiles:use."))
 		return
 	}
-	result, evidence, err := s.runProxy(ctx, start, route, options, input, credentials)
+	destination, err := s.proxyDestination(preflight, p.WorkspaceID, route.DestinationID, input.Method)
+	if err != nil {
+		fail(err)
+		return
+	}
+	// The primary's timeout also bounds the combined wire work. The
+	// installation cap leaves time for durable settlement and the client write.
+	workUntil := time.Now().Add(time.Duration(destination.TimeoutMs) * time.Millisecond)
+	if workLimit.Before(workUntil) {
+		workUntil = workLimit
+	}
+	wireCtx, stopWire := context.WithDeadline(preflight, workUntil)
+	defer stopWire()
+	result, evidence, err := s.runProxy(wireCtx, start, route, options, input, credentials, destination)
 	if err != nil {
 		fail(err)
 		return
@@ -216,14 +230,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	operation := result.Operation
 	w.Header().Set(proxyOperationHeader, operation.ID)
 	if !result.Dispatched {
-		writeProxyReceipt(w, operation.ID)
+		s.writeProxyReceipt(ctx, w, r, p.WorkspaceID, operation.ID)
 		return
 	}
 
 	// The shadow gets the permitted original body, never a primary credential,
 	// transformation or receiver response. Its parent and budget are checked
 	// in the same transaction as its own independent physical reservation.
-	if options.Mirror && ctx.Err() == nil && result.Operation.Status == "settled" && result.SendError == nil {
+	canShadow := time.Until(workUntil) >= 100*time.Millisecond && wireCtx.Err() == nil
+	if options.Mirror && canShadow && result.Operation.Status == "settled" && result.SendError == nil {
 		shadow := synchronousStart(p, operation.ID, "proxy:mirror", path, false)
 		shadow.Key = "proxy-shadow:" + operation.ID
 		shadowInput := input
@@ -235,18 +250,22 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				shadowInput.OmittedFields++
 			}
 		}
-		_, _, err = s.runProxy(ctx, shadow, route, store.ProxyDispatch{ParentID: operation.ID}, shadowInput, credentials)
+		_, _, err = s.runProxy(wireCtx, shadow, route, store.ProxyDispatch{ParentID: operation.ID}, shadowInput, credentials, nil)
 	}
 	shadowOutcome := ""
 	if options.Mirror {
 		switch {
-		case ctx.Err() != nil || result.Operation.Status != "settled" || result.SendError != nil:
+		case !canShadow || ctx.Err() != nil || result.Operation.Status != "settled" || result.SendError != nil:
 			shadowOutcome = "skipped"
 		case err != nil:
 			shadowOutcome = "blocked"
 		}
 	}
-	choice, reply := proxyReply(route, options, result, credentials)
+	choice, reply := proxyReply(route, options, evidence.Upstream)
+	projectProxyResponse(reply, credentials, nil)
+	if reply != nil && reply.BodyOmitted {
+		choice, reply = "unavailable", proxyLocal(http.StatusBadGateway, "No complete upstream response is available.\n")
+	}
 	if options.Mutate && route.DelayMs > 0 {
 		timer := time.NewTimer(time.Duration(route.DelayMs) * time.Millisecond)
 		defer timer.Stop()
@@ -261,7 +280,11 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	evidence.Client = proxyClientRepresentation(r.Method, reply)
 	// Use the live request for raw authorization and a detached context for
 	// recording a local cancellation. Neither branch writes before commit.
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	saveUntil := time.Now().Add(5 * time.Second)
+	if writeLimit.Before(saveUntil) {
+		saveUntil = writeLimit
+	}
+	saveCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), saveUntil)
 	defer cancel()
 	recordClient := func(txCtx context.Context, choice string) error {
 		if shadowOutcome != "" {
@@ -298,27 +321,29 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	state := "incomplete"
-	if ctx.Err() == nil && reply != nil && writeProxyResponse(w, r, reply) {
-		state = "complete"
-	}
+	_ = http.NewResponseController(w).SetWriteDeadline(writeLimit)
+	flushed := ctx.Err() == nil && reply != nil && writeProxyResponse(w, r, reply)
+	framed := flushed && (!proxyHasBody(r.Method, reply.Status) || len(reply.Trailers) == 0)
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer finishCancel()
-	if err := s.store.FinishProxyClient(finishCtx, p.WorkspaceID, operation.ID, state); err != nil {
+	if err := s.store.FinishProxyClient(finishCtx, p.WorkspaceID, operation.ID, flushed, framed); err != nil {
 		s.log.Warn("settle proxy client observation", "operation_id", operation.ID, "error", err)
 	}
 }
 
-func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, route *api.ProxyRoute, options store.ProxyDispatch, input api.ProxyEvidence, credentials config.DataCredentials) (delivery.ReceiverResult, api.ProxyEvidence, error) {
+func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, route *api.ProxyRoute, options store.ProxyDispatch, input api.ProxyEvidence, credentials config.DataCredentials, d *api.Destination) (delivery.ReceiverResult, api.ProxyEvidence, error) {
 	var evidence api.ProxyEvidence
 	ws := start.WorkspaceID
 	destination, revision := route.DestinationID, route.DestinationRevision
 	if options.ParentID != "" {
 		destination, revision = route.ShadowDestinationID, *route.ShadowDestinationRevision
 	}
-	d, err := s.proxyDestination(ctx, ws, destination, input.Method)
-	if err != nil {
-		return delivery.ReceiverResult{}, evidence, err
+	if d == nil {
+		var err error
+		d, err = s.proxyDestination(ctx, ws, destination, input.Method)
+		if err != nil {
+			return delivery.ReceiverResult{}, evidence, err
+		}
 	}
 	if d.DispatchVersion != revision {
 		return delivery.ReceiverResult{}, evidence, store.ErrDestinationBinding
@@ -396,6 +421,9 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 	result, err := delivery.SendPreparedDestination(ctx, s.store, s.outbound, start, d.ID, revision, true, &request,
 		func(txCtx context.Context, id string, resp *outbound.Response, sendErr error) error {
 			evidence.Upstream = proxyObservedResponse(resp, sendErr)
+			if resp != nil {
+				projectProxyResponse(evidence.Upstream, credentials, resp.ConnectionFields)
+			}
 			state := "complete"
 			switch {
 			case resp != nil && (sendErr != nil || resp.Truncated || resp.Termination != ""):
@@ -431,7 +459,7 @@ func proxyLocal(status int, body string) *api.ProxyWireResponse {
 	return &api.ProxyWireResponse{Status: status, Body: []byte(body), Headers: []api.Header{{Name: "Content-Type", Value: "text/plain; charset=utf-8"}}, Trailers: []api.Header{}}
 }
 
-func proxyReply(route *api.ProxyRoute, options store.ProxyDispatch, result delivery.ReceiverResult, credentials config.DataCredentials) (string, *api.ProxyWireResponse) {
+func proxyReply(route *api.ProxyRoute, options store.ProxyDispatch, observed *api.ProxyWireResponse) (string, *api.ProxyWireResponse) {
 	if options.Mutate {
 		if route.Fault == "unavailable" {
 			return "fault", proxyLocal(http.StatusServiceUnavailable, "Proxy fault configured.\n")
@@ -443,16 +471,14 @@ func proxyReply(route *api.ProxyRoute, options store.ProxyDispatch, result deliv
 	if !options.Raw {
 		return "accepted", proxyLocal(http.StatusAccepted, "Proxy request recorded.\n")
 	}
-	reply := proxyObservedResponse(result.Response, result.SendError)
-	if reply == nil || reply.Truncated || reply.Incomplete || reply.Status < 200 || credentials.ContainsOutputCredential(string(reply.Body)) {
+	if observed == nil || observed.Truncated || observed.Incomplete || observed.Status < 200 || observed.BodyOmitted {
 		return "unavailable", proxyLocal(http.StatusBadGateway, "No complete upstream response is available.\n")
 	}
+	reply := *observed
 	filter := func(values []api.Header) []api.Header {
 		out := make([]api.Header, 0, len(values))
 		for _, h := range values {
-			if ingest.ResponseHeaderAllowed(h.Name) && !outbound.IsHopHeader(h.Name) &&
-				rules.ValidHeaderValue(h.Value) && !strings.HasPrefix(strings.ToLower(h.Name), "x-wrongendpoint-") &&
-				!credentials.ContainsOutputCredential(h.Name+" "+h.Value) {
+			if ingest.ResponseHeaderAllowed(h.Name) && !outbound.IsHopHeader(h.Name) && rules.ValidHeaderValue(h.Value) {
 				out = append(out, h)
 			} else {
 				reply.OmittedFields++
@@ -461,14 +487,65 @@ func proxyReply(route *api.ProxyRoute, options store.ProxyDispatch, result deliv
 		return out
 	}
 	reply.Headers, reply.Trailers = filter(reply.Headers), filter(reply.Trailers)
-	return "raw", reply
+	return "raw", &reply
 }
 
-func writeProxyReceipt(w http.ResponseWriter, id string) {
+// Project before sealing to preserve capture-time knowledge of opaque cookies.
+// Repeat the same policy when opening evidence under the live installation configuration.
+func projectProxyResponse(reply *api.ProxyWireResponse, credentials config.DataCredentials, connection map[string]bool) {
+	if reply == nil {
+		return
+	}
+	var cookies []string
+	for _, list := range [][]api.Header{reply.Headers, reply.Trailers} {
+		for _, h := range list {
+			if strings.EqualFold(h.Name, "Set-Cookie") {
+				cookies = append(cookies, h.Value)
+			}
+		}
+	}
+	credentials = credentials.WithCookies(cookies)
+	hideBody := credentials.ContainsOutputCredential(string(reply.Body))
+	for _, h := range reply.Headers {
+		if strings.EqualFold(h.Name, "Content-Encoding") && !strings.EqualFold(strings.TrimSpace(h.Value), "identity") {
+			hideBody = true
+		}
+	}
+	if hideBody && len(reply.Body) > 0 {
+		reply.Body = []byte{}
+		reply.BodyOmitted = true
+	}
+	filter := func(values []api.Header) []api.Header {
+		out := make([]api.Header, 0, len(values))
+		for _, h := range values {
+			v, ok := credentials.OutputHeader(h.Name, h.Value)
+			name := http.CanonicalHeaderKey(h.Name)
+			if !ok || connection[name] {
+				reply.OmittedFields++
+				continue
+			}
+			if v != h.Value {
+				reply.OmittedFields++
+			}
+			out = append(out, api.Header{Name: h.Name, Value: v})
+		}
+		return out
+	}
+	reply.Headers, reply.Trailers = filter(reply.Headers), filter(reply.Trailers)
+}
+
+func (s *Server) writeProxyReceipt(ctx context.Context, w http.ResponseWriter, r *http.Request, ws, id string) {
 	w.Header().Set(proxyOperationHeader, id)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]string{"operation_id": id})
+	body, _ := json.Marshal(api.ProxyReceipt{OperationID: id})
+	reply := proxyLocal(http.StatusAccepted, string(body)+"\n")
+	reply.Headers[0].Value = "application/json"
+	if writeProxyResponse(w, r, reply) {
+		settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := s.store.ConfirmProxyReceipt(settle, ws, id); err != nil {
+			s.log.Warn("confirm proxy receipt flush", "operation_id", id, "error", err)
+		}
+	}
 }
 
 func proxyHasBody(method string, status int) bool {
@@ -489,6 +566,9 @@ func writeProxyResponse(w http.ResponseWriter, r *http.Request, reply *api.Proxy
 		w.Header().Add(h.Name, h.Value)
 	}
 	hasBody := proxyHasBody(r.Method, reply.Status)
+	if hasBody && len(reply.Trailers) == 0 {
+		w.Header().Set("Content-Length", strconv.Itoa(len(reply.Body)))
+	}
 	if hasBody {
 		names := map[string]bool{}
 		for _, h := range reply.Trailers {

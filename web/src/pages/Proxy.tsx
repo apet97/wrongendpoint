@@ -119,6 +119,7 @@ function RecordedResponse({ name, response }: { name: string; response?: Wire })
       {response ? <>
         <p>HTTP {response.status}{response.incomplete || response.truncated ? ' · Partial evidence' : ''}{response.omitted_fields ? ` · ${response.omitted_fields} omitted fields` : ''}</p>
         <CodeBlock code={(response.headers ?? []).map(h => `${h.name}: ${h.value}`).join('\n')} />
+        {response.body_omitted && <p className="muted">Response body withheld by the credential policy.</p>}
         {response.body && <CodeBlock code={renderBody(response.body)} />}
         {!!response.trailers?.length && <><h3>Trailers</h3><CodeBlock code={response.trailers.map(h => `${h.name}: ${h.value}`).join('\n')} /></>}
       </> : <p className="muted">Response bytes unavailable.</p>}
@@ -148,11 +149,12 @@ function Exchange({ id, route, admin }: { id: string; route: string; admin: bool
     <div className="col">
       <div className="row wrap"><span>Operation</span><code className="truncate">{v.operation.id}</code><CopyButton text={v.operation.id} label="Copy operation ID" /></div>
       <div className="row wrap"><span>Effect {v.operation.status}</span><span>Upstream {v.upstream_state}</span><span>Client {v.client_state}</span></div>
+      {v.client_state === 'unknown' && v.client_body_flushed && <p className="muted">Status and body flushed. Trailer completion is unknown.</p>}
       {v.client_outcome && <p>Client response {v.client_outcome.replaceAll('_', ' ')}</p>}
       {v.parent_id && <Link className="link" to={`/app/proxy/${route}/${v.parent_id}`}>Open primary exchange</Link>}
       {v.shadow_id && <Link className="link" to={`/app/proxy/${route}/${v.shadow_id}`}>Open shadow exchange</Link>}
       {v.mirror_requested && !v.shadow_id && <p className="muted">Shadow {v.shadow_state}.</p>}
-      {admin && !value && v.upstream_state !== 'expired' && <div><button className="btn" disabled={busy} onClick={() => void reveal()}>Reveal retained evidence</button></div>}
+      {admin && !value && v.evidence_available && <div><button className="btn" disabled={busy} onClick={() => void reveal()}>Reveal retained evidence</button></div>}
     </div>
     {value && <>
       <section className="panel" aria-label="Forwarded request">
@@ -161,6 +163,7 @@ function Exchange({ id, route, admin }: { id: string; route: string; admin: bool
           <p className="mono" style={{ overflowWrap: 'anywhere' }}>{value.method} {value.url}</p>
           <p>{value.omitted_fields} omitted fields{value.profile_revision ? ` · Auth profile revision ${value.profile_revision}` : ''}</p>
           <CodeBlock code={(value.request_headers ?? []).map(h => `${h.name}: ${h.value}`).join('\n')} />
+          {value.request_body_omitted && <p className="muted">Request body withheld by the credential policy.</p>}
           {value.request_body && <CodeBlock code={renderBody(value.request_body)} />}
         </div>
       </section>

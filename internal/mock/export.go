@@ -20,7 +20,11 @@ func ExportOpenAPI(name string, rows []api.MockRule) api.MockOpenAPI {
 		}
 	}
 	methods := []string{"get", "post", "put", "patch", "delete", "head", "options"}
-	shapes := map[string]string{}
+	type canonicalPath struct {
+		template   string
+		parameters []any
+	}
+	shapes := map[string]canonicalPath{}
 	for _, row := range Ordered(rows) {
 		if !row.Enabled {
 			continue
@@ -41,15 +45,15 @@ func ExportOpenAPI(name string, rows []api.MockRule) api.MockOpenAPI {
 			shape.WriteString("{}")
 			params = append(params, map[string]any{"name": seg.param, "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
 		}
-		if first, exists := shapes[shape.String()]; exists && first != row.Path {
-			warn("Skipped conflicting path parameter names in " + row.Path)
-			continue
+		canonical, exists := shapes[shape.String()]
+		if !exists {
+			canonical = canonicalPath{template: row.Path, parameters: params}
+			shapes[shape.String()] = canonical
 		}
-		shapes[shape.String()] = row.Path
-		item, ok := paths[row.Path].(map[string]any)
+		item, ok := paths[canonical.template].(map[string]any)
 		if !ok {
 			item = map[string]any{}
-			paths[row.Path] = item
+			paths[canonical.template] = item
 		}
 		for _, method := range methods {
 			if row.Method != "*" && !strings.EqualFold(row.Method, method) {
@@ -58,8 +62,8 @@ func ExportOpenAPI(name string, rows []api.MockRule) api.MockOpenAPI {
 			op, exists := item[method].(map[string]any)
 			if !exists {
 				op = map[string]any{"responses": map[string]any{}}
-				if len(params) > 0 {
-					op["parameters"] = params
+				if len(canonical.parameters) > 0 {
+					op["parameters"] = canonical.parameters
 				}
 				if row.Name != "" {
 					op["summary"] = row.Name
@@ -68,6 +72,9 @@ func ExportOpenAPI(name string, rows []api.MockRule) api.MockOpenAPI {
 			}
 			responses := op["responses"].(map[string]any)
 			for _, res := range row.Responses {
+				if res.Status < 200 {
+					continue
+				}
 				code := strconv.Itoa(res.Status)
 				if res.Fault != "" && res.Fault != "none" {
 					warn("Transport fault omitted for " + row.Method + " " + row.Path)
@@ -85,7 +92,7 @@ func ExportOpenAPI(name string, rows []api.MockRule) api.MockOpenAPI {
 				if res.Template || (res.Body == "" && res.JSON == nil) {
 					continue
 				}
-				contentType, _ := lookupHeader(res.Headers, "Content-Type")
+				contentType, _ := lookupHeader(canonicalResponseHeaders(res.Headers), "Content-Type")
 				mediaType, _, err := mime.ParseMediaType(contentType)
 				if err != nil {
 					mediaType = "text/plain"

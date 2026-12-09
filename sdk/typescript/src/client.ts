@@ -1,10 +1,10 @@
 import { ConnectionError, TimeoutError, WrongEndpointError, type ErrorDetail } from './errors.js';
-import type { paths } from './generated/openapi.js';
+import type { components, paths } from './generated/openapi.js';
 
 export type HttpMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
 
 export type PathsWith<M extends HttpMethod> = {
-  [P in keyof paths]: paths[P] extends Record<M, { responses: unknown }> ? P : never;
+  [P in keyof paths]: P extends '/proxy/{id}/forward' ? never : paths[P] extends Record<M, { responses: unknown }> ? P : never;
 }[keyof paths];
 
 type Operation<P extends keyof paths, M extends HttpMethod> = paths[P] extends Record<M, infer O> ? O : never;
@@ -36,6 +36,8 @@ export type CallInit<P extends keyof paths, M extends HttpMethod> = RequestOptio
 
 export interface ClientOptions {
   baseUrl?: string;
+  /** Trusted ingest origin for a separate-origin installation. Defaults to the app origin. */
+  ingestBaseUrl?: string;
   token?: string;
   subscriberToken?: string;
   workspaceId?: string;
@@ -43,6 +45,24 @@ export interface ClientOptions {
   timeoutMs?: number;
   fetch?: typeof fetch;
   userAgent?: string;
+}
+
+export type BoundProxyRoute = Pick<components['schemas']['ProxyRoute'], 'id' | 'url' | 'method'>;
+
+export interface ProxyForwardOptions {
+  idempotencyKey: string;
+  body?: Uint8Array | ArrayBuffer;
+  headers?: HeadersInit;
+  mutate?: boolean;
+  mirror?: boolean;
+  raw?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ProxyForwardResult {
+  response: Response;
+  operationId: string | undefined;
 }
 
 const RETRY_STATUS = new Set([429, 502, 503, 504]);
@@ -70,6 +90,7 @@ export class HttpClient {
 
   workspaceId: string | undefined;
   private readonly token: string | undefined;
+  private readonly ingestBaseUrl: string;
   private readonly subscriberToken: string | undefined;
   private readonly maxRetries: number;
   private readonly timeoutMs: number;
@@ -80,6 +101,7 @@ export class HttpClient {
     this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
     if (options.token && options.subscriberToken) throw new TypeError('Choose one authorization credential.');
     this.token = options.token;
+    this.ingestBaseUrl = options.ingestBaseUrl ?? this.baseUrl;
     this.subscriberToken = options.subscriberToken;
     this.workspaceId = options.workspaceId;
     this.maxRetries = options.maxRetries ?? 2;
@@ -122,6 +144,38 @@ export class HttpClient {
     const tag = response.headers.get('ETag');
     if (tag && data !== null && typeof data === 'object') this.tags.set(data, tag);
     return data as ResultOf<Operation<P, M>>;
+  }
+
+  /** Send bytes to a saved proxy route on the trusted ingest origin. */
+  async forwardProxy(route: BoundProxyRoute, options: ProxyForwardOptions): Promise<ProxyForwardResult> {
+    if (!this.token) throw new TypeError('Proxy forwarding requires a workspace bearer token.');
+    const origin = new URL(this.ingestBaseUrl || globalThis.location?.origin);
+    const url = new URL(route.url);
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+    if (!['https:', 'http:'].includes(origin.protocol) || origin.username || origin.password ||
+        url.origin !== origin.origin || url.username || url.password || url.search || url.hash ||
+        !uuid.test(route.id) || url.pathname !== `/api/v1/proxy/${route.id}/forward`) {
+      throw new TypeError('The saved proxy route must point to the trusted ingest origin.');
+    }
+    if (!options.idempotencyKey.trim() || options.idempotencyKey.length > 200) {
+      throw new TypeError('Supply an idempotency key of at most 200 characters.');
+    }
+    const headers = new Headers(options.headers);
+    this.headers().forEach((value, key) => {
+      if (key !== 'accept') headers.set(key, value);
+    });
+    headers.set('Idempotency-Key', options.idempotencyKey);
+    for (const [option, value] of Object.entries({ Mutate: options.mutate, Mirror: options.mirror, Raw: options.raw })) {
+      const name = `X-WrongEndpoint-Proxy-${option}`;
+      headers.delete(name);
+      if (value !== undefined) headers.set(name, String(value));
+    }
+    const body = options.body instanceof Uint8Array ? new Uint8Array(options.body) : options.body;
+    if (body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/octet-stream');
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? this.timeoutMs);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const response = await this.fetchImpl(url, { method: route.method, headers, body, signal, credentials: 'omit', redirect: 'manual' });
+    return { response, operationId: response.headers.get('X-WrongEndpoint-Operation-Id') ?? undefined };
   }
 
   async send(method: string, url: string, body: unknown, options: RequestOptions = {}): Promise<Response> {

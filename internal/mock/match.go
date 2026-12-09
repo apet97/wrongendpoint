@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -122,6 +124,34 @@ func ValidateRule(r api.MockRule) error {
 	return ValidateRuleProfile(r, "dynamic")
 }
 
+// Persist canonical names for new definitions. Existing duplicates are
+// resolved by the lexicographically first spelling across replicas.
+func NormalizeResponseHeaders(r *api.MockRule) error {
+	for i := range r.Responses {
+		headers := r.Responses[i].Headers
+		canonical := canonicalResponseHeaders(headers)
+		if len(canonical) != len(headers) {
+			return fmt.Errorf("responses[%d]: response header names must be unique ignoring case", i)
+		}
+		r.Responses[i].Headers = canonical
+	}
+	return nil
+}
+
+func canonicalResponseHeaders(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(headers))
+	for _, name := range slices.Sorted(maps.Keys(headers)) {
+		key := http.CanonicalHeaderKey(name)
+		if _, found := out[key]; !found {
+			out[key] = headers[name]
+		}
+	}
+	return out
+}
+
 func ValidateRuleProfile(r api.MockRule, profile string) error {
 	_, err := compileRuleProfile(r, profile)
 	return err
@@ -166,8 +196,8 @@ func compileRuleProfile(r api.MockRule, mode string) (*compiledRule, error) {
 			resp.DelayMs < 0 || resp.DelayMs > 30000 || len(resp.Headers) > 32 {
 			return nil, fmt.Errorf("responses[%d]: exceeds response limits", i)
 		}
-		if resp.Status < 100 || resp.Status > 599 {
-			return nil, fmt.Errorf("responses[%d]: status %d is not a valid HTTP status", i, resp.Status)
+		if resp.Status < 200 || resp.Status > 599 {
+			return nil, fmt.Errorf("responses[%d]: status %d must be a final HTTP status (200–599)", i, resp.Status)
 		}
 		if resp.Body != "" && resp.JSON != nil {
 			return nil, fmt.Errorf("responses[%d]: body and json are mutually exclusive", i)
@@ -182,6 +212,7 @@ func compileRuleProfile(r api.MockRule, mode string) (*compiledRule, error) {
 				return nil, fmt.Errorf("responses[%d]: header %q is not valid", i, name)
 			}
 		}
+		cr.Headers = canonicalResponseHeaders(resp.Headers)
 		if resp.Template {
 			if resp.Body != "" {
 				if cr.body, err = rules.CompileTemplateProfile(resp.Body, profile); err != nil {
@@ -194,7 +225,7 @@ func compileRuleProfile(r api.MockRule, mode string) (*compiledRule, error) {
 				}
 			}
 			cr.headers = map[string]*rules.Template{}
-			for name, value := range resp.Headers {
+			for name, value := range cr.Headers {
 				if strings.Contains(value, "{{") {
 					if cr.headers[name], err = rules.CompileTemplateProfile(value, profile); err != nil {
 						return nil, fmt.Errorf("responses[%d].headers.%s: %w", i, name, err)

@@ -138,8 +138,8 @@ func (s *Store) BeginProxyExchange(ctx context.Context, ws, id string, route *ap
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(ctx, `INSERT INTO proxy_exchanges(workspace_id,id,route_id,route_revision,parent_id,mutate,mirror,raw,used_profile,evidence)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, ws, id, route.ID, route.Revision, nullable(dispatch.ParentID),
+	_, err = db.Exec(ctx, `INSERT INTO proxy_exchanges(workspace_id,id,route_id,route_revision,parent_id,mutate,mirror,raw,used_profile,evidence,platform_filtered)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true)`, ws, id, route.ID, route.Revision, nullable(dispatch.ParentID),
 		dispatch.Mutate, dispatch.Mirror, dispatch.Raw, dispatch.UseProfile, sealed)
 	var pgerr *pgconn.PgError
 	if errors.As(err, &pgerr) && pgerr.ConstraintName == "client_result_budget" {
@@ -180,14 +180,23 @@ func (s *Store) PrepareProxyClient(ctx context.Context, ws, id, outcome string, 
 		WHERE workspace_id=$1 AND id=$2 AND parent_id IS NULL AND client_state='pending' AND expires_at>clock_timestamp()`, ws, id, outcome, sealed))
 }
 
-func (s *Store) FinishProxyClient(ctx context.Context, ws, id, state string) error {
-	return affected(s.DB(ctx).Exec(ctx, `UPDATE proxy_exchanges SET client_state=$3
-		WHERE workspace_id=$1 AND id=$2 AND client_state='writing'`, ws, id, state))
+// A flushed body with trailers still depends on HTTP framing after the handler returns.
+func (s *Store) FinishProxyClient(ctx context.Context, ws, id string, flushed, framed bool) error {
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE proxy_exchanges SET
+		client_state=CASE WHEN $4 THEN 'complete' WHEN $3 THEN 'writing' ELSE 'incomplete' END,
+		client_body_flushed=$3,client_confirmed_at=CASE WHEN $4 THEN coalesce(client_confirmed_at,clock_timestamp()) ELSE client_confirmed_at END
+		WHERE workspace_id=$1 AND id=$2 AND client_state='writing'`, ws, id, flushed, framed))
+}
+
+func (s *Store) ConfirmProxyReceipt(ctx context.Context, ws, id string) error {
+	_, err := s.DB(ctx).Exec(ctx, `UPDATE proxy_exchanges SET client_confirmed_at=clock_timestamp()
+		WHERE workspace_id=$1 AND id=$2 AND parent_id IS NULL AND client_confirmed_at IS NULL`, ws, id)
+	return err
 }
 
 func (s *Store) ReadProxyEvidence(ctx context.Context, ws, id string) (*api.ProxyEvidence, error) {
 	var ciphertext []byte
-	err := s.DB(ctx).QueryRow(ctx, `SELECT evidence FROM proxy_exchanges WHERE workspace_id=$1 AND id=$2 AND evidence IS NOT NULL
+	err := s.DB(ctx).QueryRow(ctx, `SELECT evidence FROM proxy_exchanges WHERE workspace_id=$1 AND id=$2 AND evidence IS NOT NULL AND platform_filtered
 		AND expires_at>clock_timestamp() FOR SHARE`, ws, id).Scan(&ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -208,13 +217,14 @@ func (s *Store) ReadProxyEvidence(ctx context.Context, ws, id string) (*api.Prox
 }
 
 const proxyExchangeCols = `e.id,e.route_id,e.route_revision,e.parent_id,shadow.id AS shadow_id,e.mirror AS mirror_requested,
-	row_to_json(op) AS operation,
+	row_to_json(op) AS operation,e.client_body_flushed,
+	(e.platform_filtered AND e.evidence IS NOT NULL AND e.expires_at>clock_timestamp()) AS evidence_available,
 	CASE WHEN NOT e.mirror THEN 'not_requested' WHEN shadow.id IS NOT NULL THEN 'reserved'
 		WHEN e.shadow_outcome IS NOT NULL THEN e.shadow_outcome WHEN op.status='pending' THEN 'pending' ELSE 'unknown' END AS shadow_state,
 	CASE WHEN e.upstream_state='pending' AND op.status<>'pending' THEN 'unknown'
 		WHEN e.upstream_state IN ('complete','incomplete','blocked') AND e.expires_at<=clock_timestamp() THEN 'expired'
 		ELSE e.upstream_state END AS upstream_state,
-	CASE WHEN e.parent_id IS NOT NULL THEN 'not_applicable' WHEN e.client_state='writing' OR e.client_state='pending'
+	CASE WHEN e.parent_id IS NOT NULL THEN 'not_applicable' WHEN e.client_state='complete' AND NOT e.platform_filtered THEN 'unknown' WHEN e.client_state='writing' OR e.client_state='pending'
 		AND op.status<>'pending' THEN 'unknown' ELSE e.client_state END AS client_state,
 	CASE WHEN e.expires_at>clock_timestamp() THEN e.client_outcome END AS client_outcome`
 

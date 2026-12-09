@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
+	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -43,6 +44,12 @@ type Removed struct {
 }
 
 func entityTag(v any) (string, error) {
+	switch rule := v.(type) {
+	case api.MockRule:
+		v = mockRuleVersion(rule.ID, rule.Revision)
+	case *api.MockRule:
+		v = mockRuleVersion(rule.ID, rule.Revision)
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
@@ -50,6 +57,13 @@ func entityTag(v any) (string, error) {
 	h := sha256.Sum256(raw)
 	return `"` + hex.EncodeToString(h[:]) + `"`, nil
 }
+func mockRuleVersion(id string, revision int64) any {
+	return struct {
+		ID       string
+		Revision int64
+	}{id, revision}
+}
+
 func matchesTag(condition, current string) bool {
 	if condition == "" {
 		return true

@@ -124,6 +124,21 @@ func (c DataCredentials) ContainsOutputCredential(value string) bool {
 		(c.setupToken != "" && strings.Contains(value, c.setupToken))
 }
 
+// OutputHeader removes platform credential carriers without masking ordinary
+// receiver authentication echoes. Those echoes require separate disclosure authority.
+func (c DataCredentials) OutputHeader(name, value string) (string, bool) {
+	if c.ContainsOutputCredential(name) || c.ContainsOutputCredential(value) {
+		return "", false
+	}
+	if strings.EqualFold(name, "Set-Cookie") {
+		key, _, _ := strings.Cut(value, "=")
+		if platformCookie(strings.TrimSpace(key)) {
+			return "", false
+		}
+	}
+	return c.PublicHeader(name, value)
+}
+
 func (c DataCredentials) platformAuthorization(value string, reserveBearerPrefix bool) bool {
 	for value != "" {
 		value = strings.TrimLeft(value, " \t")

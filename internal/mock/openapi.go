@@ -188,7 +188,7 @@ func (i *importer) response(op map[string]any, label string) api.MockResponse {
 		}
 	}
 	var status int
-	if _, err := fmt.Sscanf(pick, "%d", &status); err == nil && status >= 100 && status <= 599 {
+	if _, err := fmt.Sscanf(pick, "%d", &status); err == nil && status >= 200 && status <= 599 {
 		out.Status = status
 	} else if strings.EqualFold(pick, "2XX") {
 		out.Status = 200

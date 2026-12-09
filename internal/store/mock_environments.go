@@ -28,6 +28,11 @@ func (s *Store) MockEnvironment(ctx context.Context, ws, mockID, id string) (*Mo
 		WHERE workspace_id=$1 AND mock_id=$2 AND id=$3`, ws, mockID, id)
 }
 
+func (s *Store) LockMockEnvironment(ctx context.Context, ws, mockID, id string) (*MockEnvironment, error) {
+	return queryOne[MockEnvironment](ctx, s.DB(ctx), `SELECT `+mockEnvironmentCols+` FROM mock_environments
+		WHERE workspace_id=$1 AND mock_id=$2 AND id=$3 FOR NO KEY UPDATE`, ws, mockID, id)
+}
+
 func (s *Store) ListMockFixtures(ctx context.Context, ws, mockID string) ([]MockEnvironment, error) {
 	return queryAll[MockEnvironment](ctx, s.DB(ctx), `SELECT `+mockEnvironmentCols+` FROM mock_environments
 		WHERE workspace_id=$1 AND mock_id=$2 AND token IS NOT NULL ORDER BY name,id LIMIT 32`, ws, mockID)

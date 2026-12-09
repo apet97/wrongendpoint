@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"reflect"
 	"strings"
 
 	"github.com/apet97/wrongendpoint/internal/delivery"
@@ -203,6 +205,27 @@ func (s *Server) registerProxy() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The proxy exchange")
 			}
+			credentials := s.cfg.DataCredentials()
+			if target, parseErr := url.Parse(v.URL); parseErr != nil || credentials.ProtectedTarget(target) || credentials.ContainsOutputCredential(v.URL) {
+				v.URL = api.SensitiveValueMask
+			}
+			fields := make([]api.Header, 0, len(v.RequestHeaders))
+			for _, h := range v.RequestHeaders {
+				value, ok := credentials.OutputHeader(h.Name, h.Value)
+				if !ok || value != h.Value {
+					v.OmittedFields++
+				}
+				if ok {
+					fields = append(fields, api.Header{Name: h.Name, Value: value})
+				}
+			}
+			v.RequestHeaders = fields
+			if credentials.ContainsOutputCredential(string(v.RequestBody)) {
+				v.RequestBody = []byte{}
+				v.RequestBodyOmitted = true
+			}
+			projectProxyResponse(v.Upstream, credentials, nil)
+			projectProxyResponse(v.Client, credentials, nil)
 			if err := s.audit(ctx, "proxy_exchange.reveal", "proxy_exchange", in.ID, nil); err != nil {
 				return nil, err
 			}
@@ -223,20 +246,30 @@ func (s *Server) describeProxyForward() {
 		}
 		raw := map[string]*huma.MediaType{"application/octet-stream": {Schema: &huma.Schema{Type: "string", Format: "binary"}}}
 		headers := map[string]*huma.Param{proxyOperationHeader: {Description: "Durable exchange and effect identifier.", Schema: &huma.Schema{Type: "string", Format: "uuid"}}}
+		reply := map[string]*huma.MediaType{
+			"application/json": {Schema: s.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[api.ProxyReceipt](), true, "")},
+			"text/plain":       {Schema: &huma.Schema{Type: "string"}},
+			"*/*":              {Schema: &huma.Schema{Type: "string", Format: "binary"}},
+		}
 		op := &huma.Operation{
 			Method: method, Path: "/proxy/{id}/forward", OperationID: "forward-proxy-" + strings.ToLower(method), Tags: []string{"Proxy"},
 			Summary:     "Send to a bound recording proxy",
-			Description: "Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.",
+			Description: "Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.",
 			Security:    []map[string][]string{{"bearerAuth": {}}}, Parameters: params,
-			Extensions:  map[string]any{"x-required-role": "member", "x-required-scope": "proxy:forward", "x-origin": "ingest"},
+			Extensions: map[string]any{"x-required-role": "member", "x-required-scope": "proxy:forward", "x-origin": "ingest"},
+			Servers: []*huma.Server{{URL: "{ingestOrigin}/api/v1", Description: "Installation ingest origin", Variables: map[string]*huma.ServerVariable{
+				"ingestOrigin": {Default: s.cfg.IngestBaseURL.String(), Description: "Use the origin of the saved proxy route URL."},
+			}}},
 			RequestBody: &huma.RequestBody{Content: raw},
 			Responses: map[string]*huma.Response{
-				"202":     {Description: "Local acceptance or a previously bound receipt.", Headers: headers},
+				"202":     {Description: "Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.", Headers: headers, Content: reply},
 				"default": {Description: "A permitted receiver response, a local override, or a problem details response.", Content: raw, Headers: headers},
 			},
 		}
 		if method == "HEAD" {
 			op.RequestBody = nil
+			op.Responses["202"].Content = nil
+			op.Responses["default"].Content = nil
 		}
 		s.OpenAPI().AddOperation(op)
 	}

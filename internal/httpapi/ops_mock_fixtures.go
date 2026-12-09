@@ -122,7 +122,7 @@ func (s *Server) registerMockFixtures(read, write auth.Permission) {
 			if err := validateFixture(&in.Body); err != nil {
 				return nil, err
 			}
-			m, err := s.store.LockMock(ctx, ws, in.ID)
+			m, err := s.store.GetMock(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
@@ -139,9 +139,6 @@ func (s *Server) registerMockFixtures(read, write auth.Permission) {
 	regAtomic(s, http.MethodDelete, "/mocks/{id}/fixtures/{fixture_id}", "delete-mock-fixture", tag, "Delete a named mock fixture", write,
 		func(ctx context.Context, in *MockFixturePath) (*struct{}, error) {
 			ws := mustPrincipal(ctx).WorkspaceID
-			if _, err := s.store.LockMock(ctx, ws, in.ID); err != nil {
-				return nil, s.mapStoreErr(err, "The mock")
-			}
 			if err := s.store.DeleteMockFixture(ctx, ws, in.ID, in.FixtureID); err != nil {
 				return nil, s.mapStoreErr(err, "The fixture")
 			}
@@ -151,10 +148,13 @@ func (s *Server) registerMockFixtures(read, write auth.Permission) {
 	regAtomic(s, http.MethodPost, "/mocks/{id}/fixtures/{fixture_id}/reset", "reset-mock-fixture", tag, "Reset one environment's sequences and scenarios", write,
 		func(ctx context.Context, in *MockFixturePath) (*struct{}, error) {
 			ws := mustPrincipal(ctx).WorkspaceID
-			if _, err := s.store.LockMock(ctx, ws, in.ID); err != nil {
-				return nil, s.mapStoreErr(err, "The mock")
+			var err error
+			if in.ID == in.FixtureID {
+				_, _, err = s.store.ResetMock(ctx, ws, in.ID, false)
+			} else {
+				err = s.store.ResetMockFixture(ctx, ws, in.ID, in.FixtureID)
 			}
-			if err := s.store.ResetMockFixture(ctx, ws, in.ID, in.FixtureID); err != nil {
+			if err != nil {
 				return nil, s.mapStoreErr(err, "The fixture")
 			}
 			return nil, s.audit(ctx, "mock_fixture.reset", "mock_fixture", in.FixtureID, map[string]any{"mock_id": in.ID})
