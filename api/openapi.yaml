@@ -3214,6 +3214,32 @@ components:
         - status
         - attempt_count
       type: object
+    GatewayHold:
+      additionalProperties: false
+      properties:
+        destination_id:
+          format: uuid
+          type: string
+        id:
+          description: Delivery identifier used to resolve the hold.
+          format: uuid
+          type: string
+        purged_at:
+          description: When the delivery was purged. Only hold metadata remains.
+          format: date-time
+          type: string
+        recorded_at:
+          format: date-time
+          type: string
+        route_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - route_id
+        - destination_id
+        - recorded_at
+      type: object
     GatewayPolicy:
       additionalProperties: false
       properties:
@@ -4505,6 +4531,24 @@ components:
         items:
           items:
             $ref: "#/components/schemas/GatewayGroup"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageGatewayHold:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/GatewayHold"
           type:
             - array
             - "null"
@@ -7717,6 +7761,9 @@ components:
         approval_expires_at:
           format: date-time
           type: string
+        approval_revocable:
+          description: An authorized reviewer can still revoke this approval while the workflow lineage is active.
+          type: boolean
         child_id:
           format: uuid
           type: string
@@ -12252,6 +12299,60 @@ paths:
         - bearerAuth: []
         - sessionCookie: []
       summary: List grouped deliveries and their queue state
+      tags:
+        - Gateway
+      x-required-role: viewer
+      x-required-scope: routes:read
+  /gateway/holds:
+    get:
+      description: |-
+        Returns delivery and routing identifiers for unresolved holds. Ordered holds remain available after capture and admission history expire.
+
+        Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+      operationId: list-gateway-holds
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - explode: false
+          in: query
+          name: route_id
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageGatewayHold"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List unresolved gateway holds
       tags:
         - Gateway
       x-required-role: viewer

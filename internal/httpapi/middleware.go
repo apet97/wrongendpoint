@@ -146,8 +146,8 @@ func (s *Server) authorize(ctx huma.Context, next func(huma.Context)) {
 		ctx = huma.WithValue(ctx, approvalKey{}, use)
 	}
 	if r.URL.Query().Get("wait") != "" || ctx.Operation().OperationID == "run-client-request" || ctx.Operation().OperationID == "run-test-suite" || ctx.Operation().OperationID == "run-test-case" || ctx.Operation().OperationID == "test-auth-profile" || ctx.Operation().OperationID == "send-to-endpoint" || ctx.Operation().OperationID == "create-replay" {
-		recheck := func() error {
-			live, err := s.authenticate(r, !perm.Account, false)
+		recheck := func(ctx context.Context) error {
+			live, err := s.authenticate(r.WithContext(ctx), !perm.Account, false)
 			if err != nil {
 				return err
 			}
@@ -264,8 +264,8 @@ func (s *Server) idempotency(ctx huma.Context, next func(huma.Context)) {
 		s.writeHumaError(ctx, newError(http.StatusConflict, "idempotency_response_unavailable", "The original response is unavailable and this key still identifies the previous request."))
 		return
 	case stored != nil:
-		if recheck, ok := c.Value(recheckKey).(func() error); ok {
-			if err := recheck(); err != nil {
+		if recheck, ok := c.Value(recheckKey).(func(context.Context) error); ok {
+			if err := recheck(c); err != nil {
 				var problem *Error
 				if !errors.As(err, &problem) {
 					problem = newError(http.StatusForbidden, "", "Access to the operation has changed.")

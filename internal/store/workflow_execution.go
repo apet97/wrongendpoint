@@ -86,9 +86,10 @@ func (s *Store) AdvanceWorkflows(ctx context.Context) error {
 		if err != nil {
 			backoff, cancel := context.WithTimeout(ctx, time.Second)
 			_, backoffErr := s.DB(backoff).Exec(backoff, `WITH due AS (
-				SELECT id FROM workflow_runs WHERE workspace_id=$1 AND id=$2 AND status IN ('running','waiting')
+				SELECT workspace_id,id FROM workflow_runs WHERE workspace_id=$1 AND id=$2 AND status IN ('running','waiting')
 				AND next_tick<=clock_timestamp() FOR NO KEY UPDATE SKIP LOCKED
-			) UPDATE workflow_runs r SET next_tick=clock_timestamp()+interval '5 seconds' FROM due WHERE r.id=due.id`, owner.WorkspaceID, owner.ID)
+			) UPDATE workflow_runs r SET next_tick=clock_timestamp()+interval '5 seconds' FROM due
+			WHERE (r.workspace_id,r.id)=(due.workspace_id,due.id)`, owner.WorkspaceID, owner.ID)
 			cancel()
 			failures = append(failures, err, backoffErr)
 		}
@@ -437,8 +438,10 @@ func (s *Store) workflowDeliveryAuthority(ctx context.Context, q DBTX, c *Claime
 		Action: "workflow.dispatch", TargetType: "workflow_run", TargetID: root.ID, Detail: map[string]any{"delivery_id": c.ID, "attempt": c.Attempt}})
 }
 
-// Follow dependencies through the pinned graph, including the parent step
-// that launched each subflow. The caller holds the root lock through dispatch.
+// A subflow enters with the launch step's prerequisites. Its completion
+// depends on every step of the child that actually ran. Keep these edges
+// distinct so an in-progress child does not require its own future approvals.
+// The caller holds the lineage's root lock through dispatch.
 func requireWorkflowApprovals(ctx context.Context, q DBTX, c *ClaimedDelivery, root *workflowRunRow) error {
 	var invalid bool
 	err := q.QueryRow(ctx, `WITH RECURSIVE required(run_id,step_id) AS (
@@ -450,7 +453,21 @@ func requireWorkflowApprovals(ctx context.Context, q DBTX, c *ClaimedDelivery, r
 		CROSS JOIN LATERAL (
 			SELECT d.run_id,jsonb_array_elements_text(spec->'after') FROM jsonb_array_elements(v.steps) spec WHERE spec->>'id'=d.step_id
 			UNION ALL
-			SELECT p.run_id,p.step_id FROM workflow_steps p WHERE (p.workspace_id,p.run_id,p.child_id)=($1,r.parent_id,r.id)
+			SELECT parent.id,jsonb_array_elements_text(launch_spec->'after')
+			FROM workflow_steps launch
+			JOIN workflow_runs parent ON (parent.workspace_id,parent.id)=(launch.workspace_id,launch.run_id)
+			JOIN workflow_versions pv ON (pv.workspace_id,pv.workflow_id,pv.revision)=(parent.workspace_id,parent.workflow_id,parent.revision)
+			CROSS JOIN LATERAL jsonb_array_elements(pv.steps) launch_spec
+			WHERE (launch.workspace_id,launch.run_id,launch.child_id)=($1,r.parent_id,r.id)
+			AND launch.step_id=launch_spec->>'id'
+			UNION ALL
+			SELECT child.id,child_spec->>'id'
+			FROM workflow_steps launch
+			JOIN workflow_runs child ON (child.workspace_id,child.id,child.parent_id)=(launch.workspace_id,launch.child_id,launch.run_id)
+			JOIN workflow_versions cv ON (cv.workspace_id,cv.workflow_id,cv.revision)=(child.workspace_id,child.workflow_id,child.revision)
+			CROSS JOIN LATERAL jsonb_array_elements(cv.steps) child_spec
+			WHERE (launch.workspace_id,launch.run_id,launch.step_id)=($1,d.run_id,d.step_id)
+			AND launch.status='succeeded'
 		) edge(run_id,step_id)
 	)
 	SELECT EXISTS(

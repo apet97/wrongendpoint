@@ -98,6 +98,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /export (export-data): Export workspace data as NDJSON
 - GET /gateway/dispositions (list-gateway-dispositions): List gateway admission dispositions
 - GET /gateway/groups (list-gateway-groups): List grouped deliveries and their queue state
+- GET /gateway/holds (list-gateway-holds): List unresolved gateway holds
 - POST /gateway/holds/{id}/skip (skip-gateway-hold): Skip an ambiguous delivery and release its ordered successors
 - GET /http-client/collections (list-client-collections): List HTTP collections
 - POST /http-client/collections (create-client-collection): Create an HTTP collection

@@ -184,7 +184,7 @@ type IngestEndpoint struct {
 }
 
 func (s *Store) IngestEndpointByToken(ctx context.Context, token string) (*IngestEndpoint, error) {
-	return queryOne[IngestEndpoint](ctx, s.Pool, `SELECT `+endpointFields+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
+	return queryOne[IngestEndpoint](ctx, s.DB(ctx), `SELECT `+endpointFields+`, e.workspace_id, w.approval_revision, w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate, w.max_events AS ws_max_events, w.max_storage_bytes AS ws_max_storage,
 		w.retention_days AS ws_retention_days, (w.expires_at IS NOT NULL AND w.expires_at < now()) AS workspace_expired
 		FROM endpoints e JOIN workspaces w ON w.id = e.workspace_id WHERE e.token = $1`, token)

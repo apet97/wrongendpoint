@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apet97/wrongendpoint/internal/redact"
@@ -171,14 +172,13 @@ func (n *Notifier) listenLoop(ctx context.Context) {
 }
 
 func (n *Notifier) listen(ctx context.Context, reconnect bool) error {
-	conn, err := n.pool.Acquire(ctx)
+	// LISTEN owns its session until disconnect. Leave the query pool
+	// available for requests and for loading the events we receive here.
+	conn, err := pgx.ConnectConfig(ctx, n.pool.Config().ConnConfig)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		raw := conn.Hijack()
-		raw.Close(context.WithoutCancel(ctx)) //nolint:errcheck
-	}()
+	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck
 	for _, ch := range []string{chanEvents, chanDeliveries, chanWake, chanConfig} {
 		if _, err := conn.Exec(ctx, "LISTEN "+ch); err != nil {
 			return err
@@ -196,7 +196,7 @@ func (n *Notifier) listen(ctx context.Context, reconnect bool) error {
 		}
 	}
 	for {
-		note, err := conn.Conn().WaitForNotification(ctx)
+		note, err := conn.WaitForNotification(ctx)
 		if err != nil {
 			return err
 		}

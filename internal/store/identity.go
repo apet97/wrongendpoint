@@ -65,14 +65,14 @@ func (s *Store) CreateSession(ctx context.Context, db DBTX, userID string, token
 }
 
 func (s *Store) SessionByHash(ctx context.Context, tokenHash []byte, recordUse bool) (*SessionUser, error) {
-	su, err := queryOne[SessionUser](ctx, s.Pool, `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, u.is_instance_admin, s.expires_at, s.last_seen_at,s.mfa_verified
+	su, err := queryOne[SessionUser](ctx, s.DB(ctx), `SELECT s.id AS session_id, u.id AS user_id, u.email, u.name, u.is_demo, u.is_instance_admin, s.expires_at, s.last_seen_at,s.mfa_verified
 		FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL`, tokenHash)
+		WHERE s.token_hash = $1 AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL`, tokenHash)
 	if err != nil {
 		return nil, err
 	}
 	if recordUse && time.Since(su.LastSeenAt) > time.Minute {
-		_, _ = s.Pool.Exec(ctx, `UPDATE sessions SET last_seen_at = now() WHERE id = $1`, su.SessionID)
+		_, _ = s.DB(ctx).Exec(ctx, `UPDATE sessions SET last_seen_at = now() WHERE id = $1`, su.SessionID)
 	}
 	return su, nil
 }
@@ -286,17 +286,17 @@ type TokenPrincipal struct {
 func approvalTokenHash(hash []byte) []byte { return ids.Hash("approval-only/v1\x00" + string(hash)) }
 
 func (s *Store) TokenByHash(ctx context.Context, hash []byte, recordUse bool) (*TokenPrincipal, error) {
-	tp, err := queryOne[TokenPrincipal](ctx, s.Pool, `SELECT t.approval_required,t.id AS token_id, t.workspace_id, t.user_id, t.name, t.scopes, m.role, w.is_demo, t.last_used_at
+	tp, err := queryOne[TokenPrincipal](ctx, s.DB(ctx), `SELECT t.approval_required,t.id AS token_id, t.workspace_id, t.user_id, t.name, t.scopes, m.role, w.is_demo, t.last_used_at
 		FROM api_tokens t
 		JOIN memberships m ON m.workspace_id = t.workspace_id AND m.user_id = t.user_id
 		JOIN users u ON u.id = t.user_id
 		JOIN workspaces w ON w.id = t.workspace_id
-		WHERE ((t.token_hash = $1 AND NOT t.approval_required) OR (t.token_hash=$2 AND t.approval_required)) AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now()) AND u.disabled_at IS NULL`, hash, approvalTokenHash(hash))
+		WHERE ((t.token_hash = $1 AND NOT t.approval_required) OR (t.token_hash=$2 AND t.approval_required)) AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp()) AND u.disabled_at IS NULL`, hash, approvalTokenHash(hash))
 	if err != nil {
 		return nil, err
 	}
 	if recordUse && (tp.LastUsedAt == nil || time.Since(*tp.LastUsedAt) > time.Minute) {
-		_, _ = s.Pool.Exec(ctx, `UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, tp.TokenID)
+		_, _ = s.DB(ctx).Exec(ctx, `UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, tp.TokenID)
 	}
 	return tp, nil
 }

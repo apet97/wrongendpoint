@@ -270,8 +270,8 @@ func approvalBudget(ctx context.Context) (int, bool) {
 func (s *Server) checkDispatchAuthority(ctx context.Context) error {
 	a, _ := ctx.Value(approvalKey{}).(*approvalUse)
 
-	if recheck, ok := ctx.Value(recheckKey).(func() error); ok {
-		if err := recheck(); err != nil {
+	if recheck, ok := ctx.Value(recheckKey).(func(context.Context) error); ok {
+		if err := recheck(ctx); err != nil {
 			return err
 		}
 	}

@@ -737,8 +737,8 @@ func (s *Server) registerDeliveries() {
 			if p.IsDemo && len(plan.deliveries) > 20 {
 				return nil, errLimit("Demo workspaces can replay at most 20 deliveries at a time.")
 			}
-			if recheck, ok := ctx.Value(recheckKey).(func() error); ok {
-				if err := recheck(); err != nil {
+			if recheck, ok := ctx.Value(recheckKey).(func(context.Context) error); ok {
+				if err := recheck(ctx); err != nil {
 					return nil, err
 				}
 			}

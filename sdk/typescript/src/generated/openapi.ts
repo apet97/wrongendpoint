@@ -1594,6 +1594,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/gateway/holds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List unresolved gateway holds
+         * @description Returns delivery and routing identifiers for unresolved holds. Ordered holds remain available after capture and admission history expire.
+         *
+         *     Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+         */
+        get: operations["list-gateway-holds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/gateway/holds/{id}/skip": {
         parameters: {
             query?: never;
@@ -5272,6 +5294,24 @@ export interface components {
             /** Format: date-time */
             window_start: string;
         };
+        GatewayHold: {
+            /** Format: uuid */
+            destination_id: string;
+            /**
+             * Format: uuid
+             * @description Delivery identifier used to resolve the hold.
+             */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the delivery was purged. Only hold metadata remains.
+             */
+            purged_at?: string;
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: uuid */
+            route_id: string;
+        };
         GatewayPolicy: {
             /** Format: int64 */
             batch_size?: number;
@@ -5805,6 +5845,12 @@ export interface components {
         PageGatewayGroup: {
             has_more: boolean;
             items: components["schemas"]["GatewayGroup"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageGatewayHold: {
+            has_more: boolean;
+            items: components["schemas"]["GatewayHold"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
@@ -7124,6 +7170,8 @@ export interface components {
         WorkflowStepRun: {
             /** Format: date-time */
             approval_expires_at?: string;
+            /** @description An authorized reviewer can still revoke this approval while the workflow lineage is active. */
+            approval_revocable?: boolean;
             /** Format: uuid */
             child_id?: string;
             /** Format: uuid */
@@ -10752,6 +10800,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageGatewayGroup"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-gateway-holds": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+                route_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageGatewayHold"];
                 };
             };
             /** @description Error */

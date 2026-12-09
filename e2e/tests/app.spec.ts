@@ -201,7 +201,7 @@ test.describe('signed in', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
-  test('a completed workflow no longer offers approval revocation', async ({ page, playwright, baseURL }) => {
+  test('approval revocation follows the active workflow lineage', async ({ page, playwright, browser, baseURL }) => {
     const me = await (await page.request.get('/api/v1/auth/me')).json();
     const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
     const definition = await page.request.post('/api/v1/workflows', { headers, data: {
@@ -229,12 +229,53 @@ test.describe('signed in', () => {
       expect(registered.status()).toBe(200);
       const approved = await reviewer.post(`/api/v1/workflow-runs/${run.id}/steps/review/approval`, { headers, data: {} });
       expect(approved.status()).toBe(204);
+
+      await expect(step).toContainText('succeeded');
+      await expect(page.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Revoke approval' })).toHaveCount(0);
+
+      const parentDefinition = await page.request.post('/api/v1/workflows', { headers, data: {
+        name: 'Approval with dependent work', steps: [
+          { id: 'child', kind: 'subflow', workflow_id: workflow.id, revision: workflow.revision },
+          { id: 'delay', kind: 'delay', after: ['child'], seconds: 60 },
+        ],
+      } });
+      expect(parentDefinition.status()).toBe(201);
+      const parent = await parentDefinition.json();
+      const parentStart = await page.request.post(`/api/v1/workflows/${parent.id}/runs`, {
+        headers: { ...headers, 'Idempotency-Key': 'e2e-child-approval' }, data: { revision: parent.revision, input: {} },
+      });
+      expect(parentStart.status()).toBe(201);
+      const parentRun = await parentStart.json();
+      await page.goto(`/app/workflows/${parent.id}/${parentRun.id}`);
+      await page.getByRole('button', { name: 'Open subflow' }).click();
+      await expect(page).toHaveURL(new RegExp(`/app/workflows/${workflow.id}/[0-9a-f-]{36}$`));
+      const childURL = page.url();
+      const childID = new URL(childURL).pathname.split('/').pop();
+      await expect(step).toContainText('blocked');
+      expect((await reviewer.post(`/api/v1/workflow-runs/${childID}/steps/review/approval`, { headers, data: {} })).status()).toBe(204);
+
+      const context = await browser.newContext({ baseURL, storageState: await reviewer.storageState() });
+      try {
+        const childPage = await context.newPage();
+        await childPage.goto(childURL);
+        await expect(childPage.getByRole('row', { name: /review/ })).toContainText('succeeded');
+        const revoke = childPage.getByRole('button', { name: 'Revoke approval' });
+        await expect(revoke).toBeVisible();
+        const result = childPage.waitForResponse(response =>
+          new URL(response.url()).pathname === `/api/v1/workflow-runs/${childID}/steps/review/approval` &&
+          response.request().method() === 'POST',
+        );
+        await revoke.click();
+        expect((await result).status()).toBe(204);
+        await expect(revoke).toHaveCount(0);
+      } finally {
+        await context.close();
+      }
+      expect((await page.request.post(`/api/v1/workflow-runs/${parentRun.id}/cancel`, { headers })).status()).toBe(204);
     } finally {
       await reviewer.dispose();
     }
-    await expect(step).toContainText('succeeded');
-    await expect(page.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Revoke approval' })).toHaveCount(0);
   });
 
   test('operator can read installation deletion history and issue approval-only tokens', async ({ page }) => {
@@ -652,6 +693,42 @@ test.describe('signed in', () => {
     const detail = page.getByLabel('Delivery detail');
     await expect(detail.getByRole('button', { name: 'Replay', exact: true })).toBeVisible();
     await expect(detail.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  });
+
+  test('Gateway can resolve an ordered hold after the delivery is purged', async ({ page, request }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    async function create(path: string, data: object) {
+      const response = await page.request.post(`/api/v1${path}`, { headers, data });
+      expect(response.status()).toBe(201);
+      return response.json();
+    }
+    const mock = await create('/mocks', { name: 'Ambiguous receiver fixture' });
+    await create(`/mocks/${mock.id}/rules`, {
+      name: 'Drop the response', method: 'POST', path: '/', responses: [{ status: 200, fault: 'close_connection' }],
+    });
+    const destination = await create('/destinations', { name: 'Ambiguous receiver', url: mock.url });
+    const endpoint = await create('/endpoints', { name: 'Ordered hold source' });
+    await create('/routes', {
+      name: 'Ordered hold route', endpoint_id: endpoint.id, destination_ids: [destination.id],
+      gateway: { mode: 'single', ordered: true, key: "'holds'" },
+    });
+    const capture = await request.post(endpoint.url);
+    expect(capture.status()).toBe(200);
+    const event = capture.headers()['x-wrongendpoint-event-id'];
+    expect(event).toBeTruthy();
+
+    await page.goto('/app/gateway');
+    await page.getByRole('tab', { name: 'Holds', exact: true }).click();
+    const hold = page.getByRole('row', { name: /Ordered hold route/ });
+    await expect(hold).toContainText('Delivery retained');
+    expect((await page.request.delete(`/api/v1/events/${event}`, { headers })).status()).toBe(204);
+    await expect(hold).toContainText('Delivery purged');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expectAccessible(page, 'purged gateway hold');
+    await hold.getByRole('button', { name: 'Skip hold' }).click();
+    await page.getByRole('button', { name: 'Skip delivery' }).click();
+    await expect(hold).toHaveCount(0);
   });
 
   test('a destination circuit gates delivery and can be disabled', async ({ page, request }) => {

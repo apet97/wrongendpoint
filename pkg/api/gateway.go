@@ -43,3 +43,11 @@ type GatewayGroup struct {
 	Status        string     `json:"status" enum:"collecting,pending,running,succeeded,dead,cancelled,held,expired"`
 	AttemptCount  int        `json:"attempt_count"`
 }
+
+type GatewayHold struct {
+	ID            string     `json:"id" format:"uuid" doc:"Delivery identifier used to resolve the hold."`
+	RouteID       string     `json:"route_id" format:"uuid"`
+	DestinationID string     `json:"destination_id" format:"uuid"`
+	RecordedAt    time.Time  `json:"recorded_at"`
+	PurgedAt      *time.Time `json:"purged_at,omitempty" doc:"When the delivery was purged. Only hold metadata remains."`
+}

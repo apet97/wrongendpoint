@@ -259,8 +259,8 @@ func (s *Server) registerProfiles() {
 					return nil, err
 				}
 			}
-			if recheck, ok := ctx.Value(recheckKey).(func() error); ok {
-				if err := recheck(); err != nil {
+			if recheck, ok := ctx.Value(recheckKey).(func(context.Context) error); ok {
+				if err := recheck(ctx); err != nil {
 					return nil, err
 				}
 			}

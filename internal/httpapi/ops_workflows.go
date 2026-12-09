@@ -47,12 +47,12 @@ func (s *Server) registerGateway() {
 			}
 			return out(rows), nil
 		})
-	type groupList struct {
+	type routeList struct {
 		PageIn
 		Route string `query:"route_id" format:"uuid"`
 	}
 	reg(s, http.MethodGet, "/gateway/groups", "list-gateway-groups", "Gateway", "List grouped deliveries and their queue state",
-		perm(api.RoleViewer, "routes:read"), func(ctx context.Context, in *groupList) (*Out[api.Page[api.GatewayGroup]], error) {
+		perm(api.RoleViewer, "routes:read"), func(ctx context.Context, in *routeList) (*Out[api.Page[api.GatewayGroup]], error) {
 			p := mustPrincipal(ctx)
 			if !p.HasScope("deliveries:read") {
 				return nil, errForbidden("Gateway groups require deliveries:read.")
@@ -63,6 +63,18 @@ func (s *Server) registerGateway() {
 			}
 			return out(rows), nil
 		})
+	reg(s, http.MethodGet, "/gateway/holds", "list-gateway-holds", "Gateway", "List unresolved gateway holds",
+		perm(api.RoleViewer, "routes:read"), func(ctx context.Context, in *routeList) (*Out[api.Page[api.GatewayHold]], error) {
+			p := mustPrincipal(ctx)
+			if !p.HasScope("deliveries:read") {
+				return nil, errForbidden("Gateway holds require deliveries:read.")
+			}
+			rows, err := s.store.GatewayHolds(ctx, p.WorkspaceID, in.Route, in.params())
+			if err != nil {
+				return nil, s.mapStoreErr(err, "gateway holds")
+			}
+			return out(rows), nil
+		}, describe("Returns delivery and routing identifiers for unresolved holds. Ordered holds remain available after capture and admission history expire."))
 	regAtomic(s, http.MethodPost, "/gateway/holds/{id}/skip", "skip-gateway-hold", "Gateway", "Skip an ambiguous delivery and release its ordered successors",
 		perm(api.RoleAdmin, "deliveries:write"), func(ctx context.Context, in *IDIn) (*struct{}, error) {
 			p := mustPrincipal(ctx)

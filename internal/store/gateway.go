@@ -330,6 +330,19 @@ func (s *Store) GatewayDispositions(ctx context.Context, ws, route, event string
 	return page(rows, p.limit(), func(d api.GatewayDisposition) string { return d.ID }), err
 }
 
+func (s *Store) GatewayHolds(ctx context.Context, ws, route string, p PageParams) (api.Page[api.GatewayHold], error) {
+	rows, err := queryAll[api.GatewayHold](ctx, s.DB(ctx), `SELECT id,route_id,destination_id,recorded_at,purged_at FROM (
+		SELECT d.id,d.gateway_route_id AS route_id,d.destination_id,d.updated_at AS recorded_at,NULL::timestamptz AS purged_at
+		FROM deliveries d WHERE d.workspace_id=$1 AND d.status='held' AND (d.trigger='gateway' OR d.gateway_partition IS NOT NULL)
+		AND ($2::uuid IS NULL OR d.gateway_route_id=$2) AND ($3::uuid IS NULL OR d.id<$3)
+		UNION ALL
+		SELECT h.delivery_id,h.gateway_route_id,h.gateway_destination_id,h.held_at,h.purged_at
+		FROM delivery_upgrade_holds h WHERE h.workspace_id=$1 AND h.gateway_partition IS NOT NULL AND h.settled_at IS NULL
+		AND h.purged_at IS NOT NULL AND ($2::uuid IS NULL OR h.gateway_route_id=$2) AND ($3::uuid IS NULL OR h.delivery_id<$3)
+	) holds ORDER BY id DESC LIMIT $4`, ws, nullable(route), nullable(p.Cursor), p.limit()+1)
+	return page(rows, p.limit(), func(h api.GatewayHold) string { return h.ID }), err
+}
+
 func (s *Store) SkipGatewayHold(ctx context.Context, ws, id string) error {
 	tag, err := s.DB(ctx).Exec(ctx, `UPDATE deliveries SET status='cancelled',completed_at=clock_timestamp(),
 		updated_at=clock_timestamp(),last_error_kind='operator_skip',body_override=NULL

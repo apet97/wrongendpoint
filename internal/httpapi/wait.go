@@ -17,8 +17,8 @@ func waitFor[T any](ctx context.Context, s *Server, ws string, filter live.Filte
 	for {
 		v, ready, err := read()
 		if err != nil || ready || seconds == 0 || !time.Now().Before(end) {
-			if recheck, ok := ctx.Value(recheckKey).(func() error); ok && err == nil {
-				if err := recheck(); err != nil {
+			if recheck, ok := ctx.Value(recheckKey).(func(context.Context) error); ok && err == nil {
+				if err := recheck(ctx); err != nil {
 					var empty T
 					return empty, err
 				}

@@ -154,8 +154,13 @@ func (s *Store) WorkflowRun(ctx context.Context, ws, id string) (*api.WorkflowRu
 	if err != nil {
 		return nil, err
 	}
-	steps, err := queryAll[api.WorkflowStepRun](ctx, s.DB(ctx), `SELECT step_id,iteration,status,ready_at,delivery_id,child_id,approval_expires_at
-		FROM workflow_steps WHERE workspace_id=$1 AND run_id=$2 ORDER BY step_id,iteration`, ws, id)
+	steps, err := queryAll[api.WorkflowStepRun](ctx, s.DB(ctx), `SELECT st.step_id,st.iteration,st.status,st.ready_at,st.delivery_id,st.child_id,st.approval_expires_at,
+		coalesce(st.approval_expires_at>clock_timestamp(),false) AND target.status IN ('running','waiting','succeeded')
+		AND NOT target.cancel_requested AND root.status IN ('running','waiting') AND NOT root.cancel_requested
+		AND root.expires_at>clock_timestamp() AS approval_revocable
+		FROM workflow_steps st JOIN workflow_runs target ON (target.workspace_id,target.id)=(st.workspace_id,st.run_id)
+		JOIN workflow_runs root ON (root.workspace_id,root.id)=(target.workspace_id,target.root_id)
+		WHERE st.workspace_id=$1 AND st.run_id=$2 ORDER BY st.step_id,st.iteration`, ws, id)
 	return &api.WorkflowRunDetail{WorkflowRun: *row, Steps: steps}, err
 }
 
@@ -279,8 +284,11 @@ func (s *Store) ApproveWorkflow(ctx context.Context, ws, id, step string, a Work
 		}
 	}
 	var active bool
-	err = q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_runs WHERE workspace_id=$1 AND id=$2
-		AND status IN ('running','waiting') AND NOT cancel_requested)`, ws, id).Scan(&active)
+	err = q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_runs target
+		JOIN workflow_runs root ON (root.workspace_id,root.id)=(target.workspace_id,target.root_id)
+		WHERE target.workspace_id=$1 AND target.id=$2 AND NOT target.cancel_requested
+		AND (target.status IN ('running','waiting') OR ($3 AND target.status='succeeded'))
+		AND root.expires_at>clock_timestamp())`, ws, id, revoke).Scan(&active)
 	if err != nil {
 		return err
 	}

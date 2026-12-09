@@ -23,7 +23,7 @@ var ErrIPDenied = errors.New("client address is outside the endpoint allowlist")
 
 func (s *Store) CheckEndpointIP(ctx context.Context, ws, id, token, ip string) error {
 	var list []string
-	err := s.Pool.QueryRow(ctx, `select ip_allowlist from endpoints where workspace_id=$1 and id=$2 and token=$3`, ws, id, token).Scan(&list)
+	err := s.DB(ctx).QueryRow(ctx, `select ip_allowlist from endpoints where workspace_id=$1 and id=$2 and token=$3`, ws, id, token).Scan(&list)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}

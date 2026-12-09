@@ -171,8 +171,8 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 	if _, err := s.outbound.Policy().CheckURL(d.URL); err != nil {
 		return nil, err
 	}
-	if live, ok := ctx.Value(recheckKey).(func() error); ok {
-		if err := live(); err != nil {
+	if live, ok := ctx.Value(recheckKey).(func(context.Context) error); ok {
+		if err := live(ctx); err != nil {
 			return nil, err
 		}
 	}

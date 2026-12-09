@@ -177,7 +177,7 @@ func TestGatewayOrderingHoldSurvivesCaptureDeletion(t *testing.T) {
 	f := automationAPI(t)
 	dest, sink := automationSink(t, f, nil)
 	ep, u := f.endpoint(nil)
-	f.route(ep, []string{dest}, map[string]any{"gateway": api.GatewayPolicy{Mode: "single", Key: "'one'", Ordered: true}})
+	route := f.route(ep, []string{dest}, map[string]any{"gateway": api.GatewayPolicy{Mode: "single", Key: "'one'", Ordered: true}})
 	_, first := send(t, u, `{"first":true}`, nil)
 	_, next := send(t, u, `{"next":true}`, nil)
 	c, err := f.env.App.Store.ClaimForDestination(t.Context(), dest, "lost-ordered", 1, 2*time.Second)
@@ -200,10 +200,37 @@ func TestGatewayOrderingHoldSurvivesCaptureDeletion(t *testing.T) {
 	if countRows(f, "SELECT count(*) FROM delivery_upgrade_holds WHERE delivery_id=$1 AND gateway_partition IS NOT NULL AND settled_at IS NULL", claim.ID) != 1 {
 		t.Fatal("source purge removed the partition fence")
 	}
+	sqlExec(f, "UPDATE gateway_dispositions SET at=now()-interval '25 hours' WHERE delivery_id=$1", claim.ID)
+	janitor := lifecycle.Janitor{Store: f.env.App.Store, Log: f.env.App.Log, AuditRetention: 365 * 24 * time.Hour, TestRunRetention: 90 * 24 * time.Hour}
+	if err := janitor.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, "SELECT count(*) FROM gateway_dispositions WHERE delivery_id=$1", claim.ID) != 0 {
+		t.Fatal("admission history did not expire")
+	}
 	if c, err := f.env.App.Store.ClaimForDestination(t.Context(), dest, "successor", 1, 2*time.Second); err != nil || len(c) != 0 {
 		t.Fatalf("unresolved predecessor released the successor: %v", err)
 	}
-	f.c.Post("/gateway/holds/"+claim.ID+"/skip", nil).Want(204)
+	listing := "/gateway/holds?route_id=" + route
+	holds := f.c.Get(listing).Want(200).Map()["items"].([]any)
+	if len(holds) != 1 {
+		t.Fatalf("listed %d unresolved holds after history expired", len(holds))
+	}
+	hold := holds[0].(map[string]any)
+	if hold["id"] != claim.ID || hold["purged_at"] == nil || hold["destination_id"] != dest {
+		t.Fatal("listing did not expose the purged delivery's minimal hold")
+	}
+	skip := "/gateway/holds/" + hold["id"].(string) + "/skip"
+	other := *f.c
+	other.Workspace = f.c.Post("/workspaces", map[string]string{"name": "other hold viewer"}).Want(201).Str("id")
+	if len(other.Get(listing).Want(200).Map()["items"].([]any)) != 0 {
+		t.Fatal("another workspace could list the hold")
+	}
+	other.Post(skip, nil).Want(404)
+	f.c.Post(skip, nil).Want(204)
+	if len(f.c.Get(listing).Want(200).Map()["items"].([]any)) != 0 {
+		t.Fatal("settled hold was still listed")
+	}
 	automationWorker(t, f, delivery.Config{})
 	if got := mustReceive(t, sink); !bytes.Contains(got.Body, []byte("next")) {
 		t.Fatal("wrong member was delivered")
@@ -262,6 +289,31 @@ func TestWorkflowDeletedBindingDoesNotBlockOtherRuns(t *testing.T) {
 	}
 }
 
+func TestWorkflowFailureBackoffIsScopedByWorkspace(t *testing.T) {
+	f := automationAPI(t)
+	w := createWorkflow(f, api.WorkflowStep{ID: "ready", Kind: "branch", When: "true"})
+	bad := runWorkflow(f, f.c, w, "progression-error", nil)
+	otherClient := *f.c
+	otherClient.Workspace = f.c.Post("/workspaces", map[string]string{"name": "independent backoff tenant"}).Want(201).Str("id")
+	other := &fixture{t: t, env: f.env, c: &otherClient}
+	otherWorkflow := createWorkflow(other, api.WorkflowStep{ID: "ready", Kind: "branch", When: "true"})
+	good := runWorkflow(other, &otherClient, otherWorkflow, "future-tick", nil)
+	sqlExec(f, "UPDATE workflow_runs SET id=$3,root_id=$3,next_tick='infinity' WHERE workspace_id=$1 AND id=$2",
+		otherClient.Workspace, good.ID, bad.ID)
+	// Emulate malformed stored evidence in one pinned revision so its
+	// progression transaction fails and uses the ordinary recovery backoff.
+	sqlExec(f, "UPDATE workflow_versions SET steps='{}' WHERE workspace_id=$1 AND workflow_id=$2", f.c.Workspace, w.ID)
+	if err := f.env.App.Store.AdvanceWorkflows(t.Context()); err == nil {
+		t.Fatal("the fixture did not exercise a progression failure")
+	}
+	if countRows(f, "SELECT count(*) FROM workflow_runs WHERE workspace_id=$1 AND id=$2 AND next_tick>now()", f.c.Workspace, bad.ID) != 1 {
+		t.Fatal("the failed run was not deferred")
+	}
+	if countRows(f, "SELECT count(*) FROM workflow_runs WHERE workspace_id=$1 AND id=$2 AND next_tick='infinity'", otherClient.Workspace, bad.ID) != 1 {
+		t.Fatal("failure backoff changed another workspace's tick")
+	}
+}
+
 func TestWorkflowCancelsPendingDeliveryAndExpiresPausedWork(t *testing.T) {
 	f := automationAPI(t)
 	dest, sink := automationSink(t, f, nil)
@@ -309,6 +361,90 @@ func TestWorkflowDispatchRequiresApprovalThroughJoinAndSubflow(t *testing.T) {
 		t.Fatal("missing approval reached the receiver")
 	default:
 	}
+}
+
+func TestWorkflowParentRevalidatesCompletedChildApproval(t *testing.T) {
+	for _, mode := range []string{"revoke during delay", "remove grant after reservation"} {
+		t.Run(mode, func(t *testing.T) {
+			f := automationAPI(t)
+			dest, sink := automationSink(t, f, nil)
+			child := createWorkflow(f, api.WorkflowStep{ID: "review", Kind: "approval"})
+			parent := createWorkflow(f,
+				api.WorkflowStep{ID: "child", Kind: "subflow", WorkflowID: child.ID, Revision: child.Revision},
+				api.WorkflowStep{ID: "delay", Kind: "delay", Seconds: 60, After: []string{"child"}},
+				api.WorkflowStep{ID: "send", Kind: "http", DestinationID: dest, After: []string{"delay"}})
+			reviewer := invite(t, f.env, f.c, "child-reviewer@example.org", "admin")
+			reviewerID := reviewer.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+			parentRun := runWorkflow(f, f.c, parent, "completed-child", nil)
+			reserved, release := make(chan struct{}, 1), make(chan struct{})
+			automationWorker(t, f, delivery.Config{LeaseMargin: 15 * time.Second, AfterAutomationReservation: func(ctx context.Context, _ *store.ClaimedDelivery) {
+				reserved <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}})
+			defer close(release)
+			var childRunID string
+			testutil.Eventually(t, 8*time.Second, "child awaiting approval", func() bool {
+				return f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM workflow_runs WHERE parent_id=$1 AND status='waiting'`, parentRun.ID).Scan(&childRunID) == nil
+			})
+			approval := "/workflow-runs/" + childRunID + "/steps/review/approval"
+			reviewer.Post(approval, map[string]bool{}).Want(204)
+			workflowState(f, childRunID, "succeeded")
+			testutil.Eventually(t, 8*time.Second, "parent delay after child completion", func() bool {
+				return countRows(f, `SELECT count(*) FROM workflow_steps WHERE run_id=$1 AND step_id='delay' AND status='waiting'`, parentRun.ID) == 1
+			})
+			var detail api.WorkflowRunDetail
+			reviewer.Get("/workflow-runs/" + childRunID).Want(200).JSON(&detail)
+			if len(detail.Steps) != 1 || !detail.Steps[0].ApprovalRevocable {
+				t.Fatal("completed child approval was not revocable while its lineage was active")
+			}
+			if mode == "revoke during delay" {
+				reviewer.Post(approval, map[string]bool{"revoke": true}).Want(204)
+			}
+			sqlExec(f, "UPDATE workflow_steps SET ready_at=now() WHERE run_id=$1 AND step_id='delay'", parentRun.ID)
+			if mode == "remove grant after reservation" {
+				select {
+				case <-reserved:
+				case <-time.After(8 * time.Second):
+					t.Fatal("parent did not reach dispatch")
+				}
+				f.c.Patch("/workspace/members/"+reviewerID, map[string]string{"role": "viewer"}).Want(204)
+				release <- struct{}{}
+			}
+			workflowState(f, parentRun.ID, "cancelled")
+			select {
+			case request := <-sink:
+				t.Fatalf("parent dispatched with withdrawn child approval: %s", request.DeliveryID)
+			default:
+			}
+		})
+	}
+}
+
+func TestWorkflowChildEntryDoesNotRequireFutureApproval(t *testing.T) {
+	f := automationAPI(t)
+	dest, sink := automationSink(t, f, nil)
+	child := createWorkflow(f, api.WorkflowStep{ID: "first", Kind: "http", DestinationID: dest},
+		api.WorkflowStep{ID: "review", Kind: "approval", After: []string{"first"}})
+	parent := createWorkflow(f, api.WorkflowStep{ID: "delegate", Kind: "subflow", WorkflowID: child.ID, Revision: child.Revision},
+		api.WorkflowStep{ID: "last", Kind: "http", DestinationID: dest, After: []string{"delegate"}})
+	reviewer := invite(t, f.env, f.c, "future-reviewer@example.org", "admin")
+	run := runWorkflow(f, f.c, parent, "approval-after-first-send", nil)
+	automationWorker(t, f, delivery.Config{})
+	if got := mustReceive(t, sink); !bytes.Contains(got.Body, []byte(`"step_id":"first"`)) {
+		t.Fatal("child entry sent the wrong step")
+	}
+	var childID string
+	testutil.Eventually(t, 8*time.Second, "child reached its approval", func() bool {
+		return f.env.App.Pool.QueryRow(t.Context(), "SELECT id FROM workflow_runs WHERE parent_id=$1 AND status='waiting'", run.ID).Scan(&childID) == nil
+	})
+	reviewer.Post("/workflow-runs/"+childID+"/steps/review/approval", map[string]bool{}).Want(204)
+	if got := mustReceive(t, sink); !bytes.Contains(got.Body, []byte(`"step_id":"last"`)) {
+		t.Fatal("parent did not accept the current child approval")
+	}
+	workflowState(f, run.ID, "succeeded")
 }
 
 func TestWorkflowInternalInitiatorCannotApproveOwnCapture(t *testing.T) {
@@ -368,10 +504,19 @@ func (dropSavedWorkflowResponse) RoundTrip(req *http.Request) (*http.Response, e
 }
 
 func TestStoredKeyTriggerAuthoritySavedTestRecovery(t *testing.T) {
-	f := automationAPI(t)
-	other := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "api" }})
+	t.Run("one connection", func(t *testing.T) { testSavedWorkflowTestRecovery(t, 1, false) })
+	t.Run("small pools across replicas", func(t *testing.T) { testSavedWorkflowTestRecovery(t, 2, true) })
+}
+
+func testSavedWorkflowTestRecovery(t *testing.T, connections int, secondReplica bool) {
+	smallAPI := func(c *testutilConfig) { c.Role, c.DBMaxConns = "api", connections }
+	f := newFixture(t, testutil.Options{Config: smallAPI})
+	other := f.env
+	if secondReplica {
+		other = testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: smallAPI})
+	}
 	dest, sink := automationSink(t, f, nil)
-	ep, _ := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"}, "reject_invalid": true})
+	ep, _ := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"}, "reject_invalid": true, "ip_allowlist": []string{"127.0.0.0/8"}})
 	f.c.Post("/endpoints/"+ep+"/secrets", map[string]string{"secret": "idempotent-test-signing-fixture", "use_class": "test_signing"}).Want(201)
 	w := createWorkflow(f, api.WorkflowStep{ID: "receive", Kind: "http", DestinationID: dest})
 	saveWorkflowTrigger(f, w, ep, false, true)
@@ -384,6 +529,8 @@ func TestStoredKeyTriggerAuthoritySavedTestRecovery(t *testing.T) {
 	payload := map[string]bool{"trigger_workflow": true}
 	f.c.WithToken(token).Post(path, payload).Want(400)
 	const key = "saved-test-recovery"
+	// Start with a cold capture cache. The first request must complete even
+	// when its own transaction already owns the only connection.
 	req, err := http.NewRequest(http.MethodPost, f.env.BaseURL+"/api/v1"+path, strings.NewReader(`{"trigger_workflow":true}`))
 	if err != nil {
 		t.Fatal(err)
@@ -394,6 +541,11 @@ func TestStoredKeyTriggerAuthoritySavedTestRecovery(t *testing.T) {
 	client := &http.Client{Transport: dropSavedWorkflowResponse{}, Timeout: 8 * time.Second}
 	lost := make(chan error, 1)
 	go func() { _, err := client.Do(req); lost <- err }()
+	if !secondReplica {
+		if err := <-lost; !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected a committed response lost from the one-connection API, got %T", err)
+		}
+	}
 	var wg sync.WaitGroup
 	results := make(chan string, 8)
 	for i := range 8 {
@@ -411,8 +563,13 @@ func TestStoredKeyTriggerAuthoritySavedTestRecovery(t *testing.T) {
 	}
 	wg.Wait()
 	close(results)
-	if err := <-lost; !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("expected response loss, got %v", err)
+	if secondReplica {
+		if err := <-lost; !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected response loss, got %v", err)
+		}
+	}
+	if len(results) != 8 {
+		t.Fatalf("recovered %d of 8 retries", len(results))
 	}
 	id := ""
 	for got := range results {
