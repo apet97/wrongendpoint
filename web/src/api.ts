@@ -32,7 +32,7 @@ export const queryClient = new QueryClient({
   },
 });
 
-export function useGet<P extends PathsWith<'get'>>(path: P, init?: CallInit<P, 'get'>, options?: { enabled?: boolean; refetchInterval?: number | false; staleTime?: number }) {
+export function useGet<P extends PathsWith<'get'>>(path: P, init?: CallInit<P, 'get'>, options?: { enabled?: boolean; refetchInterval?: number | false | ((query: { state: { data?: unknown } }) => number | false); staleTime?: number }) {
   return useQuery({
     queryKey: [api.workspaceId ?? '', path, init?.path ?? null, init?.query ?? null],
     queryFn: ({ signal }) => api.call('get', path, { ...init, signal } as CallInit<P, 'get'>),

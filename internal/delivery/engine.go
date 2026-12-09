@@ -13,6 +13,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/redact"
+	"github.com/apet97/wrongendpoint/internal/rules"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -315,7 +316,24 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			ev.VerificationStatus = verified
 			override, body = nil, nil
 		}
-		req, err := BuildRequest(ctx, ev, c.Transform, override, body, c.Dest.URL)
+		if c.Transform != nil && c.Transform.Mapping != nil {
+			// Mapped content can carry derived values in arbitrary fields.
+			o.ProtectedRequest = true
+		}
+		render := func() (*rules.OutRequest, error) {
+			return BuildRequestWithMapping(ctx, e.store, ev, c.Transform, override, body, c.Dest.URL, o.ProtectedRequest)
+		}
+		var req *rules.OutRequest
+		var err error
+		if c.Transform != nil && rules.TransformUsesLegacyCEL(*c.Transform) {
+			req, err = e.store.PinRenderedTransform(ctx, c, e.cfg.WorkerID, ev.Redaction, render)
+			if errors.Is(err, store.ErrUpgradeDeliveryHeld) {
+				log.Warn("volatile transform held for reconciliation")
+				return
+			}
+		} else {
+			req, err = render()
+		}
 		if err == nil && c.Override != nil && c.Override.HasBody {
 			req.BodyModified = true
 		}
@@ -348,7 +366,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			o.ProtectedRequest = bodyProtected || headerProtected
 		}
 		o.FilteredRequest = true
-		o.ProtectedRequest = o.ProtectedRequest || e.store.ProtectedDispatch(req.URL, send)
+		o.ProtectedRequest = o.ProtectedRequest || req.Protected || e.store.ProtectedDispatch(req.URL, send)
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
 		if !time.Now().Before(c.SendBy) {
 			log.Warn("claim no longer has time for the request; leaving it for lease recovery")

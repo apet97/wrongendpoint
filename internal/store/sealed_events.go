@@ -17,6 +17,7 @@ import (
 
 type eventMeta struct{ Query, ContentType, Host, UserAgent, RemoteAddr, RequestID string }
 type eventDetails struct {
+	Exchange     *api.CaptureExchange `json:",omitempty"`
 	Headers      []api.Header
 	Verification *signature.Outcome
 	SchemaErrors []string
@@ -161,7 +162,7 @@ func (s *Store) sealEvent(e *EventRow) error {
 	if e.SealedMeta, err = seal("summary", eventMeta{e.Query, e.ContentType, e.Host, e.UserAgent, e.RemoteAddr, e.RequestID}); err != nil {
 		return err
 	}
-	if e.SealedDetails, err = seal("details", eventDetails{e.Headers, e.Verification, e.SchemaErrors}); err != nil {
+	if e.SealedDetails, err = seal("details", eventDetails{Exchange: e.Exchange, Headers: e.Headers, Verification: e.Verification, SchemaErrors: e.SchemaErrors}); err != nil {
 		return err
 	}
 	if e.Body, err = b.Seal(e.Body, eventPart(e.WorkspaceID, e.ID, "body")); err != nil {
@@ -171,6 +172,7 @@ func (s *Store) sealEvent(e *EventRow) error {
 	e.Query, e.ContentType, e.Host, e.UserAgent, e.RemoteAddr, e.RequestID = "", "", "", "", "", ""
 	e.Verification = nil
 	e.SchemaErrors = nil
+	e.Exchange = nil
 	return nil
 }
 func openEventMeta(b *secrets.Box, ws string, e *api.Event, cipher []byte) error {
@@ -258,7 +260,7 @@ func (s *Store) openEventMetadata(ws string, e *EventRow) (*secrets.Box, error) 
 	if err != nil {
 		return nil, err
 	}
-	e.Headers, e.Verification, e.SchemaErrors = data.Headers, data.Verification, data.SchemaErrors
+	e.Headers, e.Verification, e.SchemaErrors, e.Exchange = data.Headers, data.Verification, data.SchemaErrors, data.Exchange
 	return b, nil
 }
 

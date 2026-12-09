@@ -20,7 +20,14 @@ const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id
 	ev.schema_status, ev.accepted, ev.response_status, ev.response_delay_ms, ev.route_count,ev.sealed_meta, (ev.sealed_meta IS NOT NULL) AS payload_sealed`
 
 type EventRow struct {
-	Redaction api.Redaction
+	ExchangeBytes         int
+	AdmittedAt            *time.Time
+	ResponseSettleBy      *time.Time
+	Exchange              *api.CaptureExchange
+	ExchangeResponseState *string
+	CaptureEligibility    *string
+	CaptureToken          string
+	Redaction             api.Redaction
 	api.Event
 	WorkspaceID          string
 	Headers              []api.Header
@@ -112,12 +119,14 @@ func queueEvent(b *pgx.Batch, e *EventRow, searchText string) {
 	b.Queue(`INSERT INTO events (id, workspace_id, source, endpoint_id, mock_id, mock_rule_id, origin, received_at, method, path, query,
 		headers, body, body_size, search_text, content_type, remote_addr, host, proto, tls, user_agent, request_id, verification_status,
 		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count,sealed_meta,sealed_details,initiating_actor_kind,initiating_actor_id,verification_revision,
-		execution_root_id,execution_parent_id,execution_root_origin,execution_approval)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32,$33,$34,$35,$36,$37,$38,$39)`,
+		execution_root_id,execution_parent_id,execution_root_origin,execution_approval,exchange,exchange_response_state,capture_eligibility,exchange_bytes,admitted_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44)
+		RETURNING admitted_at,response_settle_by`,
 		e.ID, e.WorkspaceID, e.Source, e.EndpointID, e.MockID, e.MockRuleID, e.Origin, e.ReceivedAt, e.Method, e.Path, e.Query,
 		e.Headers, e.Body, e.BodySize, searchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
 		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount, e.SealedMeta, e.SealedDetails, nullable(e.ActorKind), nullable(e.ActorID), e.VerificationRevision,
-		nullable(e.ExecutionRootID), nullable(e.ExecutionParentID), nullable(e.ExecutionRootOrigin), e.executionApproval)
+		nullable(e.ExecutionRootID), nullable(e.ExecutionParentID), nullable(e.ExecutionRootOrigin), e.executionApproval, e.Exchange, e.ExchangeResponseState, e.CaptureEligibility, e.ExchangeBytes, e.AdmittedAt).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&e.AdmittedAt, &e.ResponseSettleBy) })
 }
 
 func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
@@ -150,7 +159,7 @@ func (s *Store) InsertEventWithDeliveries(ctx context.Context, e *EventRow, deli
 // protected by the event-write locks. Secret edits advance the workspace
 // revision in their transaction, so they serialize against the workspace lock.
 func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedRevision *int64,
-	r *ReturnRequest, decide func(CaptureVerification) []NewDelivery) error {
+	r *ReturnRequest, decide func(context.Context, CaptureVerification) ([]NewDelivery, error)) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
 		if r != nil {
 			if err := s.consumeReturn(ctx, tx, e, r); err != nil {
@@ -170,10 +179,74 @@ func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedR
 				return err
 			}
 		}
-		e.VerificationRevision = &p.approvalRevision
-		deliveries := decide(p.verification)
-		return s.writeEvent(ctx, tx, e, deliveries, p.seal)
+		e.VerificationRevision, e.AdmittedAt = &p.approvalRevision, &p.verification.At
+		for {
+			deliveries, err := decide(context.WithValue(ctx, editTxKey{}, tx), p.verification)
+			if err != nil {
+				return err
+			}
+			verified := e.Verification != nil && e.Verification.Status == signature.StatusValid && e.Verification.MatchedSecretID != ""
+			if !verified && p.endpointExpiry == nil && p.workspaceExpiry == nil {
+				return s.writeEvent(ctx, tx, e, deliveries, p.seal)
+			}
+			attempt, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if err := s.writeEvent(ctx, attempt, e, deliveries, p.seal); err != nil {
+				return err
+			}
+			// The insert may have waited on the cross-replica storage budget.
+			// Sample database time after the writes and before their commit.
+			var current time.Time
+			var keyCurrent bool
+			var keyID, use string
+			var generation int64
+			if verified && !p.verification.DiagnosticOnly {
+				keyID, generation, use = e.Verification.MatchedSecretID, e.Verification.MatchedSecretGeneration, e.Verification.MatchedSecretUseClass
+			}
+			err = attempt.QueryRow(ctx, `WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
+				SELECT at, $3::uuid IS NULL OR EXISTS(SELECT FROM endpoint_secrets k
+				WHERE k.workspace_id=$1 AND k.endpoint_id=$2 AND k.id=$3 AND k.generation=$4 AND k.use_class=$5
+				AND coalesce(k.expires_at,'infinity')>decision.at) FROM decision`,
+				e.WorkspaceID, e.EndpointID, nullable(keyID), generation, use).Scan(&current, &keyCurrent)
+			if err != nil {
+				return err
+			}
+			if p.workspaceExpiry != nil && !p.workspaceExpiry.After(current) {
+				return ErrWorkspaceExpired
+			}
+			if p.endpointExpiry != nil && !p.endpointExpiry.After(current) {
+				return ErrEndpointExpired
+			}
+			signatureCurrent := !verified || e.Verification.Timestamp == nil ||
+				current.Unix()-*e.Verification.Timestamp <= int64(e.Verification.Tolerance)
+			if keyCurrent && (signatureCurrent || p.verification.DiagnosticOnly) {
+				if err := finalizeCaptureAdmission(ctx, attempt, e, current); err != nil {
+					return err
+				}
+				return attempt.Commit(ctx)
+			}
+			if err := attempt.Rollback(ctx); err != nil {
+				return err
+			}
+			p.verification.At = current
+			p.verification.DiagnosticOnly = true
+			p.verification.Keys, err = s.activeEndpointSecrets(ctx, tx, e.WorkspaceID, *e.EndpointID, false)
+			if err != nil {
+				return err
+			}
+		}
 	})
+}
+
+// Sample admission after storage and work have been reserved. A slow upload
+// or a blocked insert must leave the response writer its settlement window.
+func finalizeCaptureAdmission(ctx context.Context, tx pgx.Tx, e *EventRow, decision time.Time) error {
+	return tx.QueryRow(ctx, `UPDATE events SET admitted_at=$3,
+			response_settle_by=CASE WHEN exchange_response_state='pending' THEN $3::timestamptz+interval '1 minute' END
+		WHERE workspace_id=$1 AND id=$2 RETURNING admitted_at,response_settle_by`,
+		e.WorkspaceID, e.ID, decision).Scan(&e.AdmittedAt, &e.ResponseSettleBy)
 }
 
 func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveries []NewDelivery, enabled bool) error {
@@ -190,11 +263,16 @@ func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveri
 	}
 	b := &pgx.Batch{}
 	queueEvent(b, &row, searchText)
+	queueCaptureObservers(b, e)
 	for _, d := range deliveries {
 		QueueDelivery(b, row.WorkspaceID, d)
 	}
 	e.PayloadSealed = enabled
-	return mapErr(tx.SendBatch(ctx, b).Close())
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return mapErr(err)
+	}
+	e.AdmittedAt, e.ResponseSettleBy = row.AdmittedAt, row.ResponseSettleBy
+	return nil
 }
 
 // Every legacy projection is lowercase. The uppercase marker is neither
@@ -222,16 +300,18 @@ func (s *Store) eventSearchText(row *EventRow, sealed bool) string {
 }
 
 type EventFilter struct {
-	EndpointID   string
-	MockID       string
-	Source       string
-	Method       string
-	Verification string
-	Search       string
-	Since        *time.Time
-	Until        *time.Time
-	Accepted     *bool
-	After        string
+	Origin         string
+	ResponseStatus int
+	EndpointID     string
+	MockID         string
+	Source         string
+	Method         string
+	Verification   string
+	Search         string
+	Since          *time.Time
+	Until          *time.Time
+	Accepted       *bool
+	After          string
 }
 
 func likePattern(q string) string {
@@ -283,6 +363,12 @@ func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p P
 	if f.Source != "" {
 		add("source =", f.Source)
 	}
+	if f.Origin != "" {
+		add("origin =", f.Origin)
+	}
+	if f.ResponseStatus != 0 {
+		add("response_status =", f.ResponseStatus)
+	}
 	if f.Method != "" {
 		add("method =", strings.ToUpper(f.Method))
 	}
@@ -329,8 +415,23 @@ func (s *Store) EventSummaries(ctx context.Context, ws string, eventIDs []string
 }
 
 func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) {
-	v, err := queryOne[EventRow](ctx, s.DB(ctx), `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details,coalesce(ep.redaction,'{}') AS redaction
-		FROM events ev LEFT JOIN endpoints ep ON (ep.workspace_id,ep.id)=(ev.workspace_id,ev.endpoint_id) WHERE ev.workspace_id = $1 AND ev.id = $2`, ws, id)
+	return s.getEvent(ctx, ws, id, false)
+}
+
+func (s *Store) GetCaptureExchange(ctx context.Context, ws, id string) (*EventRow, error) {
+	return s.getEvent(ctx, ws, id, true)
+}
+
+func (s *Store) getEvent(ctx context.Context, ws, id string, exchange bool) (*EventRow, error) {
+	fields := eventCols + `, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details,coalesce(ep.redaction,'{}') AS redaction`
+	if exchange {
+		fields += `, ev.exchange,
+		CASE WHEN ev.exchange_response_state='pending' AND ev.response_settle_by<=clock_timestamp() THEN 'unknown' ELSE ev.exchange_response_state END AS exchange_response_state,
+		ev.capture_eligibility,coalesce(ev.initiating_actor_kind, '') AS actor_kind,coalesce(ev.initiating_actor_id::text, '') AS actor_id,
+		ev.verification_revision,ev.admitted_at`
+	}
+	v, err := queryOne[EventRow](ctx, s.DB(ctx), `SELECT `+fields+`
+		FROM events ev LEFT JOIN endpoints ep ON (ep.workspace_id,ep.id)=(ev.workspace_id,ev.endpoint_id) WHERE ev.workspace_id=$1 AND ev.id=$2`, ws, id)
 	if err != nil {
 		return nil, err
 	}
@@ -388,8 +489,19 @@ func (s *Store) ReconcileUsage(ctx context.Context, ws string) error {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE workspace_usage u SET event_count = t.n, storage_bytes = t.b, reconciled_at = now()
-			FROM (SELECT count(*) AS n, coalesce(sum(body_size), 0) AS b FROM events WHERE workspace_id = $1) t
+			FROM (SELECT count(*) AS n, coalesce(sum(body_size::bigint+exchange_bytes), 0) AS b FROM events WHERE workspace_id = $1) t
 			WHERE u.workspace_id = $1`, ws)
 		return err
 	})
+}
+
+// Only the handler that attempted the client write may settle a pending response.
+func (s *Store) SettleCaptureResponse(ctx context.Context, ws, id string, complete bool) error {
+	state := "unknown"
+	if complete {
+		state = "available"
+	}
+	_, err := s.Pool.Exec(ctx, `UPDATE events SET exchange_response_state=CASE WHEN response_settle_by>clock_timestamp() THEN $3 ELSE 'unknown' END
+		WHERE workspace_id=$1 AND id=$2 AND exchange_response_state='pending'`, ws, id, state)
+	return err
 }

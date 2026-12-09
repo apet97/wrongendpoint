@@ -132,7 +132,7 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 	if c.pattern, err = ParsePattern(r.Path); err != nil {
 		return nil, fmt.Errorf("path: %w", err)
 	}
-	if c.conds, err = rules.CompileConditions(r.Conditions); err != nil {
+	if c.conds, err = rules.CompileConditionsProfile(r.Conditions, rules.DynamicMockCEL); err != nil {
 		return nil, fmt.Errorf("conditions: %w", err)
 	}
 	if len(r.Responses) == 0 {
@@ -158,19 +158,19 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 		}
 		if resp.Template {
 			if resp.Body != "" {
-				if cr.body, err = rules.CompileTemplate(resp.Body); err != nil {
+				if cr.body, err = rules.CompileTemplateProfile(resp.Body, rules.DynamicMockCEL); err != nil {
 					return nil, fmt.Errorf("responses[%d].body: %w", i, err)
 				}
 			}
 			if resp.JSON != nil {
-				if cr.json, err = rules.CompileJSONTemplate(resp.JSON); err != nil {
+				if cr.json, err = rules.CompileJSONTemplateProfile(resp.JSON, rules.DynamicMockCEL); err != nil {
 					return nil, fmt.Errorf("responses[%d].json: %w", i, err)
 				}
 			}
 			cr.headers = map[string]*rules.Template{}
 			for name, value := range resp.Headers {
 				if strings.Contains(value, "{{") {
-					if cr.headers[name], err = rules.CompileTemplate(value); err != nil {
+					if cr.headers[name], err = rules.CompileTemplateProfile(value, rules.DynamicMockCEL); err != nil {
 						return nil, fmt.Errorf("responses[%d].headers.%s: %w", i, name, err)
 					}
 				}

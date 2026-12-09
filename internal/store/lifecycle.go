@@ -60,7 +60,9 @@ func (s *Store) DeleteExpiredEvents(ctx context.Context, t RetentionTarget, cuto
 	err = s.Tx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT ev.id::text FROM events ev
 			WHERE ev.workspace_id = $1 AND ev.id < $2 AND ($3::uuid IS NULL OR ev.endpoint_id = $3)
-			AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id = ev.id AND d.status IN ('pending', 'running'))
+			AND NOT EXISTS (
+            SELECT FROM deliveries d WHERE d.workspace_id=ev.workspace_id AND d.event_id=ev.id AND d.status IN ('pending','running')
+            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)))
 			ORDER BY ev.id LIMIT $4 FOR UPDATE OF ev SKIP LOCKED`, t.WorkspaceID, bound, t.EndpointID, batch)
 		if err != nil {
 			return err
@@ -76,11 +78,30 @@ func (s *Store) DeleteExpiredEvents(ctx context.Context, t RetentionTarget, cuto
 }
 
 func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string, eventIDs []string) (deleted int, bytes int64, err error) {
+	// Lock deliveries before deciding which captures can be removed. Retry
+	// and hold settlement take the same row lock.
+	if _, err := tx.Exec(ctx, `SELECT id FROM deliveries WHERE workspace_id=$1 AND event_id=ANY($2::uuid[])
+		ORDER BY id FOR NO KEY UPDATE`, ws, eventIDs); err != nil {
+		return 0, 0, err
+	}
+	rows, err := tx.Query(ctx, `SELECT ev.id::text FROM events ev
+		WHERE ev.workspace_id=$1 AND ev.id=ANY($2::uuid[]) AND NOT EXISTS (
+            SELECT FROM deliveries d WHERE d.workspace_id=ev.workspace_id AND d.event_id=ev.id AND d.status IN ('pending','running')
+            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)))`, ws, eventIDs)
+	if err != nil {
+		return 0, 0, err
+	}
+	eventIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(eventIDs) == 0 {
+		return 0, 0, err
+	}
 	err = tx.QueryRow(ctx, `WITH del AS (
 			DELETE FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[])
-			AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id = ev.id AND d.status IN ('pending', 'running'))
-			RETURNING ev.body_size)
-		SELECT count(*)::int, coalesce(sum(body_size), 0)::bigint FROM del`, ws, eventIDs).Scan(&deleted, &bytes)
+			AND NOT EXISTS (
+            SELECT FROM deliveries d WHERE d.workspace_id=ev.workspace_id AND d.event_id=ev.id AND d.status IN ('pending','running')
+            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)))
+			RETURNING ev.body_size::bigint+ev.exchange_bytes AS storage_size)
+		SELECT count(*)::int, coalesce(sum(storage_size), 0)::bigint FROM del`, ws, eventIDs).Scan(&deleted, &bytes)
 	return deleted, bytes, err
 }
 
@@ -96,6 +117,23 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 		return err
 	}
 	steps := []func() error{
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM delivery_upgrade_holds WHERE settled_at<=clock_timestamp()-interval '24 hours'`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `UPDATE client_runs SET result_ciphertext=NULL,retained_bytes=0
+				WHERE retained_bytes>0 AND result_expires_at<=clock_timestamp()`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM capture_observations WHERE observed_at<=clock_timestamp()-interval '30 days'`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM capture_shares WHERE expires_at<=clock_timestamp()`)
+			return err
+		},
 		func() error {
 			_, err := s.Pool.Exec(ctx, `UPDATE delivery_attempts SET protected_response_status=NULL
 				WHERE protected_response_status IS NOT NULL AND finished_at<=clock_timestamp()-interval '24 hours'`)
@@ -155,6 +193,8 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 					AND created_at < now() - interval '24 hours'
 					AND coalesce(finished_at, created_at) < now() - interval '24 hours'
 					AND (awaiting_approval_until IS NULL OR awaiting_approval_until<=now())
+                    AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE h.workspace_id=k.workspace_id
+                        AND (h.capture_start_id=k.capture_event_id OR h.replay_id=k.replay_id))
                     AND (capture_event_id IS NULL OR NOT EXISTS (
                         SELECT FROM events e JOIN deliveries d ON (d.workspace_id,d.event_id)=(e.workspace_id,e.id)
                         WHERE e.workspace_id=k.workspace_id AND (e.id=k.capture_event_id OR e.execution_root_id=k.capture_event_id)
@@ -169,6 +209,7 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 					return err
 				}
 				_, err = tx.Exec(ctx, `DELETE FROM deliveries e WHERE trigger IN ('effect','synchronous') AND completed_at<now()-interval '24 hours'
+				  AND (e.synchronous_action IS DISTINCT FROM 'http_client.run' OR e.completed_at<now()-interval '30 days')
 				  AND NOT EXISTS (SELECT FROM idempotency_keys k WHERE (k.workspace_id,k.effect_id)=(e.workspace_id,e.id))`)
 				return err
 			})

@@ -10,6 +10,7 @@ import { SessionProvider, useSession } from './session';
 
 const MFA = lazy(() => import('./pages/MFA'));
 const SubscriberPortal = lazy(() => import('./pages/SubscriberPortal'));
+const SharedCapture = lazy(() => import('./pages/SharedCapture'));
 
 class Boundary extends Component<{ children: ReactNode; resetKey: string }, { error: unknown }> {
   state = { error: null as unknown };
@@ -34,6 +35,8 @@ function Routes() {
   const { me, workspace, instance } = useSession();
 
   if (path === '/subscriber-portal') return <Suspense fallback={<Loading />}><SubscriberPortal /></Suspense>;
+  const share = matchPath('/shared-capture/:id', path);
+  if (share?.id) return <Suspense fallback={<Loading />}><SharedCapture key={share.id} id={share.id} /></Suspense>;
   if (path === '/') return <Landing />;
   if (path === '/reset-password') return <ResetPassword/>;
   if (path === '/account/reset-links') return me ? <ResetLinks/> : <Redirect to="/login?next=/account/reset-links"/>;

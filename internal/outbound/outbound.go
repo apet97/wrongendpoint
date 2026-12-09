@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -398,6 +399,8 @@ func (c *Client) roundTrip(r *http.Request) (*http.Response, error) {
 }
 
 type Request struct {
+	Mode             string
+	Frames           []string
 	Method           string
 	URL              string
 	Headers          [][2]string
@@ -409,12 +412,16 @@ type Request struct {
 }
 
 type Response struct {
-	Status     int
-	Headers    [][2]string
-	Body       []byte
-	Truncated  bool
-	RemoteAddr string
-	Duration   time.Duration
+	CloseCode   int
+	Frames      []Frame
+	Termination string
+	Trailers    [][2]string
+	Status      int
+	Headers     [][2]string
+	Body        []byte
+	Truncated   bool
+	RemoteAddr  string
+	Duration    time.Duration
 }
 
 const (
@@ -444,7 +451,7 @@ func classify(ctx context.Context, err error) *Error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &Error{Kind: KindTimeout, Err: errors.New("the request timed out")}
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return &Error{Kind: KindCanceled, Err: errors.New("the request was canceled")}
 	}
 	var dnsErr *net.DNSError
@@ -492,6 +499,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 		c.policy.SelfReturnEndpoint == nil || c.policy.SelfReturnEndpoint(req.URL) == "") {
 		return nil, &Error{Kind: KindBlocked, Err: &BlockedError{Reason: "an enrolled return needs an application transmission envelope"}}
 	}
+	if req.Mode != "" && (req.ReturnEnvelope != "" || c.policy.internalReturn(u) || req.Method != http.MethodGet) {
+		return nil, &Error{Kind: KindBlocked, Err: errors.New("streams require a regular GET destination")}
+	}
 	timeout := req.Timeout
 	if timeout <= 0 || timeout > 2*time.Minute {
 		timeout = 30 * time.Second
@@ -510,7 +520,8 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	}
 	hreq.Header = make(http.Header, len(req.Headers)+1)
 	for _, h := range req.Headers {
-		if IsHopHeader(h[0]) || strings.EqualFold(h[0], HeaderSelfReturn) {
+		if IsHopHeader(h[0]) || strings.EqualFold(h[0], HeaderSelfReturn) ||
+			(req.Mode == "websocket" && strings.HasPrefix(strings.ToLower(h[0]), "sec-websocket-")) {
 			continue
 		}
 		hreq.Header.Add(h[0], h[1])
@@ -528,6 +539,21 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	if req.WriteFinished != nil {
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { req.WriteFinished() }})
 	}
+	if req.Mode == "websocket" {
+		if len(req.Frames) > 4 {
+			return nil, &Error{Kind: KindBlocked, Err: errors.New("too many outgoing frames")}
+		}
+		for _, frame := range req.Frames {
+			if len(frame) > streamFrameBytes {
+				return nil, &Error{Kind: KindBlocked, Err: errors.New("outgoing frame exceeds the byte limit")}
+			}
+		}
+		req.URL = u.String()
+		return c.webSocket(ctx, req, hreq.Header)
+	}
+	if req.Mode == "sse" {
+		hreq.Header.Set("Accept", "text/event-stream")
+	}
 	hreq = hreq.WithContext(withConnTrace(ctx, &remote))
 	resp, err := c.roundTrip(hreq)
 	if err != nil {
@@ -535,38 +561,57 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	}
 	defer resp.Body.Close()
 
-	max := req.MaxResponseBytes
-	if max <= 0 {
-		max = 64 << 10
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(max)+1))
 	out := &Response{Status: resp.StatusCode, RemoteAddr: remote}
-	if len(body) > max {
-		body = body[:max]
-		out.Truncated = true
+	if req.Mode == "sse" && resp.StatusCode == http.StatusOK {
+		contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if contentType == "text/event-stream" {
+			readEventStream(ctx, resp.Body, out)
+		} else {
+			out.Termination = "unexpected_content_type"
+		}
+	} else {
+		max := req.MaxResponseBytes
+		if max <= 0 {
+			max = 64 << 10
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(max)+1))
+		if len(body) > max {
+			body = body[:max]
+			out.Truncated = true
+		}
+		if err != nil {
+			if len(body) == 0 {
+				return nil, classify(ctx, err)
+			}
+			out.Termination = "incomplete"
+		}
+		out.Body = body
 	}
-	if err != nil && len(body) == 0 {
-		return nil, classify(ctx, err)
-	}
-	out.Body = body
-	names := make([]string, 0, len(resp.Header))
-	for name := range resp.Header {
+	out.Headers, out.Trailers = boundedHeaders(resp.Header), boundedHeaders(resp.Trailer)
+	out.Duration = time.Since(start)
+	return out, nil
+}
+
+func boundedHeaders(headers http.Header) [][2]string {
+	result := make([][2]string, 0, len(headers))
+
+	names := make([]string, 0, len(headers))
+	for name := range headers {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		for _, v := range resp.Header[name] {
-			if len(out.Headers) >= 100 {
+		for _, v := range headers[name] {
+			if len(result) >= 100 {
 				break
 			}
 			if len(v) > 4096 {
 				v = v[:4096]
 			}
-			out.Headers = append(out.Headers, [2]string{name, v})
+			result = append(result, [2]string{name, v})
 		}
 	}
-	out.Duration = time.Since(start)
-	return out, nil
+	return result
 }
 
 func (c *Client) Resolve(ctx context.Context, rawURL string) error {

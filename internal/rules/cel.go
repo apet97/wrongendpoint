@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"container/list"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
@@ -28,115 +30,194 @@ const (
 	maxOutputNodes      = 200_000
 )
 
-var (
-	envOnce sync.Once
-	celEnv  *cel.Env
-	envErr  error
+type CELProfile string
+
+const (
+	StrictCEL      CELProfile = "strict-v1"
+	DynamicMockCEL CELProfile = "dynamic-mock-v1"
+	LegacyRouteCEL CELProfile = "legacy-route-v1"
 )
 
-func environment() (*cel.Env, error) {
-	envOnce.Do(func() {
-		str := cel.MapType(cel.StringType, cel.StringType)
-		celEnv, envErr = cel.NewEnv(
-			cel.Variable("method", cel.StringType),
-			cel.Variable("path", cel.StringType),
-			cel.Variable("query", str),
-			cel.Variable("headers", str),
-			cel.Variable("body", cel.DynType),
-			cel.Variable("raw", cel.StringType),
-			cel.Variable("content_type", cel.StringType),
-			cel.Variable("params", str),
-			cel.Variable("event", cel.MapType(cel.StringType, cel.DynType)),
-			cel.OptionalTypes(),
-			cel.CrossTypeNumericComparisons(true),
-			cel.DefaultUTCTimeZone(true),
-			ext.Strings(),
-			ext.Encoders(),
-			ext.Math(),
-			ext.Lists(),
-			cel.ParserExpressionSizeLimit(MaxExpressionLength),
-			cel.ParserRecursionLimit(64),
-			cel.Function("uuid", cel.Overload("uuid", nil, cel.StringType,
-				cel.FunctionBinding(func(...ref.Val) ref.Val { return types.String(uuid.NewString()) }))),
-			cel.Function("now", cel.Overload("now", nil, cel.TimestampType,
-				cel.FunctionBinding(func(...ref.Val) ref.Val { return types.Timestamp{Time: time.Now().UTC()} }))),
-			cel.Function("randomInt", cel.Overload("randomInt_int_int", []*cel.Type{cel.IntType, cel.IntType}, cel.IntType,
-				cel.BinaryBinding(func(a, b ref.Val) ref.Val {
-					lo, hi := int64(a.(types.Int)), int64(b.(types.Int))
-					if hi < lo {
-						return types.NewErr("randomInt: upper bound is below lower bound")
-					}
-					if hi == lo {
-						return types.Int(lo)
-					}
-					span := uint64(hi-lo) + 1
-					if span == 0 {
-						return types.Int(int64(rand.Uint64())) //nolint:gosec
-					}
-					return types.Int(lo + int64(rand.Uint64N(span))) //nolint:gosec
-				}))),
-		)
-	})
-	return celEnv, envErr
-}
+// This revision identifies the fixed declarations, functions and evaluation limits.
+const celEnvironmentVersion = 5
+
+var environments = sync.OnceValues(func() (map[CELProfile]*cel.Env, error) {
+	str := cel.MapType(cel.StringType, cel.StringType)
+	options := []cel.EnvOption{
+		cel.Variable("method", cel.StringType),
+		cel.Variable("path", cel.StringType),
+		cel.Variable("query", str),
+		cel.Variable("headers", str),
+		cel.Variable("body", cel.DynType),
+		cel.Variable("raw", cel.StringType),
+		cel.Variable("content_type", cel.StringType),
+		cel.Variable("params", str),
+		cel.Variable("event", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("pinned", cel.MapType(cel.StringType, cel.DynType)),
+		cel.OptionalTypes(),
+		cel.CrossTypeNumericComparisons(true),
+		cel.DefaultUTCTimeZone(true),
+		ext.Strings(ext.StringsMaxPrecision(100)),
+		ext.Encoders(),
+		ext.Math(),
+		ext.Lists(),
+		cel.ParserExpressionSizeLimit(MaxExpressionLength),
+		cel.ParserRecursionLimit(64),
+	}
+	strict, err := cel.NewEnv(options...)
+	if err != nil {
+		return nil, err
+	}
+	volatile, err := strict.Extend(
+		cel.Function("uuid", cel.Overload("uuid", nil, cel.StringType,
+			cel.FunctionBinding(func(...ref.Val) ref.Val { return types.String(uuid.NewString()) }))),
+		cel.Function("now", cel.Overload("now", nil, cel.TimestampType,
+			cel.FunctionBinding(func(...ref.Val) ref.Val { return types.Timestamp{Time: time.Now().UTC()} }))),
+		cel.Function("randomInt", cel.Overload("randomInt_int_int", []*cel.Type{cel.IntType, cel.IntType}, cel.IntType,
+			cel.BinaryBinding(func(a, b ref.Val) ref.Val {
+				lo, hi := int64(a.(types.Int)), int64(b.(types.Int))
+				if hi < lo {
+					return types.NewErr("randomInt: upper bound is below lower bound")
+				}
+				if hi == lo {
+					return types.Int(lo)
+				}
+				span := uint64(hi-lo) + 1
+				if span == 0 {
+					return types.Int(int64(rand.Uint64())) //nolint:gosec
+				}
+				return types.Int(lo + int64(rand.Uint64N(span))) //nolint:gosec
+			}))),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return map[CELProfile]*cel.Env{StrictCEL: strict, DynamicMockCEL: volatile, LegacyRouteCEL: volatile}, nil
+})
 
 type Expression struct {
 	src string
 	prg cel.Program
 }
 
-var exprCache sync.Map
+const (
+	maxCompileEntries     = 256
+	maxCompileWeight      = 4 << 20
+	maxConcurrentCompiles = 4
+)
 
-func CompileExpression(src string, wantBool bool) (*Expression, error) {
-	src = strings.TrimSpace(src)
-	if src == "" {
-		return nil, errors.New("expression is empty")
-	}
-	if len(src) > MaxExpressionLength {
-		return nil, fmt.Errorf("expression is longer than %d characters", MaxExpressionLength)
-	}
-	key := "any|" + src
-	if wantBool {
-		key = "bool|" + src
-	}
-	if v, ok := exprCache.Load(key); ok {
-		if e, ok := v.(*Expression); ok {
-			return e, nil
-		}
-		return nil, v.(error)
-	}
-	e, err := compile(src, wantBool)
-	if err != nil {
-		exprCache.Store(key, err)
-		return nil, err
-	}
-	exprCache.Store(key, e)
-	return e, nil
+type expressionKey struct {
+	source             string
+	profile            CELProfile
+	boolean            bool
+	environmentVersion int
+	costLimit          uint64
 }
 
-func compile(src string, wantBool bool) (*Expression, error) {
-	env, err := environment()
+type compileEntry struct {
+	key        expressionKey
+	expression *Expression
+	err        error
+	weight     int
+}
+
+var compileSlots = make(chan struct{}, maxConcurrentCompiles)
+var expressionCache = struct {
+	sync.Mutex
+	entries map[expressionKey]*list.Element
+	order   list.List
+	weight  int
+}{entries: make(map[expressionKey]*list.Element)}
+
+func CompileExpression(src string, wantBool bool) (*Expression, error) {
+	return CompileExpressionProfile(src, wantBool, StrictCEL)
+}
+
+func CompileExpressionProfile(src string, wantBool bool, profile CELProfile) (*Expression, error) {
+	return compileExpression(expressionKey{strings.TrimSpace(src), profile, wantBool, celEnvironmentVersion, evalCostLimit})
+}
+
+func cachedExpression(key expressionKey) *compileEntry {
+	expressionCache.Lock()
+	defer expressionCache.Unlock()
+	if el := expressionCache.entries[key]; el != nil {
+		expressionCache.order.MoveToFront(el)
+		return el.Value.(*compileEntry)
+	}
+	return nil
+}
+
+func compileExpression(key expressionKey) (*Expression, error) {
+	if key.source == "" {
+		return nil, errors.New("expression is empty")
+	}
+	if len(key.source) > MaxExpressionLength {
+		return nil, fmt.Errorf("expression is longer than %d bytes", MaxExpressionLength)
+	}
+	if key.profile != StrictCEL && key.profile != DynamicMockCEL && key.profile != LegacyRouteCEL {
+		return nil, errors.New("unknown CEL profile")
+	}
+	if entry := cachedExpression(key); entry != nil {
+		return entry.expression, entry.err
+	}
+	compileSlots <- struct{}{}
+	defer func() { <-compileSlots }()
+	if entry := cachedExpression(key); entry != nil {
+		return entry.expression, entry.err
+	}
+
+	e, err := compile(key)
+	weight := 512 + 32*len(key.source)
+	if err != nil {
+		weight = 512 + len(key.source) + len(err.Error())
+	}
+	expressionCache.Lock()
+	defer expressionCache.Unlock()
+	if el := expressionCache.entries[key]; el != nil {
+		entry := el.Value.(*compileEntry)
+		return entry.expression, entry.err
+	}
+	for expressionCache.order.Len() >= maxCompileEntries || expressionCache.weight+weight > maxCompileWeight {
+		last := expressionCache.order.Back()
+		entry := last.Value.(*compileEntry)
+		delete(expressionCache.entries, entry.key)
+		expressionCache.weight -= entry.weight
+		expressionCache.order.Remove(last)
+	}
+	expressionCache.entries[key] = expressionCache.order.PushFront(&compileEntry{key, e, err, weight})
+	expressionCache.weight += weight
+	return e, err
+}
+
+func compile(key expressionKey) (*Expression, error) {
+	envs, err := environments()
 	if err != nil {
 		return nil, err
 	}
-	ast, iss := env.Compile(src)
+	env := envs[key.profile]
+	ast, iss := env.Compile(key.source)
 	if iss != nil && iss.Err() != nil {
 		return nil, fmt.Errorf("invalid expression: %s", cleanIssue(iss.Err().Error()))
 	}
-	if wantBool {
+	if key.boolean {
 		if t := ast.OutputType(); !t.IsExactType(cel.BoolType) && !t.IsExactType(cel.DynType) {
 			return nil, fmt.Errorf("expression must evaluate to a boolean, but its type is %s", t)
 		}
 	}
+	// The memory estimator counts the root at depth one. Use the same depth
+	// limit as document inputs and results, with the estimator's size and traversal caps.
+	sizer := types.NewSizeCalculator(types.SizeCalculatorMaxDepth(maxJSONDepth + 1))
 	prg, err := env.Program(ast,
-		cel.EvalOptions(cel.OptOptimize),
-		cel.CostLimit(evalCostLimit),
+		cel.CostLimit(key.costLimit),
+		cel.MemoryLimit(32<<20),
+		cel.MemoryTracking(types.MemoryTrackerSizeCalculator(sizer)),
+		cel.CustomDecoratorV2(celInstructionPolicy(env, ast, key.profile)),
 		cel.InterruptCheckFrequency(100),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("invalid expression: %w", err)
 	}
-	return &Expression{src: src, prg: prg}, nil
+	return &Expression{src: key.source, prg: prg}, nil
 }
 
 func cleanIssue(msg string) string {
@@ -150,6 +231,9 @@ func cleanIssue(msg string) string {
 func (e *Expression) Eval(ctx context.Context, vars map[string]any) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, evalTimeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out, _, err := e.prg.ContextEval(ctx, vars)
 	if err != nil {
 		msg := err.Error()
@@ -161,8 +245,8 @@ func (e *Expression) Eval(ctx context.Context, vars map[string]any) (any, error)
 		}
 		return nil, fmt.Errorf("expression failed: %s", msg)
 	}
-	budget := maxOutputNodes
-	return toNative(out, &budget)
+	budget := resultBudget{ctx: ctx, nodes: maxOutputNodes, bytes: MaxTransformedBody}
+	return budget.convert(out, 0)
 }
 
 func (e *Expression) EvalBool(ctx context.Context, vars map[string]any) (bool, error) {
@@ -177,9 +261,19 @@ func (e *Expression) EvalBool(ctx context.Context, vars map[string]any) (bool, e
 	return b, nil
 }
 
-func toNative(v ref.Val, budget *int) (any, error) {
-	*budget--
-	if *budget < 0 {
+type resultBudget struct {
+	ctx   context.Context
+	nodes int
+	bytes int
+}
+
+func (b *resultBudget) convert(v ref.Val, depth int) (any, error) {
+	if err := b.ctx.Err(); err != nil {
+		return nil, err
+	}
+	b.nodes--
+	b.bytes -= 16
+	if b.nodes < 0 || b.bytes < 0 || depth > maxJSONDepth {
 		return nil, errors.New("expression result is too large")
 	}
 	switch t := v.(type) {
@@ -198,8 +292,16 @@ func toNative(v ref.Val, budget *int) (any, error) {
 		}
 		return f, nil
 	case types.String:
+		b.bytes -= len(t)
+		if b.bytes < 0 {
+			return nil, errors.New("expression result is too large")
+		}
 		return string(t), nil
 	case types.Bytes:
+		b.bytes -= base64.StdEncoding.EncodedLen(len(t))
+		if b.bytes < 0 {
+			return nil, errors.New("expression result is too large")
+		}
 		return base64.StdEncoding.EncodeToString(t), nil
 	case types.Timestamp:
 		return t.Time.UTC().Format(time.RFC3339Nano), nil
@@ -209,35 +311,46 @@ func toNative(v ref.Val, budget *int) (any, error) {
 		if !t.HasValue() {
 			return nil, nil
 		}
-		return toNative(t.GetValue(), budget)
+		return b.convert(t.GetValue(), depth+1)
 	case *types.Err:
 		return nil, t
 	}
 	switch t := v.(type) {
 	case traits.Mapper:
 		out := make(map[string]any)
-		it := t.Iterator()
+		ordered := stableMap(t, func() bool { return b.ctx.Err() != nil })
+		if failure, ok := ordered.(*types.Err); ok {
+			return nil, failure
+		}
+		it := ordered.(traits.Mapper).Iterator()
 		for it.HasNext() == types.True {
 			k := it.Next()
-			key, err := toNative(k, budget)
+			key, err := b.convert(k, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			val, err := toNative(t.Get(k), budget)
+			field := Stringify(key)
+			if !utf8.ValidString(field) {
+				return nil, errors.New("expression map key is invalid UTF-8")
+			}
+			if _, exists := out[field]; exists {
+				return nil, errors.New("expression map keys collide in the JSON representation")
+			}
+			val, err := b.convert(t.Get(k), depth+1)
 			if err != nil {
 				return nil, err
 			}
-			out[Stringify(key)] = val
+			out[field] = val
 		}
 		return out, nil
 	case traits.Lister:
 		n, ok := t.Size().(types.Int)
-		if !ok {
-			return nil, errors.New("list has no size")
+		if !ok || n < 0 || n > types.Int(b.nodes) {
+			return nil, errors.New("expression list exceeds the result limit")
 		}
 		out := make([]any, 0, int(n))
 		for i := types.Int(0); i < n; i++ {
-			val, err := toNative(t.Get(i), budget)
+			val, err := b.convert(t.Get(i), depth+1)
 			if err != nil {
 				return nil, err
 			}

@@ -6,7 +6,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /admin/password-reset-links (list-password-reset-links): Read the last 100 link audit records without their secrets
 - POST /admin/password-reset-links (create-password-reset-link): Issue a one-hour password reset link as the setup account
 - POST /agent-approvals (approve-agent-action): Approve one exact action for a different principal
-- GET /agent-approvals/revision (get-approval-revision): Read the workspace revision for independent approval
+- GET /agent-approvals/revision (get-approval-revision): Read the workspace revision and optional HTTP Client binding for independent approval
 - GET /alert-history (list-alert-history): List alert firings and outcomes
 - GET /alert-rules (list-alert-rules): List alert rules
 - POST /alert-rules (create-alert-rule): Create an alert rule
@@ -32,6 +32,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /auth/sessions (list-sessions): List active sessions
 - DELETE /auth/sessions/{id} (revoke-session): Revoke a session
 - POST /auth/setup (setup-instance): Create the first instance administrator
+- POST /capture-observers (save-capture-observer): Save a revisioned event observer
 - GET /connector-actions (list-connector-actions): Discover permitted connector action versions
 - GET /connectors (list-connectors): List connector bindings
 - POST /connectors (enroll-connector): Enroll an operator-approved connector binding
@@ -65,6 +66,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - DELETE /endpoints/{id} (delete-endpoint): Delete a webhook endpoint and its events
 - GET /endpoints/{id} (get-endpoint): Get a webhook endpoint
 - PATCH /endpoints/{id} (update-endpoint): Update a webhook endpoint
+- GET /endpoints/{id}/observers (list-capture-observers): List event observers
 - POST /endpoints/{id}/rotate-url (rotate-endpoint-url): Replace the ingest URL of an endpoint
 - GET /endpoints/{id}/secrets (list-endpoint-secrets): List signing secrets (metadata only)
 - POST /endpoints/{id}/secrets (add-endpoint-secret): Add a signing secret
@@ -76,6 +78,11 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /environment-secrets/{id}/rotate (rotate-environment-secret): Replace the credential and invalidate prior profile references
 - GET /environments (list-environments): List environments
 - POST /environments (create-environment): Create an environment
+- POST /environments/import-postman (import-postman-environment): Import reviewed Postman environment variables
+- PUT /environments/{id}/client-variables (set-client-environment-variables): Save non-secret HTTP Client variables
+- POST /environments/{id}/export-postman (export-postman-environment): Export reviewed Postman environment variables
+- DELETE /event-shares/{id} (revoke-capture-share): Revoke an event share
+- GET /event-shares/{id} (get-shared-capture): Read a projected capture by share capability
 - GET /events (list-events): List captured events
 - POST /events/delete (delete-events): Delete several events
 - DELETE /events/{id} (delete-event): Delete an event
@@ -84,12 +91,30 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /events/{id}/compare/{other_id} (compare-events): Compare two events structurally
 - GET /events/{id}/context (get-event-context): Get bounded redacted event context
 - GET /events/{id}/curl (export-event-curl): Export an event as a cURL command
+- GET /events/{id}/shares (list-capture-shares): List active event shares
+- POST /events/{id}/shares (create-capture-share): Create a time-limited capture share
 - POST /events/{id}/test-case (create-test-case-from-event): Create a reproducible test case from a captured event
 - POST /events/{id}/verify (verify-event): Re-run signature verification for an event
 - GET /export (export-data): Export workspace data as NDJSON
+- GET /http-client/collections (list-client-collections): List HTTP collections
+- POST /http-client/collections (create-client-collection): Create an HTTP collection
+- POST /http-client/collections/{id}/export (export-client-collection): Export a reviewed Postman collection
+- GET /http-client/collections/{id}/export-review (review-client-collection-export): Read exact saved definitions and receiver bindings for export review
+- GET /http-client/collections/{id}/requests (list-client-requests): List saved requests
+- POST /http-client/collections/{id}/requests (create-client-request): Save an HTTP request
+- POST /http-client/import (import-client-collection): Import reviewed requests into a collection
+- PUT /http-client/requests/{id} (update-client-request): Save a new request revision
+- POST /http-client/requests/{id}/export (export-client-request): Export a reviewed request and receiver revision
+- POST /http-client/requests/{id}/run (run-client-request): Run a saved request through guarded dispatch
+- GET /http-client/runs (list-client-runs): List HTTP client history
+- GET /http-client/runs/{id}/result (reveal-client-result): Reveal and audit a retained client result
 - GET /instance (get-instance): Describe this installation
 - GET /invitations/{token} (preview-invitation): Look up an invitation
 - POST /invitations/{token}/accept (accept-invitation): Accept an invitation as the signed-in user
+- GET /mapping-profiles (list-mapping-profiles): List mapping profiles
+- POST /mapping-profiles (create-mapping-profile): Create a strict mapping
+- GET /mapping-profiles/{id} (get-mapping-profile): Read a pinned mapping revision
+- PUT /mapping-profiles/{id} (revise-mapping-profile): Save a new immutable mapping revision
 - POST /me/mfa/confirm (confirm-mfa): Verify an authenticator and receive ten recovery codes once
 - POST /me/mfa/enroll (enroll-mfa): Start authenticator enrollment in a recent session
 - GET /me/permissions (get-permissions): Discover effective workspace permissions
@@ -115,6 +140,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /previews/destinations/{id} (offline-update-destination): Validate without writing or resolving destinations
 - POST /previews/endpoints (offline-create-endpoint): Validate without writing or resolving destinations
 - POST /previews/endpoints/{id} (offline-update-endpoint): Validate without writing or resolving destinations
+- POST /previews/mapping (preview-mapping): Evaluate a strict mapping offline
 - POST /previews/mocks (offline-create-mock): Validate without writing or resolving destinations
 - POST /previews/mocks/{id} (offline-update-mock): Validate without writing or resolving destinations
 - POST /previews/routes (offline-create-route): Validate without writing or resolving destinations

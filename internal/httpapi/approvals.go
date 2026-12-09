@@ -23,11 +23,11 @@ const approvalHeader = "X-WrongEndpoint-Approval"
 
 type approvalKey struct{}
 type approvalUse struct {
-	nonce, operation, path, bodyHash string
-	budget                           int
-	revision                         int64
-	expiresAt                        time.Time
-	approverID, replaySet            string
+	nonce, operation, path, bodyHash     string
+	budget                               int
+	revision                             int64
+	expiresAt                            time.Time
+	approverID, replaySet, clientBinding string
 }
 
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -61,30 +61,53 @@ func approvedPath(template, path string) bool {
 }
 func approvable(id string) bool {
 	switch id {
-	case "create-endpoint", "send-to-endpoint", "retry-delivery", "create-replay", "create-mock", "create-mock-rule", "run-test-suite", "create-destination", "update-destination", "create-route", "update-route", "create-test-case", "test-auth-profile":
+	case "create-endpoint", "send-to-endpoint", "retry-delivery", "create-replay", "create-mock", "create-mock-rule", "run-test-suite", "create-destination", "update-destination", "create-route", "update-route", "create-test-case", "test-auth-profile", "run-client-request":
 		return true
 	}
 	return false
 }
 func (s *Server) registerApprovals() {
-	type revision struct {
-		Revision int64 `json:"revision"`
+	type revisionIn struct {
+		ClientRequestID       string `query:"client_request_id" format:"uuid" doc:"Saved request to bind when reviewing an HTTP Client run."`
+		ClientRequestRevision int64  `query:"client_request_revision" minimum:"1" doc:"Saved request revision being reviewed."`
 	}
-	reg(s, http.MethodGet, "/agent-approvals/revision", "get-approval-revision", "Administration", "Read the workspace revision for independent approval", perm(api.RoleAdmin, "workspace:admin"), func(ctx context.Context, _ *struct{}) (*Out[revision], error) {
+	type revision struct {
+		Revision      int64  `json:"revision"`
+		ClientBinding string `json:"client_binding,omitempty" doc:"Binding for the reviewed HTTP Client request and its dependencies."`
+	}
+	reg(s, http.MethodGet, "/agent-approvals/revision", "get-approval-revision", "Administration", "Read the workspace revision and optional HTTP Client binding for independent approval", perm(api.RoleAdmin, "workspace:admin"), func(ctx context.Context, in *revisionIn) (*Out[revision], error) {
+		p := mustPrincipal(ctx)
 		var v revision
-		err := s.store.DB(ctx).QueryRow(ctx, `select approval_revision from workspaces where id=$1`, mustPrincipal(ctx).WorkspaceID).Scan(&v.Revision)
-		return out(v), s.mapStoreErr(err, "revision")
+		switch {
+		case in.ClientRequestID == "" && in.ClientRequestRevision == 0:
+			if err := s.store.DB(ctx).QueryRow(ctx, `select approval_revision from workspaces where id=$1`, p.WorkspaceID).Scan(&v.Revision); err != nil {
+				return nil, s.mapStoreErr(err, "revision")
+			}
+		case in.ClientRequestID == "" || in.ClientRequestRevision < 1:
+			return nil, errInvalid("client_request_revision", "Supply both a saved request ID and its reviewed revision.")
+		default:
+			if !p.HasScope("http-client:read") || !p.HasScope("destinations:read") {
+				return nil, errForbidden("Reviewing an HTTP Client binding requires request and destination access.")
+			}
+			binding, revision, err := s.store.ClientApprovalBinding(ctx, p.WorkspaceID, in.ClientRequestID, in.ClientRequestRevision)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "reviewed HTTP client request")
+			}
+			v.Revision, v.ClientBinding = revision, digest([]byte(binding))
+		}
+		return out(v), nil
 	})
 	type input struct {
 		Body struct {
-			Revision    int64  `json:"revision" minimum:"1" doc:"Workspace configuration revision reviewed by the approver."`
-			ReplaySet   string `json:"replay_set,omitempty" pattern:"^[a-f0-9]{64}$" doc:"Complete set digest from the reviewed replay preview. Required for event replays through routes."`
-			ActorKind   string `json:"actor_kind" enum:"user,token"`
-			ActorID     string `json:"actor_id" format:"uuid"`
-			Operation   string `json:"operation" maxLength:"80"`
-			Path        string `json:"path" maxLength:"256" doc:"Exact workspace API path, without /api/v1."`
-			RequestBody string `json:"request_body,omitempty" maxLength:"1048576" doc:"Exact JSON request, preserving field order. Whitespace between JSON tokens is ignored. Omit for an empty body."`
-			Budget      int    `json:"budget" minimum:"1" maximum:"5000" doc:"Maximum logical starts. Each replay delivery or test case counts as one."`
+			Revision      int64  `json:"revision" minimum:"1" doc:"Workspace configuration revision reviewed by the approver."`
+			ClientBinding string `json:"client_binding,omitempty" pattern:"^[a-f0-9]{64}$" doc:"Binding returned with the reviewed HTTP Client request revision. Required for run-client-request."`
+			ReplaySet     string `json:"replay_set,omitempty" pattern:"^[a-f0-9]{64}$" doc:"Complete set digest from the reviewed replay preview. Required for event replays through routes."`
+			ActorKind     string `json:"actor_kind" enum:"user,token"`
+			ActorID       string `json:"actor_id" format:"uuid"`
+			Operation     string `json:"operation" maxLength:"80"`
+			Path          string `json:"path" maxLength:"256" doc:"Exact workspace API path, without /api/v1."`
+			RequestBody   string `json:"request_body,omitempty" maxLength:"1048576" doc:"Exact JSON request, preserving field order. Whitespace between JSON tokens is ignored. Omit for an empty body."`
+			Budget        int    `json:"budget" minimum:"1" maximum:"5000" doc:"Maximum logical starts. Each replay delivery or test case counts as one."`
 		}
 	}
 	type issued struct {
@@ -138,9 +161,28 @@ func (s *Server) registerApprovals() {
 				return nil, errInvalid("replay_set", "Supply the set digest from the routed replay preview.")
 			}
 		}
+		var clientBinding *string
+		if b.Operation == "run-client-request" {
+			var input api.ClientRunInput
+			if err := json.Unmarshal([]byte(b.RequestBody), &input); err != nil || input.Revision < 1 {
+				return nil, errInvalid("request_body", "Supply the reviewed saved request revision.")
+			}
+			id := strings.Split(b.Path, "/")[3]
+			binding, revision, err := s.store.ClientApprovalBinding(ctx, p.WorkspaceID, id, input.Revision)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "reviewed HTTP client request")
+			}
+			if b.ClientBinding == "" {
+				return nil, errInvalid("client_binding", "Supply the binding from the reviewed HTTP Client snapshot.")
+			}
+			if revision != b.Revision || b.ClientBinding != digest([]byte(binding)) {
+				return nil, errConflict("precondition_failed", "The reviewed HTTP Client binding changed.")
+			}
+			clientBinding = &b.ClientBinding
+		}
 		nonce := ids.Token(32)
-		tag, err := s.store.DB(ctx).Exec(ctx, `INSERT INTO action_approvals(nonce_hash,workspace_id,approver_id,actor_kind,actor_id,operation,path,body_hash,revision,budget,expires_at,replay_set)
- SELECT $1,id,$3,$4,$5,$6,$7,$8,approval_revision,$9,clock_timestamp()+interval '5 minutes',$11 FROM workspaces WHERE id=$2 AND approval_revision=$10 FOR SHARE`, digest([]byte(nonce)), p.WorkspaceID, p.UserID, b.ActorKind, b.ActorID, b.Operation, b.Path, hash, b.Budget, b.Revision, b.ReplaySet)
+		tag, err := s.store.DB(ctx).Exec(ctx, `INSERT INTO action_approvals(nonce_hash,workspace_id,approver_id,actor_kind,actor_id,operation,path,body_hash,revision,budget,expires_at,replay_set,client_binding)
+ SELECT $1,id,$3,$4,$5,$6,$7,$8,approval_revision,$9,clock_timestamp()+interval '5 minutes',$11,$12 FROM workspaces WHERE id=$2 AND approval_revision=$10 FOR SHARE`, digest([]byte(nonce)), p.WorkspaceID, p.UserID, b.ActorKind, b.ActorID, b.Operation, b.Path, hash, b.Budget, b.Revision, b.ReplaySet, clientBinding)
 		if err != nil {
 			return nil, s.mapStoreErr(err, "approval")
 		}
@@ -181,13 +223,15 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 	p := mustPrincipal(ctx)
 	db := s.store.DB(ctx)
 	var rev int64
-	if err := db.QueryRow(ctx, `SELECT approval_revision FROM workspaces WHERE id=$1 FOR UPDATE`, p.WorkspaceID).Scan(&rev); err != nil {
+	// Serialize with revision changes while allowing foreign-key key-share
+	// locks from synchronous starts and audit records.
+	if err := db.QueryRow(ctx, `SELECT approval_revision FROM workspaces WHERE id=$1 FOR NO KEY UPDATE`, p.WorkspaceID).Scan(&rev); err != nil {
 		return err
 	}
 	err := db.QueryRow(ctx, `DELETE FROM action_approvals a USING memberships m,users u
  WHERE a.nonce_hash=$1 AND a.workspace_id=$2 AND a.actor_kind=$3 AND a.actor_id=$4 AND a.operation=$5 AND a.path=$6 AND a.body_hash=$7 AND a.revision=$8
  AND a.approver_id<>$9::uuid AND a.expires_at>clock_timestamp() AND m.workspace_id=a.workspace_id AND m.user_id=a.approver_id AND m.role IN ('admin','owner') AND u.id=m.user_id AND u.disabled_at IS NULL
- RETURNING a.budget,a.approver_id,a.revision,a.expires_at,a.replay_set`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev, p.UserID).Scan(&a.budget, &a.approverID, &a.revision, &a.expiresAt, &a.replaySet)
+ RETURNING a.budget,a.approver_id,a.revision,a.expires_at,a.replay_set,coalesce(a.client_binding,'')`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev, p.UserID).Scan(&a.budget, &a.approverID, &a.revision, &a.expiresAt, &a.replaySet, &a.clientBinding)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errForbidden("The approval is absent, expired, used, or does not match this request and revision.")
 	}
@@ -195,7 +239,7 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 		return err
 	}
 	switch a.operation {
-	case "create-replay", "send-to-endpoint", "test-auth-profile", "run-test-suite":
+	case "create-replay", "send-to-endpoint", "test-auth-profile", "run-test-suite", "run-client-request":
 		if err := s.store.RecordExecutionApproval(ctx, p.WorkspaceID, a.nonce, a.approverID, a.revision, a.expiresAt, a.budget); err != nil {
 			return err
 		}

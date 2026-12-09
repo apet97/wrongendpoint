@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
@@ -138,6 +139,15 @@ func (f *fixture) route(endpointID string, destIDs []string, extra map[string]an
 		body[k] = v
 	}
 	return f.c.Post("/routes", body).Want(201).Str("id")
+}
+
+func githubSignature(t testing.TB, key string, body []byte) map[string]string {
+	t.Helper()
+	fields, err := signature.Sign(signature.Policy{Provider: signature.GitHub}, key, signature.SignInput{Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fields
 }
 
 func send(t testing.TB, url, body string, headers map[string]string) (int, string) {

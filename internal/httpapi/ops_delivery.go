@@ -183,7 +183,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 			it.RouteID = *routeID
 		}
 		if len(plan.items) < replayRenderedItems {
-			it.Request, _ = renderProjectedPreview(ctx, ev, t, o, body, d, cfg)
+			it.Request, _ = s.renderProjectedPreview(ctx, ev, t, o, body, d, cfg)
 		}
 		addItem(it)
 		return nil
@@ -244,7 +244,7 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 							return nil, s.mapStoreErr(err, "routes")
 						}
 						for _, r := range er.routes {
-							f, ferr := rules.CompileFilter(r.Filter)
+							f, ferr := rules.CompileFilterProfile(r.Filter, r.CELMode)
 							if ferr != nil {
 								f = nil
 							}
@@ -626,7 +626,7 @@ func (s *Server) registerDeliveries() {
 				cfg = redact.MergePolicies(cfg, *sn.ReplayProjection)
 				ev.Project(cfg)
 			}
-			req, err := renderProjectedPreview(ctx, ev, sn.Transform, sn.Override, sn.BodyOverride, d, cfg)
+			req, err := s.renderProjectedPreview(ctx, ev, sn.Transform, sn.Override, sn.BodyOverride, d, cfg)
 			if err != nil {
 				return nil, newError(http.StatusUnprocessableEntity, "transform_failed", err.Error())
 			}

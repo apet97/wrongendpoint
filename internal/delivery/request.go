@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/signature"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -86,18 +88,50 @@ func ProjectRequest(ev *store.EventRow, ov *store.RequestOverride, body []byte, 
 }
 
 func BuildRequest(ctx context.Context, ev *store.EventRow, transform *rules.Transform, ov *store.RequestOverride, bodyOverride []byte, destURL string) (*rules.OutRequest, error) {
+	return BuildRequestWithMapping(ctx, nil, ev, transform, ov, bodyOverride, destURL, false)
+}
+
+func BuildRequestWithMapping(ctx context.Context, st *store.Store, ev *store.EventRow, transform *rules.Transform, ov *store.RequestOverride, bodyOverride []byte, destURL string, protected bool) (*rules.OutRequest, error) {
 	in := ApplyOverride(ev, ov, bodyOverride)
 	var t rules.Transform
 	if transform != nil {
 		t = *transform
 	}
-	compiled, err := rules.CompileTransform(t)
+	compiled, err := rules.CompileTransformProfile(t, rules.LegacyRouteCEL)
 	if err != nil {
 		return nil, err
 	}
 	out, err := compiled.Apply(ctx, in, destURL)
 	if err != nil {
 		return nil, err
+	}
+	if t.Mapping != nil {
+		if st == nil {
+			return nil, fmt.Errorf("a mapping revision could not be loaded")
+		}
+		profile, err := st.MappingProfile(ctx, ev.WorkspaceID, t.Mapping.ID, t.Mapping.Revision)
+		if err != nil {
+			return nil, fmt.Errorf("the pinned mapping revision is unavailable")
+		}
+		mapping, err := schema.CompileMapping(profile.Definition)
+		if err != nil {
+			return nil, fmt.Errorf("the pinned mapping revision is invalid")
+		}
+		result, err := mapping.EvaluateWithProvenance(ctx, in.Body, in.Vars(), schema.PinnedInputs{Clock: &ev.ReceivedAt, ID: ev.ID}, protected)
+		if err != nil {
+			return nil, fmt.Errorf("the pinned mapping could not process the request")
+		}
+		out.Body, out.BodyModified, out.Protected = []byte(result.Output), true, result.Protected
+		out.Headers = slices.DeleteFunc(out.Headers, func(h [2]string) bool {
+			switch strings.ToLower(h[0]) {
+			case "content-type", "content-encoding", "content-md5", "digest", "content-digest":
+				return true
+			default:
+				return false
+			}
+		})
+		contentType := map[string]string{"json": "application/json", "xml": "application/xml", "csv": "text/csv", "form": "application/x-www-form-urlencoded"}
+		out.Headers = append(out.Headers, [2]string{"Content-Type", contentType[result.Format]})
 	}
 	if ov != nil && ov.HasBody {
 		out.BodyModified = true

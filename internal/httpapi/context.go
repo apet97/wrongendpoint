@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"github.com/apet97/wrongendpoint/internal/config"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/store"
@@ -16,11 +17,13 @@ const (
 )
 
 type requestInfo struct {
-	ID             string
-	IP             string
-	UserAgent      string
-	Secure         bool
-	ReturnEnvelope []string
+	DataCredentials config.DataCredentials
+	OmittedHeaders  int
+	ID              string
+	IP              string
+	UserAgent       string
+	Secure          bool
+	ReturnEnvelope  []string
 }
 
 func infoFrom(ctx context.Context) *requestInfo {

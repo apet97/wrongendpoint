@@ -67,13 +67,16 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
   const [body, setBody] = useState<FieldMatch[]>(f0.body ?? []);
   const [expression, setExpression] = useState(f0.expression ?? '');
   const [validOnly, setValidOnly] = useState(f0.verification === 'valid');
+  const [celMode, setCELMode] = useState(route?.cel_mode ?? 'strict-v1');
   const [tMethod, setTMethod] = useState(t0.method ?? '');
   const [tPath, setTPath] = useState(t0.path ?? '');
   const [forwardPath, setForwardPath] = useState(t0.forward_path ?? false);
   const [forwardQuery, setForwardQuery] = useState(t0.forward_query ?? false);
   const [setHeadersText, setSetHeadersText] = useState(Object.entries(t0.set_headers ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'));
   const [removeHeaders, setRemoveHeaders] = useState((t0.remove_headers ?? []).join(', '));
-  const [bodyMode, setBodyMode] = useState<'original' | 'expression' | 'template'>(t0.body_expression ? 'expression' : t0.body_template !== undefined && t0.body_template !== null ? 'template' : 'original');
+  const [mapping, setMapping] = useState(t0.mapping);
+  const mappings = useGet('/mapping-profiles');
+  const [bodyMode, setBodyMode] = useState<'original' | 'expression' | 'template' | 'mapping'>(t0.mapping ? 'mapping' : t0.body_expression ? 'expression' : t0.body_template !== undefined && t0.body_template !== null ? 'template' : 'original');
   const [bodyExpr, setBodyExpr] = useState(t0.body_expression ?? '');
   const [bodyTpl, setBodyTpl] = useState(t0.body_template !== undefined && t0.body_template !== null ? JSON.stringify(t0.body_template, null, 2) : '{\n  "id": "{{ body.id }}"\n}');
   const [previewEvent, setPreviewEvent] = useState('');
@@ -96,6 +99,10 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
       remove_headers: removeHeaders.split(',').map((s) => s.trim()).filter(Boolean),
       body_expression: bodyMode === 'expression' ? bodyExpr : '',
     });
+    if (bodyMode === 'mapping') {
+      if (!mapping) throw new Error('Choose a mapping profile revision.');
+      transform.mapping = mapping;
+    }
     if (bodyMode === 'template') transform.body_template = JSON.parse(bodyTpl);
     const valid = (rows: FieldMatch[]) => rows.filter((r) => r.name.trim());
     const filter: RouteFilter = clean({
@@ -126,8 +133,8 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
     setError('');
     try {
       const { filter, transform } = build();
-      if (route) await call('patch', '/routes/{id}', { baseline: route, path: { id: route.id }, body: { name, enabled, filter, transform, destination_ids: destIds } });
-      else await call('post', '/routes', { body: { endpoint_id: endpointId, name, enabled, filter, transform, destination_ids: destIds } });
+      if (route) await call('patch', '/routes/{id}', { baseline: route, path: { id: route.id }, body: { name, enabled, cel_mode: celMode, filter, transform, destination_ids: destIds } });
+      else await call('post', '/routes', { body: { endpoint_id: endpointId, name, enabled, cel_mode: celMode, filter, transform, destination_ids: destIds } });
       invalidate('/routes');
       toast(route ? 'Route saved.' : 'Route created.');
       onClose();
@@ -267,13 +274,25 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
             { value: 'original', label: 'Original bytes' },
             { value: 'expression', label: 'CEL expression' },
             { value: 'template', label: 'JSON template' },
+            { value: 'mapping', label: 'Mapping profile' },
           ]}
         />
         {bodyMode === 'expression' && (
           <textarea className="textarea mono" rows={3} spellCheck={false} aria-label="Body expression" placeholder={'{"id": body.id, "total": double(body.amount) / 100.0}'} value={bodyExpr} onChange={(e) => setBodyExpr(e.target.value)} />
         )}
         {bodyMode === 'template' && <textarea className="textarea mono" rows={5} spellCheck={false} aria-label="Body template" value={bodyTpl} onChange={(e) => setBodyTpl(e.target.value)} />}
-        {bodyMode !== 'original' && <span className="hint">The transformed body is sent as JSON. A provider signature no longer matches a transformed body.</span>}
+        {bodyMode === 'mapping' && <Field label="Mapping profile revision">{id =>
+          <select id={id} className="select" value={mapping ? `${mapping.id}:${mapping.revision}` : ''} onChange={e => {
+            const [profile, revision] = e.target.value.split(':');
+            setMapping(profile ? { id: profile, revision: Number(revision) } : undefined);
+          }}>
+            <option value="">Select a mapping profile</option>
+            {mapping && !mappings.data?.some(p => p.id === mapping.id && p.revision === mapping.revision) &&
+              <option value={`${mapping.id}:${mapping.revision}`}>Saved mapping · revision {mapping.revision}</option>}
+            {(mappings.data ?? []).map(p => <option key={p.id} value={`${p.id}:${p.revision}`}>{p.name} · revision {p.revision}</option>)}
+          </select>
+        }</Field>}
+        {bodyMode !== 'original' && <span className="hint">A provider signature no longer matches a transformed body.</span>}
       </div>
 
       <h3>Dry run</h3>
@@ -290,6 +309,11 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
           Run
         </button>
       </div>
+      {route?.cel_mode === 'legacy-route-v1' && <Field label="CEL profile">
+        {id => <select id={id} className="select" value={celMode} onChange={e => setCELMode(e.target.value as typeof celMode)}>
+          <option value="legacy-route-v1">Legacy routing</option><option value="strict-v1">Strict CEL</option>
+        </select>}
+      </Field>}
       {error && (
         <div className="notice red" role="alert">
           {error}
@@ -428,6 +452,8 @@ export function RouteList({ endpointId, canWrite }: { endpointId?: string; canWr
                   <td>
                     {canWrite ? <button className="btn ghost sm" aria-label={`Edit route ${r.name}`} onClick={(e) => { e.stopPropagation(); setEditing(r); }}>{r.name}</button> : <strong>{r.name}</strong>}
                     {!r.transform || Object.keys(r.transform).length === 0 ? null : <span className="badge violet" style={{ marginLeft: 6 }}>transforms</span>}
+                    {r.cel_profile === 'legacy-route-v1' && <span className="badge amber">Legacy CEL</span>}
+                    {r.cel_profile === 'invalid' && <span className="badge red">Invalid CEL or transform</span>}
                   </td>
                   {!endpointId && <td className="muted">{epName(r.endpoint_id)}</td>}
                   <td className="mono muted truncate" style={{ maxWidth: 320 }} title={describe(r.filter)}>

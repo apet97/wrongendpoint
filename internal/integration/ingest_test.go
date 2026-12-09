@@ -132,18 +132,42 @@ func TestIngestLimitsAndStates(t *testing.T) {
 			t.Fatalf("%s: %d", u, resp.StatusCode)
 		}
 	}
+	// Send a burst so database and response settlement latency cannot pace
+	// the fixture's requests slowly enough to replenish the limiter.
+	type burstResponse struct {
+		response *http.Response
+		err      error
+	}
+	const burstSize = 40
+	responses := make(chan burstResponse, burstSize)
+	for range burstSize {
+		go func() {
+			resp, err := http.Post(url, "application/json", strings.NewReader("{}"))
+			if err == nil {
+				_, err = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+			responses <- burstResponse{resp, err}
+		}()
+	}
 	limited := 0
-	for i := 0; i < 40; i++ {
-		resp, _ := raw(t, "POST", url, []byte("{}"), nil)
+	for range burstSize {
+		result := <-responses
+		if result.err != nil {
+			t.Fatalf("ingest burst: %v", result.err)
+		}
+		resp := result.response
 		if resp.StatusCode == 429 {
 			limited++
 			if resp.Header.Get("Retry-After") == "" {
 				t.Fatal("429 without Retry-After")
 			}
+		} else if resp.StatusCode != 200 {
+			t.Fatalf("unexpected ingest burst status: %d", resp.StatusCode)
 		}
 	}
 	if limited < 20 {
-		t.Fatalf("rate limit not enforced: only %d of 40 limited", limited)
+		t.Fatalf("rate limit not enforced: only %d of %d limited", limited, burstSize)
 	}
 	before := len(f.c.Get("/events?endpoint_id=" + id).Want(200).Items())
 	f.c.Patch("/endpoints/"+id, map[string]any{"paused": true}).Want(200)

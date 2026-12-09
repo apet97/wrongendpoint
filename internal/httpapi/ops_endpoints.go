@@ -154,6 +154,10 @@ func (s *Server) registerEndpoints() {
 				RetentionDays: b.RetentionDays, MaxBodyBytes: b.MaxBodyBytes, RateLimitPerSec: b.RateLimitPerSec,
 				Verification: signature.Policy{Provider: signature.None},
 			}
+			if b.LifetimeSeconds != nil {
+				expires := time.Now().Add(time.Duration(*b.LifetimeSeconds) * time.Second)
+				e.ExpiresAt = &expires
+			}
 			if e.ResponseStatus == 0 {
 				e.ResponseStatus = http.StatusOK
 			}

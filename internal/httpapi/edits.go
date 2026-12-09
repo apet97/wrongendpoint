@@ -117,7 +117,11 @@ func (s *Server) editView(ctx context.Context, table, ws, id, parent string) (an
 	case "destinations":
 		return s.store.GetDestination(ctx, ws, id, s.requireVerified())
 	case "routes":
-		return s.store.GetRoute(ctx, ws, id)
+		row, err := s.store.GetRoute(ctx, ws, id)
+		if err == nil {
+			classifyRoute(row)
+		}
+		return row, err
 	case "mock_rules":
 		return s.store.GetMockRule(ctx, ws, parent, id)
 	case "endpoints":

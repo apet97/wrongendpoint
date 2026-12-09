@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +15,13 @@ type Template struct {
 }
 
 func CompileTemplate(text string) (*Template, error) {
+	return CompileTemplateProfile(text, StrictCEL)
+}
+
+func CompileTemplateProfile(text string, profile CELProfile) (*Template, error) {
+	if len(text) > MaxTransformedBody {
+		return nil, errors.New("template exceeds the byte limit")
+	}
 	t := &Template{}
 	rest := text
 	for {
@@ -25,7 +34,7 @@ func CompileTemplate(text string) (*Template, error) {
 		if j < 0 {
 			return nil, errors.New("template has an unclosed {{ placeholder")
 		}
-		expr, err := CompileExpression(rest[i+2:i+2+j], false)
+		expr, err := CompileExpressionProfile(rest[i+2:i+2+j], false, profile)
 		if err != nil {
 			return nil, fmt.Errorf("placeholder {{%s}}: %w", rest[i+2:i+2+j], err)
 		}
@@ -55,9 +64,17 @@ func (t *Template) Render(ctx context.Context, vars map[string]any) (string, err
 		if err != nil {
 			return "", err
 		}
-		sb.WriteString(Stringify(v))
+		value := Stringify(v)
+		if sb.Len()+len(value) > MaxTransformedBody {
+			return "", errors.New("rendered template exceeds the byte limit")
+		}
+		sb.WriteString(value)
 	}
-	sb.WriteString(t.literal[len(t.parts)])
+	suffix := t.literal[len(t.parts)]
+	if sb.Len()+len(suffix) > MaxTransformedBody {
+		return "", errors.New("rendered template exceeds the byte limit")
+	}
+	sb.WriteString(suffix)
 	return sb.String(), nil
 }
 
@@ -73,15 +90,19 @@ type JSONTemplate struct {
 }
 
 func CompileJSONTemplate(doc any) (*JSONTemplate, error) {
+	return CompileJSONTemplateProfile(doc, StrictCEL)
+}
+
+func CompileJSONTemplateProfile(doc any, profile CELProfile) (*JSONTemplate, error) {
 	count := 0
-	root, err := compileNode(doc, &count, 0)
+	root, err := compileNode(doc, &count, 0, profile)
 	if err != nil {
 		return nil, err
 	}
 	return &JSONTemplate{root: root}, nil
 }
 
-func compileNode(n any, count *int, depth int) (any, error) {
+func compileNode(n any, count *int, depth int, profile CELProfile) (any, error) {
 	if depth > maxJSONDepth {
 		return nil, errors.New("template is nested too deeply")
 	}
@@ -94,11 +115,11 @@ func compileNode(n any, count *int, depth int) (any, error) {
 		if !strings.Contains(t, "{{") {
 			return t, nil
 		}
-		return CompileTemplate(t)
+		return CompileTemplateProfile(t, profile)
 	case map[string]any:
 		out := make(map[string]any, len(t))
-		for k, v := range t {
-			c, err := compileNode(v, count, depth+1)
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			c, err := compileNode(t[k], count, depth+1, profile)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", k, err)
 			}
@@ -108,7 +129,7 @@ func compileNode(n any, count *int, depth int) (any, error) {
 	case []any:
 		out := make([]any, len(t))
 		for i, v := range t {
-			c, err := compileNode(v, count, depth+1)
+			c, err := compileNode(v, count, depth+1, profile)
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", i, err)
 			}
@@ -120,17 +141,32 @@ func compileNode(n any, count *int, depth int) (any, error) {
 }
 
 func (j *JSONTemplate) Render(ctx context.Context, vars map[string]any) (any, error) {
-	return renderNode(ctx, j.root, vars)
+	ctx, cancel := context.WithTimeout(ctx, evalTimeout)
+	defer cancel()
+	remaining := MaxTransformedBody
+	return renderNode(ctx, j.root, vars, &remaining)
 }
 
-func renderNode(ctx context.Context, n any, vars map[string]any) (any, error) {
+func renderNode(ctx context.Context, n any, vars map[string]any, remaining *int) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch t := n.(type) {
 	case *Template:
-		return t.Value(ctx, vars)
+		value, err := t.Value(ctx, vars)
+		if err != nil {
+			return nil, err
+		}
+		size := len(Stringify(value))
+		*remaining -= size
+		if *remaining < 0 {
+			return nil, errors.New("rendered template exceeds the byte limit")
+		}
+		return value, nil
 	case map[string]any:
 		out := make(map[string]any, len(t))
-		for k, v := range t {
-			r, err := renderNode(ctx, v, vars)
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			r, err := renderNode(ctx, t[k], vars, remaining)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", k, err)
 			}
@@ -140,7 +176,7 @@ func renderNode(ctx context.Context, n any, vars map[string]any) (any, error) {
 	case []any:
 		out := make([]any, len(t))
 		for i, v := range t {
-			r, err := renderNode(ctx, v, vars)
+			r, err := renderNode(ctx, v, vars, remaining)
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", i, err)
 			}

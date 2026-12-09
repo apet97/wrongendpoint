@@ -142,8 +142,11 @@ func TestExportAndEndpointDeletion(t *testing.T) {
 	dest := f.destination("d", sink.URL, map[string]any{"auth": map[string]any{"type": "bearer", "token": "destination-bearer-credential"}})
 	f.route(epID, []string{dest}, nil)
 	binary := []byte{0, 1, 2, 0xff}
-	raw(t, "POST", epURL, binary, map[string]string{"Authorization": "Bearer inbound"})
-	_, e2 := send(t, epURL, `{"n":2}`, nil)
+	headers := githubSignature(t, "export-test-secret", binary)
+	headers["Authorization"] = "Bearer inbound"
+	raw(t, "POST", epURL, binary, headers)
+	const second = `{"n":2}`
+	_, e2 := send(t, epURL, second, githubSignature(t, "export-test-secret", []byte(second)))
 	f.waitDeliveries("", "succeeded", 2, 10*time.Second)
 
 	exp := f.c.Get("/export?type=events").Want(200)

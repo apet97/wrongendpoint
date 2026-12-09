@@ -3,10 +3,14 @@ package integration
 import (
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/secrets"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
@@ -51,6 +55,35 @@ func observedCiphertextBindings(t *testing.T, f *fixture, binaryFields []string)
 	_, destination := verifiedPublishingDestination(t, f, "inventory signing receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	issue := subscribe(f, app, customer, destination, "invoice.paid", false)
 	publication := publicationRequest(f, f.c, app, "inventory-publish", "invoice.paid", "{}").Want(201).Str("id")
+	var proof atomic.Value
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Wrongendpoint-Verification-Request") == "1" {
+			w.Header().Set("X-Wrongendpoint-Verification", proof.Load().(string))
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+	clientDest := f.destination("Client ciphertext receiver", receiver.URL, nil)
+	proof.Store(f.c.Get("/destinations/" + clientDest).Want(200).Str("verification_code"))
+	f.c.Post("/destinations/"+clientDest+"/verify", nil).Want(200)
+	collection := f.c.Post("/http-client/collections", map[string]string{"name": "Ciphertext inventory"}).Want(201).Str("id")
+	request := saveClientRequest(f, collection, api.ClientRequestInput{Name: "Read", DestinationID: clientDest, Method: "GET", Protocol: "rest"})
+	run := runClient(f, f.c, request, ids.New(), api.ClientRunInput{Revision: 1}, 200).Str("id")
+
+	route := f.c.Post("/routes", map[string]any{"name": "Legacy ciphertext", "endpoint_id": ep, "destination_ids": []string{clientDest}}).Want(201).Str("id")
+	sqlExec(f, `UPDATE routes SET transform='{"body_expression":"uuid()"}' WHERE id=$1`, route)
+	f.c.Post("/replays", map[string]any{"event_ids": []string{event}, "target": "routes"}).Want(201)
+
+	var legacyDelivery string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		if err := st.Pool.QueryRow(ctx, `SELECT id FROM deliveries WHERE event_id=$1 AND rendered_transform IS NOT NULL`, event).Scan(&legacyDelivery); err == nil {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if legacyDelivery == "" {
+		t.Fatal("legacy transform ciphertext was not stored")
+	}
 	eventAAD := "event/v1/" + ws + "/" + event + "/"
 	probes := []struct {
 		writer string
@@ -59,6 +92,8 @@ func observedCiphertextBindings(t *testing.T, f *fixture, binaryFields []string)
 	}{
 		{"internal/store.RotatePublisherKey", st.Box, "publisher-key:" + ws + ":" + issue.Key.ID},
 		{"internal/store.Publish", st.Box, "publication:" + ws + ":" + publication},
+		{"internal/store.SaveClientResult", st.Box, "client_result:" + ws + ":" + run},
+		{"internal/store.PinRenderedTransform", st.Box, "rendered_transform:" + ws + ":" + legacyDelivery},
 		{"internal/store.sealEnvironmentCredential", st.Box, "environment_secret:" + ws + ":" + ref},
 		{"internal/store.AddEndpointSecret", st.Box, "endpoint_secret:" + ws + ":" + ep},
 		{"internal/store.sealAuth", st.Box, "destination_auth:" + ws + ":" + dest},

@@ -34,6 +34,8 @@ func resourceContext(fn func(string, string) string) func(string, string, string
 var rotationOwners = []ciphertextOwner{
 	{table: "publisher_signing_keys", column: "ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(publisherKeyContext)},
 	{table: "publications", column: "payload_ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(publicationContext)},
+	{table: "deliveries", column: "rendered_transform", identity: "id", workspace: "workspace_id::text", context: resourceContext(renderedTransformContext)},
+	{table: "client_runs", column: "result_ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(clientResultContext)},
 	{table: "environment_secrets", column: "ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(environmentSecretContext)},
 	{table: "endpoint_secrets", column: "ciphertext", identity: "id", workspace: "workspace_id::text", resource: "endpoint_id::text",
 		context: func(ws, _, ep string) string { return secretContext(ws, ep) }},
@@ -131,6 +133,7 @@ func (s *Store) checkCiphertextInventory(ctx context.Context) error {
 	// A new binary field needs an explicit ownership review before rotation.
 	known := map[string]bool{
 		"sessions.token_hash": true, "invitations.token_hash": true, "api_tokens.token_hash": true,
+		"capture_shares.token_hash":     true,
 		"idempotency_keys.request_hash": true, "idempotency_keys.response": true,
 		"deliveries.body_override": true, "delivery_attempts.response_body": true,
 		"user_mfa.challenge_hash": true, "mfa_recovery_codes.code_hash": true,

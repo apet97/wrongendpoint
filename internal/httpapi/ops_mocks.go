@@ -363,7 +363,7 @@ func (s *Server) registerMocks() {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
 			if in.Body.Conditions != nil {
-				if _, err := rules.CompileConditions(*in.Body.Conditions); err != nil {
+				if _, err := rules.CompileConditionsProfile(*in.Body.Conditions, rules.DynamicMockCEL); err != nil {
 					return nil, errInvalid("conditions", err.Error())
 				}
 			}

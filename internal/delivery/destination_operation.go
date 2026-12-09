@@ -19,6 +19,12 @@ type ReceiverResult struct {
 // SendDestination reserves and settles a synchronous operation before the
 // calling surface can use any receiver output.
 func SendDestination(ctx context.Context, st *store.Store, client *outbound.Client, start store.SynchronousStart, dest string, revision int64, protected bool, req outbound.Request) (ReceiverResult, error) {
+	return SendPreparedDestination(ctx, st, client, start, dest, revision, protected, &req, nil)
+}
+
+// SendPreparedDestination can attach a result owner to the shared settlement.
+func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbound.Client, start store.SynchronousStart, dest string,
+	revision int64, protected bool, req *outbound.Request, save func(context.Context, string, *outbound.Response, error) error) (ReceiverResult, error) {
 	var claim *store.ClaimedDelivery
 	var worker string
 	var operation *api.ReceiverOperation
@@ -52,15 +58,33 @@ func SendDestination(ctx context.Context, st *store.Store, client *outbound.Clie
 		sendErr = &outbound.Error{Kind: outbound.KindBlocked, Err: errors.New("the dispatch lease no longer covers the request")}
 	} else {
 		wireCtx, cancel := context.WithDeadline(ctx, claim.SendBy.Add(req.Timeout))
-		resp, sendErr = client.Do(wireCtx, req)
+		resp, sendErr = client.Do(wireCtx, *req)
 		cancel()
 	}
 	outcome := receiverOutcome(resp, sendErr, protected)
 	outcome.Duration = time.Since(started)
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	applied, err := st.CompleteAttempt(settle, claim, worker, outcome)
-	if err != nil || !applied {
+	complete := func(ctx context.Context) error {
+		applied, err := st.CompleteAttempt(ctx, claim, worker, outcome)
+		if err != nil {
+			return err
+		}
+		if !applied {
+			return ErrEffectSettlement
+		}
+		if save != nil {
+			return save(ctx, operation.ID, resp, sendErr)
+		}
+		return nil
+	}
+	var err error
+	if save != nil {
+		err = st.Atomic(settle, complete)
+	} else {
+		err = complete(settle)
+	}
+	if err != nil {
 		return ReceiverResult{Operation: operation}, nil
 	}
 	operation.Status = "settled"
@@ -81,7 +105,7 @@ func receiverOutcome(resp *outbound.Response, err error, protected bool) store.A
 	}
 	o.ResponseStatus = &resp.Status
 	switch {
-	case resp.Status >= 200 && resp.Status < 300:
+	case resp.Status == 101 || resp.Status >= 200 && resp.Status < 300:
 		o.Status, o.NextStatus, o.ErrorKind = "succeeded", "succeeded", ""
 	case resp.Status == 401 || resp.Status == 403:
 		o.NextStatus, o.ErrorKind = "dead", "authentication_rejected"

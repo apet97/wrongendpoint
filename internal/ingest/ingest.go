@@ -2,14 +2,18 @@ package ingest
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/time/rate"
 
@@ -121,14 +125,7 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range routes {
-		f, err := rules.CompileFilter(r.Filter)
-		if err != nil {
-			s.log.Warn("route filter does not compile; route skipped", "route_id", r.ID, "error", err)
-			continue
-		}
-		c.routes = append(c.routes, compiledRoute{IngestRoute: r, filter: f})
-	}
+	s.compileRoutes(c, routes)
 	if ep.RequestSchema != nil {
 		if c.schema, err = schema.Compile(ep.RequestSchema); err != nil {
 			c.schemaErr = err.Error()
@@ -146,23 +143,40 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 	return c, nil
 }
 
+func (s *Service) compileRoutes(c *endpointConfig, routes []store.IngestRoute) {
+	for _, r := range routes {
+		f, err := rules.CompileFilterProfile(r.Filter, r.CELMode)
+		if err != nil {
+			s.log.Warn("route filter does not compile; route skipped", "route_id", r.ID, "error", err)
+			continue
+		}
+		c.routes = append(c.routes, compiledRoute{IngestRoute: r, filter: f})
+	}
+}
+
 type Request struct {
-	AfterCommit func(func())
-	WireURI     string
-	Method      string
-	Path        string
-	RawQuery    string
-	Headers     []api.Header
-	Body        []byte
-	RemoteAddr  string
-	Host        string
-	Proto       string
-	TLS         bool
-	Origin      string
-	RequestID   string
-	ActorKind   string
-	ActorID     string
-	Return      *store.ReturnRequest
+	HasBody        bool
+	AfterCommit    func(func())
+	Trailers       []api.Header
+	OmittedFields  int
+	ForceQuery     bool
+	TokenOnlyPath  bool
+	PublicResponse bool
+	WireURI        string
+	Method         string
+	Path           string
+	RawQuery       string
+	Headers        []api.Header
+	Body           []byte
+	RemoteAddr     string
+	Host           string
+	Proto          string
+	TLS            bool
+	Origin         string
+	RequestID      string
+	ActorKind      string
+	ActorID        string
+	Return         *store.ReturnRequest
 }
 
 func (r *Request) HeaderValue(name string) string { return r.header(name) }
@@ -177,6 +191,9 @@ func (r *Request) header(name string) string {
 }
 
 type Result struct {
+	settleBy     *time.Time
+	prepared     *preparedResponse
+	workspaceID  string
 	EventID      string
 	Status       int
 	Headers      map[string]string
@@ -290,6 +307,8 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	switch {
 	case c.WorkspaceExpired:
 		return refuse(http.StatusGone, "workspace_expired", "This workspace has expired.")
+	case c.ExpiresAt != nil && !c.ExpiresAt.After(now):
+		return refuse(http.StatusGone, "endpoint_expired", "This endpoint has expired.")
 	case c.ArchivedAt != nil:
 		return refuse(http.StatusGone, "endpoint_archived", "This endpoint is archived.")
 	case c.Paused:
@@ -306,7 +325,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return refuse(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted. Delete events or raise the quota.")
 	}
 
-	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID}
+	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID, CaptureToken: token}
 	ev.ID = ids.New()
 	ev.Source = "endpoint"
 	ev.EndpointID = &c.ID
@@ -334,7 +353,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		ev.Body = []byte{}
 	}
 
-	res := Result{EventID: ev.ID, Status: c.ResponseStatus, Headers: c.ResponseHeaders, Body: c.ResponseBody, DelayMs: c.ResponseDelayMs, Accepted: true}
+	res := Result{EventID: ev.ID, workspaceID: c.WorkspaceID, Status: c.ResponseStatus, Headers: c.ResponseHeaders, Body: c.ResponseBody, DelayMs: c.ResponseDelayMs, Accepted: true}
 
 	ev.SchemaStatus = "none"
 	switch {
@@ -355,11 +374,39 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	if pinDestinations {
 		revision = &c.ApprovalRevision
 	}
-	err = s.store.AdmitEndpointCapture(ctx, ev, revision, req.Return, func(verification store.CaptureVerification) []store.NewDelivery {
-		return s.planCapture(ctx, token, req, c, ev, &res, verification, pinDestinations)
+	initial := res
+	err = s.store.AdmitEndpointCapture(ctx, ev, revision, req.Return, func(txCtx context.Context, verification store.CaptureVerification) ([]store.NewDelivery, error) {
+		if verification.Revision != c.ApprovalRevision {
+			current := *c
+			current.routes = nil
+			routes, err := s.store.IngestRoutes(txCtx, c.WorkspaceID, c.ID, s.cfg.DestinationVerification == "required")
+			if err != nil {
+				return nil, err
+			}
+			s.compileRoutes(&current, routes)
+			c = &current
+		}
+		res = initial
+		deliveries := s.planCapture(txCtx, token, req, c, ev, &res, verification, pinDestinations)
+		res.prepared = res.prepare(req.Method, req.RequestID)
+		captureExchange(req, ev, res)
+		return deliveries, nil
 	})
 	if err != nil {
-		if errors.Is(err, store.ErrReturnDenied) {
+		switch {
+		case errors.Is(err, store.ErrWorkspaceExpired):
+			return refuse(http.StatusGone, "workspace_expired", "This workspace has expired.")
+		case errors.Is(err, store.ErrEndpointArchived):
+			return refuse(http.StatusGone, "endpoint_archived", "This endpoint is archived.")
+		case errors.Is(err, store.ErrEndpointPaused):
+			r := refuse(http.StatusServiceUnavailable, "endpoint_paused", "This endpoint is paused.")
+			r.RetryAfter = 60
+			return r
+		}
+		if errors.Is(err, store.ErrEndpointExpired) {
+			return refuse(http.StatusGone, "endpoint_expired", "This endpoint has expired.")
+		}
+		if errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrNotFound) {
 			return refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
 		}
 		if errors.Is(err, store.ErrCaptureBudget) {
@@ -377,8 +424,9 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return r
 	}
 
+	res.settleBy = ev.ResponseSettleBy
 	committed := func() {
-		s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))
+		s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)+ev.ExchangeBytes))
 		s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
 		if res.RouteCount > 0 {
 			s.notifier.JobsQueued()
@@ -395,8 +443,10 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 func (s *Service) planCapture(ctx context.Context, token string, req *Request, c *endpointConfig, ev *store.EventRow, res *Result,
 	verification store.CaptureVerification, pinDestinations bool) []store.NewDelivery {
 	ev.VerificationStatus = signature.StatusNone
-	signatureAllowsRouting := true
-	if policy := verification.Policy; policy.Provider != "" && policy.Provider != signature.None {
+	policy := verification.Policy
+	unsigned := policy.Provider == "" || policy.Provider == signature.None
+	signatureAllowsRouting := ev.Origin == "ingest"
+	if !unsigned {
 		rawURL := ""
 		if signature.URLBound(policy.Provider) {
 			uri := req.WireURI
@@ -408,13 +458,11 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 			}
 			rawURL = s.cfg.IngestBaseURL.String() + uri
 		}
-		out := signature.Verify(policy, verification.Keys, signature.Request{URL: rawURL, Header: req.header, Body: req.Body}, ev.ReceivedAt)
+		out := signature.Verify(policy, verification.Keys, signature.Request{URL: rawURL, Header: req.header, Body: req.Body}, verification.At)
 		ev.Verification, ev.VerificationStatus = &out, out.Status
 		// Test keys can exercise signature verification but cannot establish
 		// that a request came from a production producer.
-		if out.Status == signature.StatusValid {
-			signatureAllowsRouting = out.MatchedSecretUseClass == "verification_only" && ev.Origin == "ingest"
-		}
+		signatureAllowsRouting = out.Status == signature.StatusValid && out.MatchedSecretUseClass == "verification_only" && ev.Origin == "ingest"
 		if verification.RejectInvalid && out.Status != signature.StatusValid {
 			res.Accepted = false
 			res.Status = http.StatusUnauthorized
@@ -429,16 +477,27 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 		res.Status = http.StatusLoopDetected
 		res.Headers = map[string]string{"Content-Type": "application/json"}
 		res.Body = `{"error":{"code":"loop_detected","message":"The request was forwarded through too many WrongEndpoint endpoints."}}`
-	} else if res.Accepted && len(c.routes) > 0 && (req.Return == nil || !req.Return.Diagnostic) {
+	} else if res.Accepted && !verification.DiagnosticOnly && len(c.routes) > 0 && (req.Return == nil || !req.Return.Diagnostic) {
 		in := ev.Input()
+		// The authenticated API action may reach an enrolled local receiver.
+		// A consumed return envelope continues that same bounded lineage.
+		localDispatch := unsigned && (ev.Origin == "api" && ev.ActorID != "" ||
+			ev.Origin == "self_return" && req.Return != nil && ev.ExecutionRootID != "" &&
+				(ev.ExecutionRootOrigin == "api" || ev.ExecutionRootOrigin == "ingest"))
 		for _, r := range c.routes {
-			if !r.filter.Match(ctx, in, nil) {
+			// Compatibility deployments explicitly enable the legacy
+			// unsigned API-send path through a route on a policy-free endpoint.
+			routingAllowed := signatureAllowsRouting || ev.Origin == "api" && unsigned &&
+				r.CELMode == rules.LegacyRouteCEL && s.cfg.DestinationVerification != "required"
+			if !routingAllowed && !localDispatch && ev.Origin != "demo" || !r.filter.Match(ctx, in, nil) {
 				continue
 			}
 			for _, d := range r.Destinations {
 				// Server-seeded demonstrations may exercise the built-in sink.
 				// A diagnostic signature never authorizes an external receiver.
-				if !d.Usable || (!signatureAllowsRouting && !(ev.Origin == "demo" && d.VerificationMethod == "built_in_sink")) {
+				local := localDispatch && d.VerificationMethod == "local_enrollment"
+				demo := ev.Origin == "demo" && d.VerificationMethod == "built_in_sink"
+				if !d.Usable || !routingAllowed && !local && !demo {
 					continue
 				}
 				nd := store.NewDelivery{
@@ -465,8 +524,75 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 	ev.ResponseDelayMs = res.DelayMs
 	ev.RouteCount = len(deliveries)
 	res.Verification, res.SchemaStatus, res.RouteCount = ev.VerificationStatus, ev.SchemaStatus, len(deliveries)
-
+	eligibility := "diagnostic"
+	switch {
+	case !ev.Accepted:
+		eligibility = "rejected"
+	case ev.Origin != "ingest" || verification.DiagnosticOnly:
+	case ev.VerificationStatus == signature.StatusNone:
+		eligibility = "unsigned"
+	case ev.VerificationStatus != signature.StatusValid:
+		eligibility = "indeterminate"
+	case signatureAllowsRouting:
+		eligibility = "signed"
+	}
+	ev.CaptureEligibility = &eligibility
 	return deliveries
+}
+
+func captureExchange(req *Request, ev *store.EventRow, res Result) {
+	ev.ExchangeBytes = 0
+	trailers := make([]api.Header, 0, len(req.Trailers))
+	for _, h := range req.Trailers {
+		trailers = append(trailers, api.Header{Name: sanitize(h.Name), Value: sanitize(h.Value)})
+		ev.ExchangeBytes += len(h.Name) + len(h.Value)
+	}
+	ex := &api.CaptureExchange{RequestTrailers: trailers, OmittedFields: req.OmittedFields, ForceQuery: req.ForceQuery, TokenOnlyPath: req.TokenOnlyPath,
+		RequestBodyState: "missing", ResponseBodyState: "missing"}
+	if len(req.Body) > 0 || req.HasBody {
+		ex.RequestBodyState = "available"
+	}
+	state := "available"
+	if req.PublicResponse {
+		state = "pending"
+	}
+	if req.Origin == "self_return" {
+		if res.Accepted {
+			ev.ResponseStatus = http.StatusNoContent
+		}
+	} else if res.Status >= 200 {
+		ex.ResponseHeadersVersion = 1
+		ex.ResponseDefaultType = res.prepared.defaultType
+		for _, name := range sortedHeaderNames(res.prepared.configured) {
+			for _, value := range res.prepared.configured[name] {
+				ev.ExchangeBytes += len(name) + len(value)
+				ex.ResponseHeaders = append(ex.ResponseHeaders, api.Header{Name: name, Value: value})
+			}
+		}
+		if res.prepared.hasBody {
+			data := api.EventBody{Size: len(res.prepared.body), Encoding: "utf8", Data: string(res.prepared.body)}
+			if !utf8.Valid(res.prepared.body) {
+				data.Data, data.Encoding = base64.StdEncoding.EncodeToString(res.prepared.body), "base64"
+			}
+			ex.ResponseBody = &data
+			ex.ResponseBodyState = "available"
+			ev.ExchangeBytes += len(data.Data)
+		}
+	} else {
+		state = "unknown"
+	}
+	ev.Exchange, ev.ExchangeResponseState = ex, &state
+}
+
+func (s *Service) recordResponse(ctx context.Context, res Result, complete bool) {
+	if res.EventID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	if err := s.store.SettleCaptureResponse(ctx, res.workspaceID, res.EventID, complete); err != nil {
+		s.log.Warn("save capture response disposition", "event_id", res.EventID, "error", err)
+	}
 }
 
 var blockedResponseHeaders = map[string]bool{
@@ -499,25 +625,110 @@ func ProtectResponse(h http.Header) {
 	h.Set("Referrer-Policy", "no-referrer")
 }
 
-func WriteUntrusted(w http.ResponseWriter, status int, headers map[string]string, body []byte, extra map[string]string) {
-	h := w.Header()
-	for name, value := range headers {
-		if ResponseHeaderAllowed(name) && rules.ValidHeaderValue(value) {
-			h.Set(name, value)
+type preparedResponse struct {
+	configured  http.Header
+	defaultType bool
+	status      int
+	headers     http.Header
+	body        []byte
+	hasBody     bool
+}
+
+func (res Result) prepare(method, requestID string) *preparedResponse {
+	extra := map[string]string{}
+	if res.EventID != "" {
+		extra["X-Wrongendpoint-Event-Id"] = res.EventID
+	}
+	if requestID != "" {
+		extra["X-Request-Id"] = requestID
+	}
+	if res.RetryAfter > 0 {
+		extra["Retry-After"] = strconv.Itoa(res.RetryAfter)
+	}
+	prepared := prepareResponse(res.Status, res.Headers, []byte(res.Body), extra)
+	if method == http.MethodHead {
+		prepared.hasBody = false
+	}
+	return prepared
+}
+
+// ResponseEvidence restores the fixed policy and correlation headers from
+// their version and owning event, without storing a second copy per exchange.
+func ResponseEvidence(ex api.CaptureExchange, eventID, requestID string) []api.Header {
+	if ex.ResponseHeadersVersion != 1 {
+		return ex.ResponseHeaders
+	}
+	h := make(http.Header, len(ex.ResponseHeaders)+7)
+	for _, field := range ex.ResponseHeaders {
+		h.Add(field.Name, field.Value)
+	}
+	ProtectResponse(h)
+	if eventID != "" {
+		h.Set("X-Wrongendpoint-Event-Id", eventID)
+	}
+	if requestID != "" {
+		h.Set("X-Request-Id", requestID)
+	}
+	if ex.ResponseDefaultType {
+		h.Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	fields := make([]api.Header, 0, len(h))
+	for _, name := range sortedHeaderNames(h) {
+		for _, value := range h[name] {
+			fields = append(fields, api.Header{Name: name, Value: value})
 		}
 	}
+	return fields
+}
+
+func sortedHeaderNames(h http.Header) []string {
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func prepareResponse(status int, headers map[string]string, body []byte, extra map[string]string) *preparedResponse {
+	configured := make(http.Header, len(headers))
+	for name, value := range headers {
+		if ResponseHeaderAllowed(name) && rules.ValidHeaderValue(value) {
+			configured.Set(name, value)
+		}
+	}
+	h := configured.Clone()
 	for name, value := range extra {
+		configured.Del(name)
 		h.Set(name, value)
 	}
 	ProtectResponse(h)
-	if h.Get("Content-Type") == "" && len(body) > 0 {
-		h.Set("Content-Type", "text/plain; charset=utf-8")
-	}
 	if status < 100 || status > 599 {
 		status = 200
 	}
-	w.WriteHeader(status)
-	if status != http.StatusNoContent && status != http.StatusNotModified && status >= 200 {
-		w.Write(body) //nolint:errcheck
+	hasBody := status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified
+	defaultType := hasBody && h.Get("Content-Type") == "" && len(body) > 0
+	if defaultType {
+		h.Set("Content-Type", "text/plain; charset=utf-8")
 	}
+	return &preparedResponse{status: status, headers: h, body: body, hasBody: hasBody,
+		configured: configured, defaultType: defaultType}
+}
+
+func (r *preparedResponse) write(w http.ResponseWriter) bool {
+	h := w.Header()
+	ProtectResponse(h)
+	for name, values := range r.headers {
+		h[name] = values
+	}
+	w.WriteHeader(r.status)
+	if r.hasBody {
+		n, err := w.Write(r.body)
+		return n == len(r.body) && err == nil
+	}
+	return r.status >= 200
+}
+
+func WriteUntrusted(w http.ResponseWriter, status int, headers map[string]string, body []byte, extra map[string]string) bool {
+	return prepareResponse(status, headers, body, extra).write(w)
 }

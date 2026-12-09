@@ -76,7 +76,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read the workspace revision for independent approval
+         * Read the workspace revision and optional HTTP Client binding for independent approval
          * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
          */
         get: operations["get-approval-revision"];
@@ -481,6 +481,26 @@ export interface paths {
         put?: never;
         /** Create the first instance administrator */
         post: operations["setup-instance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/capture-observers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save a revisioned event observer
+         * @description Requires workspace role `admin` or higher. API tokens need the `endpoints:write` scope.
+         */
+        post: operations["save-capture-observer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1011,6 +1031,26 @@ export interface paths {
         patch: operations["update-endpoint"];
         trace?: never;
     };
+    "/endpoints/{id}/observers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List event observers
+         * @description Requires workspace role `viewer` or higher. API tokens need the `endpoints:read` scope.
+         */
+        get: operations["list-capture-observers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/endpoints/{id}/rotate-url": {
         parameters: {
             query?: never;
@@ -1189,6 +1229,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/environments/import-postman": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import reviewed Postman environment variables
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["import-postman-environment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environments/{id}/client-variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save non-secret HTTP Client variables
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        put: operations["set-client-environment-variables"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environments/{id}/export-postman": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export reviewed Postman environment variables
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["export-postman-environment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/event-shares/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a projected capture by share capability */
+        get: operations["get-shared-capture"];
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an event share
+         * @description Requires workspace role `member` or higher. API tokens need the `events:share` scope.
+         */
+        delete: operations["revoke-capture-share"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events": {
         parameters: {
             query?: never;
@@ -1343,6 +1464,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/events/{id}/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List active event shares
+         * @description Requires workspace role `member` or higher. API tokens need the `events:share` scope.
+         */
+        get: operations["list-capture-shares"];
+        put?: never;
+        /**
+         * Create a time-limited capture share
+         * @description Requires workspace role `member` or higher. API tokens need the `events:share` scope.
+         */
+        post: operations["create-capture-share"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events/{id}/test-case": {
         parameters: {
             query?: never;
@@ -1409,6 +1554,214 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/http-client/collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List HTTP collections
+         * @description Requires workspace role `viewer` or higher. API tokens need the `http-client:read` scope.
+         */
+        get: operations["list-client-collections"];
+        put?: never;
+        /**
+         * Create an HTTP collection
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        post: operations["create-client-collection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/collections/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export a reviewed Postman collection
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        post: operations["export-client-collection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/collections/{id}/export-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read exact saved definitions and receiver bindings for export review
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        get: operations["review-client-collection-export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/collections/{id}/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List saved requests
+         * @description Requires workspace role `viewer` or higher. API tokens need the `http-client:read` scope.
+         */
+        get: operations["list-client-requests"];
+        put?: never;
+        /**
+         * Save an HTTP request
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        post: operations["create-client-request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import reviewed requests into a collection
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        post: operations["import-client-collection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save a new request revision
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        put: operations["update-client-request"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/requests/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export a reviewed request and receiver revision
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        post: operations["export-client-request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/requests/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a saved request through guarded dispatch
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:run` scope.
+         */
+        post: operations["run-client-request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List HTTP client history
+         * @description Requires workspace role `viewer` or higher. API tokens need the `http-client:read` scope.
+         */
+        get: operations["list-client-runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/runs/{id}/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reveal and audit a retained client result
+         * @description Requires workspace role `admin` or higher. API tokens need the `receiver-results:reveal` scope.
+         */
+        get: operations["reveal-client-result"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instance": {
         parameters: {
             query?: never;
@@ -1457,6 +1810,54 @@ export interface paths {
          * @description Requires a signed-in user session.
          */
         post: operations["accept-invitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mapping-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List mapping profiles
+         * @description Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+         */
+        get: operations["list-mapping-profiles"];
+        put?: never;
+        /**
+         * Create a strict mapping
+         * @description Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
+         */
+        post: operations["create-mapping-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mapping-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a pinned mapping revision
+         * @description Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+         */
+        get: operations["get-mapping-profile"];
+        /**
+         * Save a new immutable mapping revision
+         * @description Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
+         */
+        put: operations["revise-mapping-profile"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1841,6 +2242,26 @@ export interface paths {
          * @description Requires workspace role `member` or higher. API tokens need the `endpoints:write` scope.
          */
         post: operations["offline-update-endpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/previews/mapping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Evaluate a strict mapping offline
+         * @description Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+         */
+        post: operations["preview-mapping"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3400,7 +3821,7 @@ export interface components {
         };
         AuthProfile: {
             /** @enum {string} */
-            action: "destination.test";
+            action: "destination.test" | "http_client.run";
             /** Format: uuid */
             environment_id: string;
             /** Format: uuid */
@@ -3435,6 +3856,42 @@ export interface components {
             expires_at: string;
             token: string;
         };
+        CaptureExchange: {
+            force_query: boolean;
+            /** Format: int64 */
+            omitted_fields: number;
+            /** @enum {string} */
+            request_body_state: "available" | "missing" | "truncated" | "protected" | "legacy";
+            request_trailers: components["schemas"]["Header"][] | null;
+            response_body?: components["schemas"]["EventBody"];
+            /** @enum {string} */
+            response_body_state: "available" | "missing" | "truncated" | "protected" | "pending" | "unknown" | "legacy";
+            response_headers?: components["schemas"]["Header"][] | null;
+            /** @enum {string} */
+            response_state: "available" | "pending" | "unknown" | "missing" | "protected" | "legacy";
+            /** @description True when the ingest token had no path suffix. The normalized routing path is still /. */
+            token_only_path?: boolean;
+        };
+        CaptureObserver: {
+            allow_unsigned: boolean;
+            enabled: boolean;
+            /** Format: uuid */
+            endpoint_id: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        CaptureShare: {
+            /** Format: uuid */
+            event_id: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            token?: string;
+        };
         CircuitBreaker: {
             /**
              * Format: int64
@@ -3443,6 +3900,130 @@ export interface components {
             consecutive_failures: number;
             /** Format: int64 */
             cooldown_seconds: number;
+        };
+        ClientCollection: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        ClientEnvRequest: {
+            /** Format: int64 */
+            revision: number;
+            variables: {
+                [key: string]: unknown;
+            };
+        };
+        ClientExportBinding: {
+            /** Format: int64 */
+            destination_revision: number;
+            request: components["schemas"]["ClientRequestDefinition"];
+            url: string;
+        };
+        ClientExportReview: {
+            fingerprint: string;
+            items: components["schemas"]["ClientExportBinding"][] | null;
+        };
+        ClientFrame: {
+            body: components["schemas"]["EventBody"];
+            type: string;
+        };
+        ClientRequestDefinition: {
+            body?: string;
+            /** Format: uuid */
+            collection_id: string;
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: uuid */
+            environment_id?: string;
+            frames?: string[] | null;
+            graphql_query?: string;
+            headers?: components["schemas"]["Header"][] | null;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+            name: string;
+            operation_name?: string;
+            /** Format: uuid */
+            profile_id?: string;
+            /** @enum {string} */
+            protocol: "rest" | "graphql" | "sse" | "websocket";
+            /** Format: int64 */
+            revision: number;
+            variables?: {
+                [key: string]: unknown;
+            };
+        };
+        ClientRequestInput: {
+            body?: string;
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: uuid */
+            environment_id?: string;
+            frames?: string[] | null;
+            graphql_query?: string;
+            headers?: components["schemas"]["Header"][] | null;
+            /** @enum {string} */
+            method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+            name: string;
+            operation_name?: string;
+            /** Format: uuid */
+            profile_id?: string;
+            /** @enum {string} */
+            protocol: "rest" | "graphql" | "sse" | "websocket";
+            variables?: {
+                [key: string]: unknown;
+            };
+        };
+        ClientResult: {
+            body: components["schemas"]["EventBody"];
+            /** Format: int64 */
+            close_code?: number;
+            error_kind?: string;
+            frames?: components["schemas"]["ClientFrame"][] | null;
+            headers?: components["schemas"]["Header"][] | null;
+            /** Format: int64 */
+            status?: number;
+            termination?: string;
+            trailers?: components["schemas"]["Header"][] | null;
+        };
+        ClientRun: {
+            /** Format: int64 */
+            chain_depth: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            environment_revision?: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            profile_revision?: number;
+            /** Format: uuid */
+            request_id: string;
+            /** @enum {string} */
+            result_state: "protected" | "pending" | "evidence_unavailable";
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            status: "pending" | "settled" | "held" | "cancelled";
+        };
+        ClientRunInput: {
+            from_json_path?: string;
+            into_variable?: string;
+            /** Format: uuid */
+            previous_run_id?: string;
+            /** Format: int64 */
+            revision: number;
+            variables?: {
+                [key: string]: unknown;
+            };
+        };
+        CollectionExportRequest: {
+            fingerprint: string;
+            reviewed: boolean;
+        };
+        CollectionRequest: {
+            name: string;
         };
         CompleteBody: {
             challenge: string;
@@ -3842,6 +4423,35 @@ export interface components {
             path: string;
             right?: unknown;
         };
+        EditMappingRequest: {
+            definition: components["schemas"]["MappingDefinition"];
+            name: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        EditRequest: {
+            body?: string;
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: uuid */
+            environment_id?: string;
+            frames?: string[] | null;
+            graphql_query?: string;
+            headers?: components["schemas"]["Header"][] | null;
+            /** @enum {string} */
+            method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+            name: string;
+            operation_name?: string;
+            /** Format: uuid */
+            profile_id?: string;
+            /** @enum {string} */
+            protocol: "rest" | "graphql" | "sse" | "websocket";
+            /** Format: int64 */
+            revision: number;
+            variables?: {
+                [key: string]: unknown;
+            };
+        };
         EffectDiagnostic: {
             /** Format: int64 */
             http_status: number;
@@ -3863,6 +4473,8 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             description: string;
+            /** Format: date-time */
+            expires_at?: string;
             /** Format: uuid */
             id: string;
             /** @description Allowed client IP ranges; empty allows any address. */
@@ -3911,6 +4523,11 @@ export interface components {
             description?: string;
             /** @description Optional IPv4 or IPv6 CIDR ranges. Administrator only. */
             ip_allowlist?: string[] | null;
+            /**
+             * Format: int64
+             * @description Create a disposable endpoint which stops accepting requests after this interval.
+             */
+            lifetime_seconds?: number;
             /** Format: int64 */
             max_body_bytes?: number;
             name: string;
@@ -4011,6 +4628,11 @@ export interface components {
             evidence: string;
         };
         Environment: {
+            client_variables: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
+            client_variables_revision: number;
             /** Format: uuid */
             id: string;
             name: string;
@@ -4248,6 +4870,7 @@ export interface components {
             content_type: string;
             /** Format: uuid */
             endpoint_id?: string;
+            exchange: components["schemas"]["CaptureExchange"];
             headers: components["schemas"]["Header"][] | null;
             host: string;
             /** Format: uuid */
@@ -4297,6 +4920,15 @@ export interface components {
             /** @enum {string} */
             verification_status: "none" | "valid" | "invalid" | "missing" | "expired" | "error";
         };
+        ExportRequest: {
+            /** Format: int64 */
+            destination_revision: number;
+            /** @enum {string} */
+            format: "curl" | "postman";
+            reviewed: boolean;
+            /** Format: int64 */
+            revision: number;
+        };
         FieldMatch: {
             /** @description Header name, query parameter name, or JSON path such as data.object.status. */
             name: string;
@@ -4339,6 +4971,22 @@ export interface components {
             sensitive?: boolean;
             value: string;
         };
+        ImportRequest: {
+            /** @description Reviewed request URLs mapped to existing destination identifiers. */
+            destinations: {
+                [key: string]: string;
+            };
+            document: string;
+            environment?: string;
+            /** @enum {string} */
+            format: "curl" | "postman";
+            reviewed: boolean;
+        };
+        Imported: {
+            collection: components["schemas"]["ClientCollection"];
+            losses: string[] | null;
+            requests: components["schemas"]["ClientRequestDefinition"][] | null;
+        };
         InferRequest: {
             /** Format: uuid */
             event_id: string;
@@ -4353,6 +5001,8 @@ export interface components {
              * @description Maximum logical starts. Each replay delivery or test case counts as one.
              */
             budget: number;
+            /** @description Binding returned with the reviewed HTTP Client request revision. Required for run-client-request. */
+            client_binding?: string;
             operation: string;
             /** @description Exact workspace API path, without /api/v1. */
             path: string;
@@ -4421,6 +5071,10 @@ export interface components {
         IssueBody: {
             email: string;
         };
+        IssueRequest: {
+            /** Format: int64 */
+            lifetime_seconds: number;
+        };
         Issued: {
             nonce: string;
         };
@@ -4443,6 +5097,45 @@ export interface components {
         LoginRequest: {
             email: string;
             password: string;
+        };
+        MappingDefinition: {
+            expression?: string;
+            fields?: components["schemas"]["MappingField"][] | null;
+            grouping_key?: string;
+            /** @enum {string} */
+            input_format: "json" | "xml" | "csv" | "form";
+            /** @enum {string} */
+            output_format: "json" | "xml" | "csv" | "form";
+        };
+        MappingField: {
+            expression: string;
+            name: string;
+        };
+        MappingInput: {
+            definition: components["schemas"]["MappingDefinition"];
+            name: string;
+        };
+        MappingProfile: {
+            definition: components["schemas"]["MappingDefinition"];
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        MappingReference: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        MappingResult: {
+            format: string;
+            grouping_key?: string;
+            output: string;
+            protected: boolean;
+            /** Format: int64 */
+            revision: number;
         };
         MatchStep: {
             /** @description Readable description of the condition. */
@@ -4706,6 +5399,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageClientRun: {
+            has_more: boolean;
+            items: components["schemas"]["ClientRun"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageConnectorBinding: {
             has_more: boolean;
             items: components["schemas"]["ConnectorBinding"][] | null;
@@ -4833,6 +5532,13 @@ export interface components {
             /** @description Scopes granted by these credentials, before role checks. */
             scopes: string[] | null;
         };
+        PinnedInputs: {
+            /** Format: date-time */
+            clock?: string;
+            /** Format: int64 */
+            draw?: number;
+            id?: string;
+        };
         PollRequest: {
             /** Format: int64 */
             generation: number;
@@ -4842,7 +5548,38 @@ export interface components {
             fingerprint: string;
             review_fields: string[] | null;
         };
+        PostmanEnvironmentExportRequest: {
+            reviewed: boolean;
+            /** Format: int64 */
+            revision: number;
+        };
+        PostmanEnvironmentImportRequest: {
+            document: string;
+            reviewed: boolean;
+        };
+        PostmanEnvironmentImported: {
+            environment: components["schemas"]["Environment"];
+            losses: string[] | null;
+        };
+        PostmanExport: {
+            document: string;
+            losses: string[] | null;
+        };
+        PreviewRequest: {
+            data?: string;
+            definition?: components["schemas"]["MappingDefinition"];
+            /** Format: uuid */
+            event_id?: string;
+            original?: boolean;
+            pinned?: components["schemas"]["PinnedInputs"];
+            /** Format: uuid */
+            profile_id?: string;
+            /** Format: int64 */
+            revision?: number;
+        };
         ProfileBinding: {
+            /** @enum {string} */
+            action?: "destination.test" | "http_client.run";
             /** Format: uuid */
             environment_id: string;
             name: string;
@@ -5147,6 +5884,8 @@ export interface components {
             retry_on_status?: string[] | null;
         };
         Revision: {
+            /** @description Binding for the reviewed HTTP Client request and its dependencies. */
+            client_binding?: string;
             /** Format: int64 */
             revision: number;
         };
@@ -5164,6 +5903,10 @@ export interface components {
             revision: number;
         };
         Route: {
+            /** @enum {string} */
+            cel_mode: "strict-v1" | "legacy-route-v1";
+            /** @enum {string} */
+            cel_profile: "strict-v1" | "legacy-route-v1" | "invalid";
             /** Format: date-time */
             created_at: string;
             destination_ids: string[] | null;
@@ -5201,6 +5944,11 @@ export interface components {
             verification?: "any" | "valid";
         };
         RouteInput: {
+            /**
+             * @description Choose strict CEL for deterministic expressions. Omission preserves the legacy API profile.
+             * @enum {string}
+             */
+            cel_mode?: "strict-v1" | "legacy-route-v1";
             destination_ids: string[] | null;
             /** @description Defaults to true. */
             enabled?: boolean;
@@ -5213,6 +5961,8 @@ export interface components {
             transform?: components["schemas"]["RouteTransform"];
         };
         RoutePatch: {
+            /** @enum {string} */
+            cel_mode?: "strict-v1" | "legacy-route-v1";
             destination_ids?: string[];
             enabled?: boolean;
             filter?: components["schemas"]["RouteFilter"];
@@ -5262,6 +6012,8 @@ export interface components {
             forward_path?: boolean;
             /** @description Append the query string of the event. */
             forward_query?: boolean;
+            /** @description Pinned mapping profile revision for the outgoing body. */
+            mapping?: components["schemas"]["MappingReference"];
             /**
              * @description Override the HTTP method.
              * @enum {string}
@@ -5279,6 +6031,17 @@ export interface components {
         RunTestCaseRequest: {
             /** @description Signing secret for this run only. It is not stored. */
             secret?: string;
+        };
+        SaveObserverBody: {
+            allow_unsigned: boolean;
+            enabled: boolean;
+            /** Format: uuid */
+            endpoint_id: string;
+            /** Format: uuid */
+            id?: string;
+            name: string;
+            /** Format: int64 */
+            revision?: number;
         };
         SchemaValidateInput: {
             /** @description JSON value to validate. */
@@ -5345,6 +6108,13 @@ export interface components {
             /** @description Operator-provided WE_SETUP_TOKEN. wrongendpoint-server init writes it to the private .env file. */
             setup_token: string;
             workspace_name?: string;
+        };
+        SharedCapture: {
+            body: components["schemas"]["EventBody"];
+            headers: components["schemas"]["Header"][] | null;
+            method: string;
+            path: string;
+            query: string;
         };
         SignatureInput: {
             body: string;
@@ -5683,6 +6453,8 @@ export interface components {
             role: "owner" | "admin" | "member" | "viewer";
         };
         UpdateProfileRequest: {
+            /** @enum {string} */
+            action?: "destination.test" | "http_client.run";
             /** Format: uuid */
             environment_id: string;
             name: string;
@@ -6027,7 +6799,12 @@ export interface operations {
     };
     "get-approval-revision": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Saved request to bind when reviewing an HTTP Client run. */
+                client_request_id?: string;
+                /** @description Saved request revision being reviewed. */
+                client_request_revision?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -6893,6 +7670,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "save-capture-observer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveObserverBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureObserver"];
                 };
             };
             /** @description Error */
@@ -8234,6 +9044,38 @@ export interface operations {
             };
         };
     };
+    "list-capture-observers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureObserver"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "rotate-endpoint-url": {
         parameters: {
             query?: never;
@@ -8602,6 +9444,175 @@ export interface operations {
             };
         };
     };
+    "import-postman-environment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PostmanEnvironmentImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostmanEnvironmentImported"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "set-client-environment-variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientEnvRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "export-postman-environment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PostmanEnvironmentExportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostmanExport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-shared-capture": {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-WrongEndpoint-Share"?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedCapture"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-capture-share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-events": {
         parameters: {
             query?: {
@@ -8611,6 +9622,8 @@ export interface operations {
                 limit?: number;
                 /** @description Comma-separated top-level item fields. The page envelope is unchanged. Selected pages use application/vnd.wrongendpoint.sparse+json. */
                 fields?: string;
+                origin?: "ingest" | "api" | "test" | "demo" | "self_return";
+                response_status?: number;
                 /** @description Only events of this endpoint. */
                 endpoint_id?: string;
                 /** @description Only requests recorded by this mock. */
@@ -8940,6 +9953,74 @@ export interface operations {
             };
         };
     };
+    "list-capture-shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureShare"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-capture-share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureShare"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "create-test-case-from-event": {
         parameters: {
             query?: never;
@@ -9048,6 +10129,417 @@ export interface operations {
             };
         };
     };
+    "list-client-collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientCollection"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-client-collection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientCollection"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "export-client-collection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionExportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostmanExport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "review-client-collection-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientExportReview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-client-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientRequestDefinition"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-client-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientRequestInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientRequestDefinition"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "import-client-collection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Imported"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "update-client-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientRequestDefinition"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "export-client-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostmanExport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "run-client-request": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientRunInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-client-runs": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+                request_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageClientRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reveal-client-result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "get-instance": {
         parameters: {
             query?: never;
@@ -9126,6 +10618,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-mapping-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingProfile"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-mapping-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MappingInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-mapping-profile": {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingProfile"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revise-mapping-profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditMappingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingProfile"];
                 };
             };
             /** @description Error */
@@ -10070,6 +11694,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidationResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "preview-mapping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingResult"];
                 };
             };
             /** @description Error */

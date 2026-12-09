@@ -13,6 +13,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -131,6 +132,22 @@ func TestTransmissionRootWaitLeavesWorkspaceBudgetAvailable(t *testing.T) {
 	if countRows(f, `SELECT transmissions FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace) != 2 ||
 		countRows(f, `SELECT count(*) FROM delivery_attempts WHERE workspace_id=$1 AND transmission_reserved_at IS NOT NULL`, f.c.Workspace) != 2 {
 		t.Fatal("the two attempts did not reserve and charge exactly once each")
+	}
+	// Pin the charged window across a wall-clock minute rollover.
+	sqlExec(f, `UPDATE workspaces SET outbound_per_minute=2 WHERE id=$1`, f.c.Workspace)
+	sqlExec(f, `UPDATE workspace_transmission_budget SET minute=minute+interval '1 minute' WHERE workspace_id=$1`, f.c.Workspace)
+	_, deniedEvent := send(t, ingress, "over budget", nil)
+	denied, err := st.ClaimForDestination(ctx, destination, worker, 1, time.Minute)
+	if err != nil || len(denied) != 1 || denied[0].EventID != deniedEvent {
+		t.Fatalf("over-budget claim: %v, %d", err, len(denied))
+	}
+	if ok, err := st.ReserveDeliveryTransmission(ctx, &denied[0], worker, false); ok || !errors.Is(err, store.ErrTransmissionBudget) {
+		t.Fatalf("over-budget reservation: %t, %v", ok, err)
+	}
+	if countRows(f, `SELECT count(*) FROM execution_roots WHERE root_event_id=$1`, deniedEvent) != 0 ||
+		countRows(f, `SELECT count(transmission_reserved_at) FROM delivery_attempts WHERE id=$1`, denied[0].AttemptID) != 0 ||
+		countRows(f, `SELECT transmissions FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace) != 2 {
+		t.Fatal("workspace denial left a committed root charge or attempt marker")
 	}
 }
 

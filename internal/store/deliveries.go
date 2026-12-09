@@ -501,7 +501,7 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 				      AND destination_proven(verified_at,verification_method,proof_revision,dispatch_version)))
 				  AND (NOT $4 AND NOT $5 AND verification_method IN ('','not_required','built_in_sink') OR
 				      destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at))
-				FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified, self != nil, (c.Trigger == "effect" || c.SynchronousAction == "destination.test"), s.attestationIssuer, c.Trigger == "publish").Scan(&boundURL, &proof)
+				FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified, self != nil, (c.Trigger == "effect" || c.SynchronousAction == "destination.test" || c.SynchronousAction == "http_client.run"), s.attestationIssuer, c.Trigger == "publish").Scan(&boundURL, &proof)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return rejected
 			}

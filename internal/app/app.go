@@ -252,6 +252,8 @@ func (a *App) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.Janitor.Run(bg) }()
 		wg.Add(1)
+		go func() { defer wg.Done(); a.Store.RunCaptureObservers(bg, a.Log) }()
+		wg.Add(1)
 		go func() { defer wg.Done(); a.Alerts.Run(ctx) }()
 	} else {
 		close(engineDone)

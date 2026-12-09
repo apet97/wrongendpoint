@@ -10,9 +10,17 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
+type MappingReference struct {
+	ID       string `json:"id" format:"uuid"`
+	Revision int64  `json:"revision" minimum:"1"`
+}
+
 type Transform struct {
+	Mapping        *MappingReference `json:"mapping,omitempty" doc:"Pinned mapping profile revision for the outgoing body."`
 	Method         string            `json:"method,omitempty" enum:"GET,POST,PUT,PATCH,DELETE" doc:"Override the HTTP method."`
 	Path           string            `json:"path,omitempty" maxLength:"1024" doc:"Text appended to the destination URL path. Supports {{ expression }} placeholders."`
 	ForwardPath    bool              `json:"forward_path,omitempty" doc:"Append the path the event was received on (below the endpoint URL)."`
@@ -25,7 +33,7 @@ type Transform struct {
 
 func (t Transform) IsZero() bool {
 	return t.Method == "" && t.Path == "" && !t.ForwardPath && !t.ForwardQuery && len(t.SetHeaders) == 0 &&
-		len(t.RemoveHeaders) == 0 && t.BodyExpression == "" && t.BodyTemplate == nil
+		len(t.RemoveHeaders) == 0 && t.BodyExpression == "" && t.BodyTemplate == nil && t.Mapping == nil
 }
 
 type OutRequest struct {
@@ -34,6 +42,7 @@ type OutRequest struct {
 	Headers      [][2]string
 	Body         []byte
 	BodyModified bool
+	Protected    bool
 }
 
 var droppedForwardHeaders = map[string]bool{
@@ -86,6 +95,18 @@ func ValidHeaderValue(v string) bool {
 }
 
 func CompileTransform(t Transform) (*CompiledTransform, error) {
+	return CompileTransformProfile(t, StrictCEL)
+}
+
+func CompileTransformProfile(t Transform, profile CELProfile) (*CompiledTransform, error) {
+	if t.Mapping != nil {
+		if !ids.Valid(t.Mapping.ID) || t.Mapping.Revision < 1 {
+			return nil, errors.New("mapping requires a valid profile ID and pinned revision")
+		}
+		if t.BodyExpression != "" || t.BodyTemplate != nil {
+			return nil, errors.New("mapping, body_expression and body_template are mutually exclusive")
+		}
+	}
 	c := &CompiledTransform{spec: t, remove: map[string]bool{}}
 	switch t.Method {
 	case "", "GET", "POST", "PUT", "PATCH", "DELETE":
@@ -93,7 +114,7 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 		return nil, fmt.Errorf("method %q is not supported", t.Method)
 	}
 	if t.Path != "" {
-		tpl, err := CompileTemplate(t.Path)
+		tpl, err := CompileTemplateProfile(t.Path, profile)
 		if err != nil {
 			return nil, fmt.Errorf("path: %w", err)
 		}
@@ -109,7 +130,7 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 		if forbiddenSetHeaders[http.CanonicalHeaderKey(name)] {
 			return nil, fmt.Errorf("set_headers: %s is managed by the delivery engine and cannot be set", name)
 		}
-		tpl, err := CompileTemplate(value)
+		tpl, err := CompileTemplateProfile(value, profile)
 		if err != nil {
 			return nil, fmt.Errorf("set_headers %s: %w", name, err)
 		}
@@ -126,14 +147,14 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 		return nil, errors.New("body_expression and body_template are mutually exclusive")
 	}
 	if t.BodyExpression != "" {
-		e, err := CompileExpression(t.BodyExpression, false)
+		e, err := CompileExpressionProfile(t.BodyExpression, false, profile)
 		if err != nil {
 			return nil, fmt.Errorf("body_expression: %w", err)
 		}
 		c.bodyExpr = e
 	}
 	if t.BodyTemplate != nil {
-		tpl, err := CompileJSONTemplate(t.BodyTemplate)
+		tpl, err := CompileJSONTemplateProfile(t.BodyTemplate, profile)
 		if err != nil {
 			return nil, fmt.Errorf("body_template: %w", err)
 		}
@@ -262,4 +283,14 @@ func marshalBody(v any) ([]byte, error) {
 		return nil, fmt.Errorf("the transformed body is larger than %d bytes", MaxTransformedBody)
 	}
 	return b, nil
+}
+
+// TransformUsesLegacyCEL identifies transforms that compile only with the
+// legacy declarations. Invalid definitions keep their ordinary diagnostics.
+func TransformUsesLegacyCEL(t Transform) bool {
+	if _, err := CompileTransform(t); err == nil {
+		return false
+	}
+	_, err := CompileTransformProfile(t, LegacyRouteCEL)
+	return err == nil
 }

@@ -110,7 +110,7 @@ func mapErr(err error) error {
 		if pgErr.Code == "23514" && pgErr.ConstraintName == "publisher_write_window" {
 			return ErrPublisherWriteActive
 		}
-		if pgErr.Code == "23514" && pgErr.ConstraintName == "capture_budget" {
+		if pgErr.Code == "23514" && (pgErr.ConstraintName == "capture_budget" || pgErr.ConstraintName == "client_result_budget") {
 			return ErrCaptureBudget
 		}
 		if pgErr.Code == "23514" && (pgErr.ConstraintName == "verification_key_generation" || pgErr.ConstraintName == "effect_generation") {
