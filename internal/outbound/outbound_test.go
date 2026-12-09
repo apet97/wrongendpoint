@@ -78,13 +78,17 @@ func TestPhysicalSend(t *testing.T) {
 
 func TestPhysicalSendMeterDetectsTransportReplay(t *testing.T) {
 	var sends atomic.Int32
+	var primed atomic.Value
+	var lostOnReused atomic.Bool
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/prime" {
+			primed.Store(r.RemoteAddr)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		if sends.Add(1) == 1 {
+			lostOnReused.Store(r.RemoteAddr == primed.Load())
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
@@ -112,6 +116,9 @@ func TestPhysicalSendMeterDetectsTransportReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	if !lostOnReused.Load() {
+		t.Fatal("the comparison transport must lose the response on a reused connection")
+	}
 	if sends.Load() != 2 {
 		t.Fatalf("the unsafe control should fail the one-send meter, got %d sends", sends.Load())
 	}

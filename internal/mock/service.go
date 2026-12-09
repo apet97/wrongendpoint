@@ -2,6 +2,8 @@ package mock
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,21 +35,24 @@ type Service struct {
 	usage    *ingest.UsageTracker
 	log      *slog.Logger
 
-	mu      sync.RWMutex
-	byToken map[string]*mockConfig
-	misses  map[string]time.Time
+	mu             sync.RWMutex
+	byToken        map[string]*mockConfig
+	misses         map[string]time.Time
+	compiled       map[mockRuleKey]*mockRuleSet
+	compiledWeight int64
+	compiler       chan struct{}
 }
 
 type mockConfig struct {
 	store.ServeMock
-	rules    []*compiledRule
 	limiter  *rate.Limiter
 	loadedAt time.Time
 }
 
 func New(cfg *config.Config, st *store.Store, notifier *live.Notifier, usage *ingest.UsageTracker, log *slog.Logger) *Service {
 	return &Service{cfg: cfg, store: st, notifier: notifier, usage: usage, log: log.With("component", "mock"),
-		byToken: map[string]*mockConfig{}, misses: map[string]time.Time{}}
+		byToken: map[string]*mockConfig{}, misses: map[string]time.Time{},
+		compiled: map[mockRuleKey]*mockRuleSet{}, compiler: make(chan struct{}, 1)}
 }
 
 const configTTL = 30 * time.Second
@@ -68,19 +73,19 @@ func (s *Service) Invalidate(key string) {
 
 var errUnknownMock = errors.New("unknown mock")
 
-func (s *Service) config(ctx context.Context, token string, fresh bool) (*mockConfig, error) {
+func (s *Service) config(ctx context.Context, token string) (*mockConfig, error) {
 	now := time.Now()
 	s.mu.RLock()
 	c := s.byToken[token]
 	missUntil, missed := s.misses[token]
 	s.mu.RUnlock()
-	if !fresh && c != nil && now.Sub(c.loadedAt) < configTTL {
+	if c != nil && now.Sub(c.loadedAt) < configTTL {
 		return c, nil
 	}
-	if !fresh && missed && now.Before(missUntil) {
+	if missed && now.Before(missUntil) {
 		return nil, errUnknownMock
 	}
-	m, ruleRows, err := s.store.ServeMockByToken(ctx, token)
+	m, err := s.store.ServeMockByToken(ctx, token, false)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if errors.Is(err, store.ErrNotFound) {
@@ -94,17 +99,11 @@ func (s *Service) config(ctx context.Context, token string, fresh bool) (*mockCo
 		return nil, err
 	}
 	c = &mockConfig{ServeMock: *m, loadedAt: now, limiter: rate.NewLimiter(rate.Limit(m.WsIngestRate), max(m.WsIngestRate, 10))}
-	for _, row := range ruleRows {
-		cr, err := compileRule(row)
-		if err != nil {
-			s.log.Warn("mock rule does not compile; rule skipped", "rule_id", row.ID, "error", err)
-			continue
-		}
-		c.rules = append(c.rules, cr)
-	}
-	sortRules(c.rules)
 	if old := s.byToken[token]; old != nil && old.limiter.Limit() == c.limiter.Limit() {
 		c.limiter = old.limiter
+	}
+	if len(s.byToken) >= 50_000 {
+		s.byToken = map[string]*mockConfig{}
 	}
 	s.byToken[token] = c
 	return c, nil
@@ -127,7 +126,7 @@ func jsonError(status int, code, message string) *Response {
 }
 
 func (s *Service) MaxBody(ctx context.Context, token string) (int, *Response) {
-	c, err := s.config(ctx, token, false)
+	c, err := s.config(ctx, token)
 	if errors.Is(err, errUnknownMock) {
 		return 0, jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL.")
 	}
@@ -143,48 +142,106 @@ func (s *Service) Serve(ctx context.Context, token string, req *ingest.Request) 
 	return resp
 }
 
-// ServeAuthorized loads the mock and its rules before the final approval
-// check, then uses those rules for this request.
+// ServeAuthorized commits selected scenario state before releasing the reply.
 func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest.Request, authorize func() error) (*Response, error) {
-	c, loadErr := s.config(ctx, token, authorize != nil)
-	if authorize != nil {
-		if err := authorize(); err != nil {
-			return nil, err
+	c, loadErr := s.config(ctx, token)
+	if loadErr != nil {
+		if errors.Is(loadErr, errUnknownMock) {
+			return jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL."), nil
+		}
+		return jsonError(http.StatusServiceUnavailable, "unavailable", "The service is temporarily unavailable."), nil
+	}
+	if !c.limiter.Allow() {
+		r := jsonError(http.StatusTooManyRequests, "rate_limited", "This mock endpoint is receiving requests too quickly.")
+		r.Headers["Retry-After"] = "1"
+		metrics.MockRequests.WithLabelValues("rate_limited").Inc()
+		return r, nil
+	}
+
+	var resp *Response
+	var event *store.EventRow
+	var authorityErr error
+	var current *store.ServeMock
+	selectCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	selectResponse := func(txCtx context.Context) error {
+		var err error
+		current, err = s.store.ServeMockByToken(txCtx, token, true)
+		if err != nil {
+			return err
+		}
+		switch {
+		case current.WorkspaceExpired:
+			resp = jsonError(http.StatusGone, "workspace_expired", "This workspace has expired.")
+		case !current.Enabled:
+			resp = jsonError(http.StatusServiceUnavailable, "mock_disabled", "This mock endpoint is disabled.")
+		case len(req.Body) > min(current.WsMaxBodyBytes, s.cfg.MaxBodyBytes):
+			resp = jsonError(http.StatusRequestEntityTooLarge, "payload_too_large", "The request body is too large.")
+		}
+		if resp != nil {
+			return nil
+		}
+		compiled := s.cachedRules(rulesKey(current))
+		if compiled == nil && current.RulesBytes <= store.MaxMockRulesBytes {
+			return errMockSnapshot
+		}
+		if authorize != nil {
+			authorityErr = authorize()
+			if authorityErr != nil {
+				return authorityErr
+			}
+		}
+		env, err := s.store.LockMockEnvironment(txCtx, current.WorkspaceID, current.ID, current.EnvironmentID)
+		if err != nil {
+			return err
+		}
+
+		evalCtx, cancel := context.WithTimeout(txCtx, time.Second)
+		defer cancel()
+		resp, event, err = s.serve(evalCtx, req, current, env, compiled)
+		if err == nil && event != nil && current.RecordRequests &&
+			s.usage.Allow(txCtx, current.WorkspaceID, current.WsMaxEvents, current.WsMaxStorage, len(event.Body)) {
+			if captureErr := s.store.InsertEventWithDeliveries(txCtx, event, nil); captureErr == nil {
+				resp.EventID = event.ID
+			} else if !errors.Is(captureErr, store.ErrCaptureBudget) {
+				s.log.Error("record mock request", "error", captureErr, "mock_id", current.ID)
+			}
+		}
+		return err
+	}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		err = s.store.Atomic(selectCtx, selectResponse)
+		if !errors.Is(err, errMockSnapshot) || attempt == 2 {
+			break
+		}
+		if err = s.loadRules(selectCtx, current); err != nil {
+			break
 		}
 	}
-	resp := s.serve(ctx, req, c, loadErr)
+	if authorityErr != nil {
+		return nil, authorityErr
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL."), nil
+	}
+	if err != nil {
+		s.log.Warn("select mock response", "mock_id", c.ID, "error", err)
+		return jsonError(http.StatusServiceUnavailable, "unavailable", "The service is temporarily unavailable."), nil
+	}
+	if resp.EventID != "" {
+		s.usage.Add(current.WorkspaceID, 1, int64(len(event.Body)))
+		s.notifier.EventCommitted(current.WorkspaceID, resp.EventID)
+	}
 	result := "matched"
-	switch {
-	case resp.Status == http.StatusTooManyRequests && !resp.Matched:
-		result = "rate_limited"
-	case !resp.Matched:
+	if !resp.Matched {
 		result = "unmatched"
 	}
 	metrics.MockRequests.WithLabelValues(result).Inc()
 	return resp, nil
 }
 
-func (s *Service) serve(ctx context.Context, req *ingest.Request, c *mockConfig, err error) *Response {
-	if errors.Is(err, errUnknownMock) {
-		return jsonError(http.StatusNotFound, "mock_not_found", "No mock endpoint exists at this URL.")
-	}
-	if err != nil {
-		s.log.Error("load mock configuration", "error", err)
-		return jsonError(http.StatusServiceUnavailable, "unavailable", "The service is temporarily unavailable.")
-	}
-	switch {
-	case c.WorkspaceExpired:
-		return jsonError(http.StatusGone, "workspace_expired", "This workspace has expired.")
-	case !c.Enabled:
-		return jsonError(http.StatusServiceUnavailable, "mock_disabled", "This mock endpoint is disabled.")
-	case len(req.Body) > min(c.WsMaxBodyBytes, s.cfg.MaxBodyBytes):
-		return jsonError(http.StatusRequestEntityTooLarge, "payload_too_large", "The request body is too large.")
-	case !c.limiter.Allow():
-		r := jsonError(http.StatusTooManyRequests, "rate_limited", "This mock endpoint is receiving requests too quickly.")
-		r.Headers["Retry-After"] = "1"
-		return r
-	}
-
+func (s *Service) serve(ctx context.Context, req *ingest.Request, c *store.ServeMock, env *store.MockEnvironment, compiled *mockRuleSet) (*Response, *store.EventRow, error) {
 	now := time.Now().UTC()
 	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID}
 	ev.ID = ids.New()
@@ -210,11 +267,61 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *mockConfig,
 	ev.VerificationStatus, ev.SchemaStatus, ev.Accepted = "none", "none", true
 
 	in := ev.Input()
-	rule, _ := resolve(ctx, c.rules, in)
+	strict := c.Profile == "strict"
+	if strict {
+		in.EventID, in.ReceivedAt = env.PinnedID, env.PinnedClock
+	}
+	eligible := func(rule *compiledRule) bool {
+		if strict {
+			in.Pinned = map[string]any{"id": env.PinnedID, "clock": env.PinnedClock.UTC().Format(time.RFC3339Nano),
+				"seed": int64(env.Seed), "draw": mockDraw(env.Seed, env.Sequences[rule.ID])}
+		}
+		if rule.Transition == nil {
+			return true
+		}
+		return orDefault(env.Scenarios[rule.Transition.Scenario], "started") == rule.Transition.From
+	}
+	var rule *compiledRule
+	if compiled == nil {
+		var err error
+		rule, compiled, err = s.resolveLegacy(ctx, c, in, eligible)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		rule, _ = resolveWhen(ctx, compiled.compiled, in, eligible)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	var resp *Response
 	switch {
 	case rule != nil:
-		resp = s.render(ctx, c, rule, in)
+		hit := env.Sequences[rule.ID]
+		var rendered bool
+		resp, rendered = s.render(ctx, rule, in, hit, strict, env.Seed)
+		if rendered {
+			count := hit + 1
+			// Prune deleted rules and renamed scenarios whenever we persist state.
+
+			for id := range env.Sequences {
+				if !compiled.rules[id] {
+					delete(env.Sequences, id)
+				}
+			}
+			for name := range env.Scenarios {
+				if !compiled.scenarios[name] {
+					delete(env.Scenarios, name)
+				}
+			}
+			env.Sequences[rule.ID] = count
+			if transition := rule.Transition; transition != nil {
+				env.Scenarios[transition.Scenario] = transition.To
+			}
+			if err := s.store.SaveMockState(ctx, c.WorkspaceID, c.ID, env, rule.ID, count); err != nil {
+				return nil, nil, err
+			}
+		}
 		resp.Matched, resp.RuleID = true, rule.ID
 		ev.MockRuleID = &rule.ID
 	case req.Method == http.MethodOptions && req.HeaderValue("Access-Control-Request-Method") != "":
@@ -231,22 +338,7 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *mockConfig,
 		resp.Headers["Access-Control-Allow-Origin"] = "*"
 	}
 	ev.ResponseStatus, ev.ResponseDelayMs = resp.Status, int(resp.Delay.Milliseconds())
-	resp.EventID = ev.ID
-
-	if c.RecordRequests && s.usage.Allow(ctx, c.WorkspaceID, c.WsMaxEvents, c.WsMaxStorage, len(req.Body)) {
-		if err := s.store.InsertEventWithDeliveries(ctx, ev, nil); err != nil {
-			if !errors.Is(err, store.ErrCaptureBudget) {
-				s.log.Error("record mock request", "error", err, "mock_id", c.ID)
-			}
-			resp.EventID = ""
-		} else {
-			s.usage.Add(c.WorkspaceID, 1, int64(len(req.Body)))
-			s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
-		}
-	} else {
-		resp.EventID = ""
-	}
-	return resp
+	return resp, ev, nil
 }
 
 func clean(s string) string {
@@ -272,22 +364,28 @@ func lookupHeader(h map[string]string, name string) (string, bool) {
 	return "", false
 }
 
-func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule, in *rules.Input) *Response {
+func mockDraw(seed int32, hit int64) int64 {
+	var input [12]byte
+	binary.BigEndian.PutUint32(input[:4], uint32(seed))
+	binary.BigEndian.PutUint64(input[4:], uint64(hit))
+	result := sha256.Sum256(input[:])
+	return int64(binary.BigEndian.Uint64(result[:8]) >> 1)
+}
+
+func (s *Service) render(ctx context.Context, rule *compiledRule, in *rules.Input, hit int64, strict bool, seed int32) (*Response, bool) {
 	idx := 0
 	if n := len(rule.responses); n > 1 {
 		switch rule.SequenceMode {
 		case "random":
-			idx = rand.IntN(n) //nolint:gosec
-		default:
-			hit, err := s.store.NextMockHit(ctx, c.WorkspaceID, rule.ID)
-			if err != nil {
-				s.log.Warn("advance mock sequence", "error", err, "rule_id", rule.ID)
-			}
-			if rule.SequenceMode == "hold_last" {
-				idx = int(min(hit, int64(n-1)))
+			if strict {
+				idx = int(mockDraw(seed, hit) % int64(n))
 			} else {
-				idx = int(hit % int64(n))
+				idx = rand.IntN(n) //nolint:gosec
 			}
+		case "hold_last":
+			idx = int(min(hit, int64(n-1)))
+		default:
+			idx = int(hit % int64(n))
 		}
 	}
 	r := rule.responses[idx]
@@ -302,18 +400,20 @@ func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule,
 		}
 		return vars
 	}
-	fail := func(what string, err error) *Response {
-		out := jsonError(http.StatusInternalServerError, "template_error", "The mock response template failed: "+what+": "+err.Error())
-		out.Delay = resp.Delay
-		return out
+	fail := func() (*Response, bool) {
+		out := jsonError(http.StatusInternalServerError, "template_error", "The mock response could not be rendered within its configured limits.")
+		return out, false
 	}
 	for name, value := range r.Headers {
 		if tpl := r.headers[name]; tpl != nil {
 			v, err := tpl.Render(ctx, getVars())
 			if err != nil {
-				return fail("header "+name, err)
+				return fail()
 			}
 			value = v
+		}
+		if len(value) > 4096 || !rules.ValidHeaderValue(value) {
+			return fail()
 		}
 		resp.Headers[name] = value
 	}
@@ -321,7 +421,7 @@ func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule,
 	case r.json != nil:
 		v, err := r.json.Render(ctx, getVars())
 		if err != nil {
-			return fail("json", err)
+			return fail()
 		}
 		resp.Body, _ = json.Marshal(v)
 	case r.JSON != nil:
@@ -329,7 +429,7 @@ func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule,
 	case r.body != nil:
 		v, err := r.body.Render(ctx, getVars())
 		if err != nil {
-			return fail("body", err)
+			return fail()
 		}
 		resp.Body = []byte(v)
 	default:
@@ -342,7 +442,10 @@ func (s *Service) render(ctx context.Context, c *mockConfig, rule *compiledRule,
 			resp.Headers["Content-Type"] = "text/plain; charset=utf-8"
 		}
 	}
-	return resp
+	if len(resp.Body) > maxMockResponseBytes {
+		return fail()
+	}
+	return resp, true
 }
 
 const MaxFaultHold = 30 * time.Second

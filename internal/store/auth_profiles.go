@@ -35,7 +35,7 @@ type AuthProfile struct {
 	SecretID       string     `json:"secret_id" format:"uuid"`
 	SecretRevision int64      `json:"secret_revision"`
 	Origin         string     `json:"origin"`
-	Action         string     `json:"action" enum:"destination.test,http_client.run"`
+	Action         string     `json:"action" enum:"destination.test,http_client.run,proxy.forward"`
 	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
 }
 

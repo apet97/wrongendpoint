@@ -52,11 +52,17 @@ func (s *Server) connectorTargetAllowed(b connectors.Binding, d connectors.Drive
 	if err != nil {
 		return false
 	}
+	return s.applicationTargetAllowed(u, peer)
+}
+
+// Check both the canonical origin and the actual bound socket. Callers
+// evaluating a hostname before resolution also check the final numeric peer.
+func (s *Server) applicationTargetAllowed(u *url.URL, peer netip.Addr) bool {
 	targetPort, ok := outbound.URLPort(u)
 	if !ok {
 		return false
 	}
-	if targetPort == s.listenerAddr.Port() {
+	if peer.IsValid() && targetPort == s.listenerAddr.Port() {
 		listener := s.listenerAddr.Addr()
 		if listener.Unmap().WithZone("") == peer.Unmap() || (listener.IsUnspecified() && outbound.IsLocalPeer(peer)) {
 			return false
@@ -91,7 +97,7 @@ func (s *Server) connectorTargetAllowed(b connectors.Binding, d connectors.Drive
 	if listenHost == "localhost" {
 		return !peer.IsLoopback()
 	}
-	if listenHost == "" || listener.IsUnspecified() {
+	if peer.IsValid() && (listenHost == "" || listener.IsUnspecified()) {
 		return !outbound.IsLocalPeer(peer)
 	}
 	return true

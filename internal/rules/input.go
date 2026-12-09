@@ -22,6 +22,7 @@ type Input struct {
 	ReceivedAt   time.Time
 	Verification string
 	Params       map[string]string
+	Pinned       map[string]any
 
 	parsed   bool
 	jsonBody any
@@ -173,6 +174,7 @@ func (in *Input) Vars() map[string]any {
 		"raw":          raw,
 		"content_type": in.ContentType,
 		"params":       params,
+		"pinned":       in.Pinned,
 		"event": map[string]any{
 			"id":           in.EventID,
 			"endpoint_id":  in.EndpointID,

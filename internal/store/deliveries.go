@@ -405,7 +405,7 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
 		claimed, err = queryAll[ClaimedDelivery](ctx, tx, `WITH candidates AS MATERIALIZED (
             SELECT id, $6 AND coalesce(destination_version=$5, trigger='route' AND manual_retries=0)
                 AND (trigger IN ('route','effect','synchronous','publish') OR replay_projection IS NOT NULL OR release_original)
-                AND (trigger='effect' OR (trigger='synchronous' AND synchronous_action='destination.test') OR NOT $8)
+                AND (trigger='effect' OR (trigger='synchronous' AND synchronous_action IN ('destination.test','proxy.forward','proxy.mirror')) OR NOT $8)
                 AND (trigger<>'effect' OR (capture_actor_current(workspace_id,split_part(effect_actor,':',1),split_part(effect_actor,':',2)::uuid,'auth-profiles:use')
                   AND capture_actor_current(workspace_id,split_part(effect_actor,':',1),split_part(effect_actor,':',2)::uuid,'destinations:write'))) AS allowed
             FROM deliveries WHERE destination_id=$1 AND status='pending' AND next_attempt_at<=now()
@@ -501,7 +501,7 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 				      AND destination_proven(verified_at,verification_method,proof_revision,dispatch_version)))
 				  AND (NOT $4 AND NOT $5 AND verification_method IN ('','not_required','built_in_sink') OR
 				      destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at))
-				FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified, self != nil, (c.Trigger == "effect" || c.SynchronousAction == "destination.test" || c.SynchronousAction == "http_client.run"), s.attestationIssuer, c.Trigger == "publish").Scan(&boundURL, &proof)
+				FOR SHARE`, c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, s.requireVerified, self != nil, (c.Trigger == "effect" || c.SynchronousAction == "destination.test" || c.SynchronousAction == "http_client.run" || isProxyAction(c.SynchronousAction)), s.attestationIssuer, c.Trigger == "publish").Scan(&boundURL, &proof)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return rejected
 			}

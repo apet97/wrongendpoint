@@ -9,6 +9,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Error struct {
@@ -155,6 +156,10 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return newError(http.StatusTooManyRequests, "verification_budget_exhausted", "The verification probe budget is exhausted. Try again in five minutes.")
 	case outbound.IsBlocked(err):
 		return newError(http.StatusUnprocessableEntity, "destination_not_allowed", err.Error())
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "mock_rules_bytes_limit" {
+		return errLimit("A mock can store up to 8 MiB of rule configuration.")
 	}
 	var apiErr *Error
 	if errors.As(err, &apiErr) {

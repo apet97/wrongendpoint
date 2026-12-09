@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
 )
@@ -16,6 +17,7 @@ type SynchronousStart struct {
 	ActorKind, ActorID, SessionID, Scope string
 	FiringID                             string
 	Reveal                               bool
+	ProxyWire                            *outbound.Request
 	// Prepare runs inside the start transaction before the claim is reserved.
 	Prepare func(context.Context, string) (context.Context, error)
 }
@@ -62,11 +64,18 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 	if start.Scope == "http-client:run" {
 		action = "http_client.run"
 	}
+	if start.Scope == "proxy:forward" {
+		action = "proxy.forward"
+	}
+	if start.Scope == "proxy:mirror" {
+		action = "proxy.mirror"
+	}
 	if start.FiringID != "" {
 		owner, action = start.FiringID, "alert.send"
 	}
 	var claimed *ClaimedDelivery
 	var operation *api.ReceiverOperation
+	var returnEnvelope string
 	err := s.Atomic(ctx, func(ctx context.Context) error {
 		tx := s.DB(ctx)
 		var startGeneration string
@@ -122,7 +131,21 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 			return ErrDestinationCapacity
 		}
 		claimed = &claims[0]
-		ok, err := s.ReserveRenderedDeliveryTransmission(ctx, claimed, worker, protected, target, method)
+		var ok bool
+		if start.ProxyWire != nil && isProxyAction(action) {
+			var self *ReturnRequest
+			if claimed.Dest.VerificationMethod == "local_enrollment" {
+				self, err = s.proxyReturnRequest(claimed, start.ProxyWire)
+				if err != nil {
+					return err
+				}
+				returnEnvelope = self.Envelope
+			}
+			ok, err = s.reserveDeliveryTransmission(ctx, claimed, worker, protected, self, target, method,
+				len(start.ProxyWire.Body)+start.ProxyWire.MaxResponseBytes)
+		} else {
+			ok, err = s.ReserveRenderedDeliveryTransmission(ctx, claimed, worker, protected, target, method)
+		}
 		if err != nil {
 			return err
 		}
@@ -137,6 +160,9 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 		operation, err = s.SynchronousOperation(ctx, start.WorkspaceID, owner)
 		return err
 	})
+	if err == nil && claimed != nil && start.ProxyWire != nil {
+		start.ProxyWire.ReturnEnvelope = returnEnvelope
+	}
 	return claimed, worker, operation, err
 }
 
@@ -152,7 +178,7 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		  AND (cr.chain_source_run_id IS NULL OR EXISTS(
             SELECT FROM client_runs src WHERE (src.workspace_id,src.id)=(d.workspace_id,cr.chain_source_run_id)
             AND src.result_ciphertext IS NOT NULL AND src.result_expires_at>clock_timestamp() FOR SHARE))
-          AND (d.synchronous_action<>'http_client.run' OR EXISTS(
+          AND (d.synchronous_action NOT IN ('http_client.run','proxy.forward','proxy.mirror') OR EXISTS(
             SELECT FROM destinations dst WHERE (dst.workspace_id,dst.id,dst.dispatch_version)=(d.workspace_id,d.destination_id,d.destination_version)
             AND destination_proven(dst.verified_at,dst.verification_method,dst.proof_revision,dst.dispatch_version,dst.operator_proof_expires_at)))
 		  AND CASE d.synchronous_actor_kind
@@ -177,6 +203,17 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		          AND ('*'=ANY(t.scopes) OR (
 		            ARRAY['connectors:read','connectors:'||split_part(b.action,'.',1)]::text[] <@ t.scopes
 		            AND (NOT b.document ? 'secret_id' OR 'auth-profiles:use'=ANY(t.scopes))))))
+		      AND (d.synchronous_action NOT IN ('proxy.forward','proxy.mirror') OR
+		          NOT t.approval_required AND EXISTS(SELECT FROM proxy_exchanges x JOIN workspaces w ON w.id=x.workspace_id
+		            WHERE (x.workspace_id,x.id)=(d.workspace_id,d.id)
+		            AND (w.expires_at IS NULL OR w.expires_at>clock_timestamp())
+		            AND (NOT x.raw OR m.role IN ('admin','owner'))
+		            AND ('*'=ANY(t.scopes) OR
+		              'proxy:forward'=ANY(t.scopes)
+		              AND (NOT x.raw OR 'proxy:raw'=ANY(t.scopes))
+		              AND (NOT x.mutate OR 'proxy:mutate'=ANY(t.scopes))
+		              AND (NOT (x.mirror OR x.parent_id IS NOT NULL) OR 'proxy:mirror'=ANY(t.scopes))
+		              AND (NOT x.used_profile OR 'auth-profiles:use'=ANY(t.scopes)))))
 		      AND (d.synchronous_action<>'http_client.run' OR '*'=ANY(t.scopes) OR
 		          ARRAY['destinations:read','http-client:read']::text[] <@ t.scopes
 		          AND (cr.profile_id IS NULL OR 'auth-profiles:use'=ANY(t.scopes)))

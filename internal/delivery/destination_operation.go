@@ -11,9 +11,10 @@ import (
 )
 
 type ReceiverResult struct {
-	Response  *outbound.Response
-	SendError error
-	Operation *api.ReceiverOperation
+	Response   *outbound.Response
+	SendError  error
+	Operation  *api.ReceiverOperation
+	Dispatched bool
 }
 
 // SendDestination reserves and settles a synchronous operation before the
@@ -62,6 +63,11 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 		cancel()
 	}
 	outcome := receiverOutcome(resp, sendErr, protected)
+	if start.ProxyWire != nil {
+		// The exchange is the only owner of receiver status for proxy sends.
+		// Generic delivery diagnostics have different disclosure grants.
+		outcome.ResponseStatus = nil
+	}
 	outcome.Duration = time.Since(started)
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -91,7 +97,7 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 	if outcome.NextStatus == "held" {
 		operation.Status = "held"
 	}
-	return ReceiverResult{Response: resp, SendError: sendErr, Operation: operation}, nil
+	return ReceiverResult{Response: resp, SendError: sendErr, Operation: operation, Dispatched: true}, nil
 }
 
 func receiverOutcome(resp *outbound.Response, err error, protected bool) store.AttemptOutcome {

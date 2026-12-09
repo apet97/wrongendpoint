@@ -28,6 +28,12 @@ pass MCConcurrency.cfg MCConcurrency.tla
 pass MCDestinationSlots.cfg DestinationSlots.tla
 pass MCCircuitGate.cfg CircuitGate.tla
 pass MCNamedTunnel.cfg NamedTunnel.tla
+pass MCMockScenario.cfg MockScenario.tla
+
+echo "== MCMockScenarioMutation.cfg (must be violated) =="
+out="$(tlc MCMockScenarioMutation.cfg MockScenario.tla 2>&1)" && { echo "$out"; echo "FAIL: expected an illegal scenario reply"; exit 1; }
+echo "$out" | grep -q "Invariant LegalReplies is violated" || { echo "$out"; echo "FAIL: unexpected TLC error"; exit 1; }
+echo "$out" | grep -E "Invariant LegalReplies is violated|^State [0-9]+: " | head -12
 
 echo "== MCNamedTunnelMutation.cfg (must be violated) =="
 out="$(tlc MCNamedTunnelMutation.cfg NamedTunnel.tla 2>&1)" && { echo "$out"; echo "FAIL: expected a stale tunnel transmission"; exit 1; }

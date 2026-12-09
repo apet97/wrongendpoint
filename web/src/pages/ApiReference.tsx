@@ -33,6 +33,7 @@ interface Operation {
   requestBody?: { content: Record<string, { schema: Schema }> };
   responses: Record<string, { description?: string; content?: Record<string, { schema: Schema }> }>;
   security?: unknown[];
+  'x-origin'?: string;
   'x-required-role'?: string;
   'x-required-scope'?: string;
 }
@@ -175,7 +176,7 @@ function TryIt({ method, path, op }: { method: string; path: string; op: Operati
 
 function OperationView({ spec, method, path, op }: { spec: Spec; method: string; path: string; op: Operation }) {
   const [open, setOpen] = useState(false);
-  const reqSchema = op.requestBody?.content['application/json']?.schema;
+  const reqSchema = op.requestBody?.content['application/json']?.schema ?? op.requestBody?.content['application/octet-stream']?.schema;
   const okCode = Object.keys(op.responses).find((c) => c.startsWith('2'));
   const okSchema = okCode ? op.responses[okCode]?.content?.['application/json']?.schema : undefined;
   return (
@@ -224,10 +225,12 @@ function OperationView({ spec, method, path, op }: { spec: Spec; method: string;
             )}
             <span className="faint">Errors use application/problem+json with a stable code and the request id.</span>
           </div>
-          <div className="col gap-4">
+          {op['x-origin'] === 'ingest' ? (
+            <p className="muted">Send to the saved route URL on the ingest origin using a workspace bearer token. The TypeScript SDK provides <code>proxy.forward</code>.</p>
+          ) : <div className="col gap-4">
             <h3>Try it</h3>
             <TryIt method={method} path={path} op={op} />
-          </div>
+          </div>}
         </div>
       )}
     </div>

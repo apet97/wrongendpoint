@@ -2,10 +2,14 @@ package mock
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -107,24 +111,69 @@ type compiledResponse struct {
 
 type compiledRule struct {
 	api.MockRule
-	pattern   *Pattern
-	conds     *rules.CompiledConditions
-	responses []compiledResponse
+	pattern        *Pattern
+	conds          *rules.CompiledConditions
+	responses      []compiledResponse
+	conditionCount int
 }
 
+const maxMockResponseBytes = 256 << 10
+
+var scenarioIdent = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
 func ValidateRule(r api.MockRule) error {
-	_, err := compileRule(r)
+	return ValidateRuleProfile(r, "dynamic")
+}
+
+// Persist canonical names for new definitions. Existing duplicates are
+// resolved by the lexicographically first spelling across replicas.
+func NormalizeResponseHeaders(r *api.MockRule) error {
+	for i := range r.Responses {
+		headers := r.Responses[i].Headers
+		canonical := canonicalResponseHeaders(headers)
+		if len(canonical) != len(headers) {
+			return fmt.Errorf("responses[%d]: response header names must be unique ignoring case", i)
+		}
+		r.Responses[i].Headers = canonical
+	}
+	return nil
+}
+
+func canonicalResponseHeaders(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(headers))
+	for _, name := range slices.Sorted(maps.Keys(headers)) {
+		key := http.CanonicalHeaderKey(name)
+		if _, found := out[key]; !found {
+			out[key] = headers[name]
+		}
+	}
+	return out
+}
+
+func ValidateRuleProfile(r api.MockRule, profile string) error {
+	_, err := compileRuleProfile(r, profile)
 	return err
 }
 
 var allowedMethods = map[string]bool{"*": true, "GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true, "OPTIONS": true}
 
 func compileRule(r api.MockRule) (*compiledRule, error) {
-	c := &compiledRule{MockRule: r}
-	c.Method = strings.ToUpper(strings.TrimSpace(r.Method))
-	if c.Method == "" {
-		c.Method = "*"
+	return compileRuleProfile(r, "dynamic")
+}
+
+func compileRuleProfile(r api.MockRule, mode string) (*compiledRule, error) {
+	profile := rules.DynamicMockCEL
+	if mode == "strict" {
+		profile = rules.StrictCEL
 	}
+	if t := r.Transition; t != nil && (!scenarioIdent.MatchString(t.Scenario) || !scenarioIdent.MatchString(t.From) || !scenarioIdent.MatchString(t.To)) {
+		return nil, errors.New("scenario and state names need 1–64 letters, digits, underscores or hyphens")
+	}
+	c := &compiledRule{MockRule: r, conditionCount: r.Conditions.Count()}
+	c.Method = mockMethod(r.Method)
 	if !allowedMethods[c.Method] {
 		return nil, fmt.Errorf("method %q is not supported", r.Method)
 	}
@@ -132,16 +181,21 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 	if c.pattern, err = ParsePattern(r.Path); err != nil {
 		return nil, fmt.Errorf("path: %w", err)
 	}
-	if c.conds, err = rules.CompileConditionsProfile(r.Conditions, rules.DynamicMockCEL); err != nil {
+	if c.conds, err = rules.CompileConditionsProfile(r.Conditions, profile); err != nil {
 		return nil, fmt.Errorf("conditions: %w", err)
 	}
-	if len(r.Responses) == 0 {
-		return nil, errors.New("at least one response is required")
+	if len(r.Responses) == 0 || len(r.Responses) > 20 {
+		return nil, errors.New("a rule requires 1–20 responses")
 	}
 	for i, resp := range r.Responses {
 		cr := compiledResponse{MockResponse: resp}
-		if resp.Status < 100 || resp.Status > 599 {
-			return nil, fmt.Errorf("responses[%d]: status %d is not a valid HTTP status", i, resp.Status)
+		encoded, err := json.Marshal(resp.JSON)
+		if err != nil || len(encoded) > maxMockResponseBytes || len(resp.Body) > maxMockResponseBytes ||
+			resp.DelayMs < 0 || resp.DelayMs > 30000 || len(resp.Headers) > 32 {
+			return nil, fmt.Errorf("responses[%d]: exceeds response limits", i)
+		}
+		if resp.Status < 200 || resp.Status > 599 {
+			return nil, fmt.Errorf("responses[%d]: status %d must be a final HTTP status (200–599)", i, resp.Status)
 		}
 		if resp.Body != "" && resp.JSON != nil {
 			return nil, fmt.Errorf("responses[%d]: body and json are mutually exclusive", i)
@@ -152,25 +206,26 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 			return nil, fmt.Errorf("responses[%d]: unknown fault %q", i, resp.Fault)
 		}
 		for name, value := range resp.Headers {
-			if !rules.ValidHeaderName(name) || !rules.ValidHeaderValue(value) {
+			if len(name) > 128 || len(value) > 4096 || !rules.ValidHeaderName(name) || !rules.ValidHeaderValue(value) {
 				return nil, fmt.Errorf("responses[%d]: header %q is not valid", i, name)
 			}
 		}
+		cr.Headers = canonicalResponseHeaders(resp.Headers)
 		if resp.Template {
 			if resp.Body != "" {
-				if cr.body, err = rules.CompileTemplateProfile(resp.Body, rules.DynamicMockCEL); err != nil {
+				if cr.body, err = rules.CompileTemplateProfile(resp.Body, profile); err != nil {
 					return nil, fmt.Errorf("responses[%d].body: %w", i, err)
 				}
 			}
 			if resp.JSON != nil {
-				if cr.json, err = rules.CompileJSONTemplateProfile(resp.JSON, rules.DynamicMockCEL); err != nil {
+				if cr.json, err = rules.CompileJSONTemplateProfile(resp.JSON, profile); err != nil {
 					return nil, fmt.Errorf("responses[%d].json: %w", i, err)
 				}
 			}
 			cr.headers = map[string]*rules.Template{}
-			for name, value := range resp.Headers {
+			for name, value := range cr.Headers {
 				if strings.Contains(value, "{{") {
-					if cr.headers[name], err = rules.CompileTemplateProfile(value, rules.DynamicMockCEL); err != nil {
+					if cr.headers[name], err = rules.CompileTemplateProfile(value, profile); err != nil {
 						return nil, fmt.Errorf("responses[%d].headers.%s: %w", i, name, err)
 					}
 				}
@@ -186,31 +241,59 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 	return c, nil
 }
 
+type ruleOrder struct {
+	id                         string
+	priority, literals, params int
+	wildcard, anyMethod        bool
+	conditions                 int
+}
+
+func orderRule(id string, priority int, method string, pattern *Pattern, conditions int) ruleOrder {
+	return ruleOrder{id, priority, pattern.literals, pattern.params, pattern.wildcard, method == "*", conditions}
+}
+
+func (a ruleOrder) precedes(b ruleOrder) bool {
+	switch {
+	case a.priority != b.priority:
+		return a.priority > b.priority
+	case a.literals != b.literals:
+		return a.literals > b.literals
+	case a.wildcard != b.wildcard:
+		return !a.wildcard
+	case a.params != b.params:
+		return a.params < b.params
+	case a.anyMethod != b.anyMethod:
+		return !a.anyMethod
+	case a.conditions != b.conditions:
+		return a.conditions > b.conditions
+	}
+	return a.id < b.id
+}
+
 func sortRules(list []*compiledRule) {
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
-		switch {
-		case a.Priority != b.Priority:
-			return a.Priority > b.Priority
-		case a.pattern.literals != b.pattern.literals:
-			return a.pattern.literals > b.pattern.literals
-		case a.pattern.wildcard != b.pattern.wildcard:
-			return !a.pattern.wildcard
-		case a.pattern.params != b.pattern.params:
-			return a.pattern.params < b.pattern.params
-		case (a.Method == "*") != (b.Method == "*"):
-			return a.Method != "*"
-		case a.Conditions.Count() != b.Conditions.Count():
-			return a.Conditions.Count() > b.Conditions.Count()
-		}
-		return a.ID < b.ID
+		return orderRule(a.ID, a.Priority, a.Method, a.pattern, a.conditionCount).
+			precedes(orderRule(b.ID, b.Priority, b.Method, b.pattern, b.conditionCount))
 	})
 }
 
+func mockMethod(method string) string {
+	return orDefault(strings.ToUpper(strings.TrimSpace(method)), "*")
+}
+
+func matchesMethod(rule, method string) bool {
+	return rule == "*" || rule == method || (method == http.MethodHead && rule == http.MethodGet)
+}
+
 func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compiledRule, map[string]string) {
+	return resolveWhen(ctx, list, in, nil)
+}
+
+func resolveWhen(ctx context.Context, list []*compiledRule, in *rules.Input, eligible func(*compiledRule) bool) (*compiledRule, map[string]string) {
 	method := strings.ToUpper(in.Method)
 	for _, r := range list {
-		if r.Method != "*" && r.Method != method && !(method == http.MethodHead && r.Method == http.MethodGet) {
+		if !matchesMethod(r.Method, method) {
 			continue
 		}
 		params, ok := r.pattern.Match(in.Path)
@@ -218,7 +301,7 @@ func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compi
 			continue
 		}
 		in.Params = params
-		if r.conds.Match(ctx, in, nil) {
+		if (eligible == nil || eligible(r)) && r.conds.Match(ctx, in, nil) {
 			return r, params
 		}
 	}

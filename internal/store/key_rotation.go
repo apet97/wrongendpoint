@@ -35,6 +35,7 @@ var rotationOwners = []ciphertextOwner{
 	{table: "publisher_signing_keys", column: "ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(publisherKeyContext)},
 	{table: "publications", column: "payload_ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(publicationContext)},
 	{table: "deliveries", column: "rendered_transform", identity: "id", workspace: "workspace_id::text", context: resourceContext(renderedTransformContext)},
+	{table: "proxy_exchanges", column: "evidence", identity: "id", workspace: "workspace_id::text", context: resourceContext(proxyEvidenceContext)},
 	{table: "client_runs", column: "result_ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(clientResultContext)},
 	{table: "environment_secrets", column: "ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(environmentSecretContext)},
 	{table: "endpoint_secrets", column: "ciphertext", identity: "id", workspace: "workspace_id::text", resource: "endpoint_id::text",

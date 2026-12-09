@@ -78,6 +78,9 @@ func auditOperations(file *ast.File, stack []ast.Node, info *types.Info) []strin
 		if owner == nil {
 			continue
 		}
+		if owner.Name == "handleProxy" || owner.Name == "runProxy" {
+			return []string{"proxy-data-plane"}
+		}
 		var ops []string
 		ast.PreorderStack(file, nil, func(n ast.Node, parents []ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)

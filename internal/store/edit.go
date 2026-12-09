@@ -35,6 +35,14 @@ func (s *Store) LockedEdit(ctx context.Context, table, ws, id, parent string, ap
 	}
 	return s.Tx(ctx, func(tx pgx.Tx) error {
 		var exists int
+		if table == "mock_rules" {
+			if err := tx.QueryRow(ctx, `SELECT 1 FROM mocks WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE`, ws, parent).Scan(&exists); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrNotFound
+				}
+				return err
+			}
+		}
 		err := tx.QueryRow(ctx, `SELECT 1 FROM `+pgx.Identifier{table}.Sanitize()+` WHERE `+where+` FOR UPDATE`, args...).Scan(&exists)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound

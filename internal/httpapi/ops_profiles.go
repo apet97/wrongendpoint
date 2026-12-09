@@ -19,7 +19,7 @@ import (
 )
 
 type ProfileBinding struct {
-	Action         string `json:"action,omitempty" enum:"destination.test,http_client.run"`
+	Action         string `json:"action,omitempty" enum:"destination.test,http_client.run,proxy.forward"`
 	Name           string `json:"name" minLength:"1" maxLength:"100"`
 	EnvironmentID  string `json:"environment_id" format:"uuid"`
 	SecretID       string `json:"secret_id" format:"uuid"`
@@ -331,7 +331,7 @@ func (s *Server) registerProfiles() {
 			var r store.EffectReceipt
 			err := db.VerifySignedDocument([]byte(in.Body.Evidence), s.cfg.EffectReceiptKey, &r)
 			if err != nil || r.WorkspaceID != p.WorkspaceID || r.EffectID != in.ID || !ids.Valid(r.TransmissionID) ||
-				!ids.Valid(r.Generation) || (r.Action != "destination.test" && r.Action != "delivery.upgrade" && r.Action != "alert.send") {
+				!ids.Valid(r.Generation) || (r.Action != "destination.test" && r.Action != "delivery.upgrade" && r.Action != "alert.send" && r.Action != "proxy.forward" && r.Action != "proxy.mirror") {
 				return nil, errInvalid("evidence", "An independent receipt for this exact effect is required.")
 			}
 			result, err := s.store.ReconcileProfileEffect(ctx, r)

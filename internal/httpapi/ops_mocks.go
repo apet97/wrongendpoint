@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -11,17 +12,16 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ingest"
 	"github.com/apet97/wrongendpoint/internal/mock"
 	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
-
-const maxRulesPerMock = 500
 
 func (s *Server) finishMock(m *api.Mock) *api.Mock {
 	m.URL = s.cfg.IngestBaseURL.String() + "/mock/" + m.Token
 	return m
 }
 
-func validateMockRule(r *api.MockRule) error {
+func validateMockRule(r *api.MockRule, profile string, newResponses bool) error {
 	if r.Method == "" {
 		r.Method = "*"
 	}
@@ -39,7 +39,12 @@ func validateMockRule(r *api.MockRule) error {
 			r.Responses[i].Fault = ""
 		}
 	}
-	if err := mock.ValidateRule(*r); err != nil {
+	if newResponses {
+		if err := mock.NormalizeResponseHeaders(r); err != nil {
+			return errInvalid("responses", err.Error())
+		}
+	}
+	if err := mock.ValidateRuleProfile(*r, profile); err != nil {
 		return errInvalid("", err.Error())
 	}
 	return nil
@@ -87,7 +92,7 @@ func (s *Server) registerMocks() {
 				return nil, err
 			}
 			m := &api.Mock{ProjectID: in.Body.ProjectID, Name: strings.TrimSpace(in.Body.Name), Description: in.Body.Description,
-				RecordRequests: true}
+				RecordRequests: true, Profile: in.Body.Profile}
 			if in.Body.RecordRequests != nil {
 				m.RecordRequests = *in.Body.RecordRequests
 			}
@@ -96,6 +101,9 @@ func (s *Server) registerMocks() {
 			}
 			m.Token = ids.Token(16)
 			created, err := s.store.CreateMock(ctx, p.WorkspaceID, m)
+			if errors.Is(err, store.ErrMockLimit) {
+				return nil, errLimit("The workspace has reached its limit of mock endpoints.")
+			}
 			if err != nil {
 				return nil, s.mapStoreErr(err, "mock")
 			}
@@ -197,26 +205,27 @@ func (s *Server) registerMocks() {
 	regAtomic(s, http.MethodPost, "/mocks/{id}/rules", "create-mock-rule", tag, "Add a rule to a mock", write,
 		func(ctx context.Context, in *createRuleIn) (*Out[api.MockRule], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
-			if _, err := s.store.GetMock(ctx, ws, in.ID); err != nil {
+			m, err := s.store.LockMock(ctx, ws, in.ID)
+			if err != nil {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
 			n, err := s.store.CountMockRules(ctx, ws, in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "rules")
 			}
-			if n >= maxRulesPerMock {
+			if n >= store.MaxMockRules {
 				return nil, errLimit("A mock can have at most 500 rules.")
 			}
 			b := in.Body
 			r := &api.MockRule{MockID: in.ID, Name: strings.TrimSpace(b.Name), Enabled: true, Priority: b.Priority, Method: b.Method,
-				Path: b.Path, Responses: b.Responses, SequenceMode: b.SequenceMode}
+				Path: b.Path, Responses: b.Responses, SequenceMode: b.SequenceMode, Transition: b.Transition}
 			if b.Enabled != nil {
 				r.Enabled = *b.Enabled
 			}
 			if b.Conditions != nil {
 				r.Conditions = *b.Conditions
 			}
-			if err := validateMockRule(r); err != nil {
+			if err := validateMockRule(r, m.Profile, true); err != nil {
 				return nil, err
 			}
 			created, err := s.store.CreateMockRule(ctx, s.store.DB(ctx), ws, r)
@@ -246,6 +255,10 @@ func (s *Server) registerMocks() {
 	regPatch(s, http.MethodPatch, "/mocks/{id}/rules/{rule_id}", "update-mock-rule", tag, "Update a mock rule", write,
 		func(ctx context.Context, in *patchRuleIn) (*Out[api.MockRule], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
+			m, err := s.store.GetMock(ctx, ws, in.ID)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "The mock")
+			}
 			r, err := s.store.GetMockRule(ctx, ws, in.ID, in.RuleID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The rule")
@@ -275,7 +288,13 @@ func (s *Server) registerMocks() {
 			if b.SequenceMode != nil {
 				r.SequenceMode = *b.SequenceMode
 			}
-			if err := validateMockRule(r); err != nil {
+			if b.Transition != nil && b.ClearTransition {
+				return nil, errInvalid("transition", "Set or clear the transition in one edit.")
+			}
+			if b.Transition != nil || b.ClearTransition {
+				r.Transition = b.Transition
+			}
+			if err := validateMockRule(r, m.Profile, b.Responses != nil); err != nil {
 				return nil, err
 			}
 			updated, err := s.store.UpdateMockRule(ctx, ws, r, b)
@@ -302,7 +321,8 @@ func (s *Server) registerMocks() {
 	regAtomic(s, http.MethodPost, "/mocks/{id}/import-openapi", "import-mock-openapi", tag, "Create rules from an OpenAPI document", write,
 		func(ctx context.Context, in *importIn) (*Out[api.MockImportResult], error) {
 			ws := mustPrincipal(ctx).WorkspaceID
-			if _, err := s.store.GetMock(ctx, ws, in.ID); err != nil {
+			m, err := s.store.LockMock(ctx, ws, in.ID)
+			if err != nil {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
 			imported, warnings, err := mock.ImportOpenAPI(in.Body.Document)
@@ -315,7 +335,7 @@ func (s *Server) registerMocks() {
 					return nil, s.mapStoreErr(err, "rules")
 				}
 			}
-			if existing+len(imported) > maxRulesPerMock {
+			if existing+len(imported) > store.MaxMockRules {
 				return nil, errLimit("The import would exceed the limit of 500 rules per mock.")
 			}
 			created := 0
@@ -328,7 +348,7 @@ func (s *Server) registerMocks() {
 				for i := range imported {
 					r := imported[i]
 					r.MockID = in.ID
-					if err := validateMockRule(&r); err != nil {
+					if err := validateMockRule(&r, m.Profile, true); err != nil {
 						warnings = append(warnings, r.Method+" "+r.Path+" skipped: "+err.Error())
 						continue
 					}
@@ -383,7 +403,7 @@ func (s *Server) registerMocks() {
 			DeleteRequests bool `json:"delete_requests,omitempty" doc:"Also delete the recorded request history."`
 		}
 	}
-	reg(s, http.MethodPost, "/mocks/{id}/reset", "reset-mock", tag, "Reset response sequences of a mock", write,
+	regAtomic(s, http.MethodPost, "/mocks/{id}/reset", "reset-mock", tag, "Reset response sequences of a mock", write,
 		func(ctx context.Context, in *resetIn) (*struct{}, error) {
 			ws := mustPrincipal(ctx).WorkspaceID
 			if _, err := s.store.GetMock(ctx, ws, in.ID); err != nil {
@@ -393,7 +413,11 @@ func (s *Server) registerMocks() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The mock")
 			}
-			s.ingest.Usage.Add(ws, -int64(deleted), -bytes)
+			if err := s.audit(ctx, "mock.reset", "mock", in.ID, map[string]any{"delete_requests": in.Body.DeleteRequests}); err != nil {
+				return nil, err
+			}
+			afterEdit(ctx, func(context.Context) { s.ingest.Usage.Add(ws, -int64(deleted), -bytes) })
 			return nil, nil
 		}, status(http.StatusNoContent), describe("Use between test runs so that response sequences start from the first response again."))
+	s.registerMockFixtures(read, write)
 }

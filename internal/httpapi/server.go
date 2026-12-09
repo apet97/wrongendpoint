@@ -229,6 +229,7 @@ func (s *Server) Handler(listener net.Addr) http.Handler {
 		return info.OmittedHeaders + stripPlatformHeaders(info.DataCredentials.WithCookies(trailer.Values("Cookie")), trailer)
 	}))
 	root.Handle("/mock/", publicPolicy("mock"), s.mocks.Handler(requestTransport))
+	root.Handle("/api/v1/proxy/{id}/forward", proxyPolicy, http.HandlerFunc(s.handleProxy))
 	root.Handle("GET /healthz", probePolicy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`)) //nolint:errcheck
@@ -295,13 +296,24 @@ func (s *Server) metricsHandler() http.Handler {
 
 type statusWriter struct {
 	http.ResponseWriter
-	status  int
-	sandbox bool
+	status       int
+	sandbox      bool
+	proxyFraming bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
 	if w.sandbox {
-		ingest.ProtectResponse(w.Header())
+		headers := w.Header()
+		trailers, length := headers.Values("Trailer"), headers.Get("Content-Length")
+		ingest.ProtectResponse(headers)
+		if w.proxyFraming {
+			if len(trailers) > 0 {
+				headers["Trailer"] = trailers
+			}
+			if length != "" {
+				headers.Set("Content-Length", length)
+			}
+		}
 	}
 	if w.status == 0 {
 		w.status = code
@@ -398,6 +410,7 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 			info.DataCredentials, info.OmittedHeaders = credentials, omitted
 		}
 		sw.sandbox = p.Response == "sandbox"
+		sw.proxyFraming = p == proxyPolicy
 		info.UserAgent = r.UserAgent()
 		r = r.WithContext(context.WithValue(r.Context(), infoKey, info))
 		if !sw.sandbox {

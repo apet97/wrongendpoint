@@ -1,7 +1,7 @@
-import { HttpClient, type ClientOptions, type RequestOptions } from './client.js';
+import { HttpClient, type BoundProxyRoute, type ClientOptions, type ProxyForwardOptions, type RequestOptions } from './client.js';
 import type { components, operations } from './generated/openapi.js';
 
-export { HttpClient, type ClientOptions, type RequestOptions, type CallInit, type HttpMethod, type PathsWith, type ResultOf } from './client.js';
+export { HttpClient, type BoundProxyRoute, type ProxyForwardOptions, type ProxyForwardResult, type ClientOptions, type RequestOptions, type CallInit, type HttpMethod, type PathsWith, type ResultOf } from './client.js';
 export { WrongEndpointError, ConnectionError, TimeoutError, type ErrorDetail } from './errors.js';
 export type { components, operations, paths } from './generated/openapi.js';
 
@@ -103,6 +103,11 @@ export class WrongEndpoint {
   constructor(options: ClientOptions = {}) {
     this.http = new HttpClient(options);
   }
+
+  proxy = {
+    forward: <M extends BoundProxyRoute['method']>(route: BoundProxyRoute<M>, options: ProxyForwardOptions<NoInfer<M>>) =>
+      this.http.forwardProxy(route, options),
+  };
 
   instance = (o?: RequestOptions) => this.http.call('get', '/instance', o);
 

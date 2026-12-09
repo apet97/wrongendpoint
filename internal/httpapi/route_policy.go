@@ -28,6 +28,8 @@ func publicPolicy(action string) RoutePolicy {
 	return RoutePolicy{"data", "strip", "public", action, "no-store", "sandbox", "route-only"}
 }
 
+var proxyPolicy = RoutePolicy{"data", "authenticate-strip", "bearer", "proxy", "no-store", "sandbox", "route-only"}
+
 var probePolicy = RoutePolicy{"any", "strip", "public", "probe", "no-store", "status", "route-only"}
 var closedPolicy = RoutePolicy{"data", "strip", "internal-return", "deny", "no-store", "sandbox", "route-only"}
 var returnPolicy = RoutePolicy{"data", "strip", "internal-return", "self-return", "no-store", "sandbox", "route-only"}
@@ -39,7 +41,7 @@ func (p RoutePolicy) valid() bool {
 	case "capture", "mock", "demo-sink":
 		return p == publicPolicy(p.Action)
 	}
-	return p == probePolicy || p == closedPolicy || p == returnPolicy
+	return p == proxyPolicy || p == probePolicy || p == closedPolicy || p == returnPolicy
 }
 
 type registeredRoute struct {

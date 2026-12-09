@@ -483,6 +483,7 @@ components:
           enum:
             - destination.test
             - http_client.run
+            - proxy.forward
           type: string
         environment_id:
           format: uuid
@@ -3647,6 +3648,12 @@ components:
           type: string
         name:
           type: string
+        profile:
+          description: Strict uses pinned inputs and rejects volatile CEL functions.
+          enum:
+            - dynamic
+            - strict
+          type: string
         project_id:
           format: uuid
           type: string
@@ -3674,6 +3681,7 @@ components:
         - rule_count
         - created_at
         - updated_at
+        - profile
       type: object
     MockConditions:
       additionalProperties: false
@@ -3703,6 +3711,71 @@ components:
           type:
             - array
             - "null"
+      type: object
+    MockFixture:
+      additionalProperties: false
+      properties:
+        id:
+          format: uuid
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        pinned_clock:
+          description: An explicit RFC 3339 clock exposed as pinned.clock and event.received_at.
+          format: date-time
+          type: string
+        pinned_id:
+          description: Stable fixture identity exposed as pinned.id and event.id.
+          maxLength: 100
+          minLength: 1
+          type: string
+        scenarios:
+          additionalProperties:
+            type: string
+          description: Current scenario states. A missing state starts at started.
+          type: object
+        seed:
+          description: Seed for a reproducible response sequence in strict mocks.
+          format: int32
+          type: integer
+        url:
+          type: string
+      required:
+        - id
+        - url
+        - scenarios
+        - name
+        - pinned_clock
+        - pinned_id
+        - seed
+      type: object
+    MockFixtureInput:
+      additionalProperties: false
+      properties:
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        pinned_clock:
+          description: An explicit RFC 3339 clock exposed as pinned.clock and event.received_at.
+          format: date-time
+          type: string
+        pinned_id:
+          description: Stable fixture identity exposed as pinned.id and event.id.
+          maxLength: 100
+          minLength: 1
+          type: string
+        seed:
+          description: Seed for a reproducible response sequence in strict mocks.
+          format: int32
+          type: integer
+      required:
+        - name
+        - pinned_clock
+        - pinned_id
+        - seed
       type: object
     MockImportInput:
       additionalProperties: false
@@ -3744,6 +3817,12 @@ components:
           maxLength: 100
           minLength: 1
           type: string
+        profile:
+          description: Strict uses pinned inputs and rejects volatile CEL functions.
+          enum:
+            - dynamic
+            - strict
+          type: string
         project_id:
           format: uuid
           type: string
@@ -3752,6 +3831,22 @@ components:
           type: boolean
       required:
         - name
+      type: object
+    MockOpenAPI:
+      additionalProperties: false
+      properties:
+        document:
+          additionalProperties: {}
+          type: object
+        warnings:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - document
+        - warnings
       type: object
     MockPatch:
       additionalProperties: false
@@ -3797,6 +3892,7 @@ components:
         json:
           description: JSON response body. String values may contain {{ expression }} placeholders when template is true. Mutually exclusive with body.
         status:
+          description: New rules require a final status of 200–599. Existing definitions may retain informational statuses.
           format: int64
           maximum: 599
           minimum: 100
@@ -3844,16 +3940,23 @@ components:
           type:
             - array
             - "null"
+        revision:
+          description: Configuration revision for conditional edits. Traffic and reset leave it unchanged.
+          format: int64
+          type: integer
         sequence_mode:
           enum:
             - cycle
             - hold_last
             - random
           type: string
+        transition:
+          $ref: "#/components/schemas/MockTransition"
         updated_at:
           format: date-time
           type: string
       required:
+        - revision
         - id
         - mock_id
         - name
@@ -3906,6 +4009,8 @@ components:
             - hold_last
             - random
           type: string
+        transition:
+          $ref: "#/components/schemas/MockTransition"
       required:
         - path
         - responses
@@ -3913,6 +4018,8 @@ components:
     MockRulePatch:
       additionalProperties: false
       properties:
+        clear_transition:
+          type: boolean
         conditions:
           $ref: "#/components/schemas/MockConditions"
         enabled:
@@ -3944,6 +4051,31 @@ components:
             - hold_last
             - random
           type: string
+        transition:
+          $ref: "#/components/schemas/MockTransition"
+      type: object
+    MockTransition:
+      additionalProperties: false
+      properties:
+        from:
+          maxLength: 64
+          minLength: 1
+          pattern: ^[a-zA-Z0-9_-]+$
+          type: string
+        scenario:
+          maxLength: 64
+          minLength: 1
+          pattern: ^[a-zA-Z0-9_-]+$
+          type: string
+        to:
+          maxLength: 64
+          minLength: 1
+          pattern: ^[a-zA-Z0-9_-]+$
+          type: string
+      required:
+        - scenario
+        - from
+        - to
       type: object
     MockVerifyInput:
       additionalProperties: false
@@ -4364,6 +4496,42 @@ components:
         - items
         - has_more
       type: object
+    PageProxyExchange:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/ProxyExchange"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageProxyRoute:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/ProxyRoute"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PagePublication:
       additionalProperties: false
       properties:
@@ -4711,6 +4879,7 @@ components:
           enum:
             - destination.test
             - http_client.run
+            - proxy.forward
           type: string
         environment_id:
           format: uuid
@@ -4755,6 +4924,304 @@ components:
         - name
         - description
         - created_at
+      type: object
+    ProxyEvidence:
+      additionalProperties: false
+      properties:
+        client:
+          $ref: "#/components/schemas/ProxyWireResponse"
+        method:
+          type: string
+        omitted_fields:
+          format: int64
+          type: integer
+        profile_revision:
+          format: int64
+          type: integer
+        request_body:
+          contentEncoding: base64
+          description: Base64-encoded bytes.
+          type: string
+        request_body_omitted:
+          type: boolean
+        request_headers:
+          description: Permitted request fields before credential injection.
+          items:
+            $ref: "#/components/schemas/Header"
+          type:
+            - array
+            - "null"
+        upstream:
+          $ref: "#/components/schemas/ProxyWireResponse"
+        url:
+          type: string
+      required:
+        - method
+        - url
+        - request_headers
+        - request_body_omitted
+        - request_body
+        - omitted_fields
+      type: object
+    ProxyExchange:
+      additionalProperties: false
+      properties:
+        client_body_flushed:
+          description: The server flushed status and body. HTTP trailer completion may still be unknown.
+          type: boolean
+        client_outcome:
+          enum:
+            - accepted
+            - raw
+            - override
+            - fault
+            - unavailable
+            - audit_error
+            - cancelled
+          type: string
+        client_state:
+          enum:
+            - pending
+            - unknown
+            - complete
+            - incomplete
+            - not_applicable
+          type: string
+        evidence_available:
+          type: boolean
+        id:
+          format: uuid
+          type: string
+        mirror_requested:
+          type: boolean
+        operation:
+          $ref: "#/components/schemas/ReceiverOperation"
+        parent_id:
+          format: uuid
+          type: string
+        route_id:
+          format: uuid
+          type: string
+        route_revision:
+          format: int64
+          type: integer
+        shadow_id:
+          format: uuid
+          type: string
+        shadow_state:
+          enum:
+            - not_requested
+            - pending
+            - unknown
+            - blocked
+            - skipped
+            - reserved
+          type: string
+        upstream_state:
+          enum:
+            - pending
+            - complete
+            - incomplete
+            - unknown
+            - blocked
+            - expired
+          type: string
+      required:
+        - id
+        - route_id
+        - route_revision
+        - operation
+        - upstream_state
+        - client_state
+        - client_body_flushed
+        - evidence_available
+        - shadow_state
+        - mirror_requested
+      type: object
+    ProxyOverride:
+      additionalProperties: false
+      properties:
+        body:
+          maxLength: 4096
+          type: string
+        status:
+          format: int64
+          maximum: 599
+          minimum: 200
+          type: integer
+      required:
+        - status
+        - body
+      type: object
+    ProxyRoute:
+      additionalProperties: false
+      properties:
+        delay_ms:
+          format: int64
+          maximum: 2000
+          minimum: 0
+          type: integer
+        destination_id:
+          format: uuid
+          type: string
+        destination_revision:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
+        fault:
+          enum:
+            - unavailable
+          type: string
+        id:
+          format: uuid
+          type: string
+        method:
+          enum:
+            - GET
+            - HEAD
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        profile_id:
+          format: uuid
+          type: string
+        profile_revision:
+          format: int64
+          type: integer
+        reply:
+          $ref: "#/components/schemas/ProxyOverride"
+        request_body:
+          maxLength: 65536
+          type: string
+        request_headers:
+          additionalProperties:
+            type: string
+          maxProperties: 16
+          type: object
+        revision:
+          format: int64
+          type: integer
+        shadow_destination_id:
+          format: uuid
+          type: string
+        shadow_destination_revision:
+          format: int64
+          type: integer
+        url:
+          type: string
+      required:
+        - id
+        - revision
+        - destination_revision
+        - url
+        - name
+        - enabled
+        - method
+        - destination_id
+      type: object
+    ProxySettings:
+      additionalProperties: false
+      properties:
+        delay_ms:
+          format: int64
+          maximum: 2000
+          minimum: 0
+          type: integer
+        destination_id:
+          format: uuid
+          type: string
+        enabled:
+          type: boolean
+        fault:
+          enum:
+            - unavailable
+          type: string
+        method:
+          enum:
+            - GET
+            - HEAD
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        profile_id:
+          format: uuid
+          type: string
+        reply:
+          $ref: "#/components/schemas/ProxyOverride"
+        request_body:
+          maxLength: 65536
+          type: string
+        request_headers:
+          additionalProperties:
+            type: string
+          maxProperties: 16
+          type: object
+        shadow_destination_id:
+          format: uuid
+          type: string
+      required:
+        - name
+        - enabled
+        - method
+        - destination_id
+      type: object
+    ProxyWireResponse:
+      additionalProperties: false
+      properties:
+        body:
+          contentEncoding: base64
+          description: Base64-encoded bytes.
+          type: string
+        body_omitted:
+          description: Observed response bytes withheld by the credential policy.
+          type: boolean
+        headers:
+          items:
+            $ref: "#/components/schemas/Header"
+          type:
+            - array
+            - "null"
+        incomplete:
+          description: The receiver response ended before its framing or trailers could be verified.
+          type: boolean
+        omitted_fields:
+          format: int64
+          type: integer
+        status:
+          format: int64
+          type: integer
+        trailers:
+          items:
+            $ref: "#/components/schemas/Header"
+          type:
+            - array
+            - "null"
+        truncated:
+          type: boolean
+      required:
+        - status
+        - headers
+        - trailers
+        - body
+        - truncated
+        - incomplete
+        - omitted_fields
+        - body_omitted
       type: object
     Publication:
       additionalProperties: false
@@ -4906,6 +5373,9 @@ components:
           enum:
             - destination.test
             - alert.send
+            - http_client.run
+            - proxy.forward
+            - proxy.mirror
           type: string
         created_at:
           format: date-time
@@ -6848,6 +7318,7 @@ components:
           enum:
             - destination.test
             - http_client.run
+            - proxy.forward
           type: string
         environment_id:
           format: uuid
@@ -12552,6 +13023,239 @@ paths:
         - Mocks
       x-required-role: member
       x-required-scope: mocks:write
+  /mocks/{id}/fixtures:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+      operationId: list-mock-fixtures
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/MockFixture"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List the default environment and named fixtures
+      tags:
+        - Mocks
+      x-required-role: viewer
+      x-required-scope: mocks:read
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+      operationId: create-mock-fixture
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MockFixtureInput"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MockFixture"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create an isolated mock fixture
+      tags:
+        - Mocks
+      x-required-role: member
+      x-required-scope: mocks:write
+  /mocks/{id}/fixtures/{fixture_id}:
+    delete:
+      description: Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+      operationId: delete-mock-fixture
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: fixture_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Delete a named mock fixture
+      tags:
+        - Mocks
+      x-required-role: member
+      x-required-scope: mocks:write
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+      operationId: get-mock-fixture
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: fixture_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MockFixture"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get a mock fixture and its scenario state
+      tags:
+        - Mocks
+      x-required-role: viewer
+      x-required-scope: mocks:read
+    put:
+      description: Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+      operationId: replace-mock-fixture
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: fixture_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MockFixtureInput"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MockFixture"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Edit a mock fixture
+      tags:
+        - Mocks
+      x-required-role: member
+      x-required-scope: mocks:write
+  /mocks/{id}/fixtures/{fixture_id}/reset:
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+      operationId: reset-mock-fixture
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: fixture_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Reset one environment's sequences and scenarios
+      tags:
+        - Mocks
+      x-required-role: member
+      x-required-scope: mocks:write
   /mocks/{id}/import-openapi:
     post:
       description: |-
@@ -12595,6 +13299,40 @@ paths:
         - Mocks
       x-required-role: member
       x-required-scope: mocks:write
+  /mocks/{id}/openapi:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+      operationId: export-mock-openapi
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MockOpenAPI"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Generate OpenAPI for supported mock operations
+      tags:
+        - Mocks
+      x-required-role: viewer
+      x-required-scope: mocks:read
   /mocks/{id}/reset:
     post:
       description: |-
@@ -13704,6 +14442,912 @@ paths:
         - Projects
       x-required-role: member
       x-required-scope: workspace:admin
+  /proxy/exchanges/{id}:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+      operationId: get-proxy-exchange
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyExchange"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get an exchange receipt and its observer state
+      tags:
+        - Proxy
+      x-required-role: viewer
+      x-required-scope: proxy:read
+  /proxy/exchanges/{id}/reveal:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `proxy:raw` scope.
+      operationId: reveal-proxy-exchange
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyEvidence"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Audit and reveal retained proxy evidence
+      tags:
+        - Proxy
+      x-required-role: admin
+      x-required-scope: proxy:raw
+  /proxy/routes:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+      operationId: list-proxy-routes
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageProxyRoute"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List recording proxy routes
+      tags:
+        - Proxy
+      x-required-role: viewer
+      x-required-scope: proxy:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `proxy:manage` scope.
+      operationId: create-proxy-route
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProxySettings"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyRoute"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Bind a recording proxy to a proven receiver
+      tags:
+        - Proxy
+      x-required-role: admin
+      x-required-scope: proxy:manage
+  /proxy/routes/{id}:
+    delete:
+      description: Requires workspace role `admin` or higher. API tokens need the `proxy:manage` scope.
+      operationId: delete-proxy-route
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: revision
+          required: true
+          schema:
+            format: int64
+            minimum: 1
+            type: integer
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Remove a recording proxy route
+      tags:
+        - Proxy
+      x-required-role: admin
+      x-required-scope: proxy:manage
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+      operationId: get-proxy-route
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyRoute"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get a recording proxy route
+      tags:
+        - Proxy
+      x-required-role: viewer
+      x-required-scope: proxy:read
+    put:
+      description: Requires workspace role `admin` or higher. API tokens need the `proxy:manage` scope.
+      operationId: replace-proxy-route
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: revision
+          required: true
+          schema:
+            format: int64
+            minimum: 1
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProxySettings"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyRoute"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Edit and rebind a recording proxy route
+      tags:
+        - Proxy
+      x-required-role: admin
+      x-required-scope: proxy:manage
+  /proxy/routes/{id}/exchanges:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+      operationId: list-proxy-exchanges
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageProxyExchange"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List retained proxy exchange receipts
+      tags:
+        - Proxy
+      x-required-role: viewer
+      x-required-scope: proxy:read
+  /proxy/{id}/forward:
+    delete:
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      operationId: forward-proxy-delete
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+        - description: Apply the configured transformation and local reply policy. Requires proxy:mutate.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mutate
+          schema:
+            type: boolean
+        - description: Send one separately authorized shadow. Requires proxy:mirror.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mirror
+          schema:
+            type: boolean
+        - description: Release the bounded upstream response after audit. Requires proxy:raw and an administrator role.
+          in: header
+          name: X-WrongEndpoint-Proxy-Raw
+          schema:
+            type: boolean
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+      responses:
+        "202":
+          content:
+            "*/*":
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+            application/json:
+              schema:
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
+            text/plain:
+              schema:
+                type: string
+          description: Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+        default:
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: A permitted receiver response, a local override, or a problem details response.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+      security:
+        - bearerAuth: []
+      servers:
+        - description: Installation ingest origin
+          url: "{ingestOrigin}/api/v1"
+          variables:
+            ingestOrigin:
+              default: http://localhost:8080
+              description: Use the origin of the saved proxy route URL.
+      summary: Send to a bound recording proxy
+      tags:
+        - Proxy
+      x-origin: ingest
+      x-required-role: member
+      x-required-scope: proxy:forward
+    get:
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      operationId: forward-proxy-get
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+        - description: Apply the configured transformation and local reply policy. Requires proxy:mutate.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mutate
+          schema:
+            type: boolean
+        - description: Send one separately authorized shadow. Requires proxy:mirror.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mirror
+          schema:
+            type: boolean
+        - description: Release the bounded upstream response after audit. Requires proxy:raw and an administrator role.
+          in: header
+          name: X-WrongEndpoint-Proxy-Raw
+          schema:
+            type: boolean
+      responses:
+        "202":
+          content:
+            "*/*":
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+            application/json:
+              schema:
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
+            text/plain:
+              schema:
+                type: string
+          description: Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+        default:
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: A permitted receiver response, a local override, or a problem details response.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+      security:
+        - bearerAuth: []
+      servers:
+        - description: Installation ingest origin
+          url: "{ingestOrigin}/api/v1"
+          variables:
+            ingestOrigin:
+              default: http://localhost:8080
+              description: Use the origin of the saved proxy route URL.
+      summary: Send to a bound recording proxy
+      tags:
+        - Proxy
+      x-origin: ingest
+      x-required-role: member
+      x-required-scope: proxy:forward
+    head:
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      operationId: forward-proxy-head
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+        - description: Apply the configured transformation and local reply policy. Requires proxy:mutate.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mutate
+          schema:
+            type: boolean
+        - description: Send one separately authorized shadow. Requires proxy:mirror.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mirror
+          schema:
+            type: boolean
+        - description: Release the bounded upstream response after audit. Requires proxy:raw and an administrator role.
+          in: header
+          name: X-WrongEndpoint-Proxy-Raw
+          schema:
+            type: boolean
+      responses:
+        "202":
+          description: Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+        default:
+          description: A permitted receiver response, a local override, or a problem details response.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+      security:
+        - bearerAuth: []
+      servers:
+        - description: Installation ingest origin
+          url: "{ingestOrigin}/api/v1"
+          variables:
+            ingestOrigin:
+              default: http://localhost:8080
+              description: Use the origin of the saved proxy route URL.
+      summary: Send to a bound recording proxy
+      tags:
+        - Proxy
+      x-origin: ingest
+      x-required-role: member
+      x-required-scope: proxy:forward
+    options:
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      operationId: forward-proxy-options
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+        - description: Apply the configured transformation and local reply policy. Requires proxy:mutate.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mutate
+          schema:
+            type: boolean
+        - description: Send one separately authorized shadow. Requires proxy:mirror.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mirror
+          schema:
+            type: boolean
+        - description: Release the bounded upstream response after audit. Requires proxy:raw and an administrator role.
+          in: header
+          name: X-WrongEndpoint-Proxy-Raw
+          schema:
+            type: boolean
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+      responses:
+        "202":
+          content:
+            "*/*":
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+            application/json:
+              schema:
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
+            text/plain:
+              schema:
+                type: string
+          description: Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+        default:
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: A permitted receiver response, a local override, or a problem details response.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+      security:
+        - bearerAuth: []
+      servers:
+        - description: Installation ingest origin
+          url: "{ingestOrigin}/api/v1"
+          variables:
+            ingestOrigin:
+              default: http://localhost:8080
+              description: Use the origin of the saved proxy route URL.
+      summary: Send to a bound recording proxy
+      tags:
+        - Proxy
+      x-origin: ingest
+      x-required-role: member
+      x-required-scope: proxy:forward
+    patch:
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      operationId: forward-proxy-patch
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+        - description: Apply the configured transformation and local reply policy. Requires proxy:mutate.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mutate
+          schema:
+            type: boolean
+        - description: Send one separately authorized shadow. Requires proxy:mirror.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mirror
+          schema:
+            type: boolean
+        - description: Release the bounded upstream response after audit. Requires proxy:raw and an administrator role.
+          in: header
+          name: X-WrongEndpoint-Proxy-Raw
+          schema:
+            type: boolean
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+      responses:
+        "202":
+          content:
+            "*/*":
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+            application/json:
+              schema:
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
+            text/plain:
+              schema:
+                type: string
+          description: Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+        default:
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: A permitted receiver response, a local override, or a problem details response.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+      security:
+        - bearerAuth: []
+      servers:
+        - description: Installation ingest origin
+          url: "{ingestOrigin}/api/v1"
+          variables:
+            ingestOrigin:
+              default: http://localhost:8080
+              description: Use the origin of the saved proxy route URL.
+      summary: Send to a bound recording proxy
+      tags:
+        - Proxy
+      x-origin: ingest
+      x-required-role: member
+      x-required-scope: proxy:forward
+    post:
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      operationId: forward-proxy-post
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+        - description: Apply the configured transformation and local reply policy. Requires proxy:mutate.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mutate
+          schema:
+            type: boolean
+        - description: Send one separately authorized shadow. Requires proxy:mirror.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mirror
+          schema:
+            type: boolean
+        - description: Release the bounded upstream response after audit. Requires proxy:raw and an administrator role.
+          in: header
+          name: X-WrongEndpoint-Proxy-Raw
+          schema:
+            type: boolean
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+      responses:
+        "202":
+          content:
+            "*/*":
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+            application/json:
+              schema:
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
+            text/plain:
+              schema:
+                type: string
+          description: Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+        default:
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: A permitted receiver response, a local override, or a problem details response.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+      security:
+        - bearerAuth: []
+      servers:
+        - description: Installation ingest origin
+          url: "{ingestOrigin}/api/v1"
+          variables:
+            ingestOrigin:
+              default: http://localhost:8080
+              description: Use the origin of the saved proxy route URL.
+      summary: Send to a bound recording proxy
+      tags:
+        - Proxy
+      x-origin: ingest
+      x-required-role: member
+      x-required-scope: proxy:forward
+    put:
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      operationId: forward-proxy-put
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+        - description: Apply the configured transformation and local reply policy. Requires proxy:mutate.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mutate
+          schema:
+            type: boolean
+        - description: Send one separately authorized shadow. Requires proxy:mirror.
+          in: header
+          name: X-WrongEndpoint-Proxy-Mirror
+          schema:
+            type: boolean
+        - description: Release the bounded upstream response after audit. Requires proxy:raw and an administrator role.
+          in: header
+          name: X-WrongEndpoint-Proxy-Raw
+          schema:
+            type: boolean
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+      responses:
+        "202":
+          content:
+            "*/*":
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+            application/json:
+              schema:
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
+            text/plain:
+              schema:
+                type: string
+          description: Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+        default:
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: A permitted receiver response, a local override, or a problem details response.
+          headers:
+            X-WrongEndpoint-Operation-Id:
+              description: Durable exchange and effect identifier.
+              schema:
+                format: uuid
+                type: string
+      security:
+        - bearerAuth: []
+      servers:
+        - description: Installation ingest origin
+          url: "{ingestOrigin}/api/v1"
+          variables:
+            ingestOrigin:
+              default: http://localhost:8080
+              description: Use the origin of the saved proxy route URL.
+      summary: Send to a bound recording proxy
+      tags:
+        - Proxy
+      x-origin: ingest
+      x-required-role: member
+      x-required-scope: proxy:forward
   /publishers:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.

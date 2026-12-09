@@ -299,6 +299,7 @@ func (p *Policy) underAllowedPrefix(u *url.URL) bool {
 }
 
 type returnPeerKey struct{}
+type permitPeerKey struct{}
 
 func (p *Policy) control(ctx context.Context, network, address string, _ syscall.RawConn) error {
 	if !strings.HasPrefix(network, "tcp") {
@@ -317,6 +318,9 @@ func (p *Policy) control(ctx context.Context, network, address string, _ syscall
 		if (err == nil && ip != literal.Unmap().WithZone("")) || ((err != nil || p.requireReturnPeers) && !contains(p.SelfReturnPeers, ip)) {
 			return &BlockedError{Reason: "the resolved peer is outside the local enrollment"}
 		}
+	}
+	if permit, ok := ctx.Value(permitPeerKey{}).(func(netip.AddrPort) bool); ok && !permit(ap) {
+		return &BlockedError{Reason: "the resolved peer is a protected application listener"}
 	}
 	return p.checkPort(int(ap.Port()))
 }
@@ -409,19 +413,27 @@ type Request struct {
 	MaxResponseBytes int
 	ReturnEnvelope   string
 	WriteFinished    func()
+	PermitPeer       func(netip.AddrPort) bool
+	CapturePartial   bool
+	// InspectResponseFields observes transport-bounded fields before evidence limits.
+	// trailersComplete is true after a successful read to EOF or when the framing cannot carry trailers.
+	// The callback must neither modify nor retain the header maps.
+	InspectResponseFields func(headers, trailers http.Header, trailersComplete bool)
 }
 
 type Response struct {
-	CloseCode   int
-	Frames      []Frame
-	Termination string
-	Trailers    [][2]string
-	Status      int
-	Headers     [][2]string
-	Body        []byte
-	Truncated   bool
-	RemoteAddr  string
-	Duration    time.Duration
+	CloseCode        int
+	Frames           []Frame
+	Termination      string
+	Trailers         [][2]string
+	Status           int
+	Headers          [][2]string
+	Body             []byte
+	Truncated        bool
+	OmittedFields    int
+	ConnectionFields map[string]bool
+	RemoteAddr       string
+	Duration         time.Duration
 }
 
 const (
@@ -488,6 +500,18 @@ var hopHeaders = map[string]bool{
 	"Host": true, "Content-Length": true, "Expect": true,
 }
 
+// ConnectionFields identifies hop-specific nominations before bounded
+// observation can omit the Connection header itself.
+func ConnectionFields(h http.Header) map[string]bool {
+	names := make(map[string]bool)
+	for _, line := range h.Values("Connection") {
+		for name := range strings.SplitSeq(line, ",") {
+			names[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+		}
+	}
+	return names
+}
+
 func IsHopHeader(name string) bool { return hopHeaders[http.CanonicalHeaderKey(name)] }
 
 func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
@@ -509,6 +533,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if req.PermitPeer != nil {
+		ctx = context.WithValue(ctx, permitPeerKey{}, req.PermitPeer)
+	}
 	var remote string
 	hreq, err := http.NewRequestWithContext(ctx, req.Method, u.String(), strings.NewReader(string(req.Body)))
 	if err != nil {
@@ -562,6 +589,10 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	defer resp.Body.Close()
 
 	out := &Response{Status: resp.StatusCode, RemoteAddr: remote}
+	if req.CapturePartial {
+		out.ConnectionFields = ConnectionFields(resp.Header)
+	}
+	var partial error
 	if req.Mode == "sse" && resp.StatusCode == http.StatusOK {
 		contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		if contentType == "text/event-stream" {
@@ -580,19 +611,38 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 			out.Truncated = true
 		}
 		if err != nil {
-			if len(body) == 0 {
+			if len(body) == 0 && !req.CapturePartial {
 				return nil, classify(ctx, err)
 			}
 			out.Termination = "incomplete"
+			if req.CapturePartial {
+				partial = classify(ctx, err)
+			}
 		}
 		out.Body = body
 	}
-	out.Headers, out.Trailers = boundedHeaders(resp.Header), boundedHeaders(resp.Trailer)
+	if req.InspectResponseFields != nil {
+		// Go accepts undeclared trailers on chunked responses. Hitting the
+		// local body limit is not proof that the trailer section was read.
+		canCarryTrailers := resp.ProtoMajor >= 2 || slices.Contains(resp.TransferEncoding, "chunked") ||
+			len(resp.Trailer) != 0 || len(resp.Header.Values("Trailer")) != 0
+		trailersComplete := !canCarryTrailers || (!out.Truncated && out.Termination == "")
+		req.InspectResponseFields(resp.Header, resp.Trailer, trailersComplete)
+	}
+	headers, omittedHeaders := responseFields(resp.Header, req.CapturePartial)
+	trailers, omittedTrailers := responseFields(resp.Trailer, req.CapturePartial)
+	out.Headers, out.Trailers, out.OmittedFields = headers, trailers, omittedHeaders+omittedTrailers
 	out.Duration = time.Since(start)
-	return out, nil
+	return out, partial
 }
 
 func boundedHeaders(headers http.Header) [][2]string {
+	fields, _ := responseFields(headers, false)
+	return fields
+}
+
+func responseFields(headers http.Header, exact bool) ([][2]string, int) {
+	omitted := 0
 	result := make([][2]string, 0, len(headers))
 
 	names := make([]string, 0, len(headers))
@@ -602,16 +652,18 @@ func boundedHeaders(headers http.Header) [][2]string {
 	slices.Sort(names)
 	for _, name := range names {
 		for _, v := range headers[name] {
-			if len(result) >= 100 {
-				break
+			if len(result) >= 100 || (exact && len(v) > 4096) {
+				omitted++
+				continue
 			}
 			if len(v) > 4096 {
 				v = v[:4096]
+				omitted++
 			}
 			result = append(result, [2]string{name, v})
 		}
 	}
-	return result
+	return result, omitted
 }
 
 func (c *Client) Resolve(ctx context.Context, rawURL string) error {

@@ -370,6 +370,7 @@ func (s *Server) registerAll() {
 	s.registerPortableReviews()
 	s.registerDeliveries()
 	s.registerMocks()
+	s.registerProxy()
 	s.registerTests()
 	s.registerObservability()
 }
