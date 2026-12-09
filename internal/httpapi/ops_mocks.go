@@ -16,8 +16,6 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-const maxRulesPerMock = 500
-
 func (s *Server) finishMock(m *api.Mock) *api.Mock {
 	m.URL = s.cfg.IngestBaseURL.String() + "/mock/" + m.Token
 	return m
@@ -215,7 +213,7 @@ func (s *Server) registerMocks() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "rules")
 			}
-			if n >= maxRulesPerMock {
+			if n >= store.MaxMockRules {
 				return nil, errLimit("A mock can have at most 500 rules.")
 			}
 			b := in.Body
@@ -337,7 +335,7 @@ func (s *Server) registerMocks() {
 					return nil, s.mapStoreErr(err, "rules")
 				}
 			}
-			if existing+len(imported) > maxRulesPerMock {
+			if existing+len(imported) > store.MaxMockRules {
 				return nil, errLimit("The import would exceed the limit of 500 rules per mock.")
 			}
 			created := 0

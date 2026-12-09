@@ -182,7 +182,7 @@ func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest
 			return nil
 		}
 		compiled := s.cachedRules(rulesKey(current))
-		if compiled == nil {
+		if compiled == nil && current.RulesBytes <= store.MaxMockRulesBytes {
 			return errMockSnapshot
 		}
 		if authorize != nil {
@@ -271,7 +271,7 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *store.Serve
 	if strict {
 		in.EventID, in.ReceivedAt = env.PinnedID, env.PinnedClock
 	}
-	rule, _ := resolveWhen(ctx, compiled.compiled, in, func(rule *compiledRule) bool {
+	eligible := func(rule *compiledRule) bool {
 		if strict {
 			in.Pinned = map[string]any{"id": env.PinnedID, "clock": env.PinnedClock.UTC().Format(time.RFC3339Nano),
 				"seed": int64(env.Seed), "draw": mockDraw(env.Seed, env.Sequences[rule.ID])}
@@ -280,7 +280,17 @@ func (s *Service) serve(ctx context.Context, req *ingest.Request, c *store.Serve
 			return true
 		}
 		return orDefault(env.Scenarios[rule.Transition.Scenario], "started") == rule.Transition.From
-	})
+	}
+	var rule *compiledRule
+	if compiled == nil {
+		var err error
+		rule, compiled, err = s.resolveLegacy(ctx, c, in, eligible)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		rule, _ = resolveWhen(ctx, compiled.compiled, in, eligible)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}

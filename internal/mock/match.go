@@ -111,9 +111,10 @@ type compiledResponse struct {
 
 type compiledRule struct {
 	api.MockRule
-	pattern   *Pattern
-	conds     *rules.CompiledConditions
-	responses []compiledResponse
+	pattern        *Pattern
+	conds          *rules.CompiledConditions
+	responses      []compiledResponse
+	conditionCount int
 }
 
 const maxMockResponseBytes = 256 << 10
@@ -171,11 +172,8 @@ func compileRuleProfile(r api.MockRule, mode string) (*compiledRule, error) {
 	if t := r.Transition; t != nil && (!scenarioIdent.MatchString(t.Scenario) || !scenarioIdent.MatchString(t.From) || !scenarioIdent.MatchString(t.To)) {
 		return nil, errors.New("scenario and state names need 1–64 letters, digits, underscores or hyphens")
 	}
-	c := &compiledRule{MockRule: r}
-	c.Method = strings.ToUpper(strings.TrimSpace(r.Method))
-	if c.Method == "" {
-		c.Method = "*"
-	}
+	c := &compiledRule{MockRule: r, conditionCount: r.Conditions.Count()}
+	c.Method = mockMethod(r.Method)
 	if !allowedMethods[c.Method] {
 		return nil, fmt.Errorf("method %q is not supported", r.Method)
 	}
@@ -243,25 +241,49 @@ func compileRuleProfile(r api.MockRule, mode string) (*compiledRule, error) {
 	return c, nil
 }
 
+type ruleOrder struct {
+	id                         string
+	priority, literals, params int
+	wildcard, anyMethod        bool
+	conditions                 int
+}
+
+func orderRule(id string, priority int, method string, pattern *Pattern, conditions int) ruleOrder {
+	return ruleOrder{id, priority, pattern.literals, pattern.params, pattern.wildcard, method == "*", conditions}
+}
+
+func (a ruleOrder) precedes(b ruleOrder) bool {
+	switch {
+	case a.priority != b.priority:
+		return a.priority > b.priority
+	case a.literals != b.literals:
+		return a.literals > b.literals
+	case a.wildcard != b.wildcard:
+		return !a.wildcard
+	case a.params != b.params:
+		return a.params < b.params
+	case a.anyMethod != b.anyMethod:
+		return !a.anyMethod
+	case a.conditions != b.conditions:
+		return a.conditions > b.conditions
+	}
+	return a.id < b.id
+}
+
 func sortRules(list []*compiledRule) {
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
-		switch {
-		case a.Priority != b.Priority:
-			return a.Priority > b.Priority
-		case a.pattern.literals != b.pattern.literals:
-			return a.pattern.literals > b.pattern.literals
-		case a.pattern.wildcard != b.pattern.wildcard:
-			return !a.pattern.wildcard
-		case a.pattern.params != b.pattern.params:
-			return a.pattern.params < b.pattern.params
-		case (a.Method == "*") != (b.Method == "*"):
-			return a.Method != "*"
-		case a.Conditions.Count() != b.Conditions.Count():
-			return a.Conditions.Count() > b.Conditions.Count()
-		}
-		return a.ID < b.ID
+		return orderRule(a.ID, a.Priority, a.Method, a.pattern, a.conditionCount).
+			precedes(orderRule(b.ID, b.Priority, b.Method, b.pattern, b.conditionCount))
 	})
+}
+
+func mockMethod(method string) string {
+	return orDefault(strings.ToUpper(strings.TrimSpace(method)), "*")
+}
+
+func matchesMethod(rule, method string) bool {
+	return rule == "*" || rule == method || (method == http.MethodHead && rule == http.MethodGet)
 }
 
 func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compiledRule, map[string]string) {
@@ -271,7 +293,7 @@ func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compi
 func resolveWhen(ctx context.Context, list []*compiledRule, in *rules.Input, eligible func(*compiledRule) bool) (*compiledRule, map[string]string) {
 	method := strings.ToUpper(in.Method)
 	for _, r := range list {
-		if r.Method != "*" && r.Method != method && !(method == http.MethodHead && r.Method == http.MethodGet) {
+		if !matchesMethod(r.Method, method) {
 			continue
 		}
 		params, ok := r.pattern.Match(in.Path)

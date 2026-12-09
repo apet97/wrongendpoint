@@ -105,7 +105,8 @@ export class WrongEndpoint {
   }
 
   proxy = {
-    forward: (route: BoundProxyRoute, options: ProxyForwardOptions) => this.http.forwardProxy(route, options),
+    forward: <M extends BoundProxyRoute['method']>(route: BoundProxyRoute<M>, options: ProxyForwardOptions<NoInfer<M>>) =>
+      this.http.forwardProxy(route, options),
   };
 
   instance = (o?: RequestOptions) => this.http.call('get', '/instance', o);

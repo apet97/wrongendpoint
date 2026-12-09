@@ -63,6 +63,10 @@ func proxyRequestHeaders(headers http.Header, credentials config.DataCredentials
 	return result, omitted, nil
 }
 
+func proxyAcceptsRequestBody(method string) bool {
+	return method != http.MethodGet && method != http.MethodHead
+}
+
 func proxyOptions(r *http.Request, p *auth.Principal) (store.ProxyDispatch, error) {
 	var options store.ProxyDispatch
 	for _, opt := range []struct {
@@ -154,6 +158,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		} else {
 			fail(errInvalid("", "The proxy request body could not be read."))
 		}
+		return
+	}
+	if !proxyAcceptsRequestBody(r.Method) && len(body) != 0 {
+		fail(errInvalid("body", "GET and HEAD proxy requests must have an empty body."))
 		return
 	}
 	if credentials.ContainsOutputCredential(string(body)) {
@@ -262,7 +270,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	choice, reply := proxyReply(route, options, evidence.Upstream)
-	projectProxyResponse(reply, credentials, nil)
+	projectProxyResponse(reply, credentials, nil, false)
 	if reply != nil && reply.BodyOmitted {
 		choice, reply = "unavailable", proxyLocal(http.StatusBadGateway, "No complete upstream response is available.\n")
 	}
@@ -349,6 +357,19 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 		return delivery.ReceiverResult{}, evidence, store.ErrDestinationBinding
 	}
 	request := outbound.Request{Method: input.Method, URL: d.URL, MaxResponseBytes: proxyMaxBody, CapturePartial: true}
+	responseCredentials := credentials
+	var encodedResponse bool
+	request.InspectResponseFields = func(headers, trailers http.Header) {
+		var cookies []string
+		for _, fields := range []http.Header{headers, trailers} {
+			cookies = append(cookies, fields.Values("Set-Cookie")...)
+			cookies = append(cookies, fields.Values("Cookie")...)
+			for _, value := range fields.Values("Content-Encoding") {
+				encodedResponse = encodedResponse || !strings.EqualFold(strings.TrimSpace(value), "identity")
+			}
+		}
+		responseCredentials = credentials.WithCookies(cookies)
+	}
 	if d.VerificationMethod != "local_enrollment" {
 		u, err := s.outbound.Policy().CheckURL(d.URL)
 		if err != nil {
@@ -422,7 +443,7 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 		func(txCtx context.Context, id string, resp *outbound.Response, sendErr error) error {
 			evidence.Upstream = proxyObservedResponse(resp, sendErr)
 			if resp != nil {
-				projectProxyResponse(evidence.Upstream, credentials, resp.ConnectionFields)
+				projectProxyResponse(evidence.Upstream, responseCredentials, resp.ConnectionFields, encodedResponse)
 			}
 			state := "complete"
 			switch {
@@ -490,28 +511,13 @@ func proxyReply(route *api.ProxyRoute, options store.ProxyDispatch, observed *ap
 	return "raw", &reply
 }
 
-// Project before sealing to preserve capture-time knowledge of opaque cookies.
-// Repeat the same policy when opening evidence under the live installation configuration.
-func projectProxyResponse(reply *api.ProxyWireResponse, credentials config.DataCredentials, connection map[string]bool) {
+// Apply capture-time classification before sealing. Reveals recheck the
+// filtered representation against the current installation credentials.
+func projectProxyResponse(reply *api.ProxyWireResponse, credentials config.DataCredentials, connection map[string]bool, encoded bool) {
 	if reply == nil {
 		return
 	}
-	var cookies []string
-	for _, list := range [][]api.Header{reply.Headers, reply.Trailers} {
-		for _, h := range list {
-			if strings.EqualFold(h.Name, "Set-Cookie") {
-				cookies = append(cookies, h.Value)
-			}
-		}
-	}
-	credentials = credentials.WithCookies(cookies)
-	hideBody := credentials.ContainsOutputCredential(string(reply.Body))
-	for _, h := range reply.Headers {
-		if strings.EqualFold(h.Name, "Content-Encoding") && !strings.EqualFold(strings.TrimSpace(h.Value), "identity") {
-			hideBody = true
-		}
-	}
-	if hideBody && len(reply.Body) > 0 {
+	if len(reply.Body) > 0 && (encoded || credentials.ContainsOutputCredential(string(reply.Body))) {
 		reply.Body = []byte{}
 		reply.BodyOmitted = true
 	}

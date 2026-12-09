@@ -314,3 +314,85 @@ func TestRecordingProxySharesPrimaryAndShadowDeadline(t *testing.T) {
 		t.Fatal("deadline lost the caller reply or invented a shadow response")
 	}
 }
+
+func TestProxyInlineDisclosureClassifiesBeforeFieldLimit(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	const opaque = "opaque-receiver-cookie-synthetic-value"
+	for _, variant := range []string{"header-cookie", "header-alias", "trailer-cookie", "encoding"} {
+		t.Run(variant, func(t *testing.T) {
+			dest, _ := proxyReceiver(t, f, func(w http.ResponseWriter, _ *http.Request) {
+				switch variant {
+				case "header-cookie", "header-alias":
+					for range 100 {
+						w.Header().Add("A-Filler", "short")
+					}
+					w.Header().Set("Set-Cookie", "we_session="+opaque)
+					w.Header().Set("A-Alias", opaque)
+				case "trailer-cookie":
+					w.Header().Set("Trailer", "A-Filler, Set-Cookie")
+					w.Header().Set("A-Alias", opaque)
+				case "encoding":
+					w.Header().Set("Content-Encoding", "gzip"+strings.Repeat(" ", 4100)+", identity")
+				}
+				w.WriteHeader(201)
+				if variant == "header-alias" {
+					_, _ = io.WriteString(w, "safe receiver output")
+				} else {
+					_, _ = io.WriteString(w, "receiver output: "+opaque)
+				}
+				if variant == "trailer-cookie" {
+					for range 100 {
+						w.Header().Add("A-Filler", "short")
+					}
+					w.Header().Set("Set-Cookie", "we_oidc_browser="+opaque)
+				}
+			})
+			route := createProxy(f, api.ProxySettings{DestinationID: dest})
+			token := proxyToken(f, "proxy:forward", "proxy:raw")
+			res, body := raw(t, "POST", route.Str("url"), nil, proxyHeaders(token, variant, "raw"))
+			hideBody := variant != "header-alias"
+			status := 502
+			if !hideBody {
+				status = 201
+			}
+			if res.StatusCode != status || strings.Contains(string(body), opaque) || res.Header.Get("A-Alias") != "" {
+				t.Fatalf("unprojected receiver output escaped inline, status %d", res.StatusCode)
+			}
+			evidence := decodeProxyEvidence(t, f, proxyOperation(res)).Upstream
+			if evidence == nil || evidence.BodyOmitted != hideBody || evidence.OmittedFields == 0 ||
+				(hideBody && len(evidence.Body) != 0) || (!hideBody && string(evidence.Body) != "safe receiver output") {
+				t.Fatal("unprojected receiver output escaped retained evidence")
+			}
+			for _, field := range append(evidence.Headers, evidence.Trailers...) {
+				if strings.Contains(field.Value, opaque) {
+					t.Fatal("receiver cookie alias escaped retained evidence")
+				}
+			}
+			// Retained receipts from the earlier projection remain inspectable.
+			id := proxyOperation(res)
+			sqlExec(f, `UPDATE proxy_exchanges SET receiver_fields_classified=false WHERE id=$1`, id)
+			if f.c.Get("/proxy/exchanges/" + id).Want(200).Map()["evidence_available"] != false {
+				t.Fatal("the legacy receipt claimed unclassified evidence was revealable")
+			}
+			f.c.Post("/proxy/exchanges/"+id+"/reveal", nil).Want(404)
+		})
+	}
+}
+
+func TestRecordingProxyRejectsGetAndHeadBodies(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	var sends atomic.Int32
+	dest, _ := proxyReceiver(t, f, func(w http.ResponseWriter, _ *http.Request) {
+		sends.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	token := proxyToken(f, "proxy:forward", "proxy:raw")
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		route := createProxy(f, api.ProxySettings{Method: method, DestinationID: dest})
+		headers := proxyHeaders(token, "empty-"+method, "raw")
+		res, _ := raw(t, method, route.Str("url"), []byte("body not permitted"), headers)
+		if res.StatusCode != 422 || proxyOperation(res) != "" || sends.Load() != 0 {
+			t.Fatalf("%s with a body reached proxy admission or the receiver: %d", method, res.StatusCode)
+		}
+	}
+}

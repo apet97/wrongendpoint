@@ -5,6 +5,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/jackc/pgx/v5"
 )
 
 const mockCols = `m.id, m.project_id, m.name, m.description, m.token, m.enabled, m.record_requests, m.profile, m.created_at, m.updated_at,
@@ -145,13 +146,43 @@ func (s *Store) ResetMock(ctx context.Context, ws, mockID string, deleteRequests
 	return deleted, bytes, err
 }
 
-const MaxMockRulesBytes = 8 << 20
+const (
+	MaxMockRulesBytes = 8 << 20
+	MaxMockRules      = 500
+)
 
 // MockRuleSnapshot reads the rules and their epoch in one statement snapshot.
 func (s *Store) MockRuleSnapshot(ctx context.Context, m *ServeMock) ([]api.MockRule, error) {
 	return queryAll[api.MockRule](ctx, s.DB(ctx), `SELECT `+mockRuleCols+` FROM mock_rules r
 		WHERE workspace_id=$1 AND mock_id=$2 AND EXISTS(SELECT FROM mocks WHERE workspace_id=$1 AND id=$2
-		AND rules_revision=$3 AND rules_bytes<=$4) ORDER BY id LIMIT 501`, m.WorkspaceID, m.ID, m.RulesRevision, MaxMockRulesBytes)
+		AND rules_revision=$3 AND rules_bytes<=$4) ORDER BY id LIMIT $5`, m.WorkspaceID, m.ID, m.RulesRevision, MaxMockRulesBytes, MaxMockRules+1)
+}
+
+// MockRuleCandidate is the routing metadata needed to order legacy rules
+// without loading response bodies or decoding complete rule definitions.
+type MockRuleCandidate struct {
+	ID, Path, Method, Scenario string
+	Priority, FieldConditions  int
+	Expression                 string
+	Enabled                    bool
+}
+
+// VisitMockRuleCandidates streams metadata while the caller holds the mock's
+// shared configuration lock. The visitor must finish before fetching rules.
+func (s *Store) VisitMockRuleCandidates(ctx context.Context, m *ServeMock, visit func(MockRuleCandidate) error) error {
+	rows, err := s.DB(ctx).Query(ctx, `SELECT id,path,method,coalesce(transition->>'scenario',''),priority,
+		coalesce(jsonb_array_length(nullif(conditions->'headers','null')),0)
+		+coalesce(jsonb_array_length(nullif(conditions->'query','null')),0)
+		+coalesce(jsonb_array_length(nullif(conditions->'body','null')),0),
+		coalesce(conditions->>'expression',''),enabled
+		FROM mock_rules WHERE workspace_id=$1 AND mock_id=$2 LIMIT $3`, m.WorkspaceID, m.ID, MaxMockRules+1)
+	if err != nil {
+		return err
+	}
+	var r MockRuleCandidate
+	_, err = pgx.ForEachRow(rows, []any{&r.ID, &r.Path, &r.Method, &r.Scenario, &r.Priority, &r.FieldConditions, &r.Expression, &r.Enabled},
+		func() error { return visit(r) })
+	return err
 }
 
 type ServeMock struct {

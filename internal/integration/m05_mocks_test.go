@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
+	"github.com/apet97/wrongendpoint/internal/mock"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
@@ -51,6 +53,15 @@ func TestMockResourceOpenAPIRoundTrip(t *testing.T) {
 }
 
 func TestMockResourceForwardUpgrade(t *testing.T) {
+	testMockResourceUpgrade(t, false)
+}
+
+func TestMockResourceOversizeImportUpgrade(t *testing.T) {
+	testMockResourceUpgrade(t, true)
+}
+
+func testMockResourceUpgrade(t *testing.T, oversize bool) {
+	t.Helper()
 	ctx := t.Context()
 	database := testutil.NewDatabase(t)
 	pool, err := db.Connect(ctx, database, 2)
@@ -65,7 +76,10 @@ func TestMockResourceForwardUpgrade(t *testing.T) {
 	if _, err := pool.Exec(ctx, `CREATE TABLE schema_migrations(version integer PRIMARY KEY,name text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
-	for _, migration := range migrations[:50] {
+	for _, migration := range migrations {
+		if migration.Version > 50 && (!oversize || migration.Version > 52) {
+			break
+		}
 		if _, err := pool.Exec(ctx, migration.SQL); err != nil {
 			t.Fatalf("legacy schema %s: %v", migration.Name, err)
 		}
@@ -76,20 +90,82 @@ func TestMockResourceForwardUpgrade(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()`); err != nil {
 		t.Fatal(err)
 	}
-	workspace, mock, token := ids.New(), ids.New(), ids.Token(16)
+	workspace, mockID, token := ids.New(), ids.New(), ids.Token(16)
 	if _, err := pool.Exec(ctx, `INSERT INTO workspaces(id,name) VALUES($1,'Legacy Mock')`, workspace); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO mocks(id,workspace_id,name,token,record_requests) VALUES($1,$2,'Imported API',$3,false)`, mock, workspace, token); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO mocks(id,workspace_id,name,token,record_requests) VALUES($1,$2,'Imported API',$3,false)`, mockID, workspace, token); err != nil {
 		t.Fatal(err)
 	}
 	// Model the legacy importer output and a saved sequence that already ran once.
 	if _, err := pool.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,responses,hit_count)
 		VALUES($1,$2,$3,'GET','/orders/{id}','[{"status":200,"json":{"id":"first"}},{"status":201,"json":{"id":"second"}}]',1)`,
-		ids.New(), workspace, mock); err != nil {
+		ids.New(), workspace, mockID); err != nil {
 		t.Fatal(err)
 	}
+	if oversize {
+		// Shared response references expand into independent, valid legacy rules.
+		paths := map[string]any{}
+		for i := range 45 {
+			paths[fmt.Sprintf("/legacy/%d/{id}", i)] = map[string]any{"get": map[string]any{
+				"responses": map[string]any{"200": map[string]string{"$ref": "#/components/responses/Large"}},
+			}}
+		}
+		doc, err := json.Marshal(map[string]any{"openapi": "3.1.0", "paths": paths, "components": map[string]any{
+			"responses": map[string]any{"Large": map[string]any{"content": map[string]any{
+				"text/plain": map[string]string{"example": strings.Repeat("x", 190000)},
+			}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, _, err := mock.ImportOpenAPI(string(doc))
+		if err != nil || len(rules) != 45 {
+			t.Fatalf("legacy import: %d rules, %v", len(rules), err)
+		}
+		for _, rule := range rules {
+			if len(rule.Responses[0].Body) != 190000 {
+				t.Fatal("legacy import did not expand the example")
+			}
+			data, err := json.Marshal(rule.Responses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,responses) VALUES($1,$2,$3,$4,$5,$6)`,
+				ids.New(), workspace, mockID, rule.Method, rule.Path, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A higher priority rule on the same path must still honor its condition.
+		if _, err := pool.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,priority,conditions,responses)
+			VALUES($1,$2,$3,'GET','/legacy/44/{other}',1,'{"headers":[{"name":"X-Choose","op":"equals","value":"yes"}]}',
+			'[ {"status":202,"body":"conditional"} ]')`, ids.New(), workspace, mockID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO mock_environments(workspace_id,mock_id,id,name,pinned_clock,pinned_id,seed,sequences)
+			VALUES($1,$2,$2,'Default','2000-01-01T00:00:00Z',$2::uuid::text,0,
+				(SELECT jsonb_object_agg(id,hit_count) FROM mock_rules WHERE mock_id=$2))`, workspace, mockID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	env := testutil.Start(t, testutil.Options{DBURL: database})
+	if oversize {
+		var bytes int64
+		if err := pool.QueryRow(ctx, `SELECT rules_bytes FROM mocks WHERE id=$1`, mockID).Scan(&bytes); err != nil || bytes <= 8<<20 {
+			t.Fatalf("fixture did not exceed the configuration cap: %d, %v", bytes, err)
+		}
+		res, body := raw(t, "GET", env.BaseURL+"/mock/"+token+"/legacy/44/42", nil, nil)
+		if res.StatusCode != 200 || string(body) != strings.Repeat("x", 190000) {
+			t.Fatalf("over-limit imported operation returned %d with %d bytes after upgrade", res.StatusCode, len(body))
+		}
+		res, body = raw(t, "GET", env.BaseURL+"/mock/"+token+"/legacy/44/42", nil, map[string]string{"X-Choose": "yes"})
+		if res.StatusCode != 202 || string(body) != "conditional" {
+			t.Fatal("over-limit dispatch did not preserve condition and priority order")
+		}
+		if _, err := pool.Exec(ctx, `UPDATE mock_rules SET name='larger name' WHERE mock_id=$1 AND path='/orders/{id}'`, mockID); err == nil {
+			t.Fatal("the over-limit legacy mock could grow after upgrade")
+		}
+	}
 	res, body := raw(t, "GET", env.BaseURL+"/mock/"+token+"/orders/1", nil, nil)
 	if res.StatusCode != 201 || string(body) != `{"id":"second"}` {
 		t.Fatalf("forward upgrade reset an imported rule or its sequence: %d %s", res.StatusCode, body)

@@ -415,6 +415,9 @@ type Request struct {
 	WriteFinished    func()
 	PermitPeer       func(netip.AddrPort) bool
 	CapturePartial   bool
+	// InspectResponseFields observes transport-bounded fields before evidence limits.
+	// The callback must neither modify nor retain the header maps.
+	InspectResponseFields func(headers, trailers http.Header)
 }
 
 type Response struct {
@@ -616,6 +619,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 			}
 		}
 		out.Body = body
+	}
+	if req.InspectResponseFields != nil {
+		req.InspectResponseFields(resp.Header, resp.Trailer)
 	}
 	headers, omittedHeaders := responseFields(resp.Header, req.CapturePartial)
 	trailers, omittedTrailers := responseFields(resp.Trailer, req.CapturePartial)

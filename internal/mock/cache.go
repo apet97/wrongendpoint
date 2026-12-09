@@ -11,6 +11,7 @@ const mockCacheWeight = 64 << 20
 const mockCacheEntries = 64
 
 var errMockSnapshot = errors.New("load compiled mock configuration")
+var errMockRuleCount = errors.New("the mock exceeds its rule count limit")
 
 type mockRuleKey struct {
 	workspace, mock, profile string
@@ -46,15 +47,12 @@ func (s *Service) loadRules(ctx context.Context, m *store.ServeMock) error {
 	if s.cachedRules(key) != nil {
 		return nil
 	}
-	if m.RulesBytes > store.MaxMockRulesBytes {
-		return errors.New("the mock exceeds its rule configuration limit")
-	}
 	rows, err := s.store.MockRuleSnapshot(ctx, m)
 	if err != nil {
 		return err
 	}
-	if len(rows) > 500 {
-		return errors.New("the mock exceeds its rule count limit")
+	if len(rows) > store.MaxMockRules {
+		return errMockRuleCount
 	}
 	entry := &mockRuleSet{rules: map[string]bool{}, scenarios: map[string]bool{}, weight: 4*m.RulesBytes + 4096}
 	for _, row := range rows {

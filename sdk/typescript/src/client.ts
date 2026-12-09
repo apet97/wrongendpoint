@@ -47,11 +47,15 @@ export interface ClientOptions {
   userAgent?: string;
 }
 
-export type BoundProxyRoute = Pick<components['schemas']['ProxyRoute'], 'id' | 'url' | 'method'>;
+type ProxyMethod = components['schemas']['ProxyRoute']['method'];
+type BodylessProxyMethod = 'GET' | 'HEAD';
 
-export interface ProxyForwardOptions {
+export type BoundProxyRoute<M extends ProxyMethod = ProxyMethod> =
+  Pick<components['schemas']['ProxyRoute'], 'id' | 'url'> & { method: M };
+
+export interface ProxyForwardOptions<M extends ProxyMethod = Exclude<ProxyMethod, BodylessProxyMethod>> {
   idempotencyKey: string;
-  body?: Uint8Array | ArrayBuffer;
+  body?: Extract<M, BodylessProxyMethod> extends never ? Uint8Array | ArrayBuffer : never;
   headers?: HeadersInit;
   mutate?: boolean;
   mirror?: boolean;
@@ -147,6 +151,7 @@ export class HttpClient {
   }
 
   /** Send bytes to a saved proxy route on the trusted ingest origin. */
+  async forwardProxy<M extends ProxyMethod>(route: BoundProxyRoute<M>, options: ProxyForwardOptions<NoInfer<M>>): Promise<ProxyForwardResult>;
   async forwardProxy(route: BoundProxyRoute, options: ProxyForwardOptions): Promise<ProxyForwardResult> {
     if (!this.token) throw new TypeError('Proxy forwarding requires a workspace bearer token.');
     const origin = new URL(this.ingestBaseUrl || globalThis.location?.origin);
@@ -169,6 +174,9 @@ export class HttpClient {
       const name = `X-WrongEndpoint-Proxy-${option}`;
       headers.delete(name);
       if (value !== undefined) headers.set(name, String(value));
+    }
+    if (options.body !== undefined && /^(GET|HEAD)$/i.test(route.method)) {
+      throw new TypeError('GET and HEAD proxy requests must have an empty body.');
     }
     const body = options.body instanceof Uint8Array ? new Uint8Array(options.body) : options.body;
     if (body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/octet-stream');

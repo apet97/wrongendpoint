@@ -138,8 +138,8 @@ func (s *Store) BeginProxyExchange(ctx context.Context, ws, id string, route *ap
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(ctx, `INSERT INTO proxy_exchanges(workspace_id,id,route_id,route_revision,parent_id,mutate,mirror,raw,used_profile,evidence,platform_filtered)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true)`, ws, id, route.ID, route.Revision, nullable(dispatch.ParentID),
+	_, err = db.Exec(ctx, `INSERT INTO proxy_exchanges(workspace_id,id,route_id,route_revision,parent_id,mutate,mirror,raw,used_profile,evidence,platform_filtered,receiver_fields_classified)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,true)`, ws, id, route.ID, route.Revision, nullable(dispatch.ParentID),
 		dispatch.Mutate, dispatch.Mirror, dispatch.Raw, dispatch.UseProfile, sealed)
 	var pgerr *pgconn.PgError
 	if errors.As(err, &pgerr) && pgerr.ConstraintName == "client_result_budget" {
@@ -196,7 +196,7 @@ func (s *Store) ConfirmProxyReceipt(ctx context.Context, ws, id string) error {
 
 func (s *Store) ReadProxyEvidence(ctx context.Context, ws, id string) (*api.ProxyEvidence, error) {
 	var ciphertext []byte
-	err := s.DB(ctx).QueryRow(ctx, `SELECT evidence FROM proxy_exchanges WHERE workspace_id=$1 AND id=$2 AND evidence IS NOT NULL AND platform_filtered
+	err := s.DB(ctx).QueryRow(ctx, `SELECT evidence FROM proxy_exchanges WHERE workspace_id=$1 AND id=$2 AND evidence IS NOT NULL AND platform_filtered AND receiver_fields_classified
 		AND expires_at>clock_timestamp() FOR SHARE`, ws, id).Scan(&ciphertext)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -218,7 +218,7 @@ func (s *Store) ReadProxyEvidence(ctx context.Context, ws, id string) (*api.Prox
 
 const proxyExchangeCols = `e.id,e.route_id,e.route_revision,e.parent_id,shadow.id AS shadow_id,e.mirror AS mirror_requested,
 	row_to_json(op) AS operation,e.client_body_flushed,
-	(e.platform_filtered AND e.evidence IS NOT NULL AND e.expires_at>clock_timestamp()) AS evidence_available,
+	(e.platform_filtered AND e.receiver_fields_classified AND e.evidence IS NOT NULL AND e.expires_at>clock_timestamp()) AS evidence_available,
 	CASE WHEN NOT e.mirror THEN 'not_requested' WHEN shadow.id IS NOT NULL THEN 'reserved'
 		WHEN e.shadow_outcome IS NOT NULL THEN e.shadow_outcome WHEN op.status='pending' THEN 'pending' ELSE 'unknown' END AS shadow_state,
 	CASE WHEN e.upstream_state='pending' AND op.status<>'pending' THEN 'unknown'

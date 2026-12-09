@@ -2615,37 +2615,37 @@ export interface paths {
         };
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         get: operations["forward-proxy-get"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         put: operations["forward-proxy-put"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         post: operations["forward-proxy-post"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         delete: operations["forward-proxy-delete"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         options: operations["forward-proxy-options"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         head: operations["forward-proxy-head"];
         /**
          * Send to a bound recording proxy
-         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
          */
         patch: operations["forward-proxy-patch"];
         trace?: never;
@@ -5971,10 +5971,6 @@ export interface components {
             body: string;
             /** Format: int64 */
             status: number;
-        };
-        ProxyReceipt: {
-            /** Format: uuid */
-            operation_id: string;
         };
         ProxyRoute: {
             /** Format: int64 */
@@ -13051,11 +13047,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
-            content: {
-                "application/octet-stream": string;
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Local text acceptance, a JSON receipt for a previously bound operation, or an authorized upstream 202. */
             202: {
@@ -13066,7 +13058,7 @@ export interface operations {
                 };
                 content: {
                     "*/*": string;
-                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "application/json": unknown;
                     "text/plain": string;
                 };
             };
@@ -13115,7 +13107,7 @@ export interface operations {
                 };
                 content: {
                     "*/*": string;
-                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "application/json": unknown;
                     "text/plain": string;
                 };
             };
@@ -13164,7 +13156,7 @@ export interface operations {
                 };
                 content: {
                     "*/*": string;
-                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "application/json": unknown;
                     "text/plain": string;
                 };
             };
@@ -13213,7 +13205,7 @@ export interface operations {
                 };
                 content: {
                     "*/*": string;
-                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "application/json": unknown;
                     "text/plain": string;
                 };
             };
@@ -13262,7 +13254,7 @@ export interface operations {
                 };
                 content: {
                     "*/*": string;
-                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "application/json": unknown;
                     "text/plain": string;
                 };
             };
@@ -13350,7 +13342,7 @@ export interface operations {
                 };
                 content: {
                     "*/*": string;
-                    "application/json": components["schemas"]["ProxyReceipt"];
+                    "application/json": unknown;
                     "text/plain": string;
                 };
             };

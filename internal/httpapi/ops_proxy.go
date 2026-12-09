@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"reflect"
 	"strings"
 
 	"github.com/apet97/wrongendpoint/internal/delivery"
@@ -224,8 +223,8 @@ func (s *Server) registerProxy() {
 				v.RequestBody = []byte{}
 				v.RequestBodyOmitted = true
 			}
-			projectProxyResponse(v.Upstream, credentials, nil)
-			projectProxyResponse(v.Client, credentials, nil)
+			projectProxyResponse(v.Upstream, credentials, nil, false)
+			projectProxyResponse(v.Client, credentials, nil, false)
 			if err := s.audit(ctx, "proxy_exchange.reveal", "proxy_exchange", in.ID, nil); err != nil {
 				return nil, err
 			}
@@ -247,14 +246,14 @@ func (s *Server) describeProxyForward() {
 		raw := map[string]*huma.MediaType{"application/octet-stream": {Schema: &huma.Schema{Type: "string", Format: "binary"}}}
 		headers := map[string]*huma.Param{proxyOperationHeader: {Description: "Durable exchange and effect identifier.", Schema: &huma.Schema{Type: "string", Format: "uuid"}}}
 		reply := map[string]*huma.MediaType{
-			"application/json": {Schema: s.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[api.ProxyReceipt](), true, "")},
+			"application/json": {Schema: &huma.Schema{Description: "An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID."}},
 			"text/plain":       {Schema: &huma.Schema{Type: "string"}},
 			"*/*":              {Schema: &huma.Schema{Type: "string", Format: "binary"}},
 		}
 		op := &huma.Operation{
 			Method: method, Path: "/proxy/{id}/forward", OperationID: "forward-proxy-" + strings.ToLower(method), Tags: []string{"Proxy"},
 			Summary:     "Send to a bound recording proxy",
-			Description: "Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.",
+			Description: "Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.",
 			Security:    []map[string][]string{{"bearerAuth": {}}}, Parameters: params,
 			Extensions: map[string]any{"x-required-role": "member", "x-required-scope": "proxy:forward", "x-origin": "ingest"},
 			Servers: []*huma.Server{{URL: "{ingestOrigin}/api/v1", Description: "Installation ingest origin", Variables: map[string]*huma.ServerVariable{
@@ -266,8 +265,10 @@ func (s *Server) describeProxyForward() {
 				"default": {Description: "A permitted receiver response, a local override, or a problem details response.", Content: raw, Headers: headers},
 			},
 		}
-		if method == "HEAD" {
+		if !proxyAcceptsRequestBody(method) {
 			op.RequestBody = nil
+		}
+		if method == http.MethodHead {
 			op.Responses["202"].Content = nil
 			op.Responses["default"].Content = nil
 		}

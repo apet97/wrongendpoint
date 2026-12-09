@@ -5053,15 +5053,6 @@ components:
         - status
         - body
       type: object
-    ProxyReceipt:
-      additionalProperties: false
-      properties:
-        operation_id:
-          format: uuid
-          type: string
-      required:
-        - operation_id
-      type: object
     ProxyRoute:
       additionalProperties: false
       properties:
@@ -14765,7 +14756,7 @@ paths:
       x-required-scope: proxy:read
   /proxy/{id}/forward:
     delete:
-      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
       operationId: forward-proxy-delete
       parameters:
         - in: path
@@ -14813,7 +14804,7 @@ paths:
                 type: string
             application/json:
               schema:
-                $ref: "#/components/schemas/ProxyReceipt"
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
             text/plain:
               schema:
                 type: string
@@ -14854,7 +14845,7 @@ paths:
       x-required-role: member
       x-required-scope: proxy:forward
     get:
-      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
       operationId: forward-proxy-get
       parameters:
         - in: path
@@ -14885,13 +14876,6 @@ paths:
           name: X-WrongEndpoint-Proxy-Raw
           schema:
             type: boolean
-      requestBody:
-        content:
-          application/octet-stream:
-            schema:
-              contentMediaType: application/octet-stream
-              format: binary
-              type: string
       responses:
         "202":
           content:
@@ -14902,7 +14886,7 @@ paths:
                 type: string
             application/json:
               schema:
-                $ref: "#/components/schemas/ProxyReceipt"
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
             text/plain:
               schema:
                 type: string
@@ -14943,7 +14927,7 @@ paths:
       x-required-role: member
       x-required-scope: proxy:forward
     head:
-      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
       operationId: forward-proxy-head
       parameters:
         - in: path
@@ -15007,7 +14991,7 @@ paths:
       x-required-role: member
       x-required-scope: proxy:forward
     options:
-      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
       operationId: forward-proxy-options
       parameters:
         - in: path
@@ -15055,7 +15039,7 @@ paths:
                 type: string
             application/json:
               schema:
-                $ref: "#/components/schemas/ProxyReceipt"
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
             text/plain:
               schema:
                 type: string
@@ -15096,7 +15080,7 @@ paths:
       x-required-role: member
       x-required-scope: proxy:forward
     patch:
-      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
       operationId: forward-proxy-patch
       parameters:
         - in: path
@@ -15144,7 +15128,7 @@ paths:
                 type: string
             application/json:
               schema:
-                $ref: "#/components/schemas/ProxyReceipt"
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
             text/plain:
               schema:
                 type: string
@@ -15185,7 +15169,7 @@ paths:
       x-required-role: member
       x-required-scope: proxy:forward
     post:
-      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
       operationId: forward-proxy-post
       parameters:
         - in: path
@@ -15233,7 +15217,7 @@ paths:
                 type: string
             application/json:
               schema:
-                $ref: "#/components/schemas/ProxyReceipt"
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
             text/plain:
               schema:
                 type: string
@@ -15274,7 +15258,7 @@ paths:
       x-required-role: member
       x-required-scope: proxy:forward
     put:
-      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
+      description: Use the route URL on the ingest origin. Requires proxy:forward and a member role. GET and HEAD require an empty body. Other methods can send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response. The TypeScript SDK exposes this operation through proxy.forward.
       operationId: forward-proxy-put
       parameters:
         - in: path
@@ -15322,7 +15306,7 @@ paths:
                 type: string
             application/json:
               schema:
-                $ref: "#/components/schemas/ProxyReceipt"
+                description: An authorized raw response may contain any JSON value. A replay receipt is an object with an operation_id UUID.
             text/plain:
               schema:
                 type: string
