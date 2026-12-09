@@ -167,14 +167,17 @@ Use `WE_ENCRYPTION_KEYRING` to load a private JSON file with an integer
 32-byte keys. Key ID zero reads legacy ciphertext. Keep the separate
 `WE_SECRET_KEY` configured for installation identity.
 
-After a signed cutover, use the dedicated migrator to run
+After a signed cutover, fence ingress and egress and stop serving roles for
+key rotation. Use the dedicated migrator to run
 `wrongendpoint-server rotate-keys -activate` with a higher active key ID.
-Start the current runtime with the new active ID and the previous keys present
-in the file. Old writers fail closed when their key ID no longer matches.
-Run `rotate-keys -batch 32` to rewrap stored ciphertexts in bounded
-transactions. Repeat after interruption. Use `rotate-keys -inventory` to check
-stored key IDs. Pending legacy OIDC exchanges can consume their existing
-verifier until expiry.
+Run `rotate-keys -batch 32` to rewrap stored ciphertexts in bounded transactions.
+Repeat after interruption. Use `rotate-keys -inventory` to check stored key IDs.
+Rewrap writes from the maintenance role advance the continuity witness. After
+verifying the maintenance and the primary, issue signed primary authority with
+the updated `primary-identity` for the same approved generation. Start the
+runtime with the new active ID and the previous keys present in its keyring
+before reopening traffic. Pending legacy OIDC exchanges can consume their
+existing verifier until expiry.
 
 Before removing a superseded key from the live keyring, run
 `rotate-keys -retire-proof <document> -trust-key <public-key>`. The signed

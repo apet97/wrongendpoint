@@ -89,7 +89,7 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Migrate(ctx, pool); err != nil {
+	if _, err := db.Migrate(ctx, pool, testutil.BaseConfig("").SecretKey); err != nil {
 		pool.Close()
 		t.Fatal(err)
 	}
@@ -226,7 +226,9 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		FROM execution_primary() p CROSS JOIN pg_database d WHERE d.datname=current_database()`).Scan(&fence.ClusterID, &fence.Timeline, &fence.DatabaseOID, &started); err != nil {
 		t.Fatal(err)
 	}
-	step := func() error { return db.ApplyCutover(ctx, move, signedM10(t, key, fence), pub) }
+	step := func() error {
+		return db.ApplyCutover(ctx, move, signedM10(t, key, fence), pub, testutil.BaseConfig("").SecretKey)
+	}
 	if err := step(); err == nil {
 		t.Fatal("closed with a live baseline API and worker claim")
 	}
@@ -457,7 +459,7 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		unknown.User = url.UserPassword(candidate, password)
 		cctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 		defer cancel()
-		if p, err := db.ConnectRuntime(cctx, unknown.String(), 1, guard, nil); err == nil {
+		if p, err := db.ConnectRuntime(cctx, unknown.String(), 1, guard, nil, testutil.BaseConfig("").SecretKey); err == nil {
 			p.Close()
 			t.Fatal("accepted an unapproved database peer")
 		}
@@ -626,6 +628,12 @@ func TestRecoveryStartupRefusesSameIdentityLogicalRewind(t *testing.T) {
 }
 
 func TestRecoveryStartupDataOnlyRewindFencesSurvivingRoles(t *testing.T) {
+	for _, mode := range []string{"origin", "replica"} {
+		t.Run(mode, func(t *testing.T) { testDataOnlyRewind(t, mode) })
+	}
+}
+
+func testDataOnlyRewind(t *testing.T, mode string) {
 	ctx := t.Context()
 	target := testutil.NewDatabase(t)
 	dir := t.TempDir()
@@ -673,23 +681,7 @@ func TestRecoveryStartupDataOnlyRewindFencesSurvivingRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	paused := make(chan store.ClaimedDelivery, 1)
-	resume := make(chan struct{})
-	release := sync.OnceFunc(func() { close(resume) })
-	worker := testutil.Start(t, testutil.Options{
-		DBURL: target, Config: func(c *testutilConfig) { configure(c); c.Role = "worker" },
-		Engine: delivery.Config{AfterDeliveryReservation: func(_ context.Context, claimed *store.ClaimedDelivery) {
-			paused <- *claimed
-			<-resume
-		}},
-	})
-	defer release()
-	var claim store.ClaimedDelivery
-	select {
-	case claim = <-paused:
-	case <-time.After(5 * time.Second):
-		t.Fatal("worker did not reach its committed reservation")
-	}
+	worker, claim, release := pauseContinuityWorker(t, node)
 	pinned, err := worker.App.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -697,32 +689,14 @@ func TestRecoveryStartupDataOnlyRewindFencesSurvivingRoles(t *testing.T) {
 	defer pinned.Release()
 	node.c.Delete("/tokens/" + token.Str("id")).Want(204)
 	tokenClient.Get("/events/" + event).Want(401)
-	streamCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, node.env.BaseURL+"/api/v1/stream", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-WrongEndpoint-Workspace", node.c.Workspace)
-	stream, err := node.c.HTTP.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Body.Close()
-	if stream.StatusCode != http.StatusOK {
-		t.Fatalf("stream did not establish: %d", stream.StatusCode)
-	}
-	lines := bufio.NewReader(stream.Body)
-	for range 3 {
-		if _, err := lines.ReadString('\n'); err != nil {
-			t.Fatalf("stream greeting: %v", err)
-		}
-	}
+	assertStreamClosed := continuityStream(t, node, 5*time.Second)
 	err = pgx.BeginFunc(ctx, admin, func(tx pgx.Tx) error {
-		// Restore row values, including the old marker, with replication-mode
-		// trigger semantics. PostgreSQL still owns the marker's new xmin.
-		_, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica;
-			UPDATE api_tokens t SET revoked_at=s.revoked_at FROM saved_token s WHERE t.id=s.id;
+		// Exercise the same data replay in origin and replica sessions. A
+		// restore client can set session labels, but cannot grant itself authority.
+		if _, err := tx.Exec(ctx, "SET LOCAL session_replication_role="+mode+"; SET LOCAL wrongendpoint.runtime='serving'; SET LOCAL wrongendpoint.encryption_rewrap='1'"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE api_tokens t SET revoked_at=s.revoked_at FROM saved_token s WHERE t.id=s.id;
 			DELETE FROM delivery_attempts WHERE delivery_id IN (SELECT id FROM saved_delivery);
 			UPDATE deliveries d SET status=s.status,attempt_count=s.attempt_count,lease_owner=NULL,lease_expires_at=NULL
 			FROM saved_delivery s WHERE d.id=s.id`)
@@ -763,9 +737,7 @@ func TestRecoveryStartupDataOnlyRewindFencesSurvivingRoles(t *testing.T) {
 	}
 	pinned.Release()
 	release()
-	if data, err := lines.ReadString('\n'); data != "" || err == nil || streamCtx.Err() != nil {
-		t.Fatal("an established API stream survived the rewind")
-	}
+	assertStreamClosed()
 	worker.Stop()
 	node.env.Stop()
 	if sink.Count() != 0 {
@@ -780,5 +752,192 @@ func TestRecoveryStartupDataOnlyRewindFencesSurvivingRoles(t *testing.T) {
 	}
 	if !errors.Is(err, db.ErrCutoverClosed) {
 		t.Fatalf("previous startup configuration regained authority after data-only rewind: %v", err)
+	}
+}
+
+func pauseContinuityWorker(t *testing.T, node *fixture) (*testutil.Env, store.ClaimedDelivery, func()) {
+	t.Helper()
+	paused := make(chan store.ClaimedDelivery, 1)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	worker := testutil.Start(t, testutil.Options{
+		DBURL: node.env.DBURL, Config: func(c *testutilConfig) {
+			c.ContinuityDirectory, c.Role = node.env.Cfg.ContinuityDirectory, "worker"
+		},
+		Engine: delivery.Config{AfterDeliveryReservation: func(_ context.Context, claimed *store.ClaimedDelivery) {
+			paused <- *claimed
+			<-resume
+		}},
+	})
+	t.Cleanup(release)
+	var claim store.ClaimedDelivery
+	select {
+	case claim = <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not reach its committed reservation")
+	}
+	return worker, claim, release
+}
+
+func continuityStream(t *testing.T, node *fixture, timeout time.Duration) func() {
+	t.Helper()
+	streamCtx, cancel := context.WithTimeout(t.Context(), timeout)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, node.env.BaseURL+"/api/v1/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-WrongEndpoint-Workspace", node.c.Workspace)
+	stream, err := node.c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stream.Body.Close() })
+	if stream.StatusCode != http.StatusOK {
+		t.Fatalf("stream did not establish: %d", stream.StatusCode)
+	}
+	lines := bufio.NewReader(stream.Body)
+	for range 3 {
+		if _, err := lines.ReadString('\n'); err != nil {
+			t.Fatalf("stream greeting: %v", err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if data, err := lines.ReadString('\n'); data != "" || err == nil || streamCtx.Err() != nil {
+			t.Fatal("an established API stream survived the continuity loss")
+		}
+	}
+}
+
+func TestRecoveryStartupChangedPostmasterFencesSurvivingRoles(t *testing.T) {
+	if os.Getenv("WE_M10_DOCKER_FENCE") != "1" {
+		t.Skip("requires an allocated PostgreSQL container")
+	}
+	raw, container := os.Getenv("WE_TEST_DATABASE_URL"), os.Getenv("WE_FIXTURE_CONTAINER_ID")
+	ownedCutoverPostgres(t, raw, container)
+	target := testutil.NewDatabase(t)
+	node := newFixture(t, testutil.Options{DBURL: target, DetachedRuntime: true, Config: func(c *testutilConfig) {
+		c.Role = "api"
+	}})
+	ctx := t.Context()
+	var original time.Time
+	if err := node.env.App.Pool.QueryRow(ctx, "SELECT pg_postmaster_start_time()").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	sink := newSink(t)
+	dst := node.destination("paused on the old primary", sink.URL, nil)
+	ep, hook := node.endpoint(nil)
+	node.route(ep, []string{dst}, nil)
+	_, event := send(t, hook, `{"private":"old-primary effect"}`, nil)
+	if event == "" {
+		t.Fatal("capture did not enter the queue")
+	}
+	worker, _, release := pauseContinuityWorker(t, node)
+	closedStream := continuityStream(t, node, 30*time.Second)
+
+	node.env.App.Pool.Reset()
+	if err := node.env.App.Pool.Ping(ctx); err != nil {
+		t.Fatalf("same-primary reconnect was refused: %v", err)
+	}
+	dockerCutover(t, "stop", "-t", "5", container)
+	stopped := true
+	defer func() {
+		if stopped {
+			dockerCutover(t, "start", container)
+		}
+	}()
+	probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	pingErr := node.env.App.Pool.Ping(probe)
+	cancel()
+	if pingErr == nil || errors.Is(pingErr, db.ErrCutoverClosed) {
+		t.Fatalf("temporary disconnection did not leave the primary eligible for retry: %v", pingErr)
+	}
+	if err := worker.App.Outbound.Policy().CheckAuthority(); err != nil {
+		t.Fatalf("a connection failure alone closed the shared authority: %v", err)
+	}
+	dockerCutover(t, "start", container)
+	stopped = false
+
+	testutil.Eventually(t, 12*time.Second, "same endpoint reports a new primary incarnation", func() bool {
+		probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		c, err := pgx.Connect(probe, target)
+		if err != nil {
+			return false
+		}
+		defer c.Close(probe)
+		var started time.Time
+		var standby bool
+		return c.QueryRow(probe, "SELECT pg_postmaster_start_time(),pg_is_in_recovery()").Scan(&started, &standby) == nil &&
+			!standby && started.After(original)
+	})
+	testutil.Eventually(t, 5*time.Second, "the surviving pool rejects the new primary", func() bool {
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		return errors.Is(node.env.App.Pool.Ping(probe), db.ErrCutoverClosed)
+	})
+	if _, err := worker.App.Outbound.Do(ctx, outbound.Request{URL: sink.URL, Method: http.MethodPost, Timeout: time.Second}); err == nil {
+		t.Fatal("a reserved send retained authority after observing the changed postmaster")
+	}
+	release()
+	closedStream()
+	worker.Stop()
+	node.env.Stop()
+	if sink.Count() != 0 {
+		t.Fatalf("the old runtime sent %d requests after restart", sink.Count())
+	}
+}
+
+func TestRecoveryStartupWriterRoleCannotBorrowServingProof(t *testing.T) {
+	ctx := t.Context()
+	target := testutil.NewDatabase(t)
+	node := newFixture(t, testutil.Options{DBURL: target, DetachedRuntime: true, Config: func(c *testutilConfig) {
+		c.Role = "api"
+	}})
+	grant := node.c.Post("/tokens", map[string]any{"name": "reviewed token", "scopes": []string{"events:read"}}).Want(201)
+	node.c.Delete("/tokens/" + grant.Str("id")).Want(204)
+
+	admin := cutoverFixtureConn(t, ctx, target)
+	defer admin.Close(ctx)
+	parsed := mustCutoverURL(t, target)
+	schema := strings.Split(parsed.Query().Get("search_path"), ",")[0]
+	role, password := "we_m10_restore_"+ids.Token(8), ids.Token(24)
+	cutoverSQL(t, admin, "CREATE ROLE "+sqlRole(role)+" LOGIN PASSWORD '"+password+"'")
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn := cutoverFixtureConn(t, cleanup, target)
+		defer conn.Close(cleanup)
+		if _, err := conn.Exec(cleanup, "DROP OWNED BY "+sqlRole(role)+"; DROP ROLE "+sqlRole(role)); err != nil {
+			t.Error(err)
+		}
+	})
+	cutoverSQL(t, admin, "GRANT USAGE ON SCHEMA "+sqlRole(schema)+" TO "+sqlRole(role)+
+		"; GRANT SELECT ON execution_cutover TO "+sqlRole(role)+
+		"; GRANT SELECT,UPDATE ON api_tokens,workspaces,installation_continuity TO "+sqlRole(role))
+	parsed.User = url.UserPassword(role, password)
+	raw := cutoverFixtureConn(t, ctx, parsed.String())
+	defer raw.Close(ctx)
+	// Give the negative control even the genuine proof. Knowledge of the
+	// application capability does not turn a restore login into a serving role.
+	proof := node.env.App.Pool.Config().ConnConfig.RuntimeParams["wrongendpoint.serving_proof"]
+	if proof == "" {
+		t.Fatal("the serving fixture is missing its write proof")
+	}
+	if _, err := raw.Exec(ctx, `SELECT set_config('wrongendpoint.serving_proof',$1,false)`, proof); err != nil {
+		t.Fatal("set up restore credential control")
+	}
+	if !errors.Is(db.CheckServingWriteAuthority(ctx, raw), db.ErrCutoverClosed) {
+		t.Fatal("an unrelated authenticated writer inherited serving authority")
+	}
+	if _, err := raw.Exec(ctx, "UPDATE installation_continuity SET marker=gen_random_uuid()"); err == nil {
+		t.Fatal("the restore role could directly change the installation witness")
+	}
+	if _, err := raw.Exec(ctx, `UPDATE api_tokens SET revoked_at=NULL WHERE id=$1`, grant.Str("id")); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.env.App.Pool.Ping(ctx); !errors.Is(err, db.ErrCutoverClosed) {
+		t.Fatalf("restore role rewound a token without invalidating serving authority: %v", err)
 	}
 }

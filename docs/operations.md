@@ -200,14 +200,15 @@ record on a writable filesystem with atomic rename. A missing record can
 initialize only on an empty installation. The witness includes a PostgreSQL
 transaction marker for writes to protected tables from outside serving sessions
 and the catalog identity of the guard triggers. Data-only restores change the
-witness even if the same relations and PostgreSQL process survive. Run restores
-and direct modifications to protected
-tables with runtime roles, ingress and egress fenced. Reserve schema-owner
-credentials for the operator, and leave the application session settings to the
-server. A role that observes a rewind closes the shared record so other roles
-deny sends and close open streams. Upgrading to the data-only witness requires a
-signed cutover with a fresh `primary-identity` after migration. Keep the serving
-authority volume with the installation across process and container replacement.
+witness even if the same relations and PostgreSQL process survive. A serving
+connection must use the authenticated runtime role and present the write proof
+derived from `WE_SECRET_KEY`. In a signed deployment the proof is bound to the
+approved generation. PostgreSQL stores its verifier. Run restores and direct
+modifications to protected tables with runtime roles, ingress and egress
+fenced, using a separate operator credential. A role that observes a rewind
+or reconnects to a changed postmaster closes the shared record so other roles
+deny sends and close open streams. Keep the serving authority volume with the
+installation across process and container replacement.
 
 ## Upgrade
 
@@ -218,11 +219,14 @@ procedure. For a restore or a change of primary, follow the
 [recovery procedure](#restore-and-live-promotion) before starting the API or
 worker. A baseline rollback runs inside the external fence.
 
-For an installation with a matching local continuity record, compatible
-migrations use a transaction and an advisory lock. Run `wrongendpoint-server
-migrate` to apply them without starting a runtime. Use signed cutover for an
-installation already serving under signed authority. Verify candidate readiness
-before starting the other API and worker replicas.
+Fresh provisioning can use `wrongendpoint-server migrate` without starting a
+runtime. For an ordinary installation, use the intended serving database login
+and `WE_SECRET_KEY` for that first migration. Existing installations crossing
+the continuity migrations 0075 or 0076 must use signed cutover. Run the signed
+phases with the candidate installation's `WE_SECRET_KEY` and issue a fresh
+`primary-identity` after activation. Use signed cutover for installations
+already serving under signed authority. Verify candidate readiness before
+starting the other API and worker replicas.
 
 For a fenced deployment using Compose, supply a deployment override with the
 dedicated runtime `WE_DATABASE_URL`, `WE_CUTOVER_GENERATION`, and the primary

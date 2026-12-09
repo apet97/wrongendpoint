@@ -107,7 +107,7 @@ func (f Fence) valid() bool {
 
 // ApplyCutover requires a direct, separately credentialed connection. A close
 // transaction leaves the product closed even if migration or activation fails.
-func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.PublicKey) error {
+func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.PublicKey, servingKey []byte) error {
 	f, err := VerifyFence(raw, key)
 	if err != nil {
 		return err
@@ -217,13 +217,14 @@ func ApplyCutover(ctx context.Context, conn *pgx.Conn, raw []byte, key ed25519.P
 				return err
 			}
 		case f.Phase == "activate" && phase == "closed":
-			if current != len(migrations) {
+			if current != len(migrations) || len(servingKey) != 32 {
 				return ErrCutoverClosed
 			}
-			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='active'
+			tag, err := tx.Exec(ctx, `UPDATE execution_cutover SET phase='active',bootstrap_write_role=NULL,serving_write_verifier=$9
 				WHERE reconciled_at IS NOT NULL AND recovery_required=$8 AND (NOT recovery_required OR recovery_reconciled_at IS NOT NULL) AND
 				(generation,cluster_id,timeline,database_oid,migrator,baseline_roles,runtime_roles)=($1,$2,$3,$4,$5,$6,$7)`,
-				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles, f.Recovery)
+				f.Generation, f.ClusterID, f.Timeline, f.DatabaseOID, f.Migrator, f.BaselineRoles, f.RuntimeRoles, f.Recovery,
+				servingWriteVerifier(servingKey, f.Generation))
 			if err != nil {
 				return err
 			}

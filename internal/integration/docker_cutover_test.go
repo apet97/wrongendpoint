@@ -333,7 +333,9 @@ func TestQuiescedForwardUpgradeAndRollbackFence(t *testing.T) {
 	f := db.Fence{Phase: "close", Controls: observedCutoverControls, Generation: ids.New(), Schema: roles.schema, Migrator: migrator,
 		BaselineRoles: []string{baseline}, RuntimeRoles: []string{candidate}, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	cutoverPrimary(t, move, &f)
-	step := func() error { return db.ApplyCutover(ctx, move, signedM10(t, key, f), pub) }
+	step := func() error {
+		return db.ApplyCutover(ctx, move, signedM10(t, key, f), pub, []byte(baselineKey))
+	}
 	if err := step(); err == nil {
 		t.Fatal("cutover accepted unrevoked credentials and live baseline sessions")
 	}
@@ -341,7 +343,7 @@ func TestQuiescedForwardUpgradeAndRollbackFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, migrateErr := db.Migrate(ctx, candidatePool)
+	_, migrateErr := db.Migrate(ctx, candidatePool, nil)
 	candidatePool.Close()
 	var version int
 	if err := move.QueryRow(ctx, "SELECT max(version) FROM schema_migrations").Scan(&version); err != nil ||

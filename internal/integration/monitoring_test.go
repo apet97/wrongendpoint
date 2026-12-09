@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -436,9 +437,23 @@ func testHeartbeatUpgradeAfterEarlyMaintenanceEnd(t *testing.T, version int, pru
 	if err != nil {
 		t.Fatal(err)
 	}
-	applied, err := db.Migrate(ctx, pool)
-	if err != nil || !slices.EqualFunc(applied, migrations[version:], func(name string, m db.Migration) bool { return name == m.Name }) {
-		t.Fatalf("upgrade from %04d: applied=%v err=%v", version, applied, err)
+	if applied, err := db.Migrate(ctx, pool, nil); !errors.Is(err, db.ErrCutoverClosed) || len(applied) != 0 {
+		t.Fatalf("unsigned upgrade from %04d: applied=%v err=%v", version, applied, err)
+	}
+	// Verify the historical monitoring data migration in the isolated schema.
+	// The cutover drills exercise the signed migration path independently.
+	if err := db.InTx(ctx, pool, func(tx pgx.Tx) error {
+		for _, m := range migrations[version:] {
+			if _, err := tx.Exec(ctx, m.SQL); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	var unchanged int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM monitors WHERE workspace_id=$1 AND id=ANY($2::uuid[])

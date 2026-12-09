@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -330,7 +331,11 @@ func TestProtectedBootstrap(t *testing.T) {
 	// Emulate an installation that acquired ordinary accounts through its
 	// runtime, without simulating a raw restore of security state.
 	continuity := new(db.ContinuityLatch)
-	runtime, err := db.ConnectRuntime(t.Context(), dbURL, 1, nil, continuity)
+	servingKey, err := base64.StdEncoding.DecodeString(values["WE_SECRET_KEY"])
+	if err != nil {
+		t.Fatal("invalid fixture serving key")
+	}
+	runtime, err := db.ConnectRuntime(t.Context(), dbURL, 1, nil, continuity, servingKey)
 	if err != nil {
 		t.Fatal(err)
 	}

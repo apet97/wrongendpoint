@@ -184,14 +184,14 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 		return raw
 	}
 	_, rogue, _ := ed25519.GenerateKey(nil)
-	if err := db.ApplyCutover(ctx, move, proof(f, rogue), pub); err == nil {
+	if err := db.ApplyCutover(ctx, move, proof(f, rogue), pub, testutil.BaseConfig("").SecretKey); err == nil {
 		t.Fatal("accepted an untrusted fence")
 	}
 	if _, err := admin.Exec(ctx, "ALTER ROLE "+quoted(baseline)+" NOLOGIN PASSWORD NULL"); err != nil {
 		t.Fatal(err)
 	}
 	admin.Close(ctx)
-	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err == nil {
+	if err := db.ApplyCutover(ctx, move, proof(f, key), pub, testutil.BaseConfig("").SecretKey); err == nil {
 		t.Fatal("cutover proceeded with an established baseline connection")
 	}
 	assertBaselineAccess()
@@ -199,10 +199,10 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	roundTripLegacyCutoverDump(t, ctx, u, schema)
 	unfenced := f
 	unfenced.Controls.EgressClosed = false
-	if err := db.ApplyCutover(ctx, move, proof(unfenced, key), pub); err == nil {
+	if err := db.ApplyCutover(ctx, move, proof(unfenced, key), pub, testutil.BaseConfig("").SecretKey); err == nil {
 		t.Fatal("cutover proceeded without confirmed egress fencing")
 	}
-	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err != nil {
+	if err := db.ApplyCutover(ctx, move, proof(f, key), pub, testutil.BaseConfig("").SecretKey); err != nil {
 		t.Fatalf("close after draining the roles: %v", err)
 	}
 	if _, err := db.ExecutionAccess(ctx, move, ""); !errors.Is(err, db.ErrCutoverClosed) {
@@ -210,14 +210,14 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	}
 	bad := f
 	bad.Phase, bad.Generation = "activate", ids.New()
-	if err := db.ApplyCutover(ctx, move, proof(bad, key), pub); err == nil {
+	if err := db.ApplyCutover(ctx, move, proof(bad, key), pub, testutil.BaseConfig("").SecretKey); err == nil {
 		t.Fatal("accepted another generation")
 	}
 	if _, err := db.ExecutionAccess(ctx, move, ""); !errors.Is(err, db.ErrCutoverClosed) {
 		t.Fatal("failed reconciliation reopened execution")
 	}
 	f.Phase = "migrate"
-	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err != nil {
+	if err := db.ApplyCutover(ctx, move, proof(f, key), pub, testutil.BaseConfig("").SecretKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := move.Exec(ctx, "GRANT SELECT ON execution_cutover TO "+quoted(runtime)); err != nil {
@@ -229,7 +229,7 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 		t.Fatal(err)
 	}
 	f.Phase = "activate"
-	if err := db.ApplyCutover(ctx, move, proof(f, key), pub); err != nil {
+	if err := db.ApplyCutover(ctx, move, proof(f, key), pub, testutil.BaseConfig("").SecretKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecutionAccess(ctx, move, f.Generation); !errors.Is(err, db.ErrCutoverClosed) {
@@ -358,4 +358,64 @@ func forwardAuthority(t *testing.T, conn *pgx.Conn, raw string, f db.Fence, key 
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestQuiescedForwardUpgradeRejectsUnsignedContinuityMigration(t *testing.T) {
+	ctx := t.Context()
+	bin := filepath.Join(t.TempDir(), "wrongendpoint-server")
+	if output, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/wrongendpoint-server").CombinedOutput(); err != nil {
+		t.Fatalf("build migrate entry point: %v %s", err, output)
+	}
+	migrations, err := db.Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []int{74, 75} {
+		t.Run(migrations[version-1].Name, func(t *testing.T) {
+			ctx := t.Context()
+			migrator, baseline := "we_m10_m_"+ids.Token(8), "we_m10_b_"+ids.Token(8)
+			roles := newCutoverRoles(t, migrator, baseline)
+			move := cutoverFixtureConn(t, ctx, roles.url(migrator, ""))
+			defer move.Close(ctx)
+			cutoverSQL(t, move, `CREATE TABLE schema_migrations(version integer PRIMARY KEY,name text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`)
+			if err := pgx.BeginFunc(ctx, move, func(tx pgx.Tx) error {
+				for _, m := range migrations[:version] {
+					if _, err := tx.Exec(ctx, m.SQL); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version,name) VALUES($1,$2)", m.Version, m.Name); err != nil {
+						return err
+					}
+				}
+				_, err := tx.Exec(ctx, `UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid();
+					INSERT INTO workspaces(id,name) VALUES(gen_random_uuid(),'serving before continuity upgrade')`)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			grantCutoverRuntime(t, move, roles.schema, baseline, false)
+			old := cutoverFixtureConn(t, ctx, roles.url(baseline, ""))
+			defer old.Close(ctx)
+			const state = `SELECT (SELECT jsonb_agg(to_jsonb(m) ORDER BY version)::text FROM schema_migrations m),
+				(SELECT count(*) FROM workspaces),to_regclass('installation_continuity') IS NOT NULL,
+				to_regprocedure('serving_write_authorized(execution_cutover)') IS NOT NULL`
+			var before, after string
+			var workspaces int
+			var witness, serving bool
+			if err := old.QueryRow(ctx, state).Scan(&before, &workspaces, &witness, &serving); err != nil ||
+				workspaces != 1 || witness != (version == 75) || serving {
+				t.Fatalf("incomplete baseline fixture: %v", err)
+			}
+			cmd := exec.CommandContext(ctx, bin, "migrate")
+			cmd.Env = recovery.ServerEnv(roles.url(migrator, ""), "http://127.0.0.1:8480", "8481", ids.Token(20))
+			output, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(output), db.ErrCutoverClosed.Error()) {
+				t.Fatal("standalone migrate did not require a signed cutover")
+			}
+			if err := old.QueryRow(ctx, state).Scan(&after, &workspaces, &witness, &serving); err != nil ||
+				before != after || workspaces != 1 || witness != (version == 75) || serving {
+				t.Fatalf("unsigned migration changed the live schema, workspace, or ledger: %v", err)
+			}
+		})
+	}
 }

@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,7 +22,29 @@ type continuityQuery interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-const InstallationContinuityMigration = 75
+const signedContinuityMigration = 76
+
+// servingProof separates the database write capability from the application
+// key and binds it to the approved generation. PostgreSQL stores only its hash.
+func servingProof(key []byte, generation string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("wrongendpoint.serving-write.v1\x00" + generation))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func servingWriteVerifier(key []byte, generation string) string {
+	digest := sha256.Sum256([]byte(servingProof(key, generation)))
+	return hex.EncodeToString(digest[:])
+}
+
+func CheckServingWriteAuthority(ctx context.Context, q continuityQuery) error {
+	var allowed bool
+	err := q.QueryRow(ctx, `SELECT serving_write_authorized(c) FROM execution_cutover c`).Scan(&allowed)
+	if err != nil || !allowed {
+		return errors.Join(ErrCutoverClosed, err)
+	}
+	return nil
+}
 
 type primaryContinuity struct {
 	Cluster, Timeline, Database, Schema, Relations, State, Protection string
@@ -42,7 +65,8 @@ func PrimaryContinuity(ctx context.Context, q continuityQuery) (installation, wi
 		coalesce((SELECT string_agg(format('%s:%s:%s:%s:%s:%s',t.oid,t.xmin,t.tgenabled,f.oid,f.xmin,r.relname),',' ORDER BY t.oid)
 		FROM pg_trigger t JOIN pg_proc f ON f.oid=t.tgfoid JOIN pg_class r ON r.oid=t.tgrelid
 		JOIN pg_namespace n ON n.oid=r.relnamespace
-		WHERE n.nspname=current_schema() AND t.tgname='installation_continuity_write'),'')
+		WHERE n.nspname=current_schema() AND t.tgname IN ('installation_continuity_write','installation_continuity_owner')),'')
+		||':'||(SELECT xmin::text FROM pg_proc WHERE oid='serving_write_authorized(execution_cutover)'::regprocedure)
 		FROM execution_primary() p CROSS JOIN pg_database d CROSS JOIN installation_continuity g
 		WHERE d.datname=current_database() AND NOT pg_is_in_recovery()`).
 		Scan(&c.Cluster, &c.Timeline, &c.Database, &c.Schema, &c.Started, &c.Relations, &c.State, &c.Protection)
@@ -103,14 +127,24 @@ func (l *ContinuityLatch) Verify(ctx context.Context, q continuityQuery) error {
 	_, got, err := PrimaryContinuity(ctx, q)
 	result := verifyPrimaryContinuity(&l.closed, local.witness, got, err)
 	if errors.Is(result, ErrCutoverClosed) {
-		// Share an observed rewind with split roles before returning the
-		// rejected checkout. Never clear it during ordinary startup.
-		return errors.Join(result, publishContinuityStop(local.path))
+		return l.stop()
 	}
 	if result != nil {
 		return result
 	}
 	return l.Check()
+}
+
+// Publish confirmed primary changes before returning a refused checkout. The
+// local latch and the shared witness guard roles that still hold work.
+func (l *ContinuityLatch) stop() error {
+	if l != nil {
+		l.closed.Store(true)
+		if local := l.local.Load(); local != nil {
+			return errors.Join(ErrCutoverClosed, publishContinuityStop(local.path))
+		}
+	}
+	return ErrCutoverClosed
 }
 
 func publishContinuityStop(path string) error {

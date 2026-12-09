@@ -126,7 +126,7 @@ func (f *RuntimeFence) VerifyConnection(ctx context.Context, conn *pgx.Conn) err
 		FROM execution_primary() p WHERE NOT pg_is_in_recovery()`).Scan(&observed.ClusterID, &observed.Timeline,
 		&observed.DatabaseOID, &observed.Schema, &observed.PostmasterStarted)
 	if err != nil {
-		return ErrCutoverClosed
+		return verifyPrimaryContinuity(&f.closed, "", "", err)
 	}
 	v := f.primary
 	if v.ClusterID != observed.ClusterID || v.Timeline != observed.Timeline || v.DatabaseOID != observed.DatabaseOID ||
@@ -138,10 +138,10 @@ func (f *RuntimeFence) VerifyConnection(ctx context.Context, conn *pgx.Conn) err
 		return err
 	}
 	_, err = ExecutionAccess(ctx, conn, v.Generation)
-	if err != nil {
-		return ErrCutoverClosed
+	if errors.Is(err, ErrCutoverClosed) {
+		f.closed.Store(true)
 	}
-	return nil
+	return err
 }
 
 func (f *RuntimeFence) VerifyContinuity(ctx context.Context, q continuityQuery) error {

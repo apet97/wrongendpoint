@@ -484,7 +484,7 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || hidden {
 		t.Fatalf("missing receiver fixture: %v", err)
 	}
-	applied, err := db.Migrate(ctx, pool)
+	applied, err := db.Migrate(ctx, pool, testutil.BaseConfig("").SecretKey)
 	var version int
 	if queryErr := reader.QueryRow(ctx, `SELECT max(version) FROM schema_migrations`).Scan(&version); queryErr != nil ||
 		version != 15 || !errors.Is(err, db.ErrCutoverClosed) || len(applied) != 0 {
@@ -523,7 +523,7 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 		exec(`INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, m.Version, m.Name)
 	}
 	exec(`UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()`)
-	applied, err = db.Migrate(ctx, pool)
+	applied, err = db.Migrate(ctx, pool, testutil.BaseConfig("").SecretKey)
 	if err != nil || len(applied) != 0 {
 		t.Fatalf("reapplied on restart: %v %v", applied, err)
 	}

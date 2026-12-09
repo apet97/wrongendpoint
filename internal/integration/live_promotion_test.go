@@ -54,7 +54,7 @@ func TestLivePromotionFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Migrate(ctx, pool)
+	_, err = db.Migrate(ctx, pool, testutil.BaseConfig("").SecretKey)
 	pool.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestLivePromotionFence(t *testing.T) {
 	apply := func(c *pgx.Conn, phase string) {
 		t.Helper()
 		f.Phase = phase
-		if err := db.ApplyCutover(ctx, c, signedM10(t, key, f), pub); err != nil {
+		if err := db.ApplyCutover(ctx, c, signedM10(t, key, f), pub, testutil.BaseConfig("").SecretKey); err != nil {
 			t.Fatalf("cutover %s: %v", phase, err)
 		}
 	}
@@ -160,7 +160,7 @@ func TestLivePromotionFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer suspect.Close()
-	if p, err := db.ConnectRuntime(ctx, roles.url(previous, suspect.Addr().String()), 1, apiNode.env.App.Fence, nil); err == nil {
+	if p, err := db.ConnectRuntime(ctx, roles.url(previous, suspect.Addr().String()), 1, apiNode.env.App.Fence, nil, testutil.BaseConfig("").SecretKey); err == nil {
 		p.Close()
 		t.Fatal("unannounced database peer admitted")
 	}

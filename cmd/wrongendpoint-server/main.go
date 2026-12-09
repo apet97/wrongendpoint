@@ -160,7 +160,7 @@ func migrate() error {
 		return err
 	}
 	defer pool.Close()
-	applied, err := db.Migrate(ctx, pool)
+	applied, err := db.Migrate(ctx, pool, cfg.SecretKey)
 	for _, name := range applied {
 		fmt.Println("applied", name)
 	}
@@ -195,7 +195,7 @@ func cutover(args []string) error {
 		return errors.New("cannot connect with the cutover credential")
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	return db.ApplyCutover(ctx, conn, raw, pub)
+	return db.ApplyCutover(ctx, conn, raw, pub, cfg.SecretKey)
 }
 
 func recovery(args []string) error {

@@ -95,19 +95,15 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	if fence == nil && (opts.RequireContinuity || cfg.ContinuityDirectory != "") {
 		continuity = new(db.ContinuityLatch)
 	}
-	pool, err := db.ConnectRuntime(ctx, cfg.DatabaseURL, cfg.DBMaxConns, fence, continuity)
+	pool, err := db.ConnectRuntime(ctx, cfg.DatabaseURL, cfg.DBMaxConns, fence, continuity, cfg.SecretKey)
 	if err != nil {
 		return nil, err
 	}
 	a := &App{Config: cfg, Log: log, Pool: pool, Fence: fence}
 	if !opts.SkipMigrate {
 		current, expected, err := db.SchemaVersion(ctx, pool)
-		if err == nil && continuity != nil && current > 0 && current < db.InstallationContinuityMigration {
-			pool.Close()
-			return nil, fmt.Errorf("upgrade installation continuity by signed cutover: %w", db.ErrCutoverClosed)
-		}
 		if err != nil || current != expected {
-			applied, err := db.Migrate(ctx, pool)
+			applied, err := db.Migrate(ctx, pool, cfg.SecretKey)
 			if err != nil {
 				pool.Close()
 				return nil, fmt.Errorf("migrate: %w", err)
@@ -154,6 +150,12 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	if err := checkEncryption(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("check encryption keyring: %w", err)
+	}
+	if a.checkAuthority != nil {
+		if err := db.CheckServingWriteAuthority(ctx, pool); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("check database serving write authority: %w", err)
+		}
 	}
 	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
 		complete, err := store.SetupComplete(ctx, pool)

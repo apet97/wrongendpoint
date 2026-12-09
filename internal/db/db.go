@@ -24,14 +24,14 @@ const lastBaselineMigration = 19
 const earliestFencedBaselineMigration = 14
 
 func Connect(ctx context.Context, url string, maxConns int) (*pgxpool.Pool, error) {
-	return connect(ctx, url, maxConns, false, nil, nil)
+	return connect(ctx, url, maxConns, false, nil, nil, nil)
 }
 
-func ConnectRuntime(ctx context.Context, url string, maxConns int, fence *RuntimeFence, local *ContinuityLatch) (*pgxpool.Pool, error) {
-	return connect(ctx, url, maxConns, true, fence, local)
+func ConnectRuntime(ctx context.Context, url string, maxConns int, fence *RuntimeFence, local *ContinuityLatch, key []byte) (*pgxpool.Pool, error) {
+	return connect(ctx, url, maxConns, true, fence, local, key)
 }
 
-func connect(ctx context.Context, url string, maxConns int, runtime bool, fence *RuntimeFence, local *ContinuityLatch) (*pgxpool.Pool, error) {
+func connect(ctx context.Context, url string, maxConns int, runtime bool, fence *RuntimeFence, local *ContinuityLatch, key []byte) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
@@ -50,8 +50,12 @@ func connect(ctx context.Context, url string, maxConns int, runtime bool, fence 
 	if cfg.ConnConfig.RuntimeParams["application_name"] == "" {
 		cfg.ConnConfig.RuntimeParams["application_name"] = "wrongendpoint"
 	}
-	if runtime {
-		cfg.ConnConfig.RuntimeParams["wrongendpoint.runtime"] = "serving"
+	if runtime && len(key) == 32 {
+		generation := ""
+		if fence != nil {
+			generation = fence.primary.Generation
+		}
+		cfg.ConnConfig.RuntimeParams["wrongendpoint.serving_proof"] = servingProof(key, generation)
 	}
 	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
@@ -81,7 +85,7 @@ func connect(ctx context.Context, url string, maxConns int, runtime bool, fence 
 			return err == nil, err
 		}
 	} else if runtime {
-		if err := pinConnectionContinuity(cfg); err != nil {
+		if err := pinConnectionContinuity(cfg, local); err != nil {
 			return nil, err
 		}
 		if local != nil {
@@ -117,7 +121,7 @@ func connect(ctx context.Context, url string, maxConns int, runtime bool, fence 
 
 // An ordinary installation can reconnect to its existing primary process.
 // Multiple hosts and postmaster changes need a new operator-directed startup.
-func pinConnectionContinuity(cfg *pgxpool.Config) error {
+func pinConnectionContinuity(cfg *pgxpool.Config, local *ContinuityLatch) error {
 	for _, candidate := range cfg.ConnConfig.Fallbacks {
 		if candidate.Host != cfg.ConnConfig.Host || candidate.Port != cfg.ConnConfig.Port {
 			return ErrCutoverClosed
@@ -139,17 +143,21 @@ func pinConnectionContinuity(cfg *pgxpool.Config) error {
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		var timeOnServer time.Time
 		var standby bool
-		if err := conn.QueryRow(ctx, `SELECT pg_postmaster_start_time(),pg_is_in_recovery()`).Scan(&timeOnServer, &standby); err != nil || standby {
-			return ErrCutoverClosed
+		if err := conn.QueryRow(ctx, `SELECT pg_postmaster_start_time(),pg_is_in_recovery()`).Scan(&timeOnServer, &standby); err != nil {
+			return err
+		}
+		if standby {
+			return local.stop()
 		}
 		remote := conn.PgConn().Conn().RemoteAddr().String()
 		mu.Lock()
-		defer mu.Unlock()
 		if peer == "" {
 			peer, started = remote, timeOnServer
 		}
-		if peer != remote || !started.Equal(timeOnServer) {
-			return ErrCutoverClosed
+		matches := peer == remote && started.Equal(timeOnServer)
+		mu.Unlock()
+		if !matches {
+			return local.stop()
 		}
 		return nil
 	}
@@ -219,7 +227,7 @@ func Migrations() ([]Migration, error) {
 	return out, nil
 }
 
-func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err error) {
+func Migrate(ctx context.Context, pool *pgxpool.Pool, key []byte) (applied []string, err error) {
 	migrations, err := Migrations()
 	if err != nil {
 		return nil, err
@@ -249,10 +257,12 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err err
 	if current > len(migrations) {
 		return nil, fmt.Errorf("database schema version %d is newer than this binary (%d); upgrade the binary", current, len(migrations))
 	}
-	if current > 0 && current <= lastBaselineMigration {
+	// Both the initial witness and the authenticated write exemption change
+	// the serving boundary. Only ApplyCutover may advance an existing schema across them.
+	if current > 0 && current < signedContinuityMigration {
 		return nil, ErrCutoverClosed
 	}
-	if current > lastBaselineMigration && current < len(migrations) {
+	if current > 0 && current < len(migrations) {
 		if _, err := ExecutionAccess(ctx, conn, ""); err != nil {
 			return nil, err
 		}
@@ -260,6 +270,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err err
 	// Fresh provisioning is all-or-nothing. A failed install can safely
 	// retry without mistaking an intermediate schema for a live upgrade.
 	if current < len(migrations) {
+		if current == 0 && len(key) != 32 {
+			return nil, fmt.Errorf("fresh migration requires the installation key")
+		}
 		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			for _, m := range migrations[current:] {
 				if _, err := tx.Exec(ctx, m.SQL); err != nil {
@@ -271,7 +284,8 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied []string, err err
 				applied = append(applied, m.Name)
 			}
 			if current == 0 {
-				_, err := tx.Exec(ctx, "UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()")
+				_, err := tx.Exec(ctx, `UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid(),
+					bootstrap_write_role=session_user,serving_write_verifier=$1`, servingWriteVerifier(key, ""))
 				return err
 			}
 			return nil
