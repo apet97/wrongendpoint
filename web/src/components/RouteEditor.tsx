@@ -1,9 +1,11 @@
 import { Plus, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import { call, errorMessage, useGet, useInvalidate, type Route, type RouteFilter, type RoutePreview, type RouteTransform } from '../api';
+import { call, errorMessage, useGet, useInvalidate, type components, type Route, type RouteFilter, type RoutePreview, type RouteTransform } from '../api';
 import { ago } from '../lib/format';
 import { BodyView } from './BodyView';
 import { Dialog, Field, Method, Segment, Spinner, confirm, toast } from './ui';
+
+type GatewayPolicy = components['schemas']['GatewayPolicy'];
 
 type FieldMatch = NonNullable<RouteFilter['headers']>[number];
 const OPS = ['equals', 'not_equals', 'contains', 'not_contains', 'prefix', 'suffix', 'regex', 'exists', 'not_exists', 'gt', 'gte', 'lt', 'lte', 'in'] as const;
@@ -67,6 +69,7 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
   const [body, setBody] = useState<FieldMatch[]>(f0.body ?? []);
   const [expression, setExpression] = useState(f0.expression ?? '');
   const [validOnly, setValidOnly] = useState(f0.verification === 'valid');
+  const [gateway, setGateway] = useState<GatewayPolicy>(route?.gateway ?? { mode: 'single' });
   const [celMode, setCELMode] = useState(route?.cel_mode ?? 'strict-v1');
   const [tMethod, setTMethod] = useState(t0.method ?? '');
   const [tPath, setTPath] = useState(t0.path ?? '');
@@ -133,8 +136,8 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
     setError('');
     try {
       const { filter, transform } = build();
-      if (route) await call('patch', '/routes/{id}', { baseline: route, path: { id: route.id }, body: { name, enabled, cel_mode: celMode, filter, transform, destination_ids: destIds } });
-      else await call('post', '/routes', { body: { endpoint_id: endpointId, name, enabled, cel_mode: celMode, filter, transform, destination_ids: destIds } });
+      if (route) await call('patch', '/routes/{id}', { baseline: route, path: { id: route.id }, body: { name, enabled, cel_mode: celMode, filter, transform, gateway: clean(gateway), destination_ids: destIds } });
+      else await call('post', '/routes', { body: { endpoint_id: endpointId, name, enabled, cel_mode: celMode, filter, transform, gateway: clean(gateway), destination_ids: destIds } });
       invalidate('/routes');
       toast(route ? 'Route saved.' : 'Route created.');
       onClose();
@@ -189,7 +192,33 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
             ))}
           </div>
         )}
-        <span className="hint faint">Every matching event creates one delivery per selected destination.</span>
+      </div>
+
+      <h3>Gateway policy</h3>
+      <div className="form-grid">
+        <Field label="Delivery mode">{id => <select id={id} className="select" value={gateway.mode} onChange={e => {
+          const mode = e.target.value as GatewayPolicy['mode'];
+          setGateway({ ...gateway, mode, window_seconds: mode === 'single' ? undefined : gateway.window_seconds ?? 30,
+            batch_size: mode === 'batch' ? gateway.batch_size ?? 20 : undefined, receiver_dedup: mode === 'single' ? undefined : gateway.receiver_dedup });
+        }}>
+          <option value="single">Single event</option><option value="batch">Batch capture references</option><option value="count">Count by key</option>
+        </select>}</Field>
+        <Field label="Priority" hint="Higher priority advances ready work by up to 45 seconds.">{id => <input id={id} className="input" type="number" min={0} max={9}
+          value={gateway.priority ?? 0} onChange={e => setGateway({ ...gateway, priority: Number(e.target.value) })} />}</Field>
+        {(gateway.mode !== 'single' || gateway.ordered) && <Field label="Group key (CEL)" hint="Return a short string, for example body.customer_id.">
+          {id => <input id={id} className="input mono" value={gateway.key ?? ''} onChange={e => setGateway({ ...gateway, key: e.target.value })} />}
+        </Field>}
+        {gateway.mode !== 'single' && <Field label="Window (seconds)">{id => <input id={id} className="input" type="number" min={1} max={300} value={gateway.window_seconds}
+          onChange={e => setGateway({ ...gateway, window_seconds: Number(e.target.value) })} />}</Field>}
+        {gateway.mode === 'batch' && <Field label="Maximum batch size">{id => <input id={id} className="input" type="number" min={2} max={100} value={gateway.batch_size}
+          onChange={e => setGateway({ ...gateway, batch_size: Number(e.target.value) })} />}</Field>}
+        <Field label="Deduplication window (seconds)" hint="Use 0 to disable.">{id => <input id={id} className="input" type="number" min={0} max={3600} value={gateway.dedup_seconds ?? 0}
+          onChange={e => { const n = Number(e.target.value); setGateway({ ...gateway, dedup_seconds: n, dedup_key: n ? gateway.dedup_key : undefined }); }} />}</Field>
+        {!!gateway.dedup_seconds && <Field label="Deduplication key (CEL)">{id => <input id={id} className="input mono" value={gateway.dedup_key ?? ''}
+          onChange={e => setGateway({ ...gateway, dedup_key: e.target.value })} />}</Field>}
+        <label className="check"><input type="checkbox" checked={gateway.ordered ?? false} onChange={e => setGateway({ ...gateway, ordered: e.target.checked })} /> Preserve order within a key</label>
+        {gateway.mode !== 'single' && <label className="check"><input type="checkbox" checked={gateway.receiver_dedup ?? false}
+          onChange={e => setGateway({ ...gateway, receiver_dedup: e.target.checked })} /> Receiver deduplicates by delivery ID</label>}
       </div>
 
       <h3>Filter</h3>

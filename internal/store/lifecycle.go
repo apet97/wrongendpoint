@@ -117,6 +117,7 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 		return err
 	}
 	steps := []func() error{
+		func() error { return s.cleanAutomation(ctx) },
 		func() error {
 			_, err := s.Pool.Exec(ctx, `DELETE FROM delivery_upgrade_holds WHERE settled_at<=clock_timestamp()-interval '24 hours'`)
 			return err
@@ -144,7 +145,12 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 				return err
 			}
 			_, err := s.Pool.Exec(ctx, `DELETE FROM execution_roots r WHERE NOT EXISTS(SELECT FROM events e
-				WHERE e.workspace_id=r.workspace_id AND (e.id=r.root_event_id OR e.execution_root_id=r.root_event_id))`)
+				WHERE e.workspace_id=r.workspace_id AND (e.id=r.root_event_id OR e.execution_root_id=r.root_event_id))
+				AND NOT EXISTS(SELECT FROM workflow_capture_starts c LEFT JOIN workflow_runs wr ON (wr.workspace_id,wr.id)=(c.workspace_id,c.run_id)
+					WHERE c.workspace_id=r.workspace_id AND c.event_id=r.root_event_id AND (c.consumed_at IS NULL OR (wr.id IS NOT NULL AND wr.completed_at IS NULL)))
+				AND NOT EXISTS(SELECT FROM gateway_dispositions m JOIN deliveries d ON (d.workspace_id,d.id)=(m.workspace_id,m.delivery_id)
+					WHERE m.workspace_id=r.workspace_id AND m.event_id=r.root_event_id AND m.disposition='admitted'
+					AND d.trigger='gateway' AND d.status IN ('pending','running','held'))`)
 			return err
 		},
 		func() error {

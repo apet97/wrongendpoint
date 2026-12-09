@@ -145,7 +145,11 @@ func (s *Service) load(ctx context.Context, token string) (*endpointConfig, erro
 
 func (s *Service) compileRoutes(c *endpointConfig, routes []store.IngestRoute) {
 	for _, r := range routes {
-		f, err := rules.CompileFilterProfile(r.Filter, r.CELMode)
+		profile := r.CELMode
+		if r.Gateway.Active() {
+			profile = rules.StrictCEL
+		}
+		f, err := rules.CompileFilterProfile(r.Filter, profile)
 		if err != nil {
 			s.log.Warn("route filter does not compile; route skipped", "route_id", r.ID, "error", err)
 			continue
@@ -155,28 +159,29 @@ func (s *Service) compileRoutes(c *endpointConfig, routes []store.IngestRoute) {
 }
 
 type Request struct {
-	HasBody        bool
-	AfterCommit    func(func())
-	Trailers       []api.Header
-	OmittedFields  int
-	ForceQuery     bool
-	TokenOnlyPath  bool
-	PublicResponse bool
-	WireURI        string
-	Method         string
-	Path           string
-	RawQuery       string
-	Headers        []api.Header
-	Body           []byte
-	RemoteAddr     string
-	Host           string
-	Proto          string
-	TLS            bool
-	Origin         string
-	RequestID      string
-	ActorKind      string
-	ActorID        string
-	Return         *store.ReturnRequest
+	InternalWorkflow bool
+	HasBody          bool
+	AfterCommit      func(func())
+	Trailers         []api.Header
+	OmittedFields    int
+	ForceQuery       bool
+	TokenOnlyPath    bool
+	PublicResponse   bool
+	WireURI          string
+	Method           string
+	Path             string
+	RawQuery         string
+	Headers          []api.Header
+	Body             []byte
+	RemoteAddr       string
+	Host             string
+	Proto            string
+	TLS              bool
+	Origin           string
+	RequestID        string
+	ActorKind        string
+	ActorID          string
+	Return           *store.ReturnRequest
 }
 
 func (r *Request) HeaderValue(name string) string { return r.header(name) }
@@ -409,6 +414,11 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		if errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrNotFound) {
 			return refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL.")
 		}
+		if errors.Is(err, store.ErrGatewayCapacity) {
+			r := refuse(http.StatusTooManyRequests, "gateway_capacity", "The gateway is at capacity.")
+			r.RetryAfter = 5
+			return r
+		}
 		if errors.Is(err, store.ErrCaptureBudget) {
 			return refuse(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted. Delete events or raise the quota.")
 		}
@@ -425,6 +435,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	}
 
 	res.settleBy = ev.ResponseSettleBy
+	res.RouteCount = ev.RouteCount
 	committed := func() {
 		s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)+ev.ExchangeBytes))
 		s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
@@ -479,6 +490,7 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 		res.Body = `{"error":{"code":"loop_detected","message":"The request was forwarded through too many WrongEndpoint endpoints."}}`
 	} else if res.Accepted && !verification.DiagnosticOnly && len(c.routes) > 0 && (req.Return == nil || !req.Return.Diagnostic) {
 		in := ev.Input()
+		var visible *rules.Input
 		// The authenticated API action may reach an enrolled local receiver.
 		// A consumed return envelope continues that same bounded lineage.
 		localDispatch := unsigned && (ev.Origin == "api" && ev.ActorID != "" ||
@@ -489,8 +501,30 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 			// unsigned API-send path through a route on a policy-free endpoint.
 			routingAllowed := signatureAllowsRouting || ev.Origin == "api" && unsigned &&
 				r.CELMode == rules.LegacyRouteCEL && s.cfg.DestinationVerification != "required"
-			if !routingAllowed && !localDispatch && ev.Origin != "demo" || !r.filter.Match(ctx, in, nil) {
+			if !routingAllowed && !localDispatch && ev.Origin != "demo" {
 				continue
+			}
+			input := in
+			if r.Gateway.Active() {
+				if visible == nil {
+					projected := *ev
+					projected.Headers = append([]api.Header(nil), ev.Headers...)
+					projected.Project(verification.Redaction)
+					projected.VerificationStatus = ev.VerificationStatus
+					visible = projected.Input()
+				}
+				input = visible
+			}
+			if !r.filter.Match(ctx, input, nil) {
+				continue
+			}
+			var gateway *store.GatewayAdmission
+			if r.Gateway.Active() {
+				key, keyOK := store.GatewayKey(ctx, r.Gateway.Key, input)
+				dedup, dedupOK := store.GatewayKey(ctx, r.Gateway.DedupKey, input)
+				gateway = &store.GatewayAdmission{
+					Policy: r.Gateway, Revision: r.Revision, Key: key, DedupKey: dedup, InvalidKey: !keyOK || !dedupOK,
+				}
 			}
 			for _, d := range r.Destinations {
 				// Server-seeded demonstrations may exercise the built-in sink.
@@ -505,7 +539,13 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 					MaxAttempts: d.RetryPolicy.MaxAttempts,
 					DeadlineAt:  ev.ReceivedAt.Add(time.Duration(d.RetryPolicy.MaxAgeSeconds) * time.Second),
 				}
-				if pinDestinations {
+				if r.Gateway.Active() {
+					if r.Gateway.Mode != "single" && (!signatureAllowsRouting || local || demo || d.VerificationMethod == "local_enrollment") {
+						continue
+					}
+					nd.Gateway = gateway
+				}
+				if pinDestinations || r.Gateway.Active() {
 					nd.DestinationVersion = &d.DispatchVersion
 				}
 				if nd.MaxAttempts < 1 {
@@ -537,6 +577,8 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 		eligibility = "signed"
 	}
 	ev.CaptureEligibility = &eligibility
+	ev.InternalWorkflow = req.InternalWorkflow && !verification.DiagnosticOnly && ev.Accepted && ev.ActorID != "" &&
+		(ev.Origin == "api" || ev.Origin == "test") && (unsigned || ev.VerificationStatus == signature.StatusValid)
 	return deliveries
 }
 

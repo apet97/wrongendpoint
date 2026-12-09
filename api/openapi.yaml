@@ -261,6 +261,12 @@ components:
       required:
         - fingerprint
       type: object
+    ApproveRequest:
+      additionalProperties: false
+      properties:
+        revoke:
+          type: boolean
+      type: object
     Assertion:
       additionalProperties: false
       properties:
@@ -3092,6 +3098,153 @@ components:
         - name
         - op
       type: object
+    GatewayDisposition:
+      additionalProperties: false
+      properties:
+        at:
+          format: date-time
+          type: string
+        delivery_id:
+          format: uuid
+          type: string
+        delivery_state:
+          type: string
+        destination_id:
+          format: uuid
+          type: string
+        disposition:
+          enum:
+            - admitted
+            - duplicate
+            - late_after_close
+            - invalid_key
+          type: string
+        event_id:
+          format: uuid
+          type: string
+        id:
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          type: integer
+        route_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - event_id
+        - route_id
+        - destination_id
+        - revision
+        - disposition
+        - at
+      type: object
+    GatewayGroup:
+      additionalProperties: false
+      properties:
+        attempt_count:
+          format: int64
+          type: integer
+        closed_at:
+          format: date-time
+          type: string
+        destination_id:
+          format: uuid
+          type: string
+        id:
+          format: uuid
+          type: string
+        member_count:
+          format: int64
+          type: integer
+        mode:
+          enum:
+            - batch
+            - count
+          type: string
+        revision:
+          format: int64
+          type: integer
+        route_id:
+          format: uuid
+          type: string
+        status:
+          enum:
+            - collecting
+            - pending
+            - running
+            - succeeded
+            - dead
+            - cancelled
+            - held
+            - expired
+          type: string
+        window_end:
+          format: date-time
+          type: string
+        window_start:
+          format: date-time
+          type: string
+      required:
+        - id
+        - route_id
+        - destination_id
+        - revision
+        - mode
+        - member_count
+        - window_start
+        - window_end
+        - status
+        - attempt_count
+      type: object
+    GatewayPolicy:
+      additionalProperties: false
+      properties:
+        batch_size:
+          format: int64
+          maximum: 100
+          minimum: 0
+          type: integer
+        dedup_key:
+          description: Strict CEL identity expression for deduplication.
+          maxLength: 4096
+          type: string
+        dedup_seconds:
+          format: int64
+          maximum: 3600
+          minimum: 0
+          type: integer
+        key:
+          description: Strict CEL string expression on the projected request. Required for ordering and count.
+          maxLength: 4096
+          type: string
+        mode:
+          description: Single forwards each admitted event. Batch sends capture references. Count sends only a count per key and window.
+          enum:
+            - single
+            - batch
+            - count
+          type: string
+        ordered:
+          description: Keep each key blocked behind its oldest pending, running or held delivery. Dead and cancelled deliveries release successors.
+          type: boolean
+        priority:
+          format: int64
+          maximum: 9
+          minimum: 0
+          type: integer
+        receiver_dedup:
+          description: The verified receiver deduplicates by X-WrongEndpoint-Delivery-Id. Enables bounded HTTP 429 and 503 retries for grouped sends.
+          type: boolean
+        window_seconds:
+          format: int64
+          maximum: 300
+          minimum: 0
+          type: integer
+      required:
+        - mode
+      type: object
     HMACPolicy:
       additionalProperties: false
       properties:
@@ -4310,6 +4463,42 @@ components:
         - items
         - has_more
       type: object
+    PageGatewayDisposition:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/GatewayDisposition"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageGatewayGroup:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/GatewayGroup"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PageInstallationAuditEntry:
       additionalProperties: false
       properties:
@@ -4552,6 +4741,60 @@ components:
         items:
           items:
             $ref: "#/components/schemas/TunnelJob"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageWorkflow:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/Workflow"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageWorkflowRun:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/WorkflowRun"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageWorkflowSchedule:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/WorkflowSchedule"
           type:
             - array
             - "null"
@@ -5478,6 +5721,8 @@ components:
           type: string
         filter:
           $ref: "#/components/schemas/RouteFilter"
+        gateway:
+          $ref: "#/components/schemas/GatewayPolicy"
         id:
           format: uuid
           type: string
@@ -5487,12 +5732,17 @@ components:
           description: Evaluation order within the endpoint (ascending). Every matching route delivers.
           format: int64
           type: integer
+        revision:
+          format: int64
+          type: integer
         transform:
           $ref: "#/components/schemas/RouteTransform"
         updated_at:
           format: date-time
           type: string
       required:
+        - revision
+        - gateway
         - cel_mode
         - cel_profile
         - id
@@ -5578,6 +5828,8 @@ components:
           type: string
         filter:
           $ref: "#/components/schemas/RouteFilter"
+        gateway:
+          $ref: "#/components/schemas/GatewayPolicy"
         name:
           maxLength: 100
           minLength: 1
@@ -5611,6 +5863,8 @@ components:
           type: boolean
         filter:
           $ref: "#/components/schemas/RouteFilter"
+        gateway:
+          $ref: "#/components/schemas/GatewayPolicy"
         name:
           maxLength: 100
           minLength: 1
@@ -5724,6 +5978,9 @@ components:
           description: Signing secret for this run only. It is not stored.
           maxLength: 1024
           type: string
+        trigger_workflow:
+          description: Allow configured internal workflow triggers. Requires workflows:trigger-internal.
+          type: boolean
       type: object
     SaveObserverBody:
       additionalProperties: false
@@ -5830,6 +6087,9 @@ components:
           type: string
         signing:
           $ref: "#/components/schemas/SigningSpec"
+        trigger_workflow:
+          description: Allow configured internal workflow triggers. Requires workflows:trigger-internal.
+          type: boolean
       type: object
     SendResult:
       additionalProperties: false
@@ -7120,6 +7380,398 @@ components:
           description: Secret to verify with. Defaults to the endpoint's active secrets.
           maxLength: 1024
           type: string
+      type: object
+    Workflow:
+      additionalProperties: false
+      properties:
+        id:
+          format: uuid
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        revision:
+          format: int64
+          type: integer
+        steps:
+          items:
+            $ref: "#/components/schemas/WorkflowStep"
+          maxItems: 16
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - id
+        - revision
+        - name
+        - steps
+      type: object
+    WorkflowDefinition:
+      additionalProperties: false
+      properties:
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        steps:
+          items:
+            $ref: "#/components/schemas/WorkflowStep"
+          maxItems: 16
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - name
+        - steps
+      type: object
+    WorkflowRun:
+      additionalProperties: false
+      properties:
+        completed_at:
+          format: date-time
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        event_id:
+          format: uuid
+          type: string
+        id:
+          format: uuid
+          type: string
+        parent_id:
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          type: integer
+        root_id:
+          format: uuid
+          type: string
+        scheduled_for:
+          format: date-time
+          type: string
+        source:
+          enum:
+            - manual
+            - capture
+            - schedule
+            - subflow
+          type: string
+        status:
+          enum:
+            - running
+            - waiting
+            - succeeded
+            - failed
+            - cancelled
+            - held
+            - evidence_unavailable
+          type: string
+        workflow_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - workflow_id
+        - revision
+        - root_id
+        - source
+        - status
+        - created_at
+      type: object
+    WorkflowRunDetail:
+      additionalProperties: false
+      properties:
+        completed_at:
+          format: date-time
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        event_id:
+          format: uuid
+          type: string
+        id:
+          format: uuid
+          type: string
+        parent_id:
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          type: integer
+        root_id:
+          format: uuid
+          type: string
+        scheduled_for:
+          format: date-time
+          type: string
+        source:
+          enum:
+            - manual
+            - capture
+            - schedule
+            - subflow
+          type: string
+        status:
+          enum:
+            - running
+            - waiting
+            - succeeded
+            - failed
+            - cancelled
+            - held
+            - evidence_unavailable
+          type: string
+        steps:
+          items:
+            $ref: "#/components/schemas/WorkflowStepRun"
+          type:
+            - array
+            - "null"
+        workflow_id:
+          format: uuid
+          type: string
+      required:
+        - steps
+        - id
+        - workflow_id
+        - revision
+        - root_id
+        - source
+        - status
+        - created_at
+      type: object
+    WorkflowSchedule:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        every_seconds:
+          format: int64
+          maximum: 2592000
+          minimum: 60
+          type: integer
+        first_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        misfire:
+          enum:
+            - skip
+            - once
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        next_at:
+          format: date-time
+          type: string
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+        workflow_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - next_at
+        - enabled
+        - name
+        - workflow_id
+        - revision
+        - first_at
+        - every_seconds
+        - misfire
+      type: object
+    WorkflowScheduleInput:
+      additionalProperties: false
+      properties:
+        every_seconds:
+          format: int64
+          maximum: 2592000
+          minimum: 60
+          type: integer
+        first_at:
+          format: date-time
+          type: string
+        misfire:
+          enum:
+            - skip
+            - once
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+        workflow_id:
+          format: uuid
+          type: string
+      required:
+        - name
+        - workflow_id
+        - revision
+        - first_at
+        - every_seconds
+        - misfire
+      type: object
+    WorkflowStart:
+      additionalProperties: false
+      properties:
+        input:
+          additionalProperties: {}
+          description: Pinned JSON input, limited to 16 KiB. Workflow history omits input bytes.
+          type: object
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+      type: object
+    WorkflowStep:
+      additionalProperties: false
+      properties:
+        after:
+          items:
+            type: string
+          maxItems: 16
+          type:
+            - array
+            - "null"
+        destination_id:
+          format: uuid
+          type: string
+        destination_revision:
+          format: int64
+          readOnly: true
+          type: integer
+        id:
+          maxLength: 40
+          minLength: 1
+          type: string
+        kind:
+          enum:
+            - branch
+            - delay
+            - approval
+            - http
+            - subflow
+            - join
+          type: string
+        repeat:
+          description: Repeat an HTTP or delay step a bounded number of times. Defaults to one.
+          format: int64
+          maximum: 8
+          minimum: 0
+          type: integer
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+        seconds:
+          format: int64
+          maximum: 3600
+          minimum: 0
+          type: integer
+        when:
+          description: Strict CEL Boolean expression evaluated against the pinned input.
+          maxLength: 4096
+          type: string
+        workflow_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - kind
+      type: object
+    WorkflowStepRun:
+      additionalProperties: false
+      properties:
+        approval_expires_at:
+          format: date-time
+          type: string
+        child_id:
+          format: uuid
+          type: string
+        delivery_id:
+          format: uuid
+          type: string
+        iteration:
+          format: int64
+          type: integer
+        ready_at:
+          format: date-time
+          type: string
+        status:
+          enum:
+            - pending
+            - waiting
+            - blocked
+            - running
+            - succeeded
+            - skipped
+            - failed
+            - cancelled
+            - held
+            - evidence_unavailable
+          type: string
+        step_id:
+          type: string
+      required:
+        - step_id
+        - iteration
+        - status
+      type: object
+    WorkflowTrigger:
+      additionalProperties: false
+      properties:
+        allow_internal:
+          type: boolean
+        allow_unsigned:
+          type: boolean
+        enabled:
+          type: boolean
+        endpoint_id:
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          type: integer
+        workflow_id:
+          format: uuid
+          type: string
+      required:
+        - workflow_id
+        - revision
+        - endpoint_id
+        - enabled
+      type: object
+    WorkflowTriggerInput:
+      additionalProperties: false
+      properties:
+        allow_internal:
+          type: boolean
+        allow_unsigned:
+          type: boolean
+        enabled:
+          type: boolean
+        endpoint_id:
+          format: uuid
+          type: string
+      required:
+        - endpoint_id
+        - enabled
       type: object
     Workspace:
       additionalProperties: false
@@ -11462,6 +12114,144 @@ paths:
         - Workspace
       x-required-role: admin
       x-required-scope: workspace:admin
+  /gateway/dispositions:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+      operationId: list-gateway-dispositions
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - explode: false
+          in: query
+          name: route_id
+          schema:
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: event_id
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageGatewayDisposition"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List gateway admission dispositions
+      tags:
+        - Gateway
+      x-required-role: viewer
+      x-required-scope: routes:read
+  /gateway/groups:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+      operationId: list-gateway-groups
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - explode: false
+          in: query
+          name: route_id
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageGatewayGroup"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List grouped deliveries and their queue state
+      tags:
+        - Gateway
+      x-required-role: viewer
+      x-required-scope: routes:read
+  /gateway/holds/{id}/skip:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `deliveries:write` scope.
+      operationId: skip-gateway-hold
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Skip an ambiguous delivery and release its ordered successors
+      tags:
+        - Gateway
+      x-required-role: admin
+      x-required-scope: deliveries:write
   /http-client/collections:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `http-client:read` scope.
@@ -14701,7 +15491,7 @@ paths:
       x-required-scope: routes:read
     post:
       description: |-
-        Every enabled route whose filter matches an event creates one delivery per destination. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O.
+        Matching routes deliver individually by default. Opt-in gateway policies can deduplicate, order, batch, or count matching events. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O.
 
         Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
       operationId: create-route
@@ -14963,6 +15753,121 @@ paths:
         - Routes
       x-required-role: member
       x-required-scope: routes:write
+  /schedules:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+      operationId: list-schedules
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageWorkflowSchedule"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List workflow schedules
+      tags:
+        - Schedules
+      x-required-role: viewer
+      x-required-scope: workflows:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+      operationId: create-schedule
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowScheduleInput"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowSchedule"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Schedule a pinned workflow revision
+      tags:
+        - Schedules
+      x-required-role: admin
+      x-required-scope: workflows:manage
+  /schedules/{id}:
+    patch:
+      description: Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+      operationId: update-schedule
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowSchedule"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Pause or resume a schedule
+      tags:
+        - Schedules
+      x-required-role: admin
+      x-required-scope: workflows:manage
   /schema/infer:
     post:
       description: Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
@@ -16538,6 +17443,447 @@ paths:
         - Named tunnels
       x-required-role: admin
       x-required-scope: tunnels:admin
+  /workflow-runs/{id}:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+      operationId: get-workflow-run
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowRunDetail"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get run and step history
+      tags:
+        - Workflows
+      x-required-role: viewer
+      x-required-scope: workflows:read
+  /workflow-runs/{id}/cancel:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+      operationId: cancel-workflow-run
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Cancel remaining steps in the run lineage
+      tags:
+        - Workflows
+      x-required-role: admin
+      x-required-scope: workflows:manage
+  /workflow-runs/{id}/steps/{step}/approval:
+    post:
+      description: Requires a signed-in user with workspace role `admin` or higher.
+      operationId: decide-workflow-approval
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: step
+          required: true
+          schema:
+            maxLength: 40
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveRequest"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - sessionCookie: []
+      summary: Approve a waiting step or revoke its approval
+      tags:
+        - Workflows
+      x-required-role: admin
+      x-required-scope: workflows:approve
+  /workflows:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+      operationId: list-workflows
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageWorkflow"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List workflows
+      tags:
+        - Workflows
+      x-required-role: viewer
+      x-required-scope: workflows:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+      operationId: create-workflow
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowDefinition"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workflow"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create an immutable workflow revision
+      tags:
+        - Workflows
+      x-required-role: admin
+      x-required-scope: workflows:manage
+  /workflows/{id}:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+      operationId: get-workflow
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: revision
+          schema:
+            format: int64
+            minimum: 0
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workflow"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get a workflow revision
+      tags:
+        - Workflows
+      x-required-role: viewer
+      x-required-scope: workflows:read
+  /workflows/{id}/runs:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+      operationId: list-workflow-runs
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageWorkflowRun"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List workflow runs
+      tags:
+        - Workflows
+      x-required-role: viewer
+      x-required-scope: workflows:read
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `workflows:run` scope.
+      operationId: start-workflow
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowStart"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowRun"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Start or recover a workflow run
+      tags:
+        - Workflows
+      x-required-role: member
+      x-required-scope: workflows:run
+  /workflows/{id}/trigger:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+      operationId: get-workflow-trigger
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowTrigger"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get the workflow capture trigger
+      tags:
+        - Workflows
+      x-required-role: viewer
+      x-required-scope: workflows:read
+    put:
+      description: Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+      operationId: save-workflow-trigger
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowTriggerInput"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowTrigger"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Set the authorized capture source
+      tags:
+        - Workflows
+      x-required-role: admin
+      x-required-scope: workflows:manage
+  /workflows/{id}/versions:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+      operationId: revise-workflow
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: from_revision
+          required: true
+          schema:
+            format: int64
+            minimum: 1
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkflowDefinition"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workflow"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Publish a new workflow revision
+      tags:
+        - Workflows
+      x-required-role: admin
+      x-required-scope: workflows:manage
   /workspace:
     delete:
       description: |-

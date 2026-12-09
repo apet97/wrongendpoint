@@ -50,7 +50,7 @@ export default function Deliveries() {
         <header className="page-head">
           <div className="col grow" style={{ gap: 0 }}>
             <h1>Deliveries</h1>
-            <span className="sub">Each delivery is one event forwarded to one destination, attempted until it succeeds, exhausts its retries, or is cancelled.</span>
+            <span className="sub">Each delivery forwards one event to one destination. <Link className="link" to="/app/gateway">Gateway admissions and grouped deliveries</Link></span>
           </div>
           {queue.data && (
             <span className="row muted num gap-12">

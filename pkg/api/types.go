@@ -432,6 +432,8 @@ type DestinationVerification struct {
 }
 
 type Route struct {
+	Revision       int64            `json:"revision"`
+	Gateway        GatewayPolicy    `json:"gateway"`
 	CELMode        rules.CELProfile `json:"cel_mode" enum:"strict-v1,legacy-route-v1"`
 	CELProfile     string           `json:"cel_profile" enum:"strict-v1,legacy-route-v1,invalid" db:"-"`
 	ID             string           `json:"id" format:"uuid"`
@@ -447,6 +449,7 @@ type Route struct {
 }
 
 type RouteInput struct {
+	Gateway        *GatewayPolicy   `json:"gateway,omitempty"`
 	CELMode        rules.CELProfile `json:"cel_mode,omitempty" enum:"strict-v1,legacy-route-v1" doc:"Choose strict CEL for deterministic expressions. Omission preserves the legacy API profile."`
 	EndpointID     string           `json:"endpoint_id" format:"uuid"`
 	Name           string           `json:"name" minLength:"1" maxLength:"100"`
@@ -458,6 +461,7 @@ type RouteInput struct {
 }
 
 type RoutePatch struct {
+	Gateway        *GatewayPolicy    `json:"gateway,omitempty"`
 	CELMode        *rules.CELProfile `json:"cel_mode,omitempty" enum:"strict-v1,legacy-route-v1"`
 	Name           *string           `json:"name,omitempty" minLength:"1" maxLength:"100"`
 	Enabled        *bool             `json:"enabled,omitempty"`
@@ -745,13 +749,14 @@ type SignatureOutput struct {
 }
 
 type SendInput struct {
-	Method       string       `json:"method,omitempty" maxLength:"10" default:"POST"`
-	Path         string       `json:"path,omitempty" maxLength:"2048"`
-	Query        string       `json:"query,omitempty" maxLength:"4096"`
-	Headers      []Header     `json:"headers,omitempty" maxItems:"100"`
-	Body         string       `json:"body,omitempty"`
-	BodyEncoding string       `json:"body_encoding,omitempty" enum:"utf8,base64"`
-	Signing      *SigningSpec `json:"signing,omitempty"`
+	TriggerWorkflow bool         `json:"trigger_workflow,omitempty" doc:"Allow configured internal workflow triggers. Requires workflows:trigger-internal."`
+	Method          string       `json:"method,omitempty" maxLength:"10" default:"POST"`
+	Path            string       `json:"path,omitempty" maxLength:"2048"`
+	Query           string       `json:"query,omitempty" maxLength:"4096"`
+	Headers         []Header     `json:"headers,omitempty" maxItems:"100"`
+	Body            string       `json:"body,omitempty"`
+	BodyEncoding    string       `json:"body_encoding,omitempty" enum:"utf8,base64"`
+	Signing         *SigningSpec `json:"signing,omitempty"`
 }
 
 type SendResult struct {

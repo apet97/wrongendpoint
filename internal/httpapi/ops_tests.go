@@ -341,7 +341,7 @@ type executedTestCase struct {
 	recovery *api.TestRunRecovery
 }
 
-func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string) (*executedTestCase, error) {
+func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string, triggerWorkflow bool) (*executedTestCase, error) {
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
@@ -432,7 +432,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		cp.Secret = secret
 		signing = &cp
 	}
-	send := api.SendInput{Method: tc.Request.Method, Path: tc.Request.Path, Query: tc.Request.Query, Headers: tc.Request.Headers,
+	send := api.SendInput{TriggerWorkflow: triggerWorkflow, Method: tc.Request.Method, Path: tc.Request.Path, Query: tc.Request.Query, Headers: tc.Request.Headers,
 		Body: tc.Request.Body, BodyEncoding: tc.Request.BodyEncoding, Signing: signing}
 
 	var authorizeDispatch func() error
@@ -998,12 +998,18 @@ func (s *Server) registerTests() {
 		IDIn
 		Key  string `header:"Idempotency-Key" maxLength:"200" doc:"Recovery key for a destination test."`
 		Body struct {
-			Secret string `json:"secret,omitempty" maxLength:"1024" doc:"Signing secret for this run only. It is not stored."`
+			Secret          string `json:"secret,omitempty" maxLength:"1024" doc:"Signing secret for this run only. It is not stored."`
+			TriggerWorkflow bool   `json:"trigger_workflow,omitempty" doc:"Allow configured internal workflow triggers. Requires workflows:trigger-internal."`
 		}
 	}
 	reg(s, http.MethodPost, "/test-cases/{id}/run", "run-test-case", tag, "Run a test case", write,
 		func(ctx context.Context, in *runIn) (*Out[any], error) {
 			p := mustPrincipal(ctx)
+			if in.Body.TriggerWorkflow {
+				if err := workflowGrant(p, "workflows:trigger-internal"); err != nil {
+					return nil, err
+				}
+			}
 			if !testRunLimiter.Allow(p.WorkspaceID) {
 				return nil, newError(http.StatusTooManyRequests, "", "Too many test runs. Wait a moment.")
 			}
@@ -1011,7 +1017,10 @@ func (s *Server) registerTests() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "The test case")
 			}
-			execution, err := s.runTestCase(ctx, p, t, in.Body.Secret, in.Key)
+			if in.Body.TriggerWorkflow && t.Target.Type != "endpoint" {
+				return nil, errInvalid("trigger_workflow", "Internal workflow triggers require an endpoint test target.")
+			}
+			execution, err := s.runTestCase(ctx, p, t, in.Body.Secret, in.Key, in.Body.TriggerWorkflow)
 			if err != nil {
 				return nil, err
 			}
@@ -1102,7 +1111,7 @@ func (s *Server) registerTests() {
 				if err := s.checkDispatchAuthority(ctx); err != nil {
 					return nil, err
 				}
-				execution, err := s.runTestCase(ctx, p, &cases[i], "", "")
+				execution, err := s.runTestCase(ctx, p, &cases[i], "", "", false)
 				if err != nil {
 					return nil, err
 				}

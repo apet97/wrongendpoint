@@ -17,6 +17,10 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"skip-gateway-hold gateway.hold_skip", "create-workflow workflow.save", "revise-workflow workflow.save",
+	"start-workflow workflow.start", "cancel-workflow-run workflow.cancel", "decide-workflow-approval workflow.approval",
+	"save-workflow-trigger workflow.trigger", "create-schedule schedule.create", "update-schedule schedule.state",
+
 	"import-postman-environment environment.postman_import", "export-postman-environment environment.postman_export",
 	"set-client-environment-variables environment.client_variables_save",
 	"create-capture-share event.share", "revoke-capture-share event.share_revoke", "get-shared-capture event.share_read",
@@ -128,6 +132,7 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeAutomation outbound.Client.Do",
 	"internal/connectors.SendHTTP outbound.Request",
 	"internal/connectors/testfixture.Proxy DialTimeout",
 	"internal/delivery.writePublication outbound.Request", "internal/delivery.writePublication outbound.Client.Do",

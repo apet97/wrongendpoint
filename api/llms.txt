@@ -96,6 +96,9 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /events/{id}/test-case (create-test-case-from-event): Create a reproducible test case from a captured event
 - POST /events/{id}/verify (verify-event): Re-run signature verification for an event
 - GET /export (export-data): Export workspace data as NDJSON
+- GET /gateway/dispositions (list-gateway-dispositions): List gateway admission dispositions
+- GET /gateway/groups (list-gateway-groups): List grouped deliveries and their queue state
+- POST /gateway/holds/{id}/skip (skip-gateway-hold): Skip an ambiguous delivery and release its ordered successors
 - GET /http-client/collections (list-client-collections): List HTTP collections
 - POST /http-client/collections (create-client-collection): Create an HTTP collection
 - POST /http-client/collections/{id}/export (export-client-collection): Export a reviewed Postman collection
@@ -178,6 +181,9 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - DELETE /routes/{id} (delete-route): Delete a route
 - GET /routes/{id} (get-route): Get a route
 - PATCH /routes/{id} (update-route): Update, enable or pause a route
+- GET /schedules (list-schedules): List workflow schedules
+- POST /schedules (create-schedule): Schedule a pinned workflow revision
+- PATCH /schedules/{id} (update-schedule): Pause or resume a schedule
 - POST /schema/infer (infer-event-schema): Infer a JSON Schema from visible event fields
 - POST /schema/validate (validate-schema): Validate a document or event against a JSON Schema
 - POST /signatures (generate-signature): Generate signature headers for a payload
@@ -214,6 +220,17 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /tunnels/{id}/jobs (list-tunnel-jobs): List local execution and mirror receipts
 - DELETE /tunnels/{id}/jobs/{job_id} (cancel-tunnel-job): Cancel a local job before its transmission is reserved
 - POST /tunnels/{id}/jobs/{job_id}/abandon (abandon-tunnel-hold): Close a held tunnel job with unknown outcome
+- GET /workflow-runs/{id} (get-workflow-run): Get run and step history
+- POST /workflow-runs/{id}/cancel (cancel-workflow-run): Cancel remaining steps in the run lineage
+- POST /workflow-runs/{id}/steps/{step}/approval (decide-workflow-approval): Approve a waiting step or revoke its approval
+- GET /workflows (list-workflows): List workflows
+- POST /workflows (create-workflow): Create an immutable workflow revision
+- GET /workflows/{id} (get-workflow): Get a workflow revision
+- GET /workflows/{id}/runs (list-workflow-runs): List workflow runs
+- POST /workflows/{id}/runs (start-workflow): Start or recover a workflow run
+- GET /workflows/{id}/trigger (get-workflow-trigger): Get the workflow capture trigger
+- PUT /workflows/{id}/trigger (save-workflow-trigger): Set the authorized capture source
+- POST /workflows/{id}/versions (revise-workflow): Publish a new workflow revision
 - DELETE /workspace (delete-workspace): Delete the workspace and all of its data
 - GET /workspace (get-workspace): Get the current workspace
 - PATCH /workspace (update-workspace): Update workspace settings

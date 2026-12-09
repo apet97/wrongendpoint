@@ -319,7 +319,7 @@ func (s *Store) openAuth(ws, id, authType string, ct []byte) (*api.DestinationAu
 	return &auth, nil
 }
 
-const routeCols = `r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.cel_mode, r.created_at, r.updated_at,
+const routeCols = `r.id, r.endpoint_id, r.name, r.enabled, r.position, r.filter, r.transform, r.cel_mode, r.gateway, r.revision, r.created_at, r.updated_at,
 	(SELECT coalesce(array_agg(rd.destination_id::text ORDER BY rd.destination_id), '{}') FROM route_destinations rd WHERE rd.route_id = r.id) AS destination_ids`
 
 func (s *Store) ListRoutes(ctx context.Context, ws, endpointID string, p PageParams) (api.Page[api.Route], error) {
@@ -339,12 +339,15 @@ func (s *Store) GetRoute(ctx context.Context, ws, id string) (*api.Route, error)
 
 func (s *Store) CreateRoute(ctx context.Context, ws string, r *api.Route) (string, error) {
 	id := ids.New()
+	if r.Gateway.Mode == "" {
+		r.Gateway.Mode = "single"
+	}
 	if r.CELMode == "" {
 		r.CELMode = rules.LegacyRouteCEL
 	}
 	err := s.Tx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO routes (id, workspace_id, endpoint_id, name, enabled, position, filter, transform,cel_mode)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8,$9)`, id, ws, r.EndpointID, r.Name, r.Enabled, r.Position, r.Filter, r.Transform, r.CELMode); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO routes (id, workspace_id, endpoint_id, name, enabled, position, filter, transform,cel_mode,gateway)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8,$9,$10)`, id, ws, r.EndpointID, r.Name, r.Enabled, r.Position, r.Filter, r.Transform, r.CELMode, r.Gateway); err != nil {
 			return mapErr(err)
 		}
 		return setRouteDestinations(ctx, tx, ws, id, r.DestinationIDs)
@@ -359,8 +362,12 @@ func (s *Store) PatchRoute(ctx context.Context, ws string, r *api.Route, b api.R
 	c.set(b.Filter != nil, "filter", r.Filter)
 	c.set(b.Transform != nil, "transform", r.Transform)
 	c.set(b.CELMode != nil, "cel_mode", r.CELMode)
+	c.set(b.Gateway != nil, "gateway", r.Gateway)
 	db := s.DB(ctx)
 	if err := c.update(ctx, db, "routes", ws, r.ID); err != nil {
+		return err
+	}
+	if _, err := db.Exec(ctx, "UPDATE routes SET revision=revision+1 WHERE workspace_id=$1 AND id=$2", ws, r.ID); err != nil {
 		return err
 	}
 	if b.DestinationIDs == nil {

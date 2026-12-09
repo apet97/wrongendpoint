@@ -20,6 +20,7 @@ const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id
 	ev.schema_status, ev.accepted, ev.response_status, ev.response_delay_ms, ev.route_count,ev.sealed_meta, (ev.sealed_meta IS NOT NULL) AS payload_sealed`
 
 type EventRow struct {
+	InternalWorkflow      bool
 	ExchangeBytes         int
 	AdmittedAt            *time.Time
 	ResponseSettleBy      *time.Time
@@ -83,6 +84,7 @@ func (e *EventRow) Input() *rules.Input {
 }
 
 type NewDelivery struct {
+	Gateway            *GatewayAdmission
 	executionApproval  *string
 	DestinationVersion *int64
 	ReplayProjection   *api.Redaction
@@ -264,14 +266,27 @@ func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveri
 	b := &pgx.Batch{}
 	queueEvent(b, &row, searchText)
 	queueCaptureObservers(b, e)
+	var gateway []NewDelivery
 	for _, d := range deliveries {
-		QueueDelivery(b, row.WorkspaceID, d)
+		if d.Gateway != nil {
+			gateway = append(gateway, d)
+		} else {
+			QueueDelivery(b, row.WorkspaceID, d)
+		}
 	}
 	e.PayloadSealed = enabled
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return mapErr(err)
 	}
 	e.AdmittedAt, e.ResponseSettleBy = row.AdmittedAt, row.ResponseSettleBy
+	if err := s.queueWorkflowCaptures(ctx, tx, e); err != nil {
+		return err
+	}
+	if len(gateway) != 0 {
+		if err := s.admitGatewayWork(ctx, tx, e, gateway); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

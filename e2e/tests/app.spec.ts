@@ -159,6 +159,48 @@ test.describe('first run', () => {
 test.describe('signed in', () => {
   test.use({ storageState: async ({}, use) => { await use(ownerState); } });
 
+  test('publishes and runs a workflow from both editors and manages a schedule', async ({ page }) => {
+    await page.goto('/app/workflows');
+    await page.getByRole('button', { name: 'New workflow' }).click();
+    await page.getByLabel('Workflow name').fill('Match approved input');
+    await page.getByLabel('Condition (CEL)').fill('body.approved == true');
+    await page.getByRole('button', { name: 'Publish revision' }).click();
+    await expect(page.getByRole('heading', { name: 'Match approved input' })).toBeVisible();
+
+    const run = async () => {
+      await page.getByRole('button', { name: 'Run workflow' }).click();
+      await page.getByLabel('Run input (JSON)').fill('{"approved":true}');
+      await page.getByRole('button', { name: 'Start run' }).click();
+      await expect(page.getByRole('table').getByRole('row').filter({ hasText: 'start' })).toContainText('succeeded');
+    };
+    await run();
+    await page.getByRole('button', { name: 'Edit workflow' }).click();
+    await page.getByRole('button', { name: 'JSON', exact: true }).click();
+    await expect(page.getByLabel('Workflow definition')).toHaveValue(/body.approved == true/);
+    await page.getByRole('button', { name: 'Publish revision' }).click();
+    await expect(page.getByText('Revision 2', { exact: true })).toBeVisible();
+    await run();
+
+    await page.getByRole('link', { name: 'Schedules', exact: true }).click();
+    await page.getByRole('button', { name: 'New schedule' }).click();
+    await page.getByLabel('Schedule name').fill('Daily check');
+    await page.getByRole('dialog').getByLabel('Workflow', { exact: true }).selectOption({ label: 'Match approved input' });
+    await page.getByLabel('First run (local time)').fill('2090-01-01T10:00');
+    await page.getByRole('button', { name: 'Create schedule' }).click();
+    const schedule = page.getByRole('row', { name: /Daily check/ });
+    await expect(schedule).toContainText('revision 2');
+    await schedule.getByRole('button', { name: 'Pause' }).click();
+    await page.reload();
+    await expect(schedule).toContainText('Paused');
+
+    await page.getByRole('link', { name: 'Gateway', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Gateway' })).toBeVisible();
+    await expect(page.getByText('No gateway admissions for this filter.')).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expectAccessible(page, 'narrow gateway');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
   test('operator can read installation deletion history and issue approval-only tokens', async ({ page }) => {
     await page.goto('/app/settings/account');
     const history = page.getByRole('region', { name: 'Installation deletion history' });

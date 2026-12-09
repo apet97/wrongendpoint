@@ -1554,6 +1554,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/gateway/dispositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List gateway admission dispositions
+         * @description Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+         */
+        get: operations["list-gateway-dispositions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/gateway/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List grouped deliveries and their queue state
+         * @description Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
+         */
+        get: operations["list-gateway-groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/gateway/holds/{id}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skip an ambiguous delivery and release its ordered successors
+         * @description Requires workspace role `admin` or higher. API tokens need the `deliveries:write` scope.
+         */
+        post: operations["skip-gateway-hold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/http-client/collections": {
         parameters: {
             query?: never;
@@ -2751,7 +2811,7 @@ export interface paths {
         put?: never;
         /**
          * Create a route
-         * @description Every enabled route whose filter matches an event creates one delivery per destination. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O.
+         * @description Matching routes deliver individually by default. Opt-in gateway policies can deduplicate, order, batch, or count matching events. Filters and transformations are declarative: structured conditions, RE2 regular expressions and CEL expressions that run under a cost limit and deadline with no I/O.
          *
          *     Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
          */
@@ -2812,6 +2872,50 @@ export interface paths {
          *     Requires workspace role `member` or higher. API tokens need the `routes:write` scope.
          */
         patch: operations["update-route"];
+        trace?: never;
+    };
+    "/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List workflow schedules
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+         */
+        get: operations["list-schedules"];
+        put?: never;
+        /**
+         * Schedule a pinned workflow revision
+         * @description Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+         */
+        post: operations["create-schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/schedules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Pause or resume a schedule
+         * @description Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+         */
+        patch: operations["update-schedule"];
         trace?: never;
     };
     "/schema/infer": {
@@ -3413,6 +3517,178 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workflow-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get run and step history
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+         */
+        get: operations["get-workflow-run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflow-runs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel remaining steps in the run lineage
+         * @description Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+         */
+        post: operations["cancel-workflow-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflow-runs/{id}/steps/{step}/approval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a waiting step or revoke its approval
+         * @description Requires a signed-in user with workspace role `admin` or higher.
+         */
+        post: operations["decide-workflow-approval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List workflows
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+         */
+        get: operations["list-workflows"];
+        put?: never;
+        /**
+         * Create an immutable workflow revision
+         * @description Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+         */
+        post: operations["create-workflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflows/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a workflow revision
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+         */
+        get: operations["get-workflow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflows/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List workflow runs
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+         */
+        get: operations["list-workflow-runs"];
+        put?: never;
+        /**
+         * Start or recover a workflow run
+         * @description Requires workspace role `member` or higher. API tokens need the `workflows:run` scope.
+         */
+        post: operations["start-workflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflows/{id}/trigger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the workflow capture trigger
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workflows:read` scope.
+         */
+        get: operations["get-workflow-trigger"];
+        /**
+         * Set the authorized capture source
+         * @description Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+         */
+        put: operations["save-workflow-trigger"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workflows/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish a new workflow revision
+         * @description Requires workspace role `admin` or higher. API tokens need the `workflows:manage` scope.
+         */
+        post: operations["revise-workflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspace": {
         parameters: {
             query?: never;
@@ -3730,6 +4006,9 @@ export interface components {
         };
         ApprovePortableRequest: {
             fingerprint: string;
+        };
+        ApproveRequest: {
+            revoke?: boolean;
         };
         Assertion: {
             /** @description Header name or JSON path, depending on type. */
@@ -4940,6 +5219,72 @@ export interface components {
             /** @description Comparison value. For in, a comma-separated list. Unused for exists and not_exists. */
             value?: string;
         };
+        GatewayDisposition: {
+            /** Format: date-time */
+            at: string;
+            /** Format: uuid */
+            delivery_id?: string;
+            delivery_state?: string;
+            /** Format: uuid */
+            destination_id: string;
+            /** @enum {string} */
+            disposition: "admitted" | "duplicate" | "late_after_close" | "invalid_key";
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            route_id: string;
+        };
+        GatewayGroup: {
+            /** Format: int64 */
+            attempt_count: number;
+            /** Format: date-time */
+            closed_at?: string;
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            member_count: number;
+            /** @enum {string} */
+            mode: "batch" | "count";
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            route_id: string;
+            /** @enum {string} */
+            status: "collecting" | "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held" | "expired";
+            /** Format: date-time */
+            window_end: string;
+            /** Format: date-time */
+            window_start: string;
+        };
+        GatewayPolicy: {
+            /** Format: int64 */
+            batch_size?: number;
+            /** @description Strict CEL identity expression for deduplication. */
+            dedup_key?: string;
+            /** Format: int64 */
+            dedup_seconds?: number;
+            /** @description Strict CEL string expression on the projected request. Required for ordering and count. */
+            key?: string;
+            /**
+             * @description Single forwards each admitted event. Batch sends capture references. Count sends only a count per key and window.
+             * @enum {string}
+             */
+            mode: "single" | "batch" | "count";
+            /** @description Keep each key blocked behind its oldest pending, running or held delivery. Dead and cancelled deliveries release successors. */
+            ordered?: boolean;
+            /** Format: int64 */
+            priority?: number;
+            /** @description The verified receiver deduplicates by X-WrongEndpoint-Delivery-Id. Enables bounded HTTP 429 and 503 retries for grouped sends. */
+            receiver_dedup?: boolean;
+            /** Format: int64 */
+            window_seconds?: number;
+        };
         HMACPolicy: {
             /**
              * @description Hash function.
@@ -5441,6 +5786,18 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageGatewayDisposition: {
+            has_more: boolean;
+            items: components["schemas"]["GatewayDisposition"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageGatewayGroup: {
+            has_more: boolean;
+            items: components["schemas"]["GatewayGroup"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageInstallationAuditEntry: {
             has_more: boolean;
             items: components["schemas"]["InstallationAuditEntry"][] | null;
@@ -5522,6 +5879,24 @@ export interface components {
         PageTunnelJob: {
             has_more: boolean;
             items: components["schemas"]["TunnelJob"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageWorkflow: {
+            has_more: boolean;
+            items: components["schemas"]["Workflow"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageWorkflowRun: {
+            has_more: boolean;
+            items: components["schemas"]["WorkflowRun"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageWorkflowSchedule: {
+            has_more: boolean;
+            items: components["schemas"]["WorkflowSchedule"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
@@ -5914,6 +6289,7 @@ export interface components {
             /** Format: uuid */
             endpoint_id: string;
             filter: components["schemas"]["RouteFilter"];
+            gateway: components["schemas"]["GatewayPolicy"];
             /** Format: uuid */
             id: string;
             name: string;
@@ -5922,6 +6298,8 @@ export interface components {
              * @description Evaluation order within the endpoint (ascending). Every matching route delivers.
              */
             position: number;
+            /** Format: int64 */
+            revision: number;
             transform: components["schemas"]["RouteTransform"];
             /** Format: date-time */
             updated_at: string;
@@ -5955,6 +6333,7 @@ export interface components {
             /** Format: uuid */
             endpoint_id: string;
             filter?: components["schemas"]["RouteFilter"];
+            gateway?: components["schemas"]["GatewayPolicy"];
             name: string;
             /** Format: int64 */
             position?: number;
@@ -5966,6 +6345,7 @@ export interface components {
             destination_ids?: string[];
             enabled?: boolean;
             filter?: components["schemas"]["RouteFilter"];
+            gateway?: components["schemas"]["GatewayPolicy"];
             name?: string;
             /** Format: int64 */
             position?: number;
@@ -6031,6 +6411,8 @@ export interface components {
         RunTestCaseRequest: {
             /** @description Signing secret for this run only. It is not stored. */
             secret?: string;
+            /** @description Allow configured internal workflow triggers. Requires workflows:trigger-internal. */
+            trigger_workflow?: boolean;
         };
         SaveObserverBody: {
             allow_unsigned: boolean;
@@ -6076,6 +6458,8 @@ export interface components {
             path?: string;
             query?: string;
             signing?: components["schemas"]["SigningSpec"];
+            /** @description Allow configured internal workflow triggers. Requires workflows:trigger-internal. */
+            trigger_workflow?: boolean;
         };
         SendResult: {
             accepted: boolean;
@@ -6603,6 +6987,162 @@ export interface components {
             policy?: components["schemas"]["VerificationPolicy"];
             /** @description Secret to verify with. Defaults to the endpoint's active secrets. */
             secret?: string;
+        };
+        Workflow: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int64 */
+            revision: number;
+            steps: components["schemas"]["WorkflowStep"][] | null;
+        };
+        WorkflowDefinition: {
+            name: string;
+            steps: components["schemas"]["WorkflowStep"][] | null;
+        };
+        WorkflowRun: {
+            /** Format: date-time */
+            completed_at?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            event_id?: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            parent_id?: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            root_id: string;
+            /** Format: date-time */
+            scheduled_for?: string;
+            /** @enum {string} */
+            source: "manual" | "capture" | "schedule" | "subflow";
+            /** @enum {string} */
+            status: "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "held" | "evidence_unavailable";
+            /** Format: uuid */
+            workflow_id: string;
+        };
+        WorkflowRunDetail: {
+            /** Format: date-time */
+            completed_at?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            event_id?: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            parent_id?: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            root_id: string;
+            /** Format: date-time */
+            scheduled_for?: string;
+            /** @enum {string} */
+            source: "manual" | "capture" | "schedule" | "subflow";
+            /** @enum {string} */
+            status: "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "held" | "evidence_unavailable";
+            steps: components["schemas"]["WorkflowStepRun"][] | null;
+            /** Format: uuid */
+            workflow_id: string;
+        };
+        WorkflowSchedule: {
+            enabled: boolean;
+            /** Format: int64 */
+            every_seconds: number;
+            /** Format: date-time */
+            first_at: string;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            misfire: "skip" | "once";
+            name: string;
+            /** Format: date-time */
+            next_at: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            workflow_id: string;
+        };
+        WorkflowScheduleInput: {
+            /** Format: int64 */
+            every_seconds: number;
+            /** Format: date-time */
+            first_at: string;
+            /** @enum {string} */
+            misfire: "skip" | "once";
+            name: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            workflow_id: string;
+        };
+        WorkflowStart: {
+            /** @description Pinned JSON input, limited to 16 KiB. Workflow history omits input bytes. */
+            input?: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
+            revision?: number;
+        };
+        WorkflowStep: {
+            after?: string[] | null;
+            /** Format: uuid */
+            destination_id?: string;
+            /** Format: int64 */
+            readonly destination_revision?: number;
+            id: string;
+            /** @enum {string} */
+            kind: "branch" | "delay" | "approval" | "http" | "subflow" | "join";
+            /**
+             * Format: int64
+             * @description Repeat an HTTP or delay step a bounded number of times. Defaults to one.
+             */
+            repeat?: number;
+            /** Format: int64 */
+            revision?: number;
+            /** Format: int64 */
+            seconds?: number;
+            /** @description Strict CEL Boolean expression evaluated against the pinned input. */
+            when?: string;
+            /** Format: uuid */
+            workflow_id?: string;
+        };
+        WorkflowStepRun: {
+            /** Format: date-time */
+            approval_expires_at?: string;
+            /** Format: uuid */
+            child_id?: string;
+            /** Format: uuid */
+            delivery_id?: string;
+            /** Format: int64 */
+            iteration: number;
+            /** Format: date-time */
+            ready_at?: string;
+            /** @enum {string} */
+            status: "pending" | "waiting" | "blocked" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "held" | "evidence_unavailable";
+            step_id: string;
+        };
+        WorkflowTrigger: {
+            allow_internal?: boolean;
+            allow_unsigned?: boolean;
+            enabled: boolean;
+            /** Format: uuid */
+            endpoint_id: string;
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            workflow_id: string;
+        };
+        WorkflowTriggerInput: {
+            allow_internal?: boolean;
+            allow_unsigned?: boolean;
+            enabled: boolean;
+            /** Format: uuid */
+            endpoint_id: string;
         };
         Workspace: {
             /** Format: date-time */
@@ -10129,6 +10669,107 @@ export interface operations {
             };
         };
     };
+    "list-gateway-dispositions": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+                route_id?: string;
+                event_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageGatewayDisposition"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-gateway-groups": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+                route_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageGatewayGroup"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "skip-gateway-hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-client-collections": {
         parameters: {
             query?: never;
@@ -13099,6 +13740,109 @@ export interface operations {
             };
         };
     };
+    "list-schedules": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageWorkflowSchedule"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSchedule"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "update-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSchedule"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "infer-event-schema": {
         parameters: {
             query?: never;
@@ -14392,6 +15136,385 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-workflow-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "cancel-workflow-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "decide-workflow-approval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                step: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-workflows": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageWorkflow"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowDefinition"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Workflow"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-workflow": {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Workflow"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-workflow-runs": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageWorkflowRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-workflow": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowStart"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-workflow-trigger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowTrigger"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "save-workflow-trigger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowTriggerInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowTrigger"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revise-workflow": {
+        parameters: {
+            query: {
+                from_revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowDefinition"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Workflow"];
+                };
             };
             /** @description Error */
             default: {

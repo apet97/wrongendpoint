@@ -27,6 +27,7 @@ type Config struct {
 	ShutdownGrace               time.Duration
 	ResponseCapture             int
 	AfterPublicationReservation func(context.Context, *store.ClaimedDelivery)
+	AfterAutomationReservation  func(context.Context, *store.ClaimedDelivery)
 }
 
 func (c *Config) defaults() {
@@ -266,6 +267,12 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 
 func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared func()) {
 	log := e.log.With("delivery_id", c.ID, "workspace_id", c.WorkspaceID, "destination_id", c.Dest.ID, "attempt", c.Attempt)
+	if c.Automation() {
+		if err := e.executeAutomation(ctx, c, prepared); err != nil {
+			log.Warn("automation delivery deferred", "error", err)
+		}
+		return
+	}
 	if c.Trigger == "publish" {
 		if err := e.executePublication(ctx, c, prepared); err != nil {
 			log.Warn("publication delivery deferred", "error", err)
@@ -325,7 +332,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 		}
 		var req *rules.OutRequest
 		var err error
-		if c.Transform != nil && rules.TransformUsesLegacyCEL(*c.Transform) {
+		if c.Transform != nil && (c.GatewayManaged || rules.TransformUsesLegacyCEL(*c.Transform)) {
 			req, err = e.store.PinRenderedTransform(ctx, c, e.cfg.WorkerID, ev.Redaction, render)
 			if errors.Is(err, store.ErrUpgradeDeliveryHeld) {
 				log.Warn("volatile transform held for reconciliation")

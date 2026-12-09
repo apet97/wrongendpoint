@@ -359,6 +359,8 @@ func (s *Server) registerAll() {
 	s.registerEvents()
 	s.registerCapture()
 	s.registerRouting()
+	s.registerGateway()
+	s.registerWorkflows()
 	s.registerMappings()
 	s.registerDestinationAttestation()
 	s.registerProfiles()
