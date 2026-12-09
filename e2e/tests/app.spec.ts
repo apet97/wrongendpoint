@@ -201,6 +201,42 @@ test.describe('signed in', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
+  test('a completed workflow no longer offers approval revocation', async ({ page, playwright, baseURL }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    const definition = await page.request.post('/api/v1/workflows', { headers, data: {
+      name: 'Approval history', steps: [{ id: 'review', kind: 'approval' }],
+    } });
+    expect(definition.status()).toBe(201);
+    const workflow = await definition.json();
+    const started = await page.request.post(`/api/v1/workflows/${workflow.id}/runs`, {
+      headers: { ...headers, 'Idempotency-Key': 'e2e-approval-history' }, data: { revision: workflow.revision, input: {} },
+    });
+    expect(started.status()).toBe(201);
+    const run = await started.json();
+    await page.goto(`/app/workflows/${workflow.id}/${run.id}`);
+    const step = page.getByRole('row', { name: /review/ });
+    await expect(step).toContainText('blocked');
+
+    const email = 'workflow-reviewer@example.com';
+    const invitation = await page.request.post('/api/v1/workspace/invitations', { headers, data: { email, role: 'admin' } });
+    expect(invitation.status()).toBe(201);
+    const reviewer = await playwright.request.newContext({ baseURL });
+    try {
+      const registered = await reviewer.post('/api/v1/auth/register', { data: {
+        email, password: 'local reviewer fixture password', name: 'Workflow reviewer', invitation_token: (await invitation.json()).token,
+      } });
+      expect(registered.status()).toBe(200);
+      const approved = await reviewer.post(`/api/v1/workflow-runs/${run.id}/steps/review/approval`, { headers, data: {} });
+      expect(approved.status()).toBe(204);
+    } finally {
+      await reviewer.dispose();
+    }
+    await expect(step).toContainText('succeeded');
+    await expect(page.getByRole('button', { name: 'Cancel run' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Revoke approval' })).toHaveCount(0);
+  });
+
   test('operator can read installation deletion history and issue approval-only tokens', async ({ page }) => {
     await page.goto('/app/settings/account');
     const history = page.getByRole('region', { name: 'Installation deletion history' });
@@ -563,7 +599,20 @@ test.describe('signed in', () => {
     await expect(page.getByRole('row').filter({ hasText: 'Pushes to services' })).toBeVisible();
     await expectAccessible(page, 'endpoint routes');
 
-    await request.post(state.endpointUrl, { headers: { 'X-GitHub-Event': 'push' }, data: { ref: 'refs/heads/release', repository: { full_name: 'acme/checkout' } } });
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const producerKey = 'e2e-route-producer-secret';
+    const key = await page.request.post(`/api/v1/endpoints/${state.endpointId}/secrets`, {
+      headers: { 'X-WrongEndpoint-Workspace': who.workspaces[0].id },
+      data: { label: 'Route fixture producer', secret: producerKey, use_class: 'verification_only' },
+    });
+    expect(key.status()).toBe(201);
+    const body = JSON.stringify({ ref: 'refs/heads/release', repository: { full_name: 'acme/checkout' } });
+    const signature = 'sha256=' + createHmac('sha256', producerKey).update(body).digest('hex');
+    const capture = await request.post(state.endpointUrl, {
+      headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': 'push', 'X-Hub-Signature-256': signature },
+      data: body,
+    });
+    expect(capture.status()).toBe(200);
     await page.goto('/app/deliveries');
     await expect(page.getByRole('row').filter({ hasText: 'Order service' }).getByText('Delivered')).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: 'Broken service' }).getByText('Dead letter')).toBeVisible({ timeout: 20_000 });
@@ -577,6 +626,32 @@ test.describe('signed in', () => {
     await page.getByRole('row').filter({ hasText: 'Order service' }).click();
     await detail.getByRole('button', { name: 'Request' }).first().click();
     await expect(detail.getByText('X-Wrongendpoint-Delivery-Id')).toBeVisible();
+  });
+
+  test('a dead ordered delivery offers a reviewed replay', async ({ page, request }) => {
+    const me = await (await page.request.get('/api/v1/auth/me')).json();
+    const headers = { 'X-WrongEndpoint-Workspace': me.workspaces[0].id };
+    const endpoint = await page.request.post('/api/v1/endpoints', { headers, data: { name: 'Ordered replay source' } });
+    expect(endpoint.status()).toBe(201);
+    const ep = await endpoint.json();
+    const receiver = await page.request.post('/api/v1/destinations', { headers, data: {
+      name: 'Ordered receiver', url: `${state.mockUrl}/broken`, retry_policy: { max_attempts: 1 },
+    } });
+    expect(receiver.status()).toBe(201);
+    const destination = await receiver.json();
+    const route = await page.request.post('/api/v1/routes', { headers, data: {
+      name: 'Ordered replay', endpoint_id: ep.id, destination_ids: [destination.id],
+      gateway: { mode: 'single', ordered: true, key: "'orders'" },
+    } });
+    expect(route.status()).toBe(201);
+    expect((await request.post(ep.url)).status()).toBe(200);
+    await page.goto('/app/deliveries');
+    const row = page.getByRole('row').filter({ hasText: 'Ordered receiver' });
+    await expect(row).toContainText('Dead letter');
+    await row.click();
+    const detail = page.getByLabel('Delivery detail');
+    await expect(detail.getByRole('button', { name: 'Replay', exact: true })).toBeVisible();
+    await expect(detail.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
   });
 
   test('a destination circuit gates delivery and can be disabled', async ({ page, request }) => {
@@ -807,7 +882,7 @@ test.describe('signed in', () => {
     await expect(page.getByTestId('token-secret')).toContainText(/^we_[a-z2-7]{20,}/);
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByTestId('token-secret')).toHaveCount(0);
-    const scopes = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('cell', { name: '9 scopes', exact: true });
+    const scopes = page.getByRole('row').filter({ hasText: 'ci' }).getByRole('cell', { name: '12 scopes', exact: true });
     await expect(scopes).toHaveAttribute('title', /\bconnectors:read\b/);
     await expectAccessible(page, 'tokens');
 

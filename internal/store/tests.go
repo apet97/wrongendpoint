@@ -213,7 +213,7 @@ func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun, po
 	if id == "" {
 		id = ids.New()
 	}
-	return queryOne[api.TestRun](ctx, s.Pool, `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label,capture_policy,response_protected)
+	return queryOne[api.TestRun](ctx, s.DB(ctx), `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label,capture_policy,response_protected)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,$13,$14) RETURNING `+testRunCols,
 		id, ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel, policy, r.ResponseProtected)
 }

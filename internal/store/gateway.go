@@ -210,25 +210,37 @@ func (s *Store) insertAutomationDelivery(ctx context.Context, q DBTX, ws, id, de
 
 func (s *Store) FlushGateway(ctx context.Context) error {
 	owners, err := queryAll[struct{ WorkspaceID, ID string }](ctx, s.DB(ctx), `SELECT workspace_id,id FROM gateway_groups
-		WHERE closed_at IS NULL AND (window_end<=clock_timestamp() OR (mode='batch' AND member_count=member_limit))
+		WHERE closed_at IS NULL AND coalesce(flush_after,'-infinity')<=clock_timestamp()
+		  AND (window_end<=clock_timestamp() OR (mode='batch' AND member_count=member_limit))
 		ORDER BY window_end,id LIMIT 64`)
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for _, owner := range owners {
-		if err := s.Tx(ctx, func(tx pgx.Tx) error {
-			if err := s.checkExecution(ctx, tx); err != nil {
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := s.Tx(attempt, func(tx pgx.Tx) error {
+			if err := s.checkExecution(attempt, tx); err != nil {
 				return err
 			}
-			if err := gatewayLock(ctx, tx, owner.WorkspaceID); err != nil {
+			var locked bool
+			if err := tx.QueryRow(attempt, "SELECT pg_try_advisory_xact_lock(762453,hashtext($1))", owner.WorkspaceID).Scan(&locked); err != nil || !locked {
 				return err
 			}
-			return closeGatewayGroup(ctx, tx, owner.WorkspaceID, owner.ID)
-		}); err != nil {
-			return err
+			return closeGatewayGroup(attempt, tx, owner.WorkspaceID, owner.ID)
+		})
+		cancel()
+		if err != nil {
+			backoff, cancel := context.WithTimeout(ctx, time.Second)
+			_, backoffErr := s.DB(backoff).Exec(backoff, `WITH due AS (
+				SELECT id FROM gateway_groups WHERE workspace_id=$1 AND id=$2 AND closed_at IS NULL FOR NO KEY UPDATE SKIP LOCKED
+			) UPDATE gateway_groups g SET flush_after=clock_timestamp()+interval '5 seconds' FROM due
+			WHERE g.workspace_id=$1 AND g.id=due.id`, owner.WorkspaceID, owner.ID)
+			cancel()
+			failures = append(failures, err, backoffErr)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func closeGatewayGroup(ctx context.Context, tx pgx.Tx, ws, id string) error {
@@ -240,6 +252,15 @@ func closeGatewayGroup(ctx context.Context, tx pgx.Tx, ws, id string) error {
 	}
 	if err != nil {
 		return err
+	}
+	var live bool
+	err = tx.QueryRow(ctx, `SELECT status='pending' AND deadline_at>clock_timestamp()
+		FROM deliveries WHERE workspace_id=$1 AND id=$2 FOR NO KEY UPDATE`, ws, id).Scan(&live)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !live {
+		return finishGatewayGroup(ctx, tx, ws, id, "delivery_expired")
 	}
 	wire := struct {
 		ID          string    `json:"id"`
@@ -262,9 +283,20 @@ func closeGatewayGroup(ctx context.Context, tx pgx.Tx, ws, id string) error {
 			return err
 		}
 		if len(wire.EventIDs) != g.MemberCount {
-			return errors.New("gateway member count mismatch")
+			return finishGatewayGroup(ctx, tx, ws, id, "evidence_unavailable")
 		}
 	}
+	if g.Mode == "count" {
+		var members int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM gateway_dispositions WHERE workspace_id=$1 AND delivery_id=$2
+			AND disposition='admitted'`, ws, id).Scan(&members); err != nil {
+			return err
+		}
+		if members != g.MemberCount {
+			return finishGatewayGroup(ctx, tx, ws, id, "evidence_unavailable")
+		}
+	}
+
 	body, err := json.Marshal(wire)
 	if err != nil {
 		return err
@@ -273,23 +305,81 @@ func closeGatewayGroup(ctx context.Context, tx pgx.Tx, ws, id string) error {
 		WHERE workspace_id=$1 AND id=$2 AND status='pending'`, ws, id, body); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "UPDATE gateway_groups SET closed_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2", ws, id)
+	return finishGatewayGroup(ctx, tx, ws, id, "")
+}
+
+func finishGatewayGroup(ctx context.Context, tx pgx.Tx, ws, id, failure string) error {
+	if failure != "" {
+		if _, err := tx.Exec(ctx, `UPDATE deliveries SET status='dead',completed_at=clock_timestamp(),updated_at=clock_timestamp(),
+			last_error_kind=$3,body_override=NULL WHERE workspace_id=$1 AND id=$2 AND status='pending'`, ws, id, failure); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, "UPDATE gateway_groups SET closed_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2", ws, id)
 	return err
 }
 
 func (s *Store) GatewayDispositions(ctx context.Context, ws, route, event string, p PageParams) (api.Page[api.GatewayDisposition], error) {
 	rows, err := queryAll[api.GatewayDisposition](ctx, s.DB(ctx), `SELECT m.id,m.event_id,m.route_id,m.destination_id,m.revision,m.delivery_id,
-		m.disposition,m.at,coalesce(d.status,'') AS delivery_state
+		m.disposition,m.at,CASE WHEN h.delivery_id IS NOT NULL THEN 'held' ELSE coalesce(d.status,'') END AS delivery_state
 		FROM gateway_dispositions m LEFT JOIN deliveries d ON (d.workspace_id,d.id)=(m.workspace_id,m.delivery_id)
+		LEFT JOIN delivery_upgrade_holds h ON (h.workspace_id,h.delivery_id)=(m.workspace_id,m.delivery_id)
+			AND h.gateway_partition IS NOT NULL AND h.settled_at IS NULL
 		WHERE m.workspace_id=$1 AND ($2::uuid IS NULL OR m.id<$2) AND ($3::uuid IS NULL OR m.route_id=$3)
 		AND ($4::uuid IS NULL OR m.event_id=$4) ORDER BY m.id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(route), nullable(event), p.limit()+1)
 	return page(rows, p.limit(), func(d api.GatewayDisposition) string { return d.ID }), err
 }
 
 func (s *Store) SkipGatewayHold(ctx context.Context, ws, id string) error {
-	return affected(s.DB(ctx).Exec(ctx, `UPDATE deliveries SET status='cancelled',completed_at=clock_timestamp(),
+	tag, err := s.DB(ctx).Exec(ctx, `UPDATE deliveries SET status='cancelled',completed_at=clock_timestamp(),
 		updated_at=clock_timestamp(),last_error_kind='operator_skip',body_override=NULL
-		WHERE workspace_id=$1 AND id=$2 AND trigger='gateway' AND status='held'`, ws, id))
+		WHERE workspace_id=$1 AND id=$2 AND (trigger='gateway' OR gateway_partition IS NOT NULL) AND status='held'`, ws, id)
+	if err != nil || tag.RowsAffected() != 0 {
+		return err
+	}
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE delivery_upgrade_holds SET settled_at=clock_timestamp()
+		WHERE workspace_id=$1 AND delivery_id=$2 AND purged_at IS NOT NULL AND settled_at IS NULL AND gateway_partition IS NOT NULL`, ws, id))
+}
+
+var ErrOrderedWriteStopped = errors.New("the ordered delivery can no longer send")
+
+// GuardOrderedWrite takes the same delivery lock as cancellation and reaping.
+// Hold it until the transport reports its write boundary.
+func (s *Store) GuardOrderedWrite(ctx context.Context, c *ClaimedDelivery, worker, target, method string, local bool) error {
+	q := s.DB(ctx)
+	if err := s.checkExecution(ctx, q); err != nil {
+		return err
+	}
+	var bound, proof string
+	err := q.QueryRow(ctx, `SELECT url,verification_method FROM destinations
+		WHERE workspace_id=$1 AND id=$2 AND dispatch_version=$3 AND NOT paused AND archived_at IS NULL
+		AND ($4=(verification_method='local_enrollment')) AND verification_method<>'operator_test'
+		AND ((NOT $5 AND NOT $4 AND verification_method IN ('','not_required','built_in_sink')) OR
+			destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at)) FOR SHARE`,
+		c.WorkspaceID, c.Dest.ID, c.Dest.DispatchVersion, local, s.requireVerified).Scan(&bound, &proof)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrOrderedWriteStopped
+	}
+	if err != nil {
+		return err
+	}
+	if !destinationResourceAllows(bound, proof, target, method) {
+		return ErrOrderedWriteStopped
+	}
+	var ready int
+	err = q.QueryRow(ctx, `SELECT 1 FROM deliveries d JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id)
+		JOIN events e ON (e.workspace_id,e.id)=(d.workspace_id,d.event_id)
+		WHERE (d.workspace_id,d.id) = ($1,$2) AND d.status='running' AND NOT d.ordered_cancel_requested
+		AND d.gateway_partition IS NOT NULL AND d.lease_owner=$3 AND d.attempt_count=$4 AND d.destination_version=$6
+		AND capture_actor_current(e.workspace_id,e.initiating_actor_kind,e.initiating_actor_id,
+			CASE coalesce(e.execution_root_origin,e.origin) WHEN 'test' THEN 'tests:write' ELSE 'events:write' END)
+		AND a.id=$5 AND a.transmission_reserved_at IS NOT NULL AND a.status='running'
+		AND d.lease_expires_at>clock_timestamp() AND a.lease_expires_at>clock_timestamp()
+		FOR NO KEY UPDATE OF d FOR SHARE OF a`, c.WorkspaceID, c.ID, worker, c.Attempt, c.AttemptID, c.Dest.DispatchVersion).Scan(&ready)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrOrderedWriteStopped
+	}
+	return err
 }
 
 func (s *Store) automationAuthority(ctx context.Context, tx DBTX, c *ClaimedDelivery, charge bool) error {

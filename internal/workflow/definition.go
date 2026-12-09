@@ -38,6 +38,9 @@ func Validate(d api.WorkflowDefinition) error {
 		default:
 			return fmt.Errorf("step %s has an unknown action", step.ID)
 		}
+		if step.Kind == "approval" && step.When != "" {
+			return fmt.Errorf("approval %s cannot have a condition", step.ID)
+		}
 		if step.Kind == "branch" && step.When == "" {
 			return fmt.Errorf("branch %s needs a condition", step.ID)
 		}

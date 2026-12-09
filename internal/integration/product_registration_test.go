@@ -132,7 +132,7 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
-	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeAutomation outbound.Client.Do",
+	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeReserved outbound.Client.Do",
 	"internal/connectors.SendHTTP outbound.Request",
 	"internal/connectors/testfixture.Proxy DialTimeout",
 	"internal/delivery.writePublication outbound.Request", "internal/delivery.writePublication outbound.Client.Do",

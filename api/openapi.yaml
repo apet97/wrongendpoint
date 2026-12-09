@@ -1393,6 +1393,9 @@ components:
         attempt_count:
           format: int64
           type: integer
+        cancel_requested:
+          description: Cancellation is pending settlement of the ordered attempt.
+          type: boolean
         completed_at:
           format: date-time
           type: string
@@ -1410,6 +1413,9 @@ components:
         event_id:
           format: uuid
           type: string
+        gateway_ordered:
+          description: An ordered delivery requires a new reviewed replay after terminal failure.
+          type: boolean
         id:
           format: uuid
           type: string
@@ -1493,6 +1499,9 @@ components:
           type:
             - array
             - "null"
+        cancel_requested:
+          description: Cancellation is pending settlement of the ordered attempt.
+          type: boolean
         completed_at:
           format: date-time
           type: string
@@ -1510,6 +1519,9 @@ components:
         event_id:
           format: uuid
           type: string
+        gateway_ordered:
+          description: An ordered delivery requires a new reviewed replay after terminal failure.
+          type: boolean
         id:
           format: uuid
           type: string
@@ -2469,6 +2481,8 @@ components:
             execution_capacity: Wait for capacity or request a smaller operation.
             forbidden: Ask a workspace owner to review your access.
             fresh_session_required: Sign in again before changing account security.
+            gateway_capacity: Retry the request after the Retry-After interval.
+            gateway_replay_requires_destination: Preview and review a direct-destination replay.
             gone: Select a resource that is still available.
             idempotency_in_progress: Retry the same request after Retry-After.
             idempotency_key_reused: Use a new key for a different request.
@@ -2544,6 +2558,8 @@ components:
             - execution_capacity
             - forbidden
             - fresh_session_required
+            - gateway_capacity
+            - gateway_replay_requires_destination
             - gone
             - idempotency_in_progress
             - idempotency_key_reused
@@ -7725,6 +7741,7 @@ components:
             - cancelled
             - held
             - evidence_unavailable
+            - destination_unavailable
           type: string
         step_id:
           type: string
@@ -9428,6 +9445,9 @@ paths:
                         attempt_count:
                           format: int64
                           type: integer
+                        cancel_requested:
+                          description: Cancellation is pending settlement of the ordered attempt.
+                          type: boolean
                         completed_at:
                           format: date-time
                           type: string
@@ -9445,6 +9465,9 @@ paths:
                         event_id:
                           format: uuid
                           type: string
+                        gateway_ordered:
+                          description: An ordered delivery requires a new reviewed replay after terminal failure.
+                          type: boolean
                         id:
                           format: uuid
                           type: string
@@ -9619,7 +9642,7 @@ paths:
   /deliveries/{id}/cancel:
     post:
       description: |-
-        No further attempts are made. A request that is already in flight cannot be recalled; its outcome is recorded on the attempt but does not change the cancelled state.
+        Stops further attempts. An ordered partition stays blocked until an already claimed attempt settles. A possibly accepted send stays held for review.
 
         Requires workspace role `member` or higher. API tokens need the `deliveries:write` scope.
       operationId: cancel-delivery
@@ -10965,6 +10988,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/SendResult"
           description: OK
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Request rate or gateway admission capacity exceeded. Gateway capacity uses code gateway_capacity.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying the request.
+              schema:
+                type: integer
         default:
           content:
             application/problem+json:
@@ -16415,7 +16449,7 @@ paths:
   /test-cases/{id}/run:
     post:
       description: |-
-        Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI.
+        Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI. An endpoint test that enables trigger_workflow requires Idempotency-Key. Recovery of its saved result requires tests:read and current history access.
 
         Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: run-test-case
@@ -16428,11 +16462,11 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
-        - description: Recovery key for a destination test.
+        - description: Recovery key for a destination test. Required with trigger_workflow.
           in: header
           name: Idempotency-Key
           schema:
-            description: Recovery key for a destination test.
+            description: Recovery key for a destination test. Required with trigger_workflow.
             maxLength: 200
             type: string
       requestBody:

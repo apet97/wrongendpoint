@@ -505,6 +505,8 @@ type RoutePreview struct {
 }
 
 type Delivery struct {
+	GatewayOrdered   bool       `json:"gateway_ordered,omitempty" doc:"An ordered delivery requires a new reviewed replay after terminal failure."`
+	CancelRequested  bool       `json:"cancel_requested,omitempty" doc:"Cancellation is pending settlement of the ordered attempt."`
 	ReleaseOriginal  bool       `json:"release_original,omitempty" doc:"This replay was authorized to release the original capture to its reviewed destination."`
 	ID               string     `json:"id" format:"uuid"`
 	EventID          string     `json:"event_id" format:"uuid"`

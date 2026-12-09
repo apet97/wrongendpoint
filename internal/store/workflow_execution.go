@@ -40,7 +40,7 @@ func (s *Store) PollAutomation(ctx context.Context, log *slog.Logger) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			for _, poll := range []func(context.Context) error{s.FlushGateway, s.ConsumeWorkflowCaptures, s.ConsumeWorkflowSchedules, s.AdvanceWorkflows} {
+			for _, poll := range []func(context.Context) error{s.FlushGateway, s.ExpirePendingAutomation, s.ConsumeWorkflowCaptures, s.ConsumeWorkflowSchedules, s.AdvanceWorkflows} {
 				if err := poll(ctx); err != nil && ctx.Err() == nil {
 					log.Warn("automation progression deferred", "error", err)
 				}
@@ -56,8 +56,11 @@ func (s *Store) AdvanceWorkflows(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failures []error
 	for _, owner := range rows {
-		if err := s.Tx(ctx, func(tx pgx.Tx) error {
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := s.Tx(attempt, func(tx pgx.Tx) error {
+			ctx := attempt
 			if err := s.checkExecution(ctx, tx); err != nil {
 				return err
 			}
@@ -78,11 +81,19 @@ func (s *Store) AdvanceWorkflows(ctx context.Context) error {
 				return err
 			}
 			return s.advanceWorkflow(ctx, tx, owner.WorkspaceID, root, run)
-		}); err != nil {
-			return err
+		})
+		cancel()
+		if err != nil {
+			backoff, cancel := context.WithTimeout(ctx, time.Second)
+			_, backoffErr := s.DB(backoff).Exec(backoff, `WITH due AS (
+				SELECT id FROM workflow_runs WHERE workspace_id=$1 AND id=$2 AND status IN ('running','waiting')
+				AND next_tick<=clock_timestamp() FOR NO KEY UPDATE SKIP LOCKED
+			) UPDATE workflow_runs r SET next_tick=clock_timestamp()+interval '5 seconds' FROM due WHERE r.id=due.id`, owner.WorkspaceID, owner.ID)
+			cancel()
+			failures = append(failures, err, backoffErr)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func (s *Store) advanceWorkflow(ctx context.Context, tx pgx.Tx, ws string, root, run *workflowRunRow) error {
@@ -127,8 +138,13 @@ func (s *Store) advanceWorkflow(ctx context.Context, tx pgx.Tx, ws string, root,
 		if step.Status == "evidence_unavailable" && stop != "cancelled" {
 			stop = "evidence_unavailable"
 		}
-		if stop == "" && (step.Status == "failed" || step.Status == "cancelled") {
-			stop = step.Status
+		if stop == "" {
+			switch step.Status {
+			case "failed", "destination_unavailable":
+				stop = "failed"
+			case "cancelled":
+				stop = "cancelled"
+			}
 		}
 	}
 
@@ -149,7 +165,7 @@ func (s *Store) advanceWorkflow(ctx context.Context, tx pgx.Tx, ws string, root,
 			if settled {
 				return tickWorkflow(ctx, tx, ws, run.ID, "running", now)
 			}
-		case "succeeded", "skipped", "failed", "cancelled", "held", "evidence_unavailable":
+		case "succeeded", "skipped", "failed", "cancelled", "held", "evidence_unavailable", "destination_unavailable":
 		default:
 			if stop != "" {
 				if err := putWorkflowStep(ctx, tx, ws, run.ID, spec.ID, max(1, step.Iteration), "cancelled", nil, nil, nil); err != nil {
@@ -249,7 +265,16 @@ func settleWorkflowStep(ctx context.Context, q DBTX, ws, run string, spec api.Wo
 		if stop == "" {
 			return false, nil
 		}
-		// A claim that races cancellation uses the root authority guard before any wire write.
+		// A worker may already hold the delivery lock while waiting for the
+		// root. Skip that lock here and let the attempt settle against cancellation.
+		result, err := q.Exec(ctx, `WITH pending AS (
+			SELECT id FROM deliveries WHERE workspace_id=$1 AND id=$2 AND trigger='workflow' AND status='pending'
+			FOR NO KEY UPDATE SKIP LOCKED
+		) UPDATE deliveries d SET status='cancelled',completed_at=clock_timestamp(),updated_at=clock_timestamp(),
+			last_error_kind='cancelled',body_override=NULL FROM pending p WHERE d.id=p.id`, ws, *step.DeliveryID)
+		if err != nil || result.RowsAffected() == 0 {
+			return false, err
+		}
 		status = "cancelled"
 	case "running", "waiting":
 		return false, nil
@@ -279,6 +304,10 @@ func (s *Store) startWorkflowStep(ctx context.Context, q DBTX, ws string, root, 
 			return putWorkflowStep(ctx, q, ws, run.ID, spec.ID, iteration+1, "pending", nil, nil, nil)
 		}
 		return nil
+	}
+	// A pre-upgrade conditional approval cannot satisfy downstream edges.
+	if spec.Kind == "approval" && spec.When != "" {
+		return record("failed", nil, nil, nil)
 	}
 	if iteration == 1 && spec.When != "" {
 		expression, err := rules.CompileExpression(spec.When, true)
@@ -310,6 +339,13 @@ func (s *Store) startWorkflowStep(ctx context.Context, q DBTX, ws string, root, 
 		due := now.Add(time.Duration(spec.Seconds) * time.Second)
 		return record("waiting", &due, nil, nil)
 	case "http":
+		revision, err := workflowDestinationRevision(ctx, q, ws, spec.DestinationID)
+		if errors.Is(err, ErrDestinationBinding) || (err == nil && revision != spec.DestinationRev) {
+			return record("destination_unavailable", nil, nil, nil)
+		}
+		if err != nil {
+			return err
+		}
 		id := ids.New()
 		b, err := json.Marshal(struct {
 			RunID     string `json:"run_id"`
@@ -378,20 +414,8 @@ func (s *Store) workflowDeliveryAuthority(ctx context.Context, q DBTX, c *Claime
 	if !ok {
 		return ErrExecutionApproval
 	}
-	var invalid bool
-	err = q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_steps st JOIN workflow_runs r ON (r.workspace_id,r.id)=(st.workspace_id,st.run_id)
-		WHERE r.workspace_id=$1 AND r.root_id=$2 AND st.approval_user_id IS NOT NULL AND
-		(st.approval_expires_at<=clock_timestamp() OR NOT EXISTS(
-			SELECT FROM sessions s JOIN users u ON u.id=s.user_id
-			JOIN memberships m ON m.user_id=u.id JOIN workspaces w ON w.id=m.workspace_id
-			WHERE s.id=st.approval_session_id AND u.id=st.approval_user_id AND u.disabled_at IS NULL
-			AND s.expires_at>clock_timestamp() AND w.id=$1 AND m.role IN ('admin','owner') AND (NOT w.require_mfa OR s.mfa_verified)
-			FOR SHARE OF s,u,m,w)))`, c.WorkspaceID, root.ID).Scan(&invalid)
-	if err != nil {
+	if err := requireWorkflowApprovals(ctx, q, c, root); err != nil {
 		return err
-	}
-	if invalid {
-		return ErrExecutionApproval
 	}
 	if !charge {
 		return nil
@@ -411,6 +435,47 @@ func (s *Store) workflowDeliveryAuthority(ctx context.Context, q DBTX, c *Claime
 	}
 	return s.InsertAudit(ctx, q, AuditRecord{WorkspaceID: c.WorkspaceID, ActorType: root.ActorKind, ActorID: root.ActorID,
 		Action: "workflow.dispatch", TargetType: "workflow_run", TargetID: root.ID, Detail: map[string]any{"delivery_id": c.ID, "attempt": c.Attempt}})
+}
+
+// Follow dependencies through the pinned graph, including the parent step
+// that launched each subflow. The caller holds the root lock through dispatch.
+func requireWorkflowApprovals(ctx context.Context, q DBTX, c *ClaimedDelivery, root *workflowRunRow) error {
+	var invalid bool
+	err := q.QueryRow(ctx, `WITH RECURSIVE required(run_id,step_id) AS (
+		SELECT st.run_id,st.step_id FROM workflow_steps st WHERE st.workspace_id=$1 AND st.delivery_id=$2
+		UNION
+		SELECT edge.run_id,edge.step_id FROM required d
+		JOIN workflow_runs r ON (r.workspace_id,r.id)=($1,d.run_id)
+		JOIN workflow_versions v ON (v.workspace_id,v.workflow_id,v.revision)=(r.workspace_id,r.workflow_id,r.revision)
+		CROSS JOIN LATERAL (
+			SELECT d.run_id,jsonb_array_elements_text(spec->'after') FROM jsonb_array_elements(v.steps) spec WHERE spec->>'id'=d.step_id
+			UNION ALL
+			SELECT p.run_id,p.step_id FROM workflow_steps p WHERE (p.workspace_id,p.run_id,p.child_id)=($1,r.parent_id,r.id)
+		) edge(run_id,step_id)
+	)
+	SELECT EXISTS(
+		SELECT FROM required d JOIN workflow_runs r ON (r.workspace_id,r.id)=($1,d.run_id)
+		JOIN workflow_versions v ON (v.workspace_id,v.workflow_id,v.revision)=(r.workspace_id,r.workflow_id,r.revision)
+		CROSS JOIN LATERAL jsonb_array_elements(v.steps) spec
+		WHERE spec->>'id'=d.step_id AND spec->>'kind'='approval'
+		AND NOT EXISTS (
+			SELECT FROM workflow_steps st JOIN sessions s ON s.id=st.approval_session_id
+			JOIN users u ON u.id=st.approval_user_id AND u.id=s.user_id
+			JOIN memberships m ON (m.workspace_id,m.user_id)=($1,u.id)
+			JOIN workspaces w ON w.id=m.workspace_id
+			WHERE (st.workspace_id,st.run_id,st.step_id)=($1,d.run_id,d.step_id)
+			AND st.status='succeeded' AND st.approval_expires_at>clock_timestamp()
+			AND u.id<>$3 AND u.disabled_at IS NULL AND s.expires_at>clock_timestamp()
+			AND m.role IN ('admin','owner') AND (NOT w.require_mfa OR s.mfa_verified)
+			AND NOT EXISTS(SELECT FROM workflow_capture_starts c WHERE (c.workspace_id,c.run_id)=($1,$4)
+				AND c.eligibility='internal' AND (c.initiator_user_id IS NULL OR c.initiator_user_id=u.id))
+			FOR SHARE OF s,u,m,w
+		)
+	)`, c.WorkspaceID, c.ID, root.ActorUserID, root.ID).Scan(&invalid)
+	if err == nil && invalid {
+		return ErrExecutionApproval
+	}
+	return err
 }
 
 func chargeCaptureWorkflowRoot(ctx context.Context, q DBTX, ws, event string) error {

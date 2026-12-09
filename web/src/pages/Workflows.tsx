@@ -91,12 +91,12 @@ function Editor({ workflow, close }: { workflow?: Workflow; close: () => void })
             }} />}</Field>
             <Field label="Action">{id => <select id={id} className="select" value={step.kind}
               onChange={e => patch(i, { kind: e.target.value as Step['kind'], seconds: e.target.value === 'delay' ? 1 : undefined,
-                repeat: undefined, destination_id: undefined, workflow_id: undefined, revision: undefined })}>
+                when: e.target.value === 'approval' ? undefined : step.when, repeat: undefined, destination_id: undefined, workflow_id: undefined, revision: undefined })}>
               {Object.entries(kindNames).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
             </select>}</Field>
-            <Field label="Condition (CEL)" hint="Use body for manual input and params for dependency status.">
+            {step.kind !== 'approval' && <Field label="Condition (CEL)" hint="Use body for manual input and params for dependency status.">
               {id => <input id={id} className="input mono" value={step.when ?? ''} onChange={e => patch(i, { when: e.target.value })} />}
-            </Field>
+            </Field>}
             {step.kind === 'delay' && <Field label="Delay (seconds)">{id => <input id={id} className="input" type="number" min={1} max={3600}
               value={step.seconds ?? 1} onChange={e => patch(i, { seconds: Number(e.target.value) })} />}</Field>}
             {(step.kind === 'http' || step.kind === 'delay') && <Field label="Iterations">{id => <input id={id} className="input" type="number" min={1} max={8}
@@ -195,12 +195,13 @@ function RunHistory({ workflow, selected }: { workflow: Workflow; selected?: str
     try { await action(); invalidate('/workflow-runs', '/workflows'); } catch (error) { toastError(error); }
   };
   const data = run.data;
+  const active = data?.status === 'running' || data?.status === 'waiting';
   let detail: ReactNode;
   if (selected) detail = run.isPending ? <Loading /> : run.isError ? <ErrorState error={run.error} /> : data && <section className="panel pad col gap-12">
     <div className="row gap-8" style={{ flexWrap: 'wrap' }}><h3 className="grow">Run {data.id.slice(-8)}</h3>
       <span>{data.status.replaceAll('_', ' ')}</span>
       {data.event_id && <Link className="link" to={`/app/events/${data.event_id}`}>Capture</Link>}
-      {atLeast(ws, 'admin') && (data.status === 'running' || data.status === 'waiting') &&
+      {atLeast(ws, 'admin') && active &&
         <button className="btn" onClick={() => void mutate(async () => {
           if (await confirm({ title: 'Cancel run?', body: 'This stops future steps. A request already dispatched may still settle.', label: 'Cancel run', danger: true }))
             await call('post', '/workflow-runs/{id}/cancel', { path: { id: data.id } });
@@ -208,13 +209,13 @@ function RunHistory({ workflow, selected }: { workflow: Workflow; selected?: str
     </div>
     <div style={{ overflowX: 'auto' }}><table className="table">
       <thead><tr><th>Step</th><th>Iteration</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
-      <tbody>{data.steps?.map(s => <tr key={`${s.step_id}:${s.iteration}`}><td>{s.step_id}</td><td>{s.iteration}</td><td>{s.status}
+      <tbody>{data.steps?.map(s => <tr key={`${s.step_id}:${s.iteration}`}><td>{s.step_id}</td><td>{s.iteration}</td><td>{s.status.replaceAll('_', ' ')}
         {s.ready_at && <> · {new Date(s.ready_at).toLocaleTimeString()}</>}</td><td>
         {s.child_id && <button className="btn sm" onClick={() => void mutate(async () => {
           const child = await call('get', '/workflow-runs/{id}', { path: { id: s.child_id! } });
           navigate(`/app/workflows/${child.workflow_id}/${child.id}`);
         })}>Open subflow</button>}
-        {atLeast(ws, 'admin') && (s.status === 'blocked' || s.approval_expires_at) &&
+        {atLeast(ws, 'admin') && active && (s.status === 'blocked' || (s.approval_expires_at && Date.parse(s.approval_expires_at) > Date.now())) &&
           <button className="btn sm" onClick={() => void mutate(() => call('post', '/workflow-runs/{id}/steps/{step}/approval',
             { path: { id: data.id, step: s.step_id }, body: { revoke: s.status !== 'blocked' } }))}>
             {s.status === 'blocked' ? 'Approve' : 'Revoke approval'}

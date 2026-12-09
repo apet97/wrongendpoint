@@ -60,6 +60,37 @@ func (e *Engine) executeAutomation(ctx context.Context, c *store.ClaimedDelivery
 
 func (e *Engine) writeAutomation(ctx context.Context, c *store.ClaimedDelivery, prepared func(), headers [][2]string) (store.AttemptOutcome, error) {
 	o := store.AttemptOutcome{Status: "failed", NextStatus: "cancelled", ErrorKind: "config", ProtectedRequest: true}
+	response, wireErr, started := e.writeReserved(ctx, c, prepared, outbound.Request{Method: http.MethodPost, URL: c.Dest.URL,
+		Headers: headers, Body: c.BodyOverride, Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: 1},
+		func(ctx context.Context) error { return e.store.GuardAutomationWrite(ctx, c, e.cfg.WorkerID) })
+	if !started {
+		if errors.Is(wireErr, store.ErrExecutionApproval) || errors.Is(wireErr, store.ErrDestinationBinding) {
+			return o, nil
+		}
+		return o, wireErr
+	}
+	o = receiverOutcome(response, wireErr, true)
+	o.PublisherDispatched = true
+	if c.ReceiverDedup && wireErr == nil && (response.Status == 429 || response.Status == 503) {
+		now := time.Now()
+		var requested time.Duration
+		for _, header := range response.Headers {
+			if http.CanonicalHeaderKey(header[0]) == "Retry-After" {
+				requested, _ = RetryAfter(header[1], now)
+				break
+			}
+		}
+		decision := Decide(c.Dest.RetryPolicy, c.Attempt, c.MaxAttempts, c.DeadlineAt, now, response.Status, "", requested, 0.5)
+		if decision.NextStatus == "pending" {
+			o.NextStatus, o.NextAttemptAt = decision.NextStatus, decision.NextAt
+		}
+	}
+	return o, nil
+}
+
+// Keep the guard transaction alive through the physical write, then release
+// its locks while the worker waits for the receiver's response.
+func (e *Engine) writeReserved(ctx context.Context, c *store.ClaimedDelivery, prepared func(), req outbound.Request, guard func(context.Context) error) (*outbound.Response, error, bool) {
 	wireCtx, cancel := context.WithDeadline(ctx, c.LeaseExpiresAt)
 	defer cancel()
 	type wireResult struct {
@@ -68,50 +99,30 @@ func (e *Engine) writeAutomation(ctx context.Context, c *store.ClaimedDelivery, 
 	}
 	var done chan wireResult
 	err := e.store.Atomic(wireCtx, func(ctx context.Context) error {
-		if err := e.store.GuardAutomationWrite(ctx, c, e.cfg.WorkerID); err != nil {
+		if err := guard(ctx); err != nil {
 			return err
 		}
 		if !time.Now().Before(c.SendBy) {
 			return store.ErrDestinationBinding
 		}
 		written := make(chan struct{})
-		release := sync.OnceFunc(func() { close(written) })
+		req.WriteFinished = sync.OnceFunc(func() { close(written) })
 		done = make(chan wireResult, 1)
 		go func() {
-			defer release()
-			r, err := e.client.Do(wireCtx, outbound.Request{Method: http.MethodPost, URL: c.Dest.URL, Headers: headers, Body: c.BodyOverride,
-				Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: 1, WriteFinished: release})
-			done <- wireResult{r, err}
+			defer req.WriteFinished()
+			response, err := e.client.Do(wireCtx, req)
+			done <- wireResult{response, err}
 		}()
 		<-written
 		return nil
 	})
 	prepared()
 	if done == nil {
-		if errors.Is(err, store.ErrExecutionApproval) || errors.Is(err, store.ErrDestinationBinding) {
-			return o, nil
-		}
-		return o, err
+		return nil, err, false
 	}
 	if err != nil {
 		cancel()
 	}
 	result := <-done
-	o = receiverOutcome(result.response, result.err, true)
-	o.PublisherDispatched = true
-	if c.ReceiverDedup && result.err == nil && (result.response.Status == 429 || result.response.Status == 503) {
-		now := time.Now()
-		var requested time.Duration
-		for _, header := range result.response.Headers {
-			if http.CanonicalHeaderKey(header[0]) == "Retry-After" {
-				requested, _ = RetryAfter(header[1], now)
-				break
-			}
-		}
-		decision := Decide(c.Dest.RetryPolicy, c.Attempt, c.MaxAttempts, c.DeadlineAt, now, result.response.Status, "", requested, 0.5)
-		if decision.NextStatus == "pending" {
-			o.NextStatus, o.NextAttemptAt = decision.NextStatus, decision.NextAt
-		}
-	}
-	return o, nil
+	return result.response, result.err, true
 }

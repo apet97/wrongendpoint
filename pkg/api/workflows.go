@@ -49,7 +49,7 @@ type WorkflowStepRun struct {
 	ApprovalExpiresAt *time.Time `json:"approval_expires_at,omitempty"`
 	StepID            string     `json:"step_id"`
 	Iteration         int        `json:"iteration"`
-	Status            string     `json:"status" enum:"pending,waiting,blocked,running,succeeded,skipped,failed,cancelled,held,evidence_unavailable"`
+	Status            string     `json:"status" enum:"pending,waiting,blocked,running,succeeded,skipped,failed,cancelled,held,evidence_unavailable,destination_unavailable"`
 	ReadyAt           *time.Time `json:"ready_at,omitempty"`
 	DeliveryID        *string    `json:"delivery_id,omitempty" format:"uuid"`
 	ChildID           *string    `json:"child_id,omitempty" format:"uuid"`

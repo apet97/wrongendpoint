@@ -366,7 +366,9 @@ func TestStoredKeyTriggerAuthority(t *testing.T) {
 		t.Fatal("second API accepted expired generation")
 	}
 	eligible := f.c.Post("/tokens", map[string]any{"name": "permitted internal", "scopes": []string{"tests:write", "endpoint-secrets:sign", "workflows:trigger-internal"}}).Want(201).Str("secret")
-	other.NewClient().WithToken(eligible).Post("/test-cases/"+tc+"/run", map[string]any{"trigger_workflow": true}).Want(200)
+	internal := other.NewClient().WithToken(eligible)
+	internal.Headers = map[string]string{"Idempotency-Key": "authorized-saved-workflow"}
+	internal.Post("/test-cases/"+tc+"/run", map[string]any{"trigger_workflow": true}).Want(200)
 	if countRows(f, "SELECT count(*) FROM workflow_capture_starts") != 1 || countRows(f, "SELECT count(*) FROM workflow_capture_starts WHERE eligibility='internal'") != 1 {
 		t.Fatal("internal grant or diagnostic isolation was not committed")
 	}

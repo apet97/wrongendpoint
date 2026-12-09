@@ -20,8 +20,14 @@ test('two saved requests run with a shared authentication profile', async ({ pag
   const identity = await page.request.get('/api/v1/auth/me');
   expect(identity.status()).toBe(200);
   const who = await identity.json();
-  expect(who.workspaces).toHaveLength(1);
-  const headers = { 'X-WrongEndpoint-Workspace': who.workspaces[0].id };
+  const workspaces = who.workspaces.filter((workspace: { name: string }) =>
+    workspace.name === 'Acme' || workspace.name === 'HTTP Client Fixture',
+  );
+  expect(workspaces).toHaveLength(1);
+  const [workspace] = workspaces;
+  expect(workspace.role).toBe('owner');
+  await expect(page.getByRole('button', { name: workspace.name, exact: true })).toBeVisible();
+  const headers = { 'X-WrongEndpoint-Workspace': workspace.id };
   const post = async (path: string, data: object, status = 201) => {
     const response = await page.request.post(`/api/v1${path}`, { headers, data });
     expect(response.status()).toBe(status);

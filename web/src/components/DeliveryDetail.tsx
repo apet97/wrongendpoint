@@ -85,7 +85,8 @@ export function DeliveryActions({ delivery, canWrite, onReplay }: { delivery: De
   const act = async (verb: 'retry' | 'cancel') => {
     try {
       await call('post', verb === 'retry' ? '/deliveries/{id}/retry' : '/deliveries/{id}/cancel', { path: { id: delivery.id } });
-      toast(verb === 'retry' ? 'The delivery was queued again.' : 'The delivery was cancelled.');
+      toast(verb === 'retry' ? 'The delivery was queued again.' :
+        delivery.gateway_ordered && delivery.status === 'running' ? 'Cancellation requested.' : 'The delivery was cancelled.');
       invalidate('/deliveries', '/metrics', '/destinations');
     } catch (err) {
       toastError(err);
@@ -94,17 +95,17 @@ export function DeliveryActions({ delivery, canWrite, onReplay }: { delivery: De
   if (!canWrite) return null;
   return (
     <>
-      {(delivery.status === 'dead' || delivery.status === 'cancelled') && (
+      {!delivery.gateway_ordered && (delivery.status === 'dead' || delivery.status === 'cancelled') && (
         <button className="btn sm" onClick={() => void act('retry')} title="Continue this delivery with new attempts">
           <RotateCw /> Retry
         </button>
       )}
-      {(delivery.status === 'pending' || delivery.status === 'running') && (
+      {!delivery.cancel_requested && (delivery.status === 'pending' || delivery.status === 'running') && (
         <button className="btn sm" onClick={() => void act('cancel')}>
           <Ban /> Cancel
         </button>
       )}
-      {onReplay && delivery.status !== 'held' && (
+      {onReplay && delivery.status !== 'held' && !(delivery.gateway_ordered && delivery.status === 'running') && (
         <button className="btn sm" onClick={() => onReplay(delivery.id)} title="Send again as a new delivery">
           <Send /> Replay
         </button>

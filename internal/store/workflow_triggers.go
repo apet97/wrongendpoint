@@ -38,27 +38,27 @@ func (s *Store) queueWorkflowCaptures(ctx context.Context, q DBTX, e *EventRow) 
 	} else if err != nil {
 		return err
 	}
-	initKind, initID, initOrigin, key := "", "", "", ""
+	initKind, initID, initOrigin, initUser, key := "", "", "", "", ""
 	var generation *int64
 	if eligibility == "signed" {
 		key = e.Verification.MatchedSecretID
 		generation = &e.Verification.MatchedSecretGeneration
 	} else if eligibility == "internal" {
-		initKind, initID, initOrigin = e.ActorKind, e.ActorID, e.Origin
+		initKind, initID, initOrigin, initUser = e.ActorKind, e.ActorID, e.Origin, e.ActorUserID
 	}
 	// Use PG UUID generation to allocate a stable run identity for each
 	// consumer. The surrounding capture transaction owns the eligibility.
 	_, err := q.Exec(ctx, `INSERT INTO workflow_capture_starts(workspace_id,event_id,workflow_id,revision,trigger_revision,
-		endpoint_id,eligibility,signature_policy,key_id,key_generation,initiator_kind,initiator_id,initiator_origin,
+		endpoint_id,eligibility,signature_policy,key_id,key_generation,initiator_kind,initiator_id,initiator_origin,initiator_user_id,
 		actor_kind,actor_id,actor_user_id,generation,run_id)
-		SELECT t.workspace_id,$3,t.workflow_id,w.revision,t.revision,t.endpoint_id,$4,e.verification,$5,$6,$7,$8,$9,
+		SELECT t.workspace_id,$3,t.workflow_id,w.revision,t.revision,t.endpoint_id,$4,e.verification,$5,$6,$7,$8,$9,$10,
 			t.actor_kind,t.actor_id,t.actor_user_id,coalesce(cut.generation,cut.bootstrap_generation),gen_random_uuid()
 		FROM workflow_triggers t JOIN workflows w ON (w.workspace_id,w.id)=(t.workspace_id,t.workflow_id)
 		JOIN endpoints e ON (e.workspace_id,e.id)=(t.workspace_id,t.endpoint_id) CROSS JOIN execution_cutover cut
 		WHERE t.workspace_id=$1 AND t.endpoint_id=$2 AND t.enabled AND
-		($4='signed' OR ($4='unsigned' AND t.allow_unsigned) OR ($4='internal' AND t.allow_internal AND
+		($4='signed' OR ($4='unsigned' AND t.allow_unsigned) OR ($4='internal' AND t.allow_internal AND $10::uuid IS NOT NULL AND
 		  capture_actor_current(t.workspace_id,$7,$8,'workflows:trigger-internal')))`,
-		e.WorkspaceID, e.EndpointID, e.ID, eligibility, nullable(key), generation, nullable(initKind), nullable(initID), nullable(initOrigin))
+		e.WorkspaceID, e.EndpointID, e.ID, eligibility, nullable(key), generation, nullable(initKind), nullable(initID), nullable(initOrigin), nullable(initUser))
 	return err
 }
 
@@ -69,11 +69,11 @@ func workflowCaptureCurrent(ctx context.Context, q DBTX, ws, id string) (bool, e
 		JOIN endpoints e ON (e.workspace_id,e.id)=(c.workspace_id,c.endpoint_id) CROSS JOIN execution_cutover cut
 		WHERE c.generation=coalesce(cut.generation,cut.bootstrap_generation) AND c.workspace_id=$1 AND c.run_id=$2 AND t.enabled AND NOT e.paused AND e.archived_at IS NULL
 		AND coalesce(e.expires_at,'infinity')>clock_timestamp() AND e.verification IS NOT DISTINCT FROM c.signature_policy
-		AND (c.eligibility='unsigned' AND t.allow_unsigned OR c.eligibility='internal' AND t.allow_internal
+		AND (c.eligibility='unsigned' AND t.allow_unsigned OR c.eligibility='internal' AND t.allow_internal AND c.initiator_user_id IS NOT NULL
 			AND capture_actor_current(c.workspace_id,c.initiator_kind,c.initiator_id,'workflows:trigger-internal')
 			AND capture_actor_current(c.workspace_id,c.initiator_kind,c.initiator_id,CASE c.initiator_origin WHEN 'api' THEN 'events:write' ELSE 'tests:write' END)
 			AND (c.initiator_kind='user' OR EXISTS(SELECT FROM api_tokens tok WHERE (tok.workspace_id,tok.id)=(c.workspace_id,c.initiator_id)
-				AND NOT tok.approval_required AND tok.revoked_at IS NULL AND coalesce(tok.expires_at,'infinity')>clock_timestamp() FOR SHARE OF tok))
+				AND tok.user_id=c.initiator_user_id AND NOT tok.approval_required AND tok.revoked_at IS NULL AND coalesce(tok.expires_at,'infinity')>clock_timestamp() FOR SHARE OF tok))
 			OR c.eligibility='signed' AND EXISTS(
 				SELECT FROM endpoint_secrets k WHERE (k.workspace_id,k.endpoint_id,k.id,k.generation)=
 					(c.workspace_id,c.endpoint_id,c.key_id,c.key_generation) AND k.use_class='verification_only'
@@ -180,7 +180,7 @@ func (s *Store) ConsumeWorkflowSchedules(ctx context.Context) error {
 		interval := time.Duration(row.Every) * time.Second
 		missed := row.Now.Sub(row.NextAt) / interval
 		occurrence := row.NextAt.Add(missed * interval)
-		if ok && (row.Misfire == "once" || (missed == 0 && row.Now.Sub(occurrence) < 30*time.Second)) {
+		if ok && (row.Misfire == "once" || row.Now.Sub(occurrence) <= 30*time.Second) {
 			if err := featureLock(ctx, tx, row.WorkspaceID); err != nil {
 				return err
 			}

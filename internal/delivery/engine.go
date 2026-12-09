@@ -288,6 +288,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 	start := time.Now()
 	o := store.AttemptOutcome{Status: "failed", ProtectedRequest: c.OriginalReplay || c.Auth.Type != "none"}
 	var retryAfter time.Duration
+	var ambiguousOrderedWrite bool
 	status := 0
 
 	fail := func(kind, msg string) {
@@ -398,7 +399,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			reserved, err = e.store.ReserveRenderedDeliveryTransmission(reserveCtx, c, e.cfg.WorkerID, o.ProtectedRequest, req.URL, req.Method)
 		}
 		cancelReserve()
-		if errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrRootBudget) || errors.Is(err, store.ErrDestinationBinding) || errors.Is(err, store.ErrExecutionApproval) {
+		if errors.Is(err, store.ErrOrderedWriteStopped) || errors.Is(err, store.ErrReturnDenied) || errors.Is(err, store.ErrRootBudget) || errors.Is(err, store.ErrDestinationBinding) || errors.Is(err, store.ErrExecutionApproval) {
 			fail("config", err.Error())
 			break
 		}
@@ -411,16 +412,37 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			// have changed. Let the claim/reaper lifecycle handle either.
 			return
 		}
-		prepared()
-		requestCtx, cancel := context.WithDeadline(ctx, c.SendBy.Add(time.Duration(c.Dest.TimeoutMs)*time.Millisecond))
-		resp, err := e.client.Do(requestCtx, outbound.Request{
+		wire := outbound.Request{
 			Method: req.Method, URL: req.URL, Headers: send, Body: req.Body,
 			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: e.cfg.ResponseCapture, ReturnEnvelope: envelope,
-		})
-		cancel()
+		}
+		var resp *outbound.Response
+		if c.GatewayOrdered {
+			if e.cfg.AfterAutomationReservation != nil {
+				e.cfg.AfterAutomationReservation(ctx, c)
+			}
+			var started bool
+			resp, err, started = e.writeReserved(ctx, c, prepared, wire, func(ctx context.Context) error {
+				return e.store.GuardOrderedWrite(ctx, c, e.cfg.WorkerID, req.URL, req.Method, envelope != "")
+			})
+			if err != nil && !started {
+				fail("config", "the ordered delivery could not begin its write")
+				break
+			}
+		} else {
+			prepared()
+			requestCtx, cancel := context.WithDeadline(ctx, c.LeaseExpiresAt)
+			resp, err = e.client.Do(requestCtx, wire)
+			cancel()
+		}
 		if err != nil {
 			var oe *outbound.Error
+			ambiguousOrderedWrite = c.GatewayOrdered
 			if errors.As(err, &oe) {
+				switch oe.Kind {
+				case outbound.KindBlocked, outbound.KindInvalidURL, outbound.KindDNS:
+					ambiguousOrderedWrite = false
+				}
 				fail(oe.Kind, oe.Err.Error())
 				if oe.Kind == outbound.KindBlocked {
 					metrics.OutboundBlocked.Inc()
@@ -460,6 +482,10 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 	if o.Status == "succeeded" {
 		d = Decision{NextStatus: "succeeded"}
 	}
+	if ambiguousOrderedWrite {
+		d = Decision{NextStatus: "held"}
+		o.ErrorKind = "ambiguous"
+	}
 	o.NextStatus, o.NextAttemptAt = d.NextStatus, d.NextAt
 	if d.NextStatus == "dead" && d.Reason != "" {
 		o.ErrorMessage += " (" + d.Reason + ")"
@@ -493,6 +519,9 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 	lvl := slog.LevelDebug
 	if o.Status != "succeeded" {
 		lvl = slog.LevelInfo
+	}
+	if c.CancelledAtSettlement {
+		d.NextStatus = "cancelled"
 	}
 	if o.ProtectedRequest {
 		status = 0

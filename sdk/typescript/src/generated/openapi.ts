@@ -694,7 +694,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel a pending or running delivery
-         * @description No further attempts are made. A request that is already in flight cannot be recalled; its outcome is recorded on the attempt but does not change the cancelled state.
+         * @description Stops further attempts. An ordered partition stays blocked until an already claimed attempt settles. A possibly accepted send stays held for review.
          *
          *     Requires workspace role `member` or higher. API tokens need the `deliveries:write` scope.
          */
@@ -3105,7 +3105,7 @@ export interface paths {
         put?: never;
         /**
          * Run a test case
-         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI.
+         * @description Endpoint and mock targets are exercised in-process through the real ingest or mock pipeline. Destination targets are requested through the outbound network policy and require a verified destination. Responses to credential-bearing destination requests are protected and their assertions are skipped. Reusing a destination test's Idempotency-Key recovers the owner's saved result with tests:read and applicable history grants. The owner receives only the receiver operation if the result is missing or they lack tests:read. Tests with a url target run only from the CLI. An endpoint test that enables trigger_workflow requires Idempotency-Key. Recovery of its saved result requires tests:read and current history access.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */
@@ -4434,6 +4434,8 @@ export interface components {
         Delivery: {
             /** Format: int64 */
             attempt_count: number;
+            /** @description Cancellation is pending settlement of the ordered attempt. */
+            cancel_requested?: boolean;
             /** Format: date-time */
             completed_at?: string;
             /** Format: date-time */
@@ -4445,6 +4447,8 @@ export interface components {
             destination_name: string;
             /** Format: uuid */
             event_id: string;
+            /** @description An ordered delivery requires a new reviewed replay after terminal failure. */
+            gateway_ordered?: boolean;
             /** Format: uuid */
             id: string;
             last_error: string;
@@ -4484,6 +4488,8 @@ export interface components {
             /** Format: int64 */
             attempt_count: number;
             attempts: components["schemas"]["Attempt"][] | null;
+            /** @description Cancellation is pending settlement of the ordered attempt. */
+            cancel_requested?: boolean;
             /** Format: date-time */
             completed_at?: string;
             /** Format: date-time */
@@ -4495,6 +4501,8 @@ export interface components {
             destination_name: string;
             /** Format: uuid */
             event_id: string;
+            /** @description An ordered delivery requires a new reviewed replay after terminal failure. */
+            gateway_ordered?: boolean;
             /** Format: uuid */
             id: string;
             last_error: string;
@@ -4963,6 +4971,8 @@ export interface components {
              *     execution_capacity: Wait for capacity or request a smaller operation.
              *     forbidden: Ask a workspace owner to review your access.
              *     fresh_session_required: Sign in again before changing account security.
+             *     gateway_capacity: Retry the request after the Retry-After interval.
+             *     gateway_replay_requires_destination: Preview and review a direct-destination replay.
              *     gone: Select a resource that is still available.
              *     idempotency_in_progress: Retry the same request after Retry-After.
              *     idempotency_key_reused: Use a new key for a different request.
@@ -5014,7 +5024,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "tunnel_lease_expired" | "tunnel_session_active" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gateway_capacity" | "gateway_replay_requires_destination" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "tunnel_lease_expired" | "tunnel_session_active" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -7123,7 +7133,7 @@ export interface components {
             /** Format: date-time */
             ready_at?: string;
             /** @enum {string} */
-            status: "pending" | "waiting" | "blocked" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "held" | "evidence_unavailable";
+            status: "pending" | "waiting" | "blocked" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "held" | "evidence_unavailable" | "destination_unavailable";
             step_id: string;
         };
         WorkflowTrigger: {
@@ -8561,6 +8571,8 @@ export interface operations {
                         items: {
                             /** Format: int64 */
                             attempt_count?: number;
+                            /** @description Cancellation is pending settlement of the ordered attempt. */
+                            cancel_requested?: boolean;
                             /** Format: date-time */
                             completed_at?: string;
                             /** Format: date-time */
@@ -8572,6 +8584,8 @@ export interface operations {
                             destination_name?: string;
                             /** Format: uuid */
                             event_id?: string;
+                            /** @description An ordered delivery requires a new reviewed replay after terminal failure. */
+                            gateway_ordered?: boolean;
                             /** Format: uuid */
                             id?: string;
                             last_error?: string;
@@ -9775,6 +9789,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SendResult"];
+                };
+            };
+            /** @description Request rate or gateway admission capacity exceeded. Gateway capacity uses code gateway_capacity. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before retrying the request. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
                 };
             };
             /** @description Error */
@@ -14288,7 +14313,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Recovery key for a destination test. */
+                /** @description Recovery key for a destination test. Required with trigger_workflow. */
                 "Idempotency-Key"?: string;
             };
             path: {

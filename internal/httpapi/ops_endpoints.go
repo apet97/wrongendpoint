@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
@@ -484,7 +485,7 @@ func (s *Server) registerEndpoints() {
 					return err
 				}
 				if res.ErrorCode != "" {
-					return newError(res.Status, res.ErrorCode, "The endpoint refused the request: "+res.ErrorCode+".")
+					return captureRefusal(res.Status, res.ErrorCode, res.RetryAfter)
 				}
 				result = api.SendResult{EventID: res.EventID, ResponseStatus: res.Status, VerificationStatus: res.Verification,
 					SchemaStatus: res.SchemaStatus, Accepted: res.Accepted, RouteCount: res.RouteCount}
@@ -506,5 +507,19 @@ func (s *Server) registerEndpoints() {
 				return nil, err
 			}
 			return out(result), nil
-		}, maxBody(48<<20), idempotent(), describe("Runs the complete ingest pipeline in-process: verification, schema validation, routing and durable storage. The optional signing block attaches a provider signature so that verification can be tested end to end."))
+		}, maxBody(48<<20), idempotent(), describe("Runs the complete ingest pipeline in-process: verification, schema validation, routing and durable storage. The optional signing block attaches a provider signature so that verification can be tested end to end."), func(op *huma.Operation) {
+			problem := map[string]*huma.MediaType{
+				"application/problem+json": {Schema: &huma.Schema{Ref: "#/components/schemas/Error"}},
+			}
+			op.Responses = map[string]*huma.Response{
+				"default": {Description: "Error", Content: problem},
+				"429": {
+					Description: "Request rate or gateway admission capacity exceeded. Gateway capacity uses code gateway_capacity.",
+					Content:     problem,
+					Headers: map[string]*huma.Header{
+						"Retry-After": {Description: "Seconds to wait before retrying the request.", Schema: &huma.Schema{Type: "integer"}},
+					},
+				},
+			}
+		})
 }

@@ -37,6 +37,7 @@ type EventRow struct {
 	SchemaErrors         []string
 	SealedMeta           []byte
 	SealedDetails        []byte
+	ActorUserID          string
 	ActorKind            string
 	ActorID              string
 	VerificationRevision *int64

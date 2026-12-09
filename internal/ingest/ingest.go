@@ -179,6 +179,7 @@ type Request struct {
 	TLS              bool
 	Origin           string
 	RequestID        string
+	ActorUserID      string
 	ActorKind        string
 	ActorID          string
 	Return           *store.ReturnRequest
@@ -330,7 +331,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return refuse(http.StatusInsufficientStorage, "quota_exceeded", "The workspace storage quota is exhausted. Delete events or raise the quota.")
 	}
 
-	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorKind: req.ActorKind, ActorID: req.ActorID, CaptureToken: token}
+	ev := &store.EventRow{WorkspaceID: c.WorkspaceID, Headers: req.Headers, Body: req.Body, ActorUserID: req.ActorUserID, ActorKind: req.ActorKind, ActorID: req.ActorID, CaptureToken: token}
 	ev.ID = ids.New()
 	ev.Source = "endpoint"
 	ev.EndpointID = &c.ID

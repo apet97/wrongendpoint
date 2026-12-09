@@ -45,6 +45,19 @@ func (s *Store) Workflow(ctx context.Context, ws, id string, revision int64) (*a
 		WHERE w.workspace_id=$1 AND w.id=$2`, ws, id, revision)
 }
 
+func workflowDestinationRevision(ctx context.Context, q DBTX, ws, dest string) (int64, error) {
+	var revision int64
+	err := q.QueryRow(ctx, `SELECT dispatch_version FROM destinations WHERE workspace_id=$1 AND id=$2
+		AND archived_at IS NULL AND auth_type='none' AND position('?' in url)=0
+		AND verification_method NOT IN ('local_enrollment','operator_test')
+		AND destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at)
+		FOR SHARE`, ws, dest).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrDestinationBinding
+	}
+	return revision, err
+}
+
 func (s *Store) SaveWorkflow(ctx context.Context, ws, id string, prior int64, definition api.WorkflowDefinition) (*api.Workflow, error) {
 	q := s.DB(ctx)
 	if err := featureLock(ctx, q, ws); err != nil {
@@ -53,17 +66,11 @@ func (s *Store) SaveWorkflow(ctx context.Context, ws, id string, prior int64, de
 	for i, step := range definition.Steps {
 		switch step.Kind {
 		case "http":
-			err := q.QueryRow(ctx, `SELECT dispatch_version FROM destinations WHERE workspace_id=$1 AND id=$2
-				AND archived_at IS NULL AND auth_type='none' AND position('?' in url)=0
-				AND verification_method NOT IN ('local_enrollment','operator_test')
-				AND destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at)
-				FOR SHARE`, ws, step.DestinationID).Scan(&definition.Steps[i].DestinationRev)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, ErrDestinationBinding
-			}
+			revision, err := workflowDestinationRevision(ctx, q, ws, step.DestinationID)
 			if err != nil {
 				return nil, err
 			}
+			definition.Steps[i].DestinationRev = revision
 		case "subflow":
 			if _, err := s.Workflow(ctx, ws, step.WorkflowID, step.Revision); err != nil {
 				return nil, err
@@ -257,7 +264,27 @@ func (s *Store) ApproveWorkflow(ctx context.Context, ws, id, step string, a Work
 	if err != nil {
 		return err
 	}
-	if root.ActorUserID == a.UserID || root.CancelRequested || root.CompletedAt != nil {
+	if root.ActorUserID == a.UserID || root.CancelRequested || (root.Status != "running" && root.Status != "waiting") {
+		return ErrExecutionApproval
+	}
+	if root.Source == "capture" {
+		var independent bool
+		err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_capture_starts
+			WHERE workspace_id=$1 AND run_id=$2 AND (eligibility<>'internal' OR initiator_user_id<>$3))`, ws, root.ID, a.UserID).Scan(&independent)
+		if err != nil {
+			return err
+		}
+		if !independent {
+			return ErrExecutionApproval
+		}
+	}
+	var active bool
+	err = q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_runs WHERE workspace_id=$1 AND id=$2
+		AND status IN ('running','waiting') AND NOT cancel_requested)`, ws, id).Scan(&active)
+	if err != nil {
+		return err
+	}
+	if !active {
 		return ErrExecutionApproval
 	}
 	ok, err := workflowActorCurrent(ctx, q, ws, a, true, "workflows:approve")
@@ -269,7 +296,7 @@ func (s *Store) ApproveWorkflow(ctx context.Context, ws, id, step string, a Work
 	}
 	if revoke {
 		return affected(q.Exec(ctx, `UPDATE workflow_steps SET approval_expires_at=clock_timestamp()
-			WHERE workspace_id=$1 AND run_id=$2 AND step_id=$3 AND approval_user_id IS NOT NULL`, ws, id, step))
+			WHERE workspace_id=$1 AND run_id=$2 AND step_id=$3 AND approval_expires_at>clock_timestamp()`, ws, id, step))
 	}
 	if err := affected(q.Exec(ctx, `UPDATE workflow_steps SET status='succeeded',approval_user_id=$4,approval_session_id=$5,
 		approval_expires_at=clock_timestamp()+interval '1 hour'
