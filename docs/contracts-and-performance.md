@@ -104,9 +104,11 @@ rate with a burst of two. An approved retry has up to an additional 500 ms
 after the original dispatch window to obtain capacity. Transport ambiguity
 is held and never triggers an implicit retry. Cancellation
 stops future dispatch and records observed in-flight outcomes. The shared
-lease protects the shared, load-grant and stage capacity while an ambiguous
-receiver may still be running, including across consecutive runs. The dispatch
-gate applies the stage cap in force at the moment of dispatch to both new
+lease protects shared, load-grant and stage capacity while an ambiguous
+receiver may still be running, including across consecutive runs. A timeout
+or cancellation after a partial response retains its measured outcome and
+the attempt lease. Reaching the response size limit also retains the lease.
+The dispatch gate applies the stage cap in force at dispatch to both new
 requests and retries. The final stage cap covers trailing dispatch within an
 allowed window.
 

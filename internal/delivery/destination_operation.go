@@ -67,6 +67,8 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 	var written atomic.Bool
 	if start.Scope == "performance:load" {
 		req.RequestWritten = func() { written.Store(true) }
+		// Preserve the transport error even when response bytes have arrived.
+		req.CapturePartial = true
 	}
 	sendBy := claim.SendBy
 	if !start.DispatchDeadline.IsZero() && start.DispatchDeadline.Before(sendBy) {
@@ -115,10 +117,15 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 		// Generic delivery diagnostics have different disclosure grants.
 		outcome.ResponseStatus = nil
 	}
-	if start.Scope == "performance:load" && outcome.NextStatus == "held" {
-		// A timed-out or cancelled receiver can still be executing. Keep its
-		// shared concurrency charge through the existing attempt lease.
-		outcome.Status = "lost"
+	if start.Scope == "performance:load" {
+		if resp != nil && resp.Truncated {
+			// Reaching the local read limit does not establish remote completion.
+			outcome.NextStatus, outcome.ErrorKind = "held", "ambiguous"
+		}
+		if outcome.NextStatus == "held" {
+			// Keep shared capacity charged while a receiver may still be executing.
+			outcome.Status = "lost"
+		}
 	}
 	if !started.IsZero() {
 		outcome.Duration = observedAt.Sub(started)

@@ -323,36 +323,63 @@ func checkPercentileSamples(t *testing.T, run api.PerformanceRun) {
 
 func TestPerformanceRegressionCancelKeepsSharedCapacity(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
-	var current, peak, hits atomic.Int32
-	d, _ := verifiedFixtureReceiver(t, f, "/shared", map[string]any{"timeout_ms": 900, "max_concurrency": 2}, func(w http.ResponseWriter, _ *http.Request) {
+	var current, peak, hits, flushed atomic.Int32
+	release := make(chan struct{})
+	defer close(release)
+	d, _ := verifiedFixtureReceiver(t, f, "/shared", map[string]any{"timeout_ms": 3000, "max_concurrency": 2}, func(w http.ResponseWriter, r *http.Request) {
 		active := current.Add(1)
 		for old := peak.Load(); active > old && !peak.CompareAndSwap(old, active); old = peak.Load() {
 		}
 		defer current.Add(-1)
 		hits.Add(1)
-		// The receiver may continue after an HTTP cancellation.
-		time.Sleep(500 * time.Millisecond)
-		w.WriteHeader(204)
+		if r.Header.Get("X-Wrongendpoint-Performance-Request-Id") == "" {
+			w.WriteHeader(204)
+			return
+		}
+		if _, err := w.Write([]byte("partial response")); err != nil {
+			t.Error("receiver could not write its response prefix")
+			return
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error("receiver could not flush its response prefix")
+			return
+		}
+		flushed.Add(1)
+		// Keep both receivers active until after settlement and the competing
+		// producer's attempts, even though the load client's request is gone.
+		<-release
 	})
 	grantPerformance(f, d, "POST", 12, 2)
 	p := profileFrom(f, performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 10, Seconds: 3, Concurrency: 2}))
-	runID := startPerformance(f, p, ids.New())
-	testutil.Eventually(t, 4*time.Second, "two receiver slots are occupied", func() bool { return current.Load() == 2 })
-	f.c.Post("/performance/runs/"+runID+"/cancel", nil).Want(204)
-	// A separately configured proxy producer shares the same constrained
-	// destination and cannot bypass leases left by cancelled requests.
 	route := createProxy(f, api.ProxySettings{DestinationID: d})
 	token := proxyToken(f, "proxy:forward")
+	runID := startPerformance(f, p, ids.New())
+	testutil.Eventually(t, 4*time.Second, "two receivers have flushed partial responses", func() bool { return flushed.Load() == 2 })
+	f.c.Post("/performance/runs/"+runID+"/cancel", nil).Want(204)
+	run := settledPerformance(f, runID, 5*time.Second)
+
+	// Probe shared capacity after the logical samples have settled, while the
+	// receiver handlers are still active.
 	for range 2 {
 		resp, _ := raw(t, "POST", route.Str("url"), nil, proxyHeaders(token, ids.New()))
 		if resp.StatusCode != 429 && resp.StatusCode != 409 && resp.StatusCode != 202 {
 			t.Fatal(resp.StatusCode)
 		}
 	}
-	run := settledPerformance(f, runID, 5*time.Second)
 	if run.Verdict != "incomplete" || run.Counts.PreStartCancelled == 0 || run.Counts.Started != 2 || run.All.Count != 2 ||
-		run.Samples[0].Outcome != "cancelled" || peak.Load() > 2 {
-		t.Fatalf("cancel or shared capacity mismatch: peak=%d hits=%d counts=%+v", peak.Load(), hits.Load(), run.Counts)
+		run.Success.Count != 0 || run.Counts.PhysicalSends != 2 || peak.Load() != 2 || hits.Load() != 2 || current.Load() != 2 {
+		t.Fatalf("cancel or shared capacity mismatch: peak=%d hits=%d active=%d counts=%+v", peak.Load(), hits.Load(), current.Load(), run.Counts)
+	}
+	for _, sample := range run.Samples {
+		if sample.StartedAt != nil && (sample.Outcome != "cancelled" || sample.DurationUs == nil) {
+			t.Fatalf("partial response lost its measured cancellation: %+v", sample)
+		}
+	}
+	if n := countRows(f, `SELECT count(*) FROM deliveries d JOIN delivery_attempts a
+		ON (d.workspace_id,d.id)=(a.workspace_id,a.delivery_id)
+		WHERE d.synchronous_action='performance.run' AND d.status='held' AND a.status='lost'
+		  AND a.lease_expires_at>clock_timestamp()`); n != 2 {
+		t.Fatalf("expected both cancelled sends to retain their attempt leases, got %d", n)
 	}
 	checkPercentileSamples(t, run)
 	if got := f.c.Get("/performance/runs/" + runID + "/comparison?baseline=" + runID).Want(200).Str("verdict"); got != "incomplete" {
@@ -378,27 +405,44 @@ func TestPerformancePercentilePopulationEmptyOnUnsettledResult(t *testing.T) {
 }
 
 func TestPerformanceWireBudgetRetainsTimedOutLoadSlotAcrossRuns(t *testing.T) {
-	f := newFixture(t, testutil.Options{})
-	var inFlight, peak, visits atomic.Int32
-	d, _ := verifiedFixtureReceiver(t, f, "/retained-load-slot", map[string]any{"timeout_ms": 120, "max_concurrency": 8}, func(w http.ResponseWriter, _ *http.Request) {
-		n := inFlight.Add(1)
-		for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
-		}
-		defer inFlight.Add(-1)
-		visits.Add(1)
-		// Ignore cancellation to observe the receiver's actual concurrency.
-		time.Sleep(2400 * time.Millisecond)
-		w.WriteHeader(204)
-	})
-	grantPerformance(f, d, "POST", 4, 1)
-	profile := profileFrom(f, performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 4, Seconds: 1, Concurrency: 1}))
-	a := settledPerformance(f, startPerformance(f, profile, ids.New()), 5*time.Second)
-	if a.Counts.Started != 1 || a.Samples[0].Outcome != "timeout" || inFlight.Load() != 1 {
-		t.Fatalf("first run did not retain a timed-out receiver: %+v", a.Counts)
-	}
-	b := settledPerformance(f, startPerformance(f, profile, ids.New()), 5*time.Second)
-	if visits.Load() != 1 || peak.Load() != 1 || b.Counts.Permits != 0 || b.Counts.PhysicalSends != 0 {
-		t.Fatalf("second run exceeded grant concurrency: visits %d, peak %d, counts %+v", visits.Load(), peak.Load(), b.Counts)
+	for _, scenario := range []struct {
+		name, response, want string
+		timeoutMs            int
+	}{
+		{name: "timeout", timeoutMs: 120, want: "timeout"},
+		{name: "partial timeout", response: "partial response", timeoutMs: 400, want: "timeout"},
+		{name: "body limit", response: strings.Repeat("a", 8192), timeoutMs: 400, want: "failed"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newFixture(t, testutil.Options{})
+			var inFlight, peak, visits atomic.Int32
+			release := make(chan struct{})
+			defer close(release)
+			d, _ := verifiedFixtureReceiver(t, f, "/retained-load-slot", map[string]any{"timeout_ms": scenario.timeoutMs, "max_concurrency": 8}, func(w http.ResponseWriter, _ *http.Request) {
+				n := inFlight.Add(1)
+				for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
+				}
+				defer inFlight.Add(-1)
+				visits.Add(1)
+				if scenario.response != "" {
+					_, _ = w.Write([]byte(scenario.response))
+					_ = http.NewResponseController(w).Flush()
+				}
+				// Keep the receiver active after timeout or the local body limit.
+				<-release
+			})
+			grantPerformance(f, d, "POST", 4, 1)
+			profile := profileFrom(f, performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 4, Seconds: 1, Concurrency: 1}))
+			a := settledPerformance(f, startPerformance(f, profile, ids.New()), 5*time.Second)
+			if a.Counts.Started != 1 || a.Counts.PhysicalSends != 1 || a.All.Count != 1 || a.Success.Count != 0 ||
+				a.Samples[0].Outcome != scenario.want || a.Samples[0].DurationUs == nil || inFlight.Load() != 1 {
+				t.Fatalf("first run did not retain an incomplete receiver: counts %+v, first sample %+v", a.Counts, a.Samples[0])
+			}
+			b := settledPerformance(f, startPerformance(f, profile, ids.New()), 5*time.Second)
+			if visits.Load() != 1 || peak.Load() != 1 || b.Counts.Permits != 0 || b.Counts.PhysicalSends != 0 {
+				t.Fatalf("second run exceeded grant concurrency: visits %d, peak %d, counts %+v", visits.Load(), peak.Load(), b.Counts)
+			}
+		})
 	}
 }
 
