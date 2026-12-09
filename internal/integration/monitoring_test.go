@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -325,6 +326,19 @@ func TestHeartbeatEarlyEndOverlappingMaintenance(t *testing.T) {
 }
 
 func TestHeartbeatUpgradeFrom0064AfterEarlyMaintenanceEnd(t *testing.T) {
+	testHeartbeatUpgradeAfterEarlyMaintenanceEnd(t, 64, false)
+}
+
+func TestHeartbeatUpgradeAfterPrunedMaintenance(t *testing.T) {
+	for _, version := range []int{64, 66} {
+		t.Run(fmt.Sprintf("from_%04d", version), func(t *testing.T) {
+			testHeartbeatUpgradeAfterEarlyMaintenanceEnd(t, version, true)
+		})
+	}
+}
+
+func testHeartbeatUpgradeAfterEarlyMaintenanceEnd(t *testing.T, version int, prune bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool, err := db.Connect(ctx, testutil.NewDatabase(t), 4)
 	if err != nil {
@@ -335,16 +349,28 @@ func TestHeartbeatUpgradeFrom0064AfterEarlyMaintenanceEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws, missed, renewed, paused := ids.New(), ids.New(), ids.New(), ids.New()
+	ws, missed, renewed, paused, unaudited := ids.New(), ids.New(), ids.New(), ids.New(), ids.New()
+	controls := []string{renewed, paused}
+	if prune {
+		controls = append(controls, unaudited)
+	}
+	start, observed, ended := "-30 minutes", "-20 minutes", "-10 minutes"
+	if prune {
+		start, observed, ended = "-10 days", "-9 days", "-8 days"
+	}
 	err = db.InTx(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `CREATE TABLE schema_migrations(version int PRIMARY KEY,name text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 			return err
 		}
-		for _, m := range migrations[:64] {
+		apply := func(m db.Migration) error {
 			if _, err := tx.Exec(ctx, m.SQL); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES ($1,$2)`, m.Version, m.Name); err != nil {
+			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES ($1,$2)`, m.Version, m.Name)
+			return err
+		}
+		for _, m := range migrations[:64] {
+			if err := apply(m); err != nil {
 				return err
 			}
 		}
@@ -354,33 +380,73 @@ func TestHeartbeatUpgradeFrom0064AfterEarlyMaintenanceEnd(t *testing.T) {
 		if _, err := tx.Exec(ctx, `INSERT INTO workspaces(id,name) VALUES ($1,'Heartbeat upgrade')`, ws); err != nil {
 			return err
 		}
-		for _, monitor := range []string{missed, renewed, paused} {
+		for _, monitor := range append([]string{missed}, controls...) {
+			window := ids.New()
 			if _, err := tx.Exec(ctx, `INSERT INTO monitors(workspace_id,id,name,kind,heartbeat_seconds,heartbeat_digest,heartbeat_due,incident_window_seconds)
 				VALUES ($1,$2,'Legacy heartbeat','heartbeat',3600,$2::uuid::text,now()+interval '50 minutes',180)`, ws, monitor); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO monitor_maintenance(workspace_id,monitor_id,id,starts_at,ends_at)
-				VALUES ($1,$2,$3,now()-interval '30 minutes',now()-interval '10 minutes')`, ws, monitor, ids.New()); err != nil {
+				VALUES ($1,$2,$3,now()+$4::text::interval,now()+$5::text::interval)`, ws, monitor, window, start, ended); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO monitor_observations(workspace_id,monitor_id,id,observed_at,status,reason,maintenance)
-				VALUES ($1,$2,$3,now()-interval '20 minutes','down','heartbeat_overdue',true)`, ws, monitor, ids.New()); err != nil {
+				VALUES ($1,$2,$3,now()+$4::text::interval,'down','heartbeat_overdue',true)`, ws, monitor, ids.New(), observed); err != nil {
 				return err
+			}
+			if monitor != unaudited {
+				if _, err := tx.Exec(ctx, `INSERT INTO audit_log(workspace_id,id,actor_type,action,target_type,target_id,detail,created_at)
+					VALUES ($1,$2,'user','monitor.maintenance_end','monitor',$3,jsonb_build_object('window_id',$4::text),now()+$5::text::interval)`,
+					ws, ids.New(), monitor, window, ended); err != nil {
+					return err
+				}
 			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO monitor_observations(workspace_id,monitor_id,id,observed_at,status,reason,maintenance)
 			VALUES ($1,$2,$3,now()-interval '10 minutes','up','heartbeat_received',false)`, ws, renewed, ids.New()); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO audit_log(workspace_id,id,actor_type,action,target_type,target_id,detail,created_at)
-			VALUES ($1,$2,'user','monitor.state','monitor',$3,'{"enabled":false}',now()-interval '11 minutes')`, ws, ids.New(), paused)
-		return err
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_log(workspace_id,id,actor_type,action,target_type,target_id,detail,created_at)
+			VALUES ($1,$2,'user','monitor.state','monitor',$3,'{"enabled":false}',now()-interval '11 minutes')`, ws, ids.New(), paused); err != nil {
+			return err
+		}
+		if prune {
+			// Run the 0064 monitoring janitor SQL against the legacy schema.
+			if _, err := tx.Exec(ctx, `DELETE FROM monitor_observations WHERE observed_at<now()-interval '30 days';
+				DELETE FROM monitor_maintenance WHERE ends_at<now()-interval '7 days';
+				DELETE FROM incidents WHERE last_seen_at<now()-interval '90 days'`); err != nil {
+				return err
+			}
+			var windows, observations int
+			if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM monitor_maintenance),
+				(SELECT count(*) FROM monitor_observations WHERE reason='heartbeat_overdue' AND maintenance)`).Scan(&windows, &observations); err != nil {
+				return err
+			}
+			if windows != 0 || observations != len(controls)+1 {
+				return fmt.Errorf("legacy cleanup left %d windows and %d overdue observations", windows, observations)
+			}
+		}
+		for _, m := range migrations[64:version] {
+			if err := apply(m); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := db.Migrate(ctx, pool); err != nil || len(applied) == 0 || applied[0] != migrations[64].Name {
-		t.Fatalf("upgrade from 0064: applied=%v err=%v", applied, err)
+	applied, err := db.Migrate(ctx, pool)
+	if err != nil || !slices.EqualFunc(applied, migrations[version:], func(name string, m db.Migration) bool { return name == m.Name }) {
+		t.Fatalf("upgrade from %04d: applied=%v err=%v", version, applied, err)
+	}
+	var unchanged int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM monitors WHERE workspace_id=$1 AND id=ANY($2::uuid[])
+		AND heartbeat_due>now()+interval '45 minutes' AND heartbeat_deferred_until IS NULL`, ws, controls).Scan(&unchanged); err != nil {
+		t.Fatal(err)
+	}
+	if unchanged != len(controls) {
+		t.Fatalf("upgrade reclassified %d control deadlines", len(controls)-unchanged)
 	}
 	if err := store.New(pool, nil, &testutilConfig{}).PollMonitoring(ctx); err != nil {
 		t.Fatal(err)
