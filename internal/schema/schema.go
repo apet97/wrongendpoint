@@ -119,6 +119,10 @@ func collect(ve *jsonschema.ValidationError, out *[]string) {
 // Infer describes the types of visible JSON fields. Heterogeneous arrays keep
 // unconstrained items. Bound work and output before returning a derived schema.
 func Infer(data []byte) (map[string]any, error) {
+	return infer(data, "")
+}
+
+func infer(data []byte, omitted string) (map[string]any, error) {
 	if len(data) > maxSchemaBytes {
 		return nil, errors.New("the document exceeds the inference limit")
 	}
@@ -129,6 +133,10 @@ func Infer(data []byte) (map[string]any, error) {
 		return nil, errors.New("the visible document is not valid JSON")
 	}
 	remaining := 4096
+	omittedField := func(value any) bool {
+		actual, ok := value.(string)
+		return omitted != "" && ok && actual == omitted
+	}
 	var visit func(any, int) (map[string]any, error)
 	visit = func(v any, depth int) (map[string]any, error) {
 		remaining--
@@ -140,6 +148,9 @@ func Infer(data []byte) (map[string]any, error) {
 		case map[string]any:
 			props := map[string]any{}
 			for k, child := range x {
+				if omittedField(child) {
+					continue
+				}
 				shape, err := visit(child, depth+1)
 				if err != nil {
 					return nil, err
@@ -150,13 +161,17 @@ func Infer(data []byte) (map[string]any, error) {
 		case []any:
 			s["type"] = "array"
 			var items map[string]any
-			for i, child := range x {
+			var seen bool
+			for _, child := range x {
+				if omittedField(child) {
+					continue
+				}
 				shape, err := visit(child, depth+1)
 				if err != nil {
 					return nil, err
 				}
-				if i == 0 {
-					items = shape
+				if !seen {
+					items, seen = shape, true
 				} else if items != nil && !reflect.DeepEqual(items, shape) {
 					items = nil
 				}
@@ -176,4 +191,54 @@ func Infer(data []byte) (map[string]any, error) {
 		return s, nil
 	}
 	return visit(doc, 0)
+}
+
+// InferSamples merges a bounded set of authorized representations. Properties
+// remain optional and fields with incompatible observed types are unrestricted.
+func InferSamples(samples [][]byte, omitted string) (map[string]any, error) {
+	if len(samples) == 0 || len(samples) > 8 {
+		return nil, errors.New("choose between one and eight samples")
+	}
+	var combined map[string]any
+	for _, sample := range samples {
+		shape, err := infer(sample, omitted)
+		if err != nil {
+			return nil, err
+		}
+		if combined == nil {
+			combined = shape
+		} else {
+			combined = mergeInference(combined, shape)
+		}
+	}
+	raw, err := json.Marshal(combined)
+	if err != nil || len(raw) > maxSchemaBytes {
+		return nil, errors.New("the inferred schema exceeds the output limit")
+	}
+	return combined, nil
+}
+
+func mergeInference(a, b map[string]any) map[string]any {
+	if a["type"] != b["type"] {
+		return map[string]any{}
+	}
+	switch a["type"] {
+	case "object":
+		left := a["properties"].(map[string]any)
+		for name, child := range b["properties"].(map[string]any) {
+			if current, ok := left[name]; ok {
+				child = mergeInference(current.(map[string]any), child.(map[string]any))
+			}
+			left[name] = child
+		}
+	case "array":
+		left, hasLeft := a["items"].(map[string]any)
+		right, hasRight := b["items"].(map[string]any)
+		if hasLeft && hasRight {
+			a["items"] = mergeInference(left, right)
+		} else {
+			delete(a, "items")
+		}
+	}
+	return a
 }

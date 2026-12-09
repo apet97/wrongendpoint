@@ -281,7 +281,8 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 		return txCtx, nil
 	}
 	result, err := delivery.SendPreparedDestination(ctx, s.store, s.outbound, start, d.ID, d.DispatchVersion, true, &req,
-		func(ctx context.Context, operation string, resp *outbound.Response, sendErr error) error {
+		func(ctx context.Context, observed delivery.ReceiverResult) error {
+			operation, resp, sendErr := observed.Operation.ID, observed.Response, observed.SendError
 			v := api.ClientResult{Body: displayBody(nil, false)}
 			if resp != nil {
 				v.Status, v.Termination, v.CloseCode = resp.Status, resp.Termination, resp.CloseCode

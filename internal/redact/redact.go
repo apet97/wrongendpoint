@@ -38,7 +38,7 @@ func Headers(headers []api.Header, extra []string) (out []api.Header, redacted [
 	return out, redacted
 }
 
-func sensitiveParam(name string) bool {
+func IsSensitiveQuery(name string) bool {
 	l := strings.ToLower(name)
 	return l == "key" || l == "sig" || strings.Contains(l, "token") || strings.Contains(l, "secret") || strings.Contains(l, "password") ||
 		strings.Contains(l, "api_key") || strings.Contains(l, "apikey") || strings.Contains(l, "signature")
@@ -62,7 +62,7 @@ func Query(raw string, reveal bool) (out []api.Header, redacted []string) {
 		if err != nil {
 			value = v
 		}
-		if !reveal && sensitiveParam(name) && value != "" {
+		if !reveal && IsSensitiveQuery(name) && value != "" {
 			value = Mask
 			redacted = append(redacted, "query:"+name)
 		}
@@ -85,7 +85,7 @@ func RawQuery(raw string) string {
 		if err != nil {
 			name = k
 		}
-		if found && v != "" && sensitiveParam(name) {
+		if found && v != "" && IsSensitiveQuery(name) {
 			parts[i] = k + "=" + url.QueryEscape(Mask)
 		}
 	}

@@ -125,7 +125,7 @@ func TestEveryOperationDeclaresPermission(t *testing.T) {
 				t.Errorf("%s has no scope", op.ID)
 			}
 			write := op.Method != "GET"
-			readOnlyPost := map[string]bool{"preview-route": true, "preview-mapping": true, "validate-schema": true, "infer-event-schema": true, "verify-mock-requests": true}
+			readOnlyPost := map[string]bool{"preview-contract-event": true, "preview-route": true, "preview-mapping": true, "validate-schema": true, "infer-event-schema": true, "verify-mock-requests": true}
 			if write && p.Role == "viewer" && !selfService[op.ID] && !readOnlyPost[op.ID] {
 				t.Errorf("%s changes state but is open to the read-only role", op.ID)
 			}

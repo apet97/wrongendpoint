@@ -20,14 +20,22 @@ import (
 )
 
 func TestProxyPostAcceptCrash(t *testing.T) {
-	testProxyProcessLoss(t, false)
+	testProxyProcessLoss(t, false, false)
 }
 
 func TestProxyPostAcceptCrashAfterUpstreamSettlement(t *testing.T) {
-	testProxyProcessLoss(t, true)
+	testProxyProcessLoss(t, true, false)
 }
 
-func testProxyProcessLoss(t *testing.T, settled bool) {
+func TestProxyUnknownObservationAfterReceiverAcceptance(t *testing.T) {
+	testProxyProcessLoss(t, false, true)
+}
+
+func TestProxyCustomerOpenAPIAfterRetainedSettlement(t *testing.T) {
+	testProxyProcessLoss(t, true, true)
+}
+
+func testProxyProcessLoss(t *testing.T, settled, observeContract bool) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("requires a separately launched API process")
@@ -54,6 +62,11 @@ func testProxyProcessLoss(t *testing.T, settled bool) {
 	})
 	route := createProxy(f, api.ProxySettings{DestinationID: destination, DelayMs: 2000})
 	token := proxyToken(f, "proxy:forward", "proxy:raw", "proxy:mutate")
+	var contract string
+	if observeContract {
+		contract = importCustomer(t, f, customerDocument("POST", "/exact", 202, "application/json"))
+		bindCustomer(f, contract, "proxy", route.Str("id"))
+	}
 
 	bin := filepath.Join(t.TempDir(), "wrongendpoint-server")
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, "../../cmd/wrongendpoint-server").CombinedOutput(); err != nil {
@@ -142,7 +155,26 @@ func testProxyProcessLoss(t *testing.T, settled bool) {
 	if err := <-done; err == nil {
 		t.Fatal("the terminated API replied after the upstream acceptance")
 	}
+	checkFinding := func(want string) {
+		t.Helper()
+		if contract == "" {
+			return
+		}
+		worker := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
+		for range 3 {
+			worker.App.Notifier.EventCommitted(f.c.Workspace, effect)
+		}
+		rows := contractHistory(f, contract, "proxy", 2)
+		finding := findObservation(t, rows, effect, "response").Finding
+		if finding.Outcome != want || sends.Load() != 1 {
+			t.Fatalf("recovery produced %+v after %d remote effects", finding, sends.Load())
+		}
+		if n := countRows(f, "SELECT count(*) FROM customer_contract_observations WHERE evidence_id=$1 AND direction='response'", effect); n != 1 {
+			t.Fatal(n)
+		}
+	}
 	if settled {
+		checkFinding("violation")
 		sqlExec(f, `UPDATE proxy_exchanges SET expires_at=now()-interval '1 hour' WHERE id=$1`, effect)
 		sqlExec(f, `UPDATE deliveries SET completed_at=now()-interval '25 hours' WHERE id=$1`, effect)
 		sqlExec(f, `UPDATE idempotency_keys SET created_at=now()-interval '25 hours',finished_at=now()-interval '25 hours' WHERE effect_id=$1`, effect)
@@ -164,5 +196,6 @@ func testProxyProcessLoss(t *testing.T, settled bool) {
 	if err != nil || len(reaped) != 1 || reaped[0].Status != "held" {
 		t.Fatalf("process loss did not hold the exchange: %v %v", reaped, err)
 	}
+	checkFinding("indeterminate")
 	verifyHeldProxy(t, f, effect, wire, route.Str("url"), token, key, body, 1, &sends, priv)
 }

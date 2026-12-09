@@ -1,6 +1,6 @@
 {
   "note": "Machine-readable feature checklist. status: done | partial | todo. 'verified' names the test or check that proves it. See docs/verification.md for gaps.",
-  "updated": "2026-12-05",
+  "updated": "2026-12-09",
   "features": [
     {
       "id": "1.auth",
@@ -55,6 +55,18 @@
       "name": "Authenticated recording proxy with bound receivers, audited raw responses, holds, mutations and shadow sends",
       "status": "done",
       "verified": "TestRecordingProxyPersistsBeforeReceiver, TestProxyCallerAuthority, TestProxyInlineDisclosure, TestProxyPostAcceptCrash, TestProxyWireRetry, TestHeldProxyHousekeeping, TestProxySelfMirror"
+    },
+    {
+      "id": "9.contracts",
+      "name": "Customer OpenAPI approval, directional validation and drift, Inbox inference, provider verification, recording-to-mock conversion",
+      "status": "done",
+      "verified": "TestCustomerOpenAPIExchange, TestObservedDriftPinsCustomerRevision, TestContractObservationHandoffCrashAfterCommit, TestProtectedInferenceAndOriginalContractDiagnostic, TestCustomerOpenAPIBreakingChange, TestConsumerContractVerifiesPinnedProvider, TestProxyUnknownObservationAfterReceiverAcceptance, TestRecordingToMockWithProvenance"
+    },
+    {
+      "id": "9.performance",
+      "name": "Revision-pinned load profiles with bounded stages, shared wire budgets, logical latency percentiles and comparisons",
+      "status": "done",
+      "verified": "TestPerformanceProfileRevisionsHonorStages, TestPerformanceAuthorityEnforcesProofLoadGrantAndAudit, TestPerformanceWireBudgetDoesNotRepeatUnsafeSend, TestPerformancePercentilePopulationAndTailThreshold, TestPerformanceRegressionCancelKeepsSharedCapacity; e2e saved ramp and steady performance profiles"
     },
     {
       "id": "9.testing",

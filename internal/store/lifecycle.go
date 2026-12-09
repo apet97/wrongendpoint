@@ -140,6 +140,17 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 			return err
 		},
 		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM performance_runs r WHERE r.completed_at<=clock_timestamp()-interval '14 days'
+				AND NOT EXISTS (SELECT FROM performance_samples p JOIN deliveries d ON (d.workspace_id,d.id)=(p.workspace_id,p.last_effect_id)
+				  WHERE (p.workspace_id,p.run_id)=(r.workspace_id,r.id)
+				    AND (d.completed_at IS NULL OR d.completed_at>clock_timestamp()-interval '14 days'))`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM customer_contract_observations WHERE observed_at<=clock_timestamp()-interval '30 days'`)
+			return err
+		},
+		func() error {
 			_, err := s.Pool.Exec(ctx, `DELETE FROM capture_shares WHERE expires_at<=clock_timestamp()`)
 			return err
 		},
@@ -225,7 +236,7 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 					return err
 				}
 				_, err = tx.Exec(ctx, `DELETE FROM deliveries e WHERE trigger IN ('effect','synchronous') AND completed_at<now()-interval '24 hours'
-				  AND (e.synchronous_action IS NULL OR e.synchronous_action NOT IN ('http_client.run','proxy.forward','proxy.mirror') OR e.completed_at<now()-interval '30 days')
+				  AND (e.synchronous_action IS NULL OR e.synchronous_action NOT IN ('http_client.run','proxy.forward','proxy.mirror','performance.run') OR e.completed_at<now()-interval '30 days')
 				  AND NOT EXISTS (SELECT FROM idempotency_keys k WHERE (k.workspace_id,k.effect_id)=(e.workspace_id,e.id))`)
 				return err
 			})

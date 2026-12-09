@@ -15,7 +15,8 @@ var AllScopes = []string{
 	"replays:write", "replays:release-original",
 	"mocks:read", "mocks:write",
 	"proxy:read", "proxy:manage", "proxy:forward", "proxy:mutate", "proxy:mirror", "proxy:raw",
-	"tests:read", "tests:write",
+	"tests:read", "tests:write", "contracts:read", "contracts:manage", "contracts:verify",
+	"performance:read", "performance:manage", "performance:load",
 	"workspace:read", "workspace:admin", "portable:review",
 	"connectors:read", "connectors:manage", "connectors:invoke", "connectors:http", "connectors:postgres",
 	"connectors:kafka", "connectors:nats", "connectors:mqtt", "connectors:amqp", "connectors:s3", "connectors:smtp",
@@ -23,7 +24,7 @@ var AllScopes = []string{
 	"publishing:read", "publishing:admin", "publishing:send", "tunnels:read", "tunnels:admin", "tunnels:execute", "tunnels:mirror",
 }
 
-var ReadScopes = []string{"proxy:read", "workflows:read", "connectors:read", "publishing:read", "tunnels:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "http-client:read", "workspace:read"}
+var ReadScopes = []string{"contracts:read", "performance:read", "proxy:read", "workflows:read", "connectors:read", "publishing:read", "tunnels:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "http-client:read", "workspace:read"}
 
 func ValidScope(s string) bool { return s == "*" || slices.Contains(AllScopes, s) }
 

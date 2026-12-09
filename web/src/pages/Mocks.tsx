@@ -46,6 +46,7 @@ function fromDraft(d: ResponseDraft): MockResponse {
 
 function RuleEditor({ mockId, profile, rule: initial, onClose }: { mockId: string; profile: Mock["profile"]; rule?: MockRule; onClose: () => void }) {
   const invalidate = useInvalidate();
+  const provenance = useGet('/mocks/{id}/rules/{rule_id}/recording', { path: { id: mockId, rule_id: initial?.id ?? '' } }, { enabled: !!initial });
   const [rule] = useState(initial);
   const [name, setName] = useState(rule?.name ?? '');
   const [method, setMethod] = useState(rule?.method ?? 'GET');
@@ -96,7 +97,11 @@ function RuleEditor({ mockId, profile, rule: initial, onClose }: { mockId: strin
         </>
       }
     >
-      <div className="form-grid">
+      {provenance.data && <p className="muted">
+      <Link className="link" to={`/app/proxy/${provenance.data.route_id}/${provenance.data.exchange_id}`}>Source recording</Link>
+      {' · Proxy revision '}{provenance.data.route_revision}
+    </p>}
+    <div className="form-grid">
         <Field label="Method">
           {(id) => (
             <select id={id} className="select" value={method} onChange={(e) => setMethod(e.target.value)}>

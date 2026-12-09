@@ -373,6 +373,8 @@ func (s *Server) registerAll() {
 	s.registerDeliveries()
 	s.registerMocks()
 	s.registerProxy()
+	s.registerContracts()
+	s.registerPerformance()
 	s.registerTests()
 	s.registerObservability()
 }

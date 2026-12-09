@@ -18,8 +18,10 @@ type SynchronousStart struct {
 	FiringID                             string
 	Reveal, UsesMapping                  bool
 	ProxyWire                            *outbound.Request
+	WireBytes                            int
 	// Prepare runs inside the start transaction before the claim is reserved.
-	Prepare func(context.Context, string) (context.Context, error)
+	Prepare    func(context.Context, string) (context.Context, error)
+	BeforeSend func(context.Context, string, time.Time) error
 }
 
 const synchronousOperationCols = `d.id, d.synchronous_action AS action, d.synchronous_generation AS generation, d.created_at,
@@ -63,6 +65,12 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 	action := "destination.test"
 	if start.Scope == "http-client:run" {
 		action = "http_client.run"
+	}
+	if start.Scope == "performance:load" {
+		action = "performance.run"
+	}
+	if start.Scope == "contracts:verify" {
+		action = "contract.verify"
 	}
 	if start.Scope == "proxy:forward" {
 		action = "proxy.forward"
@@ -144,7 +152,7 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 			ok, err = s.reserveDeliveryTransmission(ctx, claimed, worker, protected, self, target, method,
 				len(start.ProxyWire.Body)+start.ProxyWire.MaxResponseBytes)
 		} else {
-			ok, err = s.ReserveRenderedDeliveryTransmission(ctx, claimed, worker, protected, target, method)
+			ok, err = s.reserveDeliveryTransmission(ctx, claimed, worker, protected, nil, target, method, start.WireBytes)
 		}
 		if err != nil {
 			return err
@@ -178,7 +186,7 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		  AND (cr.chain_source_run_id IS NULL OR EXISTS(
             SELECT FROM client_runs src WHERE (src.workspace_id,src.id)=(d.workspace_id,cr.chain_source_run_id)
             AND src.result_ciphertext IS NOT NULL AND src.result_expires_at>clock_timestamp() FOR SHARE))
-          AND (d.synchronous_action NOT IN ('http_client.run','proxy.forward','proxy.mirror') OR EXISTS(
+          AND (d.synchronous_action NOT IN ('http_client.run','proxy.forward','proxy.mirror','performance.run','contract.verify') OR EXISTS(
             SELECT FROM destinations dst WHERE (dst.workspace_id,dst.id,dst.dispatch_version)=(d.workspace_id,d.destination_id,d.destination_version)
             AND destination_proven(dst.verified_at,dst.verification_method,dst.proof_revision,dst.dispatch_version,dst.operator_proof_expires_at)))
 		  AND CASE d.synchronous_actor_kind
@@ -215,6 +223,9 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		              AND (NOT x.mutate OR 'proxy:mutate'=ANY(t.scopes))
 		              AND (NOT (x.mirror OR x.parent_id IS NOT NULL) OR 'proxy:mirror'=ANY(t.scopes))
 		              AND (NOT x.used_profile OR 'auth-profiles:use'=ANY(t.scopes)))))
+		      AND (d.synchronous_action NOT IN ('performance.run','contract.verify') OR (NOT t.approval_required AND
+		      ('*'=ANY(t.scopes) OR ('destinations:read'=ANY(t.scopes) AND
+		      CASE d.synchronous_action WHEN 'performance.run' THEN 'performance:read' ELSE 'contracts:read' END=ANY(t.scopes)))))
 		      AND (d.synchronous_action<>'http_client.run' OR '*'=ANY(t.scopes) OR
 		          ARRAY['destinations:read','http-client:read']::text[] <@ t.scopes
 		          AND (cr.profile_id IS NULL OR 'auth-profiles:use'=ANY(t.scopes)))

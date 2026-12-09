@@ -413,6 +413,7 @@ type Request struct {
 	MaxResponseBytes int
 	ReturnEnvelope   string
 	WriteFinished    func()
+	RequestWritten   func() // Called only after Go reports writing the complete HTTP request.
 	PermitPeer       func(netip.AddrPort) bool
 	CapturePartial   bool
 	// InspectResponseFields observes transport-bounded fields before evidence limits.
@@ -563,8 +564,15 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	hreq.Header.Set("Accept-Encoding", "identity")
 
 	start := time.Now()
-	if req.WriteFinished != nil {
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { req.WriteFinished() }})
+	if req.WriteFinished != nil || req.RequestWritten != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if req.RequestWritten != nil && info.Err == nil {
+				req.RequestWritten()
+			}
+			if req.WriteFinished != nil {
+				req.WriteFinished()
+			}
+		}})
 	}
 	if req.Mode == "websocket" {
 		if len(req.Frames) > 4 {

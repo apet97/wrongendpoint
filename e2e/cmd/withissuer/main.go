@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -55,9 +56,12 @@ func run() error {
 	cmd.ExtraFiles = []*os.File{listener}
 	cmd.Env = append(os.Environ(), "WE_DATABASE_URL="+raw, "WE_OIDC_ISSUER="+issuer.URL, "WE_OIDC_CLIENT_ID=fixture-client", "WE_OIDC_CLIENT_SECRET=fixture-secret")
 	allowedPorts := []string{port}
-	if os.Getenv("WE_E2E_PUBLISHING") == "1" {
-		sinkPort := os.Getenv("WE_FIXTURE_SINK_PORT")
-		closeReceiver, err := startBrowserSubscriber(sinkPort, port)
+	sinkPort := os.Getenv("WE_FIXTURE_SINK_PORT")
+	if sinkPort == "" && os.Getenv("WE_E2E_PUBLISHING") == "1" {
+		return errors.New("publishing requires the allocated browser receiver")
+	}
+	if sinkPort != "" {
+		closeReceiver, err := startBrowserReceiver(sinkPort, port)
 		if err != nil {
 			return err
 		}
@@ -111,9 +115,9 @@ func run() error {
 
 // The browser canary uses a separate loopback receiver on its allocated
 // fixture port. It neither stores request bodies nor forwards traffic.
-func startBrowserSubscriber(port, appPort string) (func(), error) {
+func startBrowserReceiver(port, appPort string) (func(), error) {
 	if port == appPort {
-		return nil, errors.New("subscriber receiver needs a distinct fixture port")
+		return nil, errors.New("browser receiver needs a distinct fixture port")
 	}
 	fd, _, err := fixture.ListenerFile(port)
 	if err != nil {
@@ -126,9 +130,18 @@ func startBrowserSubscriber(port, appPort string) (func(), error) {
 	}
 	var mu sync.Mutex
 	challenges := make(map[string]string)
+	var arrivals []int64
 	server := &http.Server{ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.HasPrefix(r.URL.Path, "/subscriber/") || r.Method != http.MethodPost {
+			if r.URL.Path == "/performance/test" && r.Method == http.MethodGet {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(arrivals)
+				return
+			}
+			performance := r.URL.Path == "/performance/test"
+			if (!performance && !strings.HasPrefix(r.URL.Path, "/subscriber/")) || r.Method != http.MethodPost {
 				w.WriteHeader(404)
 				return
 			}
@@ -140,6 +153,12 @@ func startBrowserSubscriber(port, appPort string) (func(), error) {
 				challenges[r.URL.Path] = code
 			case r.Header.Get("X-Wrongendpoint-Verification-Request") == "1":
 				w.Header().Set("X-Wrongendpoint-Verification", challenges[r.URL.Path])
+			case performance:
+				if r.Header.Get("X-Wrongendpoint-Transmission-Id") == "" || len(arrivals) >= 150 {
+					w.WriteHeader(400)
+					return
+				}
+				arrivals = append(arrivals, time.Now().UnixMilli())
 			case r.Header.Get("webhook-id") == "" || r.Header.Get("webhook-signature") == "":
 				w.WriteHeader(400)
 				return

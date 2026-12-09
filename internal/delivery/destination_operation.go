@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/outbound"
@@ -11,10 +12,12 @@ import (
 )
 
 type ReceiverResult struct {
-	Response   *outbound.Response
-	SendError  error
-	Operation  *api.ReceiverOperation
-	Dispatched bool
+	Response       *outbound.Response
+	SendError      error
+	Operation      *api.ReceiverOperation
+	Dispatched     bool
+	ObservedAt     time.Time
+	RequestWritten bool
 }
 
 // SendDestination reserves and settles a synchronous operation before the
@@ -25,7 +28,7 @@ func SendDestination(ctx context.Context, st *store.Store, client *outbound.Clie
 
 // SendPreparedDestination can attach a result owner to the shared settlement.
 func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbound.Client, start store.SynchronousStart, dest string,
-	revision int64, protected bool, req *outbound.Request, save func(context.Context, string, *outbound.Response, error) error) (ReceiverResult, error) {
+	revision int64, protected bool, req *outbound.Request, save func(context.Context, ReceiverResult) error) (ReceiverResult, error) {
 	var claim *store.ClaimedDelivery
 	var worker string
 	var operation *api.ReceiverOperation
@@ -52,23 +55,40 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 	req.Headers = setHeader(req.Headers, "X-Wrongendpoint-Transmission-Id", claim.AttemptID)
 	req.Headers = setHeader(req.Headers, "X-Wrongendpoint-Effect-Generation", operation.Generation)
 	req.Timeout = time.Duration(claim.Dest.TimeoutMs) * time.Millisecond
+	var written atomic.Bool
+	if start.Scope == "performance:load" {
+		req.RequestWritten = func() { written.Store(true) }
+	}
 	started := time.Now()
+	var gateErr error
+	if start.BeforeSend != nil {
+		gateErr = start.BeforeSend(ctx, operation.ID, started)
+	}
 	var resp *outbound.Response
 	var sendErr error
-	if !started.Before(claim.SendBy) {
+	if gateErr != nil {
+		sendErr = &outbound.Error{Kind: outbound.KindBlocked, Err: gateErr}
+	} else if !time.Now().Before(claim.SendBy) {
 		sendErr = &outbound.Error{Kind: outbound.KindBlocked, Err: errors.New("the dispatch lease no longer covers the request")}
 	} else {
 		wireCtx, cancel := context.WithDeadline(ctx, claim.SendBy.Add(req.Timeout))
 		resp, sendErr = client.Do(wireCtx, *req)
 		cancel()
 	}
+	observedAt := time.Now()
+	observation := ReceiverResult{Response: resp, SendError: sendErr, Operation: operation, Dispatched: true, ObservedAt: observedAt, RequestWritten: resp != nil || written.Load()}
 	outcome := receiverOutcome(resp, sendErr, protected)
-	if start.ProxyWire != nil {
+	if start.ProxyWire != nil || start.Scope == "performance:load" || start.Scope == "contracts:verify" {
 		// The exchange is the only owner of receiver status for proxy sends.
 		// Generic delivery diagnostics have different disclosure grants.
 		outcome.ResponseStatus = nil
 	}
-	outcome.Duration = time.Since(started)
+	if start.Scope == "performance:load" && outcome.NextStatus == "held" {
+		// A timed-out or cancelled receiver can still be executing. Keep its
+		// shared concurrency charge through the existing attempt lease.
+		outcome.Status = "lost"
+	}
+	outcome.Duration = observedAt.Sub(started)
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	complete := func(ctx context.Context) error {
@@ -80,7 +100,7 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 			return ErrEffectSettlement
 		}
 		if save != nil {
-			return save(ctx, operation.ID, resp, sendErr)
+			return save(ctx, observation)
 		}
 		return nil
 	}
@@ -97,7 +117,7 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 	if outcome.NextStatus == "held" {
 		operation.Status = "held"
 	}
-	return ReceiverResult{Response: resp, SendError: sendErr, Operation: operation, Dispatched: true}, nil
+	return observation, nil
 }
 
 func receiverOutcome(resp *outbound.Response, err error, protected bool) store.AttemptOutcome {

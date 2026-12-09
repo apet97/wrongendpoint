@@ -131,10 +131,47 @@ function RecordedResponse({ name, response }: { name: string; response?: Wire })
   </section>;
 }
 
+function ConvertRecording({ id, close }: { id: string; close: () => void }) {
+  const mocks = useFeaturePages('/mocks', 'recording-conversion', (cursor, signal) =>
+    call('get', '/mocks', { query: { cursor }, signal }));
+  const [mock, setMock] = useState('');
+  const [name, setName] = useState('');
+  const [approved, setApproved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const invalidate = useInvalidate();
+  async function convert() {
+    setBusy(true);
+    try {
+      await call('post', '/proxy/exchanges/{id}/mock-rule', { path: { id }, body: { mock_id: mock, name, approved } });
+      invalidate('/mocks');
+      close();
+      navigate(`/app/mocks/${mock}/rules`);
+      toast('Recording saved as a disabled mock rule.');
+    } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+  }
+  return <Dialog title="Convert upstream recording" onClose={close} footer={<>
+    <button className="btn" onClick={close}>Cancel</button>
+    <button className="btn primary" disabled={!mock || !name.trim() || !approved || busy} onClick={() => void convert()}>Create mock rule</button>
+  </>}>
+    <div className="col">
+      <Field label="Destination mock">{field => <select id={field} className="select" value={mock} onChange={e => setMock(e.target.value)}>
+        <option value="">Choose a mock</option>{(mocks.data ?? []).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>}</Field>
+      {mocks.isError && <ErrorState error={mocks.error} />}
+      {mocks.hasNextPage && <button className="btn" onClick={() => void mocks.fetchNextPage()}>More mocks</button>}
+      <Field label="Rule name">{field => <input id={field} className="input" value={name} maxLength={100} onChange={e => setName(e.target.value)} />}</Field>
+      <label className="check"><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)} /> I reviewed the upstream response and approve retaining it in the mock.</label>
+      {error && <p className="notice red" role="alert">{error}</p>}
+    </div>
+  </Dialog>;
+}
+
 function Exchange({ id, route, admin }: { id: string; route: string; admin: boolean }) {
   const receipt = useGet('/proxy/exchanges/{id}', { path: { id } });
   const [value, setValue] = useState<Evidence>();
   const [busy, setBusy] = useState(false);
+  const [converting, setConverting] = useState(false);
   const reveal = async () => {
     setBusy(true);
     try {
@@ -158,6 +195,10 @@ function Exchange({ id, route, admin }: { id: string; route: string; admin: bool
       {v.parent_id && <Link className="link" to={`/app/proxy/${route}/${v.parent_id}`}>Open primary exchange</Link>}
       {v.shadow_id && <Link className="link" to={`/app/proxy/${route}/${v.shadow_id}`}>Open shadow exchange</Link>}
       {v.mirror_requested && !v.shadow_id && <p className="muted">Shadow {v.shadow_state}.</p>}
+      {admin && value && v.upstream_state === 'complete' && !value.profile_revision && !value.upstream?.body_omitted && <div>
+        <button className="btn" onClick={() => setConverting(true)}>Convert to mock</button>
+      </div>}
+      {converting && <ConvertRecording id={id} close={() => setConverting(false)} />}
       {admin && !value && v.evidence_available && <div><button className="btn" disabled={busy} onClick={() => void reveal()}>Reveal retained evidence</button></div>}
     </div>
     {value && <>
