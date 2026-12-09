@@ -614,6 +614,13 @@ type MockResponse struct {
 	Fault    string            `json:"fault,omitempty" enum:"none,close_connection,timeout" doc:"Simulated transport fault instead of a normal response. timeout holds the connection open (bounded) without answering."`
 }
 
+// MockTransition guards a rule by the current named scenario and advances it on a successful render.
+type MockTransition struct {
+	Scenario string `json:"scenario" minLength:"1" maxLength:"64" pattern:"^[a-zA-Z0-9_-]+$"`
+	From     string `json:"from" minLength:"1" maxLength:"64" pattern:"^[a-zA-Z0-9_-]+$"`
+	To       string `json:"to" minLength:"1" maxLength:"64" pattern:"^[a-zA-Z0-9_-]+$"`
+}
+
 type MockRule struct {
 	ID           string           `json:"id" format:"uuid"`
 	MockID       string           `json:"mock_id" format:"uuid"`
@@ -628,6 +635,7 @@ type MockRule struct {
 	HitCount     int64            `json:"hit_count"`
 	CreatedAt    time.Time        `json:"created_at"`
 	UpdatedAt    time.Time        `json:"updated_at"`
+	Transition   *MockTransition  `json:"transition,omitempty"`
 }
 
 type MockRuleInput struct {
@@ -639,17 +647,20 @@ type MockRuleInput struct {
 	Conditions   *rules.Conditions `json:"conditions,omitempty"`
 	Responses    []MockResponse    `json:"responses" minItems:"1" maxItems:"20"`
 	SequenceMode string            `json:"sequence_mode,omitempty" enum:"cycle,hold_last,random" default:"cycle"`
+	Transition   *MockTransition   `json:"transition,omitempty"`
 }
 
 type MockRulePatch struct {
-	Name         *string           `json:"name,omitempty" maxLength:"100"`
-	Enabled      *bool             `json:"enabled,omitempty"`
-	Priority     *int              `json:"priority,omitempty" minimum:"-1000" maximum:"1000"`
-	Method       *string           `json:"method,omitempty" maxLength:"10"`
-	Path         *string           `json:"path,omitempty" minLength:"1" maxLength:"512"`
-	Conditions   *rules.Conditions `json:"conditions,omitempty"`
-	Responses    *[]MockResponse   `json:"responses,omitempty" minItems:"1" maxItems:"20"`
-	SequenceMode *string           `json:"sequence_mode,omitempty" enum:"cycle,hold_last,random"`
+	Name            *string           `json:"name,omitempty" maxLength:"100"`
+	Enabled         *bool             `json:"enabled,omitempty"`
+	Priority        *int              `json:"priority,omitempty" minimum:"-1000" maximum:"1000"`
+	Method          *string           `json:"method,omitempty" maxLength:"10"`
+	Path            *string           `json:"path,omitempty" minLength:"1" maxLength:"512"`
+	Conditions      *rules.Conditions `json:"conditions,omitempty"`
+	Responses       *[]MockResponse   `json:"responses,omitempty" minItems:"1" maxItems:"20"`
+	SequenceMode    *string           `json:"sequence_mode,omitempty" enum:"cycle,hold_last,random"`
+	Transition      *MockTransition   `json:"transition,omitempty"`
+	ClearTransition bool              `json:"clear_transition,omitempty"`
 }
 
 type Mock struct {
@@ -664,6 +675,7 @@ type Mock struct {
 	RuleCount      int       `json:"rule_count"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	Profile        string    `json:"profile" enum:"dynamic,strict" doc:"Strict uses pinned inputs and rejects volatile CEL functions."`
 }
 
 type MockInput struct {
@@ -671,6 +683,7 @@ type MockInput struct {
 	Description    string  `json:"description,omitempty" maxLength:"1000"`
 	ProjectID      *string `json:"project_id,omitempty" format:"uuid"`
 	RecordRequests *bool   `json:"record_requests,omitempty" doc:"Defaults to true."`
+	Profile        string  `json:"profile,omitempty" enum:"dynamic,strict" doc:"Strict uses pinned inputs and rejects volatile CEL functions."`
 }
 
 type MockPatch struct {
@@ -679,6 +692,25 @@ type MockPatch struct {
 	ProjectID      *string `json:"project_id,omitempty"`
 	Enabled        *bool   `json:"enabled,omitempty"`
 	RecordRequests *bool   `json:"record_requests,omitempty"`
+}
+
+type MockFixtureInput struct {
+	Name        string    `json:"name" minLength:"1" maxLength:"100"`
+	PinnedClock time.Time `json:"pinned_clock" doc:"An explicit RFC 3339 clock exposed as pinned.clock and event.received_at."`
+	PinnedID    string    `json:"pinned_id" minLength:"1" maxLength:"100" doc:"Stable fixture identity exposed as pinned.id and event.id."`
+	Seed        int32     `json:"seed" doc:"Seed for a reproducible response sequence in strict mocks."`
+}
+
+type MockFixture struct {
+	MockFixtureInput
+	ID        string            `json:"id" format:"uuid"`
+	URL       string            `json:"url" db:"-"`
+	Scenarios map[string]string `json:"scenarios" doc:"Current scenario states. A missing state starts at started."`
+}
+
+type MockOpenAPI struct {
+	Document map[string]any `json:"document"`
+	Warnings []string       `json:"warnings"`
 }
 
 type MockImportInput struct {
@@ -847,7 +879,7 @@ type TestResponse struct {
 // ReceiverOperation identifies a reserved request for recovery and reconciliation.
 type ReceiverOperation struct {
 	ID             string    `json:"id" format:"uuid"`
-	Action         string    `json:"action" enum:"destination.test,alert.send"`
+	Action         string    `json:"action" enum:"destination.test,alert.send,http_client.run,proxy.forward,proxy.mirror"`
 	Generation     string    `json:"generation" format:"uuid"`
 	TransmissionID *string   `json:"transmission_id,omitempty" format:"uuid"`
 	Status         string    `json:"status" enum:"pending,held,settled,cancelled"`

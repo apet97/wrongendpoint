@@ -4,7 +4,7 @@ package integration
 // owners, encrypted fields and transport constructors and sends. The tests discover
 // the other side of each comparison from production code or the running store.
 var rawRoutes = []string{
-	"apiMux GET /api/v1/stream", "apiMux /api/", "root /api/", "root /in/", "root /mock/",
+	"apiMux GET /api/v1/stream", "apiMux /api/", "root /api/", "root /in/", "root /mock/", "root /api/v1/proxy/{id}/forward",
 	"root GET /llms.txt", "root GET /healthz", "root GET /readyz", "root GET /metrics",
 	"root /demo/sink/", "root /internal/", "root /internal/return/{endpoint}", "root /", "RouteMux.Handle pattern",
 }
@@ -17,6 +17,12 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"reset-mock mock.reset",
+	"create-mock-fixture mock_fixture.create", "replace-mock-fixture mock_fixture.update",
+	"delete-mock-fixture mock_fixture.delete", "reset-mock-fixture mock_fixture.reset",
+	"create-proxy-route proxy_route.create", "replace-proxy-route proxy_route.update", "delete-proxy-route proxy_route.delete",
+	"reveal-proxy-exchange proxy_exchange.reveal",
+	"proxy-data-plane proxy_exchange.dispatch", "proxy-data-plane proxy_exchange.inline_reveal",
 	"import-postman-environment environment.postman_import", "export-postman-environment environment.postman_export",
 	"set-client-environment-variables environment.client_variables_save",
 	"create-capture-share event.share", "revoke-capture-share event.share_revoke", "get-shared-capture event.share_read",
@@ -104,6 +110,7 @@ var handlerAudits = []string{
 // Fields are keyed by the store operation that seals them. An event body can
 // also hold plaintext when workspace sealing is disabled.
 var ciphertextOwners = map[string][]string{
+	"internal/store.sealProxyEvidence":         {"proxy_exchanges.evidence"},
 	"internal/store.RotatePublisherKey":        {"publisher_signing_keys.ciphertext"},
 	"internal/store.Publish":                   {"publications.payload_ciphertext"},
 	"internal/store.PinRenderedTransform":      {"deliveries.rendered_transform"},
@@ -128,6 +135,7 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
+	"internal/httpapi.runProxy outbound.Request",
 	"internal/connectors.SendHTTP outbound.Request",
 	"internal/connectors/testfixture.Proxy DialTimeout",
 	"internal/delivery.writePublication outbound.Request", "internal/delivery.writePublication outbound.Client.Do",

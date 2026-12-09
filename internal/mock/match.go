@@ -2,10 +2,12 @@ package mock
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -112,14 +114,33 @@ type compiledRule struct {
 	responses []compiledResponse
 }
 
+const maxMockResponseBytes = 256 << 10
+
+var scenarioIdent = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
 func ValidateRule(r api.MockRule) error {
-	_, err := compileRule(r)
+	return ValidateRuleProfile(r, "dynamic")
+}
+
+func ValidateRuleProfile(r api.MockRule, profile string) error {
+	_, err := compileRuleProfile(r, profile)
 	return err
 }
 
 var allowedMethods = map[string]bool{"*": true, "GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "HEAD": true, "OPTIONS": true}
 
 func compileRule(r api.MockRule) (*compiledRule, error) {
+	return compileRuleProfile(r, "dynamic")
+}
+
+func compileRuleProfile(r api.MockRule, mode string) (*compiledRule, error) {
+	profile := rules.DynamicMockCEL
+	if mode == "strict" {
+		profile = rules.StrictCEL
+	}
+	if t := r.Transition; t != nil && (!scenarioIdent.MatchString(t.Scenario) || !scenarioIdent.MatchString(t.From) || !scenarioIdent.MatchString(t.To)) {
+		return nil, errors.New("scenario and state names need 1–64 letters, digits, underscores or hyphens")
+	}
 	c := &compiledRule{MockRule: r}
 	c.Method = strings.ToUpper(strings.TrimSpace(r.Method))
 	if c.Method == "" {
@@ -132,14 +153,19 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 	if c.pattern, err = ParsePattern(r.Path); err != nil {
 		return nil, fmt.Errorf("path: %w", err)
 	}
-	if c.conds, err = rules.CompileConditionsProfile(r.Conditions, rules.DynamicMockCEL); err != nil {
+	if c.conds, err = rules.CompileConditionsProfile(r.Conditions, profile); err != nil {
 		return nil, fmt.Errorf("conditions: %w", err)
 	}
-	if len(r.Responses) == 0 {
-		return nil, errors.New("at least one response is required")
+	if len(r.Responses) == 0 || len(r.Responses) > 20 {
+		return nil, errors.New("a rule requires 1–20 responses")
 	}
 	for i, resp := range r.Responses {
 		cr := compiledResponse{MockResponse: resp}
+		encoded, err := json.Marshal(resp.JSON)
+		if err != nil || len(encoded) > maxMockResponseBytes || len(resp.Body) > maxMockResponseBytes ||
+			resp.DelayMs < 0 || resp.DelayMs > 30000 || len(resp.Headers) > 32 {
+			return nil, fmt.Errorf("responses[%d]: exceeds response limits", i)
+		}
 		if resp.Status < 100 || resp.Status > 599 {
 			return nil, fmt.Errorf("responses[%d]: status %d is not a valid HTTP status", i, resp.Status)
 		}
@@ -152,25 +178,25 @@ func compileRule(r api.MockRule) (*compiledRule, error) {
 			return nil, fmt.Errorf("responses[%d]: unknown fault %q", i, resp.Fault)
 		}
 		for name, value := range resp.Headers {
-			if !rules.ValidHeaderName(name) || !rules.ValidHeaderValue(value) {
+			if len(name) > 128 || len(value) > 4096 || !rules.ValidHeaderName(name) || !rules.ValidHeaderValue(value) {
 				return nil, fmt.Errorf("responses[%d]: header %q is not valid", i, name)
 			}
 		}
 		if resp.Template {
 			if resp.Body != "" {
-				if cr.body, err = rules.CompileTemplateProfile(resp.Body, rules.DynamicMockCEL); err != nil {
+				if cr.body, err = rules.CompileTemplateProfile(resp.Body, profile); err != nil {
 					return nil, fmt.Errorf("responses[%d].body: %w", i, err)
 				}
 			}
 			if resp.JSON != nil {
-				if cr.json, err = rules.CompileJSONTemplateProfile(resp.JSON, rules.DynamicMockCEL); err != nil {
+				if cr.json, err = rules.CompileJSONTemplateProfile(resp.JSON, profile); err != nil {
 					return nil, fmt.Errorf("responses[%d].json: %w", i, err)
 				}
 			}
 			cr.headers = map[string]*rules.Template{}
 			for name, value := range resp.Headers {
 				if strings.Contains(value, "{{") {
-					if cr.headers[name], err = rules.CompileTemplateProfile(value, rules.DynamicMockCEL); err != nil {
+					if cr.headers[name], err = rules.CompileTemplateProfile(value, profile); err != nil {
 						return nil, fmt.Errorf("responses[%d].headers.%s: %w", i, name, err)
 					}
 				}
@@ -208,6 +234,10 @@ func sortRules(list []*compiledRule) {
 }
 
 func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compiledRule, map[string]string) {
+	return resolveWhen(ctx, list, in, nil)
+}
+
+func resolveWhen(ctx context.Context, list []*compiledRule, in *rules.Input, eligible func(*compiledRule) bool) (*compiledRule, map[string]string) {
 	method := strings.ToUpper(in.Method)
 	for _, r := range list {
 		if r.Method != "*" && r.Method != method && !(method == http.MethodHead && r.Method == http.MethodGet) {
@@ -218,7 +248,7 @@ func resolve(ctx context.Context, list []*compiledRule, in *rules.Input) (*compi
 			continue
 		}
 		in.Params = params
-		if r.conds.Match(ctx, in, nil) {
+		if (eligible == nil || eligible(r)) && r.conds.Match(ctx, in, nil) {
 			return r, params
 		}
 	}

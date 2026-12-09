@@ -61,7 +61,7 @@ describe('product navigation', () => {
   it('registers existing destinations in the five product sections', () => {
     expect(sections).toEqual(['Develop', 'Automate', 'Verify', 'Operate', 'Manage']);
     const expected = {
-      Develop: ['Inbox', 'HTTP Client', 'Mocks', 'API reference', 'Tunnels'],
+      Develop: ['Inbox', 'HTTP Client', 'Proxy', 'Mocks', 'API reference', 'Tunnels'],
       Automate: ['Routes', 'Destinations', 'Mappings', 'Publishing'],
       Verify: ['Tests', 'Replays'],
       Operate: ['Operations', 'Deliveries'],
@@ -85,7 +85,7 @@ describe('product navigation', () => {
     const bookmarks = [
       ['/app/events/event-id', 'Inbox'], ['/app/compare/left/right', 'Inbox'],
       ['/app/inbox/source/settings?tab=routes', 'Inbox'], ['/app/routes/route-id', 'Routes'],
-      ['/app/mocks/mock-id/requests/event-id', 'Mocks'], ['/app/tests/cases/case-id', 'Tests'],
+      ['/app/mocks/mock-id/requests/event-id', 'Mocks'], ['/app/proxy/route-id/exchange-id', 'Proxy'], ['/app/tests/cases/case-id', 'Tests'],
       ['/app/settings', 'Settings'], ['/app/deliveries/delivery-id?status=dead', 'Deliveries'],
     ];
     for (const [bookmark, label] of bookmarks) {

@@ -237,7 +237,8 @@ func (s *Store) DeleteDestination(ctx context.Context, ws, id string) error {
 		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries d LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=d.id
             WHERE d.workspace_id=$1 AND d.destination_id=$2 AND (h.delivery_id IS NOT NULL OR
              (d.event_id IS NULL AND d.completed_at IS NULL AND (d.status='held' OR EXISTS(SELECT FROM delivery_attempts a
-                WHERE a.delivery_id=d.id AND a.transmission_reserved_at IS NOT NULL)))))`, ws, id).Scan(&unresolved)
+                WHERE a.delivery_id=d.id AND a.transmission_reserved_at IS NOT NULL)))))
+            OR EXISTS(SELECT FROM proxy_routes r WHERE r.workspace_id=$1 AND (r.destination_id=$2 OR r.shadow_destination_id=$2))`, ws, id).Scan(&unresolved)
 		if err != nil {
 			return err
 		}

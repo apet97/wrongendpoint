@@ -227,7 +227,7 @@ function ProfileDialog({ environments, credentials, current, close }: {
       </select>}</Field>
     </div>
     <Field label="Allowed action">{id => <select id={id} className="select" disabled={!!current} value={action} onChange={e => setAction(e.target.value as Profile['action'])}>
-      <option value="destination.test">Destination test</option><option value="http_client.run">HTTP Client run</option>
+      <option value="destination.test">Destination test</option><option value="http_client.run">HTTP Client run</option><option value="proxy.forward">Proxy forward</option>
     </select>}</Field>
   </Dialog>;
 }

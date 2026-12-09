@@ -46,9 +46,15 @@
     },
     {
       "id": "8.mocks",
-      "name": "Mock endpoints: matching, params, conditions, sequences, latency, faults, templates, OpenAPI import, verify",
+      "name": "Mock endpoints: conditional templates, sequences, scenarios, isolated fixtures, reset, OpenAPI import and export",
       "status": "done",
-      "verified": "internal/mock tests, TestMockEndpoints, TestMockOpenAPIImport; e2e mocks"
+      "verified": "TestMockEndpoints, TestMockResourceOpenAPIRoundTrip, TestMockFixtureProfilesAndReset, TestMockScenarioCompetingDispatchAndReset, MockScenario TLC"
+    },
+    {
+      "id": "8.proxy",
+      "name": "Authenticated recording proxy with bound receivers, audited raw responses, holds, mutations and shadow sends",
+      "status": "done",
+      "verified": "TestRecordingProxyPersistsBeforeReceiver, TestProxyCallerAuthority, TestProxyInlineDisclosure, TestProxyPostAcceptCrash, TestProxyWireRetry, TestHeldProxyHousekeeping, TestProxySelfMirror"
     },
     {
       "id": "9.testing",

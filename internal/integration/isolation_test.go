@@ -46,6 +46,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 	replayID := a.Post("/replays", map[string]any{"event_ids": []string{eventID}, "target": "destination", "destination_id": destID}).Want(201).Str("id")
 	mockID := a.Post("/mocks", map[string]any{"name": "A mock"}).Want(201).Str("id")
 	ruleID := a.Post("/mocks/"+mockID+"/rules", map[string]any{"path": "/x", "responses": []map[string]any{{"status": 200, "body": marker}}}).Want(201).Str("id")
+	mockFixtureInput := api.MockFixtureInput{Name: "Tenant A fixture", PinnedClock: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC), PinnedID: marker, Seed: 1}
+	mockFixtureID := a.Post("/mocks/"+mockID+"/fixtures", mockFixtureInput).Want(201).Str("id")
 	testID := a.Post("/test-cases", map[string]any{"name": "A test", "target": map[string]any{"type": "endpoint", "id": epID},
 		"request": map[string]any{"method": "POST", "body": "{}"}, "assertions": []map[string]any{{"type": "status", "value": "200"}}}).Want(201).Str("id")
 	runID := a.Post("/test-cases/"+testID+"/run", map[string]any{}).Want(200).Str("id")
@@ -104,6 +106,13 @@ func TestWorkspaceIsolation(t *testing.T) {
 	mappingBody["revision"] = 1
 	shareID := a.Post("/events/"+eventID+"/shares", map[string]int{"lifetime_seconds": 600}).Want(201).Str("id")
 
+	proxySettings := api.ProxySettings{Name: "Tenant A proxy", Method: "POST", DestinationID: destID, Enabled: true}
+	proxy := a.Post("/proxy/routes", proxySettings).Want(201)
+	proxyResponse, _ := raw(t, "POST", proxy.Str("url"), []byte(marker), proxyHeaders(tokenA.Str("secret"), "tenant-a"))
+	if proxyResponse.StatusCode != 202 || proxyOperation(proxyResponse) == "" {
+		t.Fatal("proxy isolation fixture did not record an exchange")
+	}
+
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
 	b.Workspace = me["workspaces"].([]any)[0].(map[string]any)["id"].(string)
@@ -145,6 +154,12 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return secretID
 		case param == "rule_id":
 			return ruleID
+		case param == "fixture_id":
+			return mockFixtureID
+		case strings.HasPrefix(path, "/proxy/routes/"):
+			return proxy.Str("id")
+		case strings.HasPrefix(path, "/proxy/exchanges/"):
+			return proxyOperation(proxyResponse)
 		case param == "attempt_id":
 			return attemptID
 		case param == "invocation_id":
@@ -221,6 +236,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"update-route": map[string]any{"name": "pwned"}, "update-mock": map[string]any{"name": "pwned"},
 		"create-mock-rule": map[string]any{"path": "/p", "responses": []map[string]any{{"status": 200}}},
 		"update-mock-rule": map[string]any{"name": "pwned"}, "import-mock-openapi": map[string]any{"document": `{"openapi":"3.0.0","paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}`},
+		"create-mock-fixture": mockFixtureInput, "replace-mock-fixture": mockFixtureInput, "replace-proxy-route": proxySettings,
 		"verify-mock-requests": map[string]any{}, "reset-mock": map[string]any{"delete_requests": true}, "update-test-case": map[string]any{"name": "pwned"},
 		"create-test-case-from-event": map[string]any{}, "run-test-case": map[string]any{}, "update-project": map[string]any{"name": "pwned"},
 		"update-member": map[string]any{"role": "viewer"}, "replace-alert-rule": alertBody,
@@ -249,6 +265,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 			continue
 		}
 		path := param.ReplaceAllStringFunc(op.Path, func(m string) string { return idFor(op.Path, m[1:len(m)-1]) })
+		if op.ID == "replace-proxy-route" || op.ID == "delete-proxy-route" {
+			path += "?revision=1"
+		}
 		for name, client := range map[string]*testutil.Client{"session": b, "token": bTok} {
 			if op.Perm.Account && name == "token" {
 				continue

@@ -1,6 +1,6 @@
-import { ArrowLeft, Boxes, FileUp, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Boxes, FileDown, FileUp, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { atLeast, call, errorMessage, useGet, useInvalidate, type Mock, type MockResponse, type MockRule, type MockVerifyResult } from '../api';
+import { atLeast, call, errorMessage, useGet, useInvalidate, type Mock, type MockResponse, type MockRule, type MockVerifyResult, type components } from '../api';
 import { EventList } from '../components/EventList';
 import { Inspector } from '../components/Inspector';
 import { Conditions } from '../components/RouteEditor';
@@ -8,6 +8,9 @@ import { Page } from '../components/Shell';
 import { CodeBlock, CopyButton, Dialog, Empty, ErrorState, Field, HttpStatus, Loading, Method, Spinner, Tabs, confirm, toast, toastError } from '../components/ui';
 import { Link, navigate, useParams } from '../router';
 import { useWorkspace } from '../session';
+
+type Fixture = components["schemas"]["MockFixture"];
+type FixtureInput = components["schemas"]["MockFixtureInput"];
 
 type Cond = { name: string; op: 'equals'; value?: string };
 interface ResponseDraft {
@@ -41,7 +44,7 @@ function fromDraft(d: ResponseDraft): MockResponse {
   return out;
 }
 
-function RuleEditor({ mockId, rule: initial, onClose }: { mockId: string; rule?: MockRule; onClose: () => void }) {
+function RuleEditor({ mockId, profile, rule: initial, onClose }: { mockId: string; profile: Mock["profile"]; rule?: MockRule; onClose: () => void }) {
   const invalidate = useInvalidate();
   const [rule] = useState(initial);
   const [name, setName] = useState(rule?.name ?? '');
@@ -53,6 +56,7 @@ function RuleEditor({ mockId, rule: initial, onClose }: { mockId: string; rule?:
   const [query, setQuery] = useState<Cond[]>((rule?.conditions.query ?? []) as Cond[]);
   const [body, setBody] = useState<Cond[]>((rule?.conditions.body ?? []) as Cond[]);
   const [expression, setExpression] = useState(rule?.conditions.expression ?? '');
+  const [transition, setTransition] = useState(rule?.transition);
   const [responses, setResponses] = useState<ResponseDraft[]>(rule?.responses?.map(toDraft) ?? [{ status: 200, delay_ms: 0, fault: 'none', headers: '', kind: 'json', body: '{\n  "ok": true\n}', template: false }]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -63,8 +67,8 @@ function RuleEditor({ mockId, rule: initial, onClose }: { mockId: string; rule?:
     setError('');
     try {
       const valid = (rows: Cond[]) => rows.filter((r) => r.name.trim());
-      const payload = { name, method, path, priority, sequence_mode: mode, conditions: { headers: valid(headers), query: valid(query), body: valid(body), expression: expression.trim() || undefined }, responses: responses.map(fromDraft) };
-      if (rule) await call('patch', '/mocks/{id}/rules/{rule_id}', { baseline: rule, path: { id: mockId, rule_id: rule.id }, body: payload });
+      const payload = { name, method, path, priority, sequence_mode: mode, conditions: { headers: valid(headers), query: valid(query), body: valid(body), expression: expression.trim() || undefined }, responses: responses.map(fromDraft), transition };
+      if (rule) await call('patch', '/mocks/{id}/rules/{rule_id}', { baseline: rule, path: { id: mockId, rule_id: rule.id }, body: { ...payload, clear_transition: !!rule.transition && !transition } });
       else await call('post', '/mocks/{id}/rules', { path: { id: mockId }, body: payload });
       invalidate('/mocks');
       toast(rule ? 'Rule saved.' : 'Rule added.');
@@ -86,7 +90,7 @@ function RuleEditor({ mockId, rule: initial, onClose }: { mockId: string; rule?:
           <button className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy || !path.startsWith('/')} onClick={() => void save()}>
+          <button className="btn primary" disabled={busy || !path.startsWith('/') || !!(transition && [transition.scenario, transition.from, transition.to].some(v => !/^[a-zA-Z0-9_-]{1,64}$/.test(v)))} onClick={() => void save()}>
             {busy && <Spinner />} {rule ? 'Save rule' : 'Add rule'}
           </button>
         </>
@@ -119,6 +123,15 @@ function RuleEditor({ mockId, rule: initial, onClose }: { mockId: string; rule?:
       <Field label="Expression (CEL)" hint={<>Variables: <code>method</code>, <code>path</code>, <code>params</code>, <code>query</code>, <code>headers</code>, <code>body</code>.</>}>
         {(id) => <input id={id} className="input mono" value={expression} onChange={(e) => setExpression(e.target.value)} placeholder={'params.id.startsWith("cus_")'} />}
       </Field>
+      <label className="check">
+        <input type="checkbox" checked={!!transition} onChange={e => setTransition(e.target.checked ? { scenario: '', from: 'started', to: '' } : undefined)} />
+        Require and advance a scenario state
+      </label>
+      {transition && <div className="form-grid">
+        <Field label="Scenario">{id => <input id={id} className="input" value={transition.scenario} onChange={e => setTransition({ ...transition, scenario: e.target.value })} maxLength={64} />}</Field>
+        <Field label="Required state" hint="Every environment starts at started.">{id => <input id={id} className="input" value={transition.from} onChange={e => setTransition({ ...transition, from: e.target.value })} maxLength={64} />}</Field>
+        <Field label="Next state">{id => <input id={id} className="input" value={transition.to} onChange={e => setTransition({ ...transition, to: e.target.value })} maxLength={64} />}</Field>
+      </div>}
       <div className="row">
         <h3 className="grow">Responses</h3>
         {responses.length > 1 && (
@@ -169,7 +182,7 @@ function RuleEditor({ mockId, rule: initial, onClose }: { mockId: string; rule?:
             <label className="check">
               <input type="checkbox" checked={r.template} onChange={(e) => setResp(i, { template: e.target.checked })} />
               <span>
-                Template: evaluate <code>{'{{ expression }}'}</code> placeholders, for example <code>{'{{ params.id }}'}</code>, <code>{'{{ body.name }}'}</code>, <code>{'{{ uuid() }}'}</code>, <code>{'{{ now() }}'}</code>
+                Template: evaluate <code>{'{{ expression }}'}</code> placeholders, for example <code>{'{{ params.id }}'}</code>, <code>{'{{ body.name }}'}</code>, {profile === 'strict' ? <code>{'{{ pinned.id }}'}</code> : <><code>{'{{ uuid() }}'}</code>, <code>{'{{ now() }}'}</code></>}
               </span>
             </label>
           </div>
@@ -273,6 +286,7 @@ function summarize(r: MockRule): string {
   for (const q of r.conditions.query ?? []) parts.push(`?${q.name} ${q.op} ${q.value ?? ''}`);
   for (const b of r.conditions.body ?? []) parts.push(`body.${b.name} ${b.op} ${b.value ?? ''}`);
   if (r.conditions.expression) parts.push(r.conditions.expression);
+  if (r.transition) parts.push(`${r.transition.scenario} · ${r.transition.from} → ${r.transition.to}`);
   return parts.join(' · ');
 }
 
@@ -281,7 +295,15 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
   const invalidate = useInvalidate();
   const [editing, setEditing] = useState<MockRule | 'new' | null>(null);
   const [importing, setImporting] = useState(false);
+  const [spec, setSpec] = useState<components["schemas"]["MockOpenAPI"]>();
   const list = rules.data ?? [];
+  const exportSpec = async () => {
+    try {
+      setSpec(await call('get', '/mocks/{id}/openapi', { path: { id: mock.id } }));
+    } catch (err) {
+      toastError(err);
+    }
+  };
   const patch = async (r: MockRule, enabled: boolean) => {
     try {
       await call('patch', '/mocks/{id}/rules/{rule_id}', { baseline: r, path: { id: mock.id, rule_id: r.id }, body: { enabled } });
@@ -303,7 +325,7 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
     try {
       await call('post', '/mocks/{id}/reset', { path: { id: mock.id }, body: {} });
       invalidate('/mocks');
-      toast('Response sequences start from the first response again.');
+      toast('Default environment reset.');
     } catch (err) {
       toastError(err);
     }
@@ -312,9 +334,10 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
     <div className="content wide">
       <div className="row wrap">
         <span className="muted grow">Rules are tried from top to bottom; the first match answers. Order: priority, then path specificity, then number of conditions, then age.</span>
+        <button className="btn" onClick={() => void exportSpec()}><FileDown /> Export OpenAPI</button>
         {canWrite && (
           <>
-            <button className="btn" onClick={() => void reset()} title="Restart response sequences">
+            <button className="btn" onClick={() => void reset()} title="Reset the default environment">
               <RotateCcw /> Reset sequences
             </button>
             <button className="btn" onClick={() => setImporting(true)}>
@@ -388,7 +411,11 @@ function Rules({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
         )}
       </div>
       <CodeBlock code={`curl -i '${mock.url}${list[0]?.path.replace(/\{[^}]+\}/g, '42').replace('/*', '/anything') ?? '/'}'`} />
-      {editing && <RuleEditor mockId={mock.id} rule={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
+      {editing && <RuleEditor mockId={mock.id} profile={mock.profile} rule={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
+      {spec && <Dialog title="Generated OpenAPI" wide onClose={() => setSpec(undefined)}>
+        {spec.warnings?.map((warning, index) => <p className="notice amber" key={index}>{warning}</p>)}
+        <CodeBlock code={JSON.stringify(spec.document, null, 2)} />
+      </Dialog>}
       {importing && <ImportDialog mockId={mock.id} onClose={() => setImporting(false)} />}
     </div>
   );
@@ -563,6 +590,7 @@ function MockDetail({ id, tab, eventId }: { id: string; tab: string; eventId?: s
         tabs={[
           { id: 'rules', label: <>Rules <span className="faint num">{mock.rule_count}</span></> },
           { id: 'requests', label: 'Requests' },
+          { id: 'fixtures', label: 'Fixtures' },
           { id: 'verify', label: 'Verify' },
           { id: 'settings', label: 'Settings' },
         ]}
@@ -590,6 +618,7 @@ function MockDetail({ id, tab, eventId }: { id: string; tab: string; eventId?: s
         <div className="page-body">
           {tab === 'rules' && <Rules mock={mock} canWrite={canWrite} />}
           {tab === 'verify' && <Verify mock={mock} />}
+          {tab === 'fixtures' && <MockFixtures mock={mock} canWrite={canWrite} />}
           {tab === 'settings' && <MockSettings key={mock.id} mock={mock} canWrite={canWrite} />}
         </div>
       )}
@@ -605,13 +634,15 @@ export default function Mocks() {
   const invalidate = useInvalidate();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
+  const [profile, setProfile] = useState<Mock['profile']>('dynamic');
   if (mock) return <MockDetail key={mock} id={mock} tab={tab} eventId={event} />;
   const create = async () => {
     try {
-      const m = await call('post', '/mocks', { body: { name } });
+      const m = await call('post', '/mocks', { body: { name, profile } });
       invalidate('/mocks');
       setCreating(false);
       setName('');
+      setProfile('dynamic');
       navigate(`/app/mocks/${m.id}`);
     } catch (err) {
       toastError(err);
@@ -683,9 +714,98 @@ export default function Mocks() {
             <Field label="Name" hint="For example the API it stands in for: Payments API.">
               {(id) => <input id={id} className="input" autoFocus value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />}
             </Field>
+            <Field label="Evaluation profile" hint="Strict uses pinned inputs. Dynamic allows time, random and UUID functions.">
+              {id => <select id={id} className="select" value={profile} onChange={e => setProfile(e.target.value as Mock['profile'])}>
+                <option value="dynamic">Dynamic</option>
+                <option value="strict">Strict</option>
+              </select>}
+            </Field>
           </form>
         </Dialog>
       )}
     </Page>
   );
+}
+
+function MockFixtures({ mock, canWrite }: { mock: Mock; canWrite: boolean }) {
+  const path = { id: mock.id };
+  const fixtures = useGet('/mocks/{id}/fixtures', { path });
+  const invalidate = useInvalidate();
+  const [editing, setEditing] = useState<Fixture | 'new'>();
+  const [busy, setBusy] = useState(false);
+  const change = async (fixture: Fixture, remove: boolean) => {
+    if (remove && !await confirm({ title: `Delete ${fixture.name}?`, body: 'Its URL and scenario state will be removed.', label: 'Delete fixture', danger: true })) return;
+    const target = { ...path, fixture_id: fixture.id };
+    setBusy(true);
+    try {
+      if (remove) await call('delete', '/mocks/{id}/fixtures/{fixture_id}', { path: target });
+      else await call('post', '/mocks/{id}/fixtures/{fixture_id}/reset', { path: target });
+      invalidate('/mocks');
+      toast(remove ? 'Fixture deleted.' : 'Environment reset.');
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="content wide">
+    <div className="row wrap">
+      <h2 className="grow">Environments</h2>
+      <button className="btn" onClick={() => void fixtures.refetch()}>Refresh state</button>
+      {canWrite && <button className="btn primary" onClick={() => setEditing('new')}><Plus /> New fixture</button>}
+    </div>
+    <p className="muted">{mock.profile === 'strict' ? 'Strict evaluation uses each environment’s pinned clock, ID and seed.' : 'Dynamic evaluation allows volatile functions.'} Each URL has independent sequences and scenario state. The default URL records requests when recording is enabled.</p>
+    {fixtures.isPending ? <Loading /> : fixtures.isError ? <ErrorState error={fixtures.error} /> :
+      (fixtures.data ?? []).map(f => <section key={f.id} className="panel" aria-label={f.name}>
+        <div className="panel-head"><strong>{f.name}</strong></div>
+        <div className="panel-body col">
+          <div className="row"><code className="grow truncate">{f.url}</code><CopyButton text={f.url} label={`Copy ${f.name} URL`} /></div>
+          {Object.entries(f.scenarios ?? {}).length ?
+            <dl>{Object.entries(f.scenarios).map(([name, state]) => <div className="row wrap" key={name}><dt>{name}</dt><dd className="mono">{state}</dd></div>)}</dl> :
+            <p className="muted">Scenarios are in their initial state.</p>}
+          {canWrite && <div className="row wrap">
+            <button className="btn" disabled={busy} onClick={() => void change(f, false)}><RotateCcw /> Reset {f.name}</button>
+            {f.id !== mock.id && <>
+              <button className="btn" onClick={() => setEditing(f)}>Edit {f.name}</button>
+              <button className="btn danger" disabled={busy} onClick={() => void change(f, true)}>Delete {f.name}</button>
+            </>}
+          </div>}
+        </div>
+      </section>)}
+    {editing && <FixtureEditor mockId={mock.id} fixture={editing === 'new' ? undefined : editing} close={() => setEditing(undefined)} />}
+  </div>;
+}
+
+function FixtureEditor({ mockId, fixture, close }: { mockId: string; fixture?: Fixture; close: () => void }) {
+  const [draft, setDraft] = useState<FixtureInput>({
+    name: fixture?.name ?? '', pinned_clock: fixture?.pinned_clock ?? '2000-01-01T00:00:00Z', pinned_id: fixture?.pinned_id ?? '', seed: fixture?.seed ?? 0,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const invalidate = useInvalidate();
+  const save = async () => {
+    setBusy(true);
+    try {
+      const path = { id: mockId };
+      if (fixture) await call('put', '/mocks/{id}/fixtures/{fixture_id}', { path: { ...path, fixture_id: fixture.id }, body: draft });
+      else await call('post', '/mocks/{id}/fixtures', { path, body: draft });
+      invalidate('/mocks');
+      toast(fixture ? 'Fixture saved.' : 'Fixture created.');
+      close();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Dialog title={fixture ? 'Edit fixture' : 'New fixture'} onClose={close} footer={<>
+    <button className="btn" onClick={close}>Cancel</button>
+    <button className="btn primary" disabled={busy || !draft.name.trim() || !draft.pinned_id.trim()} onClick={() => void save()}>Save fixture</button>
+  </>}>
+    <Field label="Fixture name">{id => <input id={id} autoFocus className="input" value={draft.name} maxLength={100} onChange={e => setDraft({ ...draft, name: e.target.value })} />}</Field>
+    <Field label="Pinned clock" hint="Use RFC 3339 with a time zone.">{id => <input id={id} className="input mono" value={draft.pinned_clock} onChange={e => setDraft({ ...draft, pinned_clock: e.target.value })} />}</Field>
+    <Field label="Pinned ID">{id => <input id={id} className="input mono" value={draft.pinned_id} maxLength={100} onChange={e => setDraft({ ...draft, pinned_id: e.target.value })} />}</Field>
+    <Field label="Seed">{id => <input id={id} className="input" type="number" min={-2147483648} max={2147483647} value={draft.seed} onChange={e => setDraft({ ...draft, seed: Number(e.target.value) })} />}</Field>
+    {error && <p className="notice red" role="alert">{error}</p>}
+  </Dialog>;
 }

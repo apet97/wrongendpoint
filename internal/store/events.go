@@ -470,7 +470,7 @@ func (s *Store) DeleteEvents(ctx context.Context, ws string, eventIDs []string) 
 }
 
 func (s *Store) ReadUsage(ctx context.Context, ws string) (count, bytes int64, err error) {
-	err = s.Pool.QueryRow(ctx, `SELECT event_count, storage_bytes FROM workspace_usage WHERE workspace_id = $1`, ws).Scan(&count, &bytes)
+	err = s.DB(ctx).QueryRow(ctx, `SELECT event_count, storage_bytes FROM workspace_usage WHERE workspace_id = $1`, ws).Scan(&count, &bytes)
 	if err == pgx.ErrNoRows {
 		return 0, 0, nil
 	}

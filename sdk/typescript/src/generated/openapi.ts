@@ -2018,6 +2018,78 @@ export interface paths {
         patch: operations["update-mock"];
         trace?: never;
     };
+    "/mocks/{id}/fixtures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the default environment and named fixtures
+         * @description Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+         */
+        get: operations["list-mock-fixtures"];
+        put?: never;
+        /**
+         * Create an isolated mock fixture
+         * @description Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+         */
+        post: operations["create-mock-fixture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mocks/{id}/fixtures/{fixture_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a mock fixture and its scenario state
+         * @description Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+         */
+        get: operations["get-mock-fixture"];
+        /**
+         * Edit a mock fixture
+         * @description Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+         */
+        put: operations["replace-mock-fixture"];
+        post?: never;
+        /**
+         * Delete a named mock fixture
+         * @description Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+         */
+        delete: operations["delete-mock-fixture"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mocks/{id}/fixtures/{fixture_id}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset one environment's sequences and scenarios
+         * @description Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
+         */
+        post: operations["reset-mock-fixture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mocks/{id}/import-openapi": {
         parameters: {
             query?: never;
@@ -2034,6 +2106,26 @@ export interface paths {
          *     Requires workspace role `member` or higher. API tokens need the `mocks:write` scope.
          */
         post: operations["import-mock-openapi"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mocks/{id}/openapi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Generate OpenAPI for supported mock operations
+         * @description Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
+         */
+        get: operations["export-mock-openapi"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2400,6 +2492,162 @@ export interface paths {
          * @description Requires workspace role `member` or higher. API tokens need the `workspace:admin` scope.
          */
         patch: operations["update-project"];
+        trace?: never;
+    };
+    "/proxy/exchanges/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an exchange receipt and its observer state
+         * @description Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+         */
+        get: operations["get-proxy-exchange"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy/exchanges/{id}/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audit and reveal retained proxy evidence
+         * @description Requires workspace role `admin` or higher. API tokens need the `proxy:raw` scope.
+         */
+        post: operations["reveal-proxy-exchange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recording proxy routes
+         * @description Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+         */
+        get: operations["list-proxy-routes"];
+        put?: never;
+        /**
+         * Bind a recording proxy to a proven receiver
+         * @description Requires workspace role `admin` or higher. API tokens need the `proxy:manage` scope.
+         */
+        post: operations["create-proxy-route"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy/routes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a recording proxy route
+         * @description Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+         */
+        get: operations["get-proxy-route"];
+        /**
+         * Edit and rebind a recording proxy route
+         * @description Requires workspace role `admin` or higher. API tokens need the `proxy:manage` scope.
+         */
+        put: operations["replace-proxy-route"];
+        post?: never;
+        /**
+         * Remove a recording proxy route
+         * @description Requires workspace role `admin` or higher. API tokens need the `proxy:manage` scope.
+         */
+        delete: operations["delete-proxy-route"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy/routes/{id}/exchanges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List retained proxy exchange receipts
+         * @description Requires workspace role `viewer` or higher. API tokens need the `proxy:read` scope.
+         */
+        get: operations["list-proxy-exchanges"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy/{id}/forward": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Send to a bound recording proxy
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         */
+        get: operations["forward-proxy-get"];
+        /**
+         * Send to a bound recording proxy
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         */
+        put: operations["forward-proxy-put"];
+        /**
+         * Send to a bound recording proxy
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         */
+        post: operations["forward-proxy-post"];
+        /**
+         * Send to a bound recording proxy
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         */
+        delete: operations["forward-proxy-delete"];
+        /**
+         * Send to a bound recording proxy
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         */
+        options: operations["forward-proxy-options"];
+        /**
+         * Send to a bound recording proxy
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         */
+        head: operations["forward-proxy-head"];
+        /**
+         * Send to a bound recording proxy
+         * @description Use the route URL on the ingest origin. Requires proxy:forward and a member role. Send an unencoded body of at most 64 KiB. The selected method must match the route. The same key and request returns the original operation receipt without replaying an upstream response.
+         */
+        patch: operations["forward-proxy-patch"];
         trace?: never;
     };
     "/publishers": {
@@ -3821,7 +4069,7 @@ export interface components {
         };
         AuthProfile: {
             /** @enum {string} */
-            action: "destination.test" | "http_client.run";
+            action: "destination.test" | "http_client.run" | "proxy.forward";
             /** Format: uuid */
             environment_id: string;
             /** Format: uuid */
@@ -5166,6 +5414,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+            /**
+             * @description Strict uses pinned inputs and rejects volatile CEL functions.
+             * @enum {string}
+             */
+            profile: "dynamic" | "strict";
             /** Format: uuid */
             project_id?: string;
             record_requests: boolean;
@@ -5184,6 +5437,43 @@ export interface components {
             headers?: components["schemas"]["FieldMatch"][] | null;
             query?: components["schemas"]["FieldMatch"][] | null;
         };
+        MockFixture: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: date-time
+             * @description An explicit RFC 3339 clock exposed as pinned.clock and event.received_at.
+             */
+            pinned_clock: string;
+            /** @description Stable fixture identity exposed as pinned.id and event.id. */
+            pinned_id: string;
+            /** @description Current scenario states. A missing state starts at started. */
+            scenarios: {
+                [key: string]: string;
+            };
+            /**
+             * Format: int32
+             * @description Seed for a reproducible response sequence in strict mocks.
+             */
+            seed: number;
+            url: string;
+        };
+        MockFixtureInput: {
+            name: string;
+            /**
+             * Format: date-time
+             * @description An explicit RFC 3339 clock exposed as pinned.clock and event.received_at.
+             */
+            pinned_clock: string;
+            /** @description Stable fixture identity exposed as pinned.id and event.id. */
+            pinned_id: string;
+            /**
+             * Format: int32
+             * @description Seed for a reproducible response sequence in strict mocks.
+             */
+            seed: number;
+        };
         MockImportInput: {
             /** @description OpenAPI 3.0 or 3.1 document as JSON or YAML text. Only local $ref pointers are resolved. */
             document: string;
@@ -5198,10 +5488,21 @@ export interface components {
         MockInput: {
             description?: string;
             name: string;
+            /**
+             * @description Strict uses pinned inputs and rejects volatile CEL functions.
+             * @enum {string}
+             */
+            profile?: "dynamic" | "strict";
             /** Format: uuid */
             project_id?: string;
             /** @description Defaults to true. */
             record_requests?: boolean;
+        };
+        MockOpenAPI: {
+            document: {
+                [key: string]: unknown;
+            };
+            warnings: string[] | null;
         };
         MockPatch: {
             description?: string;
@@ -5257,6 +5558,7 @@ export interface components {
             responses: components["schemas"]["MockResponse"][] | null;
             /** @enum {string} */
             sequence_mode: "cycle" | "hold_last" | "random";
+            transition?: components["schemas"]["MockTransition"];
             /** Format: date-time */
             updated_at: string;
         };
@@ -5275,8 +5577,10 @@ export interface components {
              * @enum {string}
              */
             sequence_mode?: "cycle" | "hold_last" | "random";
+            transition?: components["schemas"]["MockTransition"];
         };
         MockRulePatch: {
+            clear_transition?: boolean;
             conditions?: components["schemas"]["MockConditions"];
             enabled?: boolean;
             method?: string;
@@ -5287,6 +5591,12 @@ export interface components {
             responses?: components["schemas"]["MockResponse"][];
             /** @enum {string} */
             sequence_mode?: "cycle" | "hold_last" | "random";
+            transition?: components["schemas"]["MockTransition"];
+        };
+        MockTransition: {
+            from: string;
+            scenario: string;
+            to: string;
         };
         MockVerifyInput: {
             /**
@@ -5459,6 +5769,18 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageProxyExchange: {
+            has_more: boolean;
+            items: components["schemas"]["ProxyExchange"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageProxyRoute: {
+            has_more: boolean;
+            items: components["schemas"]["ProxyRoute"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PagePublication: {
             has_more: boolean;
             items: components["schemas"]["Publication"][] | null;
@@ -5579,7 +5901,7 @@ export interface components {
         };
         ProfileBinding: {
             /** @enum {string} */
-            action?: "destination.test" | "http_client.run";
+            action?: "destination.test" | "http_client.run" | "proxy.forward";
             /** Format: uuid */
             environment_id: string;
             name: string;
@@ -5596,6 +5918,112 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+        };
+        ProxyEvidence: {
+            client?: components["schemas"]["ProxyWireResponse"];
+            method: string;
+            /** Format: int64 */
+            omitted_fields: number;
+            /** Format: int64 */
+            profile_revision?: number;
+            /** @description Base64-encoded bytes. */
+            request_body: string;
+            /** @description Permitted request fields before credential injection. */
+            request_headers: components["schemas"]["Header"][] | null;
+            upstream?: components["schemas"]["ProxyWireResponse"];
+            url: string;
+        };
+        ProxyExchange: {
+            /** @enum {string} */
+            client_outcome?: "accepted" | "raw" | "override" | "fault" | "unavailable" | "audit_error" | "cancelled";
+            /** @enum {string} */
+            client_state: "pending" | "unknown" | "complete" | "incomplete" | "not_applicable";
+            /** Format: uuid */
+            id: string;
+            mirror_requested: boolean;
+            operation: components["schemas"]["ReceiverOperation"];
+            /** Format: uuid */
+            parent_id?: string;
+            /** Format: uuid */
+            route_id: string;
+            /** Format: int64 */
+            route_revision: number;
+            /** Format: uuid */
+            shadow_id?: string;
+            /** @enum {string} */
+            shadow_state: "not_requested" | "pending" | "unknown" | "blocked" | "skipped" | "reserved";
+            /** @enum {string} */
+            upstream_state: "pending" | "complete" | "incomplete" | "unknown" | "blocked" | "expired";
+        };
+        ProxyOverride: {
+            body: string;
+            /** Format: int64 */
+            status: number;
+        };
+        ProxyRoute: {
+            /** Format: int64 */
+            delay_ms?: number;
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: int64 */
+            destination_revision: number;
+            enabled: boolean;
+            /** @enum {string} */
+            fault?: "unavailable";
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+            name: string;
+            /** Format: uuid */
+            profile_id?: string;
+            /** Format: int64 */
+            profile_revision?: number;
+            reply?: components["schemas"]["ProxyOverride"];
+            request_body?: string;
+            request_headers?: {
+                [key: string]: string;
+            };
+            /** Format: int64 */
+            revision: number;
+            /** Format: uuid */
+            shadow_destination_id?: string;
+            /** Format: int64 */
+            shadow_destination_revision?: number;
+            url: string;
+        };
+        ProxySettings: {
+            /** Format: int64 */
+            delay_ms?: number;
+            /** Format: uuid */
+            destination_id: string;
+            enabled: boolean;
+            /** @enum {string} */
+            fault?: "unavailable";
+            /** @enum {string} */
+            method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+            name: string;
+            /** Format: uuid */
+            profile_id?: string;
+            reply?: components["schemas"]["ProxyOverride"];
+            request_body?: string;
+            request_headers?: {
+                [key: string]: string;
+            };
+            /** Format: uuid */
+            shadow_destination_id?: string;
+        };
+        ProxyWireResponse: {
+            /** @description Base64-encoded bytes. */
+            body: string;
+            headers: components["schemas"]["Header"][] | null;
+            incomplete: boolean;
+            /** Format: int64 */
+            omitted_fields: number;
+            /** Format: int64 */
+            status: number;
+            trailers: components["schemas"]["Header"][] | null;
+            truncated: boolean;
         };
         Publication: {
             /** Format: date-time */
@@ -5663,7 +6091,7 @@ export interface components {
         };
         ReceiverOperation: {
             /** @enum {string} */
-            action: "destination.test" | "alert.send";
+            action: "destination.test" | "alert.send" | "http_client.run" | "proxy.forward" | "proxy.mirror";
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
@@ -6454,7 +6882,7 @@ export interface components {
         };
         UpdateProfileRequest: {
             /** @enum {string} */
-            action?: "destination.test" | "http_client.run";
+            action?: "destination.test" | "http_client.run" | "proxy.forward";
             /** Format: uuid */
             environment_id: string;
             name: string;
@@ -11134,6 +11562,206 @@ export interface operations {
             };
         };
     };
+    "list-mock-fixtures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MockFixture"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-mock-fixture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MockFixtureInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MockFixture"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-mock-fixture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                fixture_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MockFixture"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "replace-mock-fixture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                fixture_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MockFixtureInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MockFixture"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "delete-mock-fixture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                fixture_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reset-mock-fixture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                fixture_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "import-mock-openapi": {
         parameters: {
             query?: never;
@@ -11157,6 +11785,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MockImportResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "export-mock-openapi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MockOpenAPI"];
                 };
             };
             /** @description Error */
@@ -12083,6 +12743,587 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-proxy-exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyExchange"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reveal-proxy-exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyEvidence"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-proxy-routes": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageProxyRoute"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-proxy-route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxySettings"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyRoute"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-proxy-route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyRoute"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "replace-proxy-route": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxySettings"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyRoute"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "delete-proxy-route": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-proxy-exchanges": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageProxyExchange"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "forward-proxy-get": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                /** @description Apply the configured transformation and local reply policy. Requires proxy:mutate. */
+                "X-WrongEndpoint-Proxy-Mutate"?: boolean;
+                /** @description Send one separately authorized shadow. Requires proxy:mirror. */
+                "X-WrongEndpoint-Proxy-Mirror"?: boolean;
+                /** @description Release the bounded upstream response after audit. Requires proxy:raw and an administrator role. */
+                "X-WrongEndpoint-Proxy-Raw"?: boolean;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Local acceptance or a previously bound receipt. */
+            202: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permitted receiver response, a local override, or a problem details response. */
+            default: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+        };
+    };
+    "forward-proxy-put": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                /** @description Apply the configured transformation and local reply policy. Requires proxy:mutate. */
+                "X-WrongEndpoint-Proxy-Mutate"?: boolean;
+                /** @description Send one separately authorized shadow. Requires proxy:mirror. */
+                "X-WrongEndpoint-Proxy-Mirror"?: boolean;
+                /** @description Release the bounded upstream response after audit. Requires proxy:raw and an administrator role. */
+                "X-WrongEndpoint-Proxy-Raw"?: boolean;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Local acceptance or a previously bound receipt. */
+            202: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permitted receiver response, a local override, or a problem details response. */
+            default: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+        };
+    };
+    "forward-proxy-post": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                /** @description Apply the configured transformation and local reply policy. Requires proxy:mutate. */
+                "X-WrongEndpoint-Proxy-Mutate"?: boolean;
+                /** @description Send one separately authorized shadow. Requires proxy:mirror. */
+                "X-WrongEndpoint-Proxy-Mirror"?: boolean;
+                /** @description Release the bounded upstream response after audit. Requires proxy:raw and an administrator role. */
+                "X-WrongEndpoint-Proxy-Raw"?: boolean;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Local acceptance or a previously bound receipt. */
+            202: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permitted receiver response, a local override, or a problem details response. */
+            default: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+        };
+    };
+    "forward-proxy-delete": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                /** @description Apply the configured transformation and local reply policy. Requires proxy:mutate. */
+                "X-WrongEndpoint-Proxy-Mutate"?: boolean;
+                /** @description Send one separately authorized shadow. Requires proxy:mirror. */
+                "X-WrongEndpoint-Proxy-Mirror"?: boolean;
+                /** @description Release the bounded upstream response after audit. Requires proxy:raw and an administrator role. */
+                "X-WrongEndpoint-Proxy-Raw"?: boolean;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Local acceptance or a previously bound receipt. */
+            202: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permitted receiver response, a local override, or a problem details response. */
+            default: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+        };
+    };
+    "forward-proxy-options": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                /** @description Apply the configured transformation and local reply policy. Requires proxy:mutate. */
+                "X-WrongEndpoint-Proxy-Mutate"?: boolean;
+                /** @description Send one separately authorized shadow. Requires proxy:mirror. */
+                "X-WrongEndpoint-Proxy-Mirror"?: boolean;
+                /** @description Release the bounded upstream response after audit. Requires proxy:raw and an administrator role. */
+                "X-WrongEndpoint-Proxy-Raw"?: boolean;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Local acceptance or a previously bound receipt. */
+            202: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permitted receiver response, a local override, or a problem details response. */
+            default: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+        };
+    };
+    "forward-proxy-head": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                /** @description Apply the configured transformation and local reply policy. Requires proxy:mutate. */
+                "X-WrongEndpoint-Proxy-Mutate"?: boolean;
+                /** @description Send one separately authorized shadow. Requires proxy:mirror. */
+                "X-WrongEndpoint-Proxy-Mirror"?: boolean;
+                /** @description Release the bounded upstream response after audit. Requires proxy:raw and an administrator role. */
+                "X-WrongEndpoint-Proxy-Raw"?: boolean;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Local acceptance or a previously bound receipt. */
+            202: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permitted receiver response, a local override, or a problem details response. */
+            default: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+        };
+    };
+    "forward-proxy-patch": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                /** @description Apply the configured transformation and local reply policy. Requires proxy:mutate. */
+                "X-WrongEndpoint-Proxy-Mutate"?: boolean;
+                /** @description Send one separately authorized shadow. Requires proxy:mirror. */
+                "X-WrongEndpoint-Proxy-Mirror"?: boolean;
+                /** @description Release the bounded upstream response after audit. Requires proxy:raw and an administrator role. */
+                "X-WrongEndpoint-Proxy-Raw"?: boolean;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Local acceptance or a previously bound receipt. */
+            202: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permitted receiver response, a local override, or a problem details response. */
+            default: {
+                headers: {
+                    /** @description Durable exchange and effect identifier. */
+                    "X-WrongEndpoint-Operation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
                 };
             };
         };
