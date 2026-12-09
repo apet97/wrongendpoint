@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/jackc/pgx/v5"
@@ -13,17 +12,7 @@ import (
 
 func TestGatewayLegacyVolatileForwardUpgrade(t *testing.T) {
 	ctx := t.Context()
-	raw := testutil.NewDatabase(t)
-	pool, err := db.Connect(ctx, raw, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	migrations, err := db.Migrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	const baselineVersion = 55
+	legacy, start := legacyUpgradeFixture(t, 55)
 	ws, ep, dest, route, token := ids.New(), ids.New(), ids.New(), ids.New(), ids.Token(20)
 	sink := newSink(t)
 	sink.setHandler(func(n int, _ received) (int, string, time.Duration) {
@@ -32,23 +21,11 @@ func TestGatewayLegacyVolatileForwardUpgrade(t *testing.T) {
 		}
 		return 204, "", 0
 	})
-	err = db.InTx(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "CREATE TABLE schema_migrations (version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"); err != nil {
-			return err
-		}
-		for _, migration := range migrations[:baselineVersion] {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version,name) VALUES($1,$2)", migration.Version, migration.Name); err != nil {
-				return err
-			}
-		}
+	err := pgx.BeginFunc(ctx, legacy, func(tx pgx.Tx) error {
 		for _, insert := range []struct {
 			query string
 			args  []any
 		}{
-			{"UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()", nil},
 			{"INSERT INTO workspaces(id,name) VALUES($1,'baseline gateway')", []any{ws}},
 			{"INSERT INTO workspace_usage(workspace_id) VALUES($1)", []any{ws}},
 			{"INSERT INTO endpoints(id,workspace_id,name,token) VALUES($1,$2,'baseline endpoint',$3)", []any{ep, ws, token}},
@@ -68,9 +45,7 @@ func TestGatewayLegacyVolatileForwardUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Release the baseline connection pool before opening the upgraded application.
-	pool.Close()
-	env := testutil.Start(t, testutil.Options{DBURL: raw})
+	env := start()
 	var profile, mode string
 	var revision int
 	if err := env.App.Pool.QueryRow(ctx, "SELECT cel_mode,gateway->>'mode',revision FROM routes WHERE id=$1", route).Scan(&profile, &mode, &revision); err != nil ||

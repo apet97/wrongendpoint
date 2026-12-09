@@ -2,16 +2,17 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/mock"
 	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func mockRule(path, body string) map[string]any {
@@ -63,42 +64,20 @@ func TestMockResourceOversizeImportUpgrade(t *testing.T) {
 func testMockResourceUpgrade(t *testing.T, oversize bool) {
 	t.Helper()
 	ctx := t.Context()
-	database := testutil.NewDatabase(t)
-	pool, err := db.Connect(ctx, database, 2)
-	if err != nil {
-		t.Fatal(err)
+	version := 50
+	if oversize {
+		version = 52
 	}
-	defer pool.Close()
-	migrations, err := db.Migrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `CREATE TABLE schema_migrations(version integer PRIMARY KEY,name text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range migrations {
-		if migration.Version > 50 && (!oversize || migration.Version > 52) {
-			break
-		}
-		if _, err := pool.Exec(ctx, migration.SQL); err != nil {
-			t.Fatalf("legacy schema %s: %v", migration.Name, err)
-		}
-		if _, err := pool.Exec(ctx, `INSERT INTO schema_migrations(version,name) VALUES($1,$2)`, migration.Version, migration.Name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := pool.Exec(ctx, `UPDATE execution_cutover SET bootstrap_generation=gen_random_uuid()`); err != nil {
-		t.Fatal(err)
-	}
+	legacy, start := legacyUpgradeFixture(t, version)
 	workspace, mockID, token := ids.New(), ids.New(), ids.Token(16)
-	if _, err := pool.Exec(ctx, `INSERT INTO workspaces(id,name) VALUES($1,'Legacy Mock')`, workspace); err != nil {
+	if _, err := legacy.Exec(ctx, `INSERT INTO workspaces(id,name) VALUES($1,'Legacy Mock')`, workspace); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO mocks(id,workspace_id,name,token,record_requests) VALUES($1,$2,'Imported API',$3,false)`, mockID, workspace, token); err != nil {
+	if _, err := legacy.Exec(ctx, `INSERT INTO mocks(id,workspace_id,name,token,record_requests) VALUES($1,$2,'Imported API',$3,false)`, mockID, workspace, token); err != nil {
 		t.Fatal(err)
 	}
 	// Model the legacy importer output and a saved sequence that already ran once.
-	if _, err := pool.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,responses,hit_count)
+	if _, err := legacy.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,responses,hit_count)
 		VALUES($1,$2,$3,'GET','/orders/{id}','[{"status":200,"json":{"id":"first"}},{"status":201,"json":{"id":"second"}}]',1)`,
 		ids.New(), workspace, mockID); err != nil {
 		t.Fatal(err)
@@ -131,25 +110,26 @@ func testMockResourceUpgrade(t *testing.T, oversize bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,responses) VALUES($1,$2,$3,$4,$5,$6)`,
+			if _, err := legacy.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,responses) VALUES($1,$2,$3,$4,$5,$6)`,
 				ids.New(), workspace, mockID, rule.Method, rule.Path, data); err != nil {
 				t.Fatal(err)
 			}
 		}
 		// A higher priority rule on the same path must still honor its condition.
-		if _, err := pool.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,priority,conditions,responses)
+		if _, err := legacy.Exec(ctx, `INSERT INTO mock_rules(id,workspace_id,mock_id,method,path,priority,conditions,responses)
 			VALUES($1,$2,$3,'GET','/legacy/44/{other}',1,'{"headers":[{"name":"X-Choose","op":"equals","value":"yes"}]}',
 			'[ {"status":202,"body":"conditional"} ]')`, ids.New(), workspace, mockID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO mock_environments(workspace_id,mock_id,id,name,pinned_clock,pinned_id,seed,sequences)
+		if _, err := legacy.Exec(ctx, `INSERT INTO mock_environments(workspace_id,mock_id,id,name,pinned_clock,pinned_id,seed,sequences)
 			VALUES($1,$2,$2,'Default','2000-01-01T00:00:00Z',$2::uuid::text,0,
 				(SELECT jsonb_object_agg(id,hit_count) FROM mock_rules WHERE mock_id=$2))`, workspace, mockID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	env := testutil.Start(t, testutil.Options{DBURL: database})
+	env := start()
 	if oversize {
+		pool := env.App.Pool
 		var bytes int64
 		if err := pool.QueryRow(ctx, `SELECT rules_bytes FROM mocks WHERE id=$1`, mockID).Scan(&bytes); err != nil || bytes <= 8<<20 {
 			t.Fatalf("fixture did not exceed the configuration cap: %d, %v", bytes, err)
@@ -162,8 +142,10 @@ func testMockResourceUpgrade(t *testing.T, oversize bool) {
 		if res.StatusCode != 202 || string(body) != "conditional" {
 			t.Fatal("over-limit dispatch did not preserve condition and priority order")
 		}
-		if _, err := pool.Exec(ctx, `UPDATE mock_rules SET name='larger name' WHERE mock_id=$1 AND path='/orders/{id}'`, mockID); err == nil {
-			t.Fatal("the over-limit legacy mock could grow after upgrade")
+		_, err := pool.Exec(ctx, `UPDATE mock_rules SET name='larger name' WHERE mock_id=$1 AND path='/orders/{id}'`, mockID)
+		var limit *pgconn.PgError
+		if !errors.As(err, &limit) || limit.Code != "23514" || limit.ConstraintName != "mock_rules_bytes_limit" {
+			t.Fatalf("expected the configuration cap to reject legacy mock growth: %v", err)
 		}
 	}
 	res, body := raw(t, "GET", env.BaseURL+"/mock/"+token+"/orders/1", nil, nil)
