@@ -6,7 +6,7 @@ package integration
 var rawRoutes = []string{
 	"apiMux GET /api/v1/stream", "apiMux /api/", "root /api/", "root /in/", "root /mock/", "root /api/v1/proxy/{id}/forward",
 	"root GET /llms.txt", "root GET /healthz", "root GET /readyz", "root GET /metrics",
-	"root /demo/sink/", "root /internal/", "root /internal/return/{endpoint}", "root /", "RouteMux.Handle pattern",
+	"root /demo/sink/", "root /heartbeat/{capability}", "root /status/{capability}", "root /internal/", "root /internal/return/{endpoint}", "root /", "RouteMux.Handle pattern",
 }
 
 var transactionalAudits = []string{
@@ -17,6 +17,11 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"create-monitor monitor.create", "set-monitor-state monitor.state", "retire-monitor monitor.retire",
+	"rotate-heartbeat monitor.rotate_heartbeat", "create-maintenance-window monitor.maintenance_create",
+	"end-maintenance-window monitor.maintenance_end", "publish-status-page monitor.status_publish",
+	"unpublish-status-page monitor.status_unpublish", "set-incident-state incident.state",
+	"settle-replay-sequence-item replay.sequence_settle", "bulk-recover-deliveries delivery.bulk_recover",
 	"create-test-suite test_suite.save", "revise-test-suite test_suite.save",
 	"run-test-matrix test_suite.run", "approve-suite-snapshot test_suite.snapshot_approve",
 	"reset-mock mock.reset",
@@ -141,7 +146,7 @@ var otherBinaryFields = []string{
 
 var transportSites = []string{
 	"internal/httpapi.runProxy outbound.Request",
-	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeReserved outbound.Client.Do",
+	"internal/delivery.writeAutomation outbound.Request", "internal/delivery.writeReservedBefore outbound.Client.Do",
 	"internal/connectors.SendHTTP outbound.Request",
 	"internal/connectors/testfixture.Proxy DialTimeout",
 	"internal/delivery.writePublication outbound.Request", "internal/delivery.writePublication outbound.Client.Do",
@@ -150,7 +155,7 @@ var transportSites = []string{
 	"internal/delivery.executeProfileEffect outbound.Client.Do",
 	"internal/httpapi.clientWire outbound.Request", "internal/httpapi.runClientRequest outbound.Request",
 	"internal/outbound.webSocket Dial", "internal/outbound.webSocket net/http.Client",
-	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
+	"internal/delivery.sendSequence outbound.Request", "internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
 	"internal/httpapi.registerRouting outbound.Request", "internal/httpapi.runTestCaseWithFixture outbound.Request",
 	// Verification can dispatch a challenge POST and a well-known GET.
 	"internal/httpapi.verifyOwnership outbound.Request", "internal/httpapi.verifyOwnership outbound.Request",

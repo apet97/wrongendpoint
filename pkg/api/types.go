@@ -505,6 +505,7 @@ type RoutePreview struct {
 }
 
 type Delivery struct {
+	IsSequence       bool       `json:"is_sequence,omitempty"`
 	GatewayOrdered   bool       `json:"gateway_ordered,omitempty" doc:"An ordered delivery requires a new reviewed replay after terminal failure."`
 	CancelRequested  bool       `json:"cancel_requested,omitempty" doc:"Cancellation is pending settlement of the ordered attempt."`
 	ReleaseOriginal  bool       `json:"release_original,omitempty" doc:"This replay was authorized to release the original capture to its reviewed destination."`
@@ -567,6 +568,7 @@ type ReplayModifications struct {
 }
 
 type ReplayInput struct {
+	Sequence        *ReplaySequence      `json:"sequence,omitempty" doc:"Replay accepted captured requests in recorded order to one independently approved destination."`
 	ReleaseOriginal bool                 `json:"release_original,omitempty" doc:"Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited."`
 	EventIDs        []string             `json:"event_ids,omitempty" maxItems:"1000" doc:"Events to replay. Mutually exclusive with delivery_ids."`
 	DeliveryIDs     []string             `json:"delivery_ids,omitempty" maxItems:"1000" doc:"Deliveries to replay as new deliveries to the same destination."`
@@ -578,6 +580,7 @@ type ReplayInput struct {
 }
 
 type ReplayPlanItem struct {
+	OffsetMS        *int64          `json:"offset_ms,omitempty" doc:"Milliseconds after the sequence begins."`
 	EventID         string          `json:"event_id"`
 	DestinationID   string          `json:"destination_id,omitempty"`
 	DestinationName string          `json:"destination_name,omitempty"`
@@ -596,6 +599,7 @@ type ReplayPreview struct {
 }
 
 type Replay struct {
+	IsSequence    bool                 `json:"is_sequence"`
 	ID            string               `json:"id" format:"uuid"`
 	Kind          string               `json:"kind" enum:"events,deliveries"`
 	Target        string               `json:"target" enum:"routes,destination,original"`
@@ -1021,4 +1025,25 @@ type Instance struct {
 type Me struct {
 	User       User        `json:"user"`
 	Workspaces []Workspace `json:"workspaces"`
+}
+
+// ReplaySequence pins recorded order and relative spacing to an approved receiver.
+type ReplaySequence struct {
+	StartDelaySeconds int    `json:"start_delay_seconds,omitempty" minimum:"0" maximum:"60"`
+	EnvironmentID     string `json:"environment_id,omitempty" format:"uuid"`
+	DestinationKey    string `json:"destination_key,omitempty" pattern:"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$" doc:"A saved environment variable whose value is the destination ID. Capture content cannot select a variable or URL."`
+}
+
+type SequenceReplayItem struct {
+	Position            int        `json:"position"`
+	DeliveryID          string     `json:"delivery_id" format:"uuid"`
+	EventID             string     `json:"event_id" format:"uuid"`
+	DestinationID       string     `json:"destination_id" format:"uuid"`
+	DestinationRevision int64      `json:"destination_revision"`
+	EnvironmentID       *string    `json:"environment_id,omitempty" format:"uuid"`
+	EnvironmentRevision *int64     `json:"environment_revision,omitempty"`
+	DueAt               time.Time  `json:"due_at"`
+	Status              string     `json:"status" enum:"pending,running,succeeded,dead,cancelled,held,evidence_unavailable,confirmed_received,confirmed_not_received"`
+	TransmissionID      *string    `json:"transmission_id,omitempty" format:"uuid"`
+	SettledAt           *time.Time `json:"settled_at,omitempty"`
 }

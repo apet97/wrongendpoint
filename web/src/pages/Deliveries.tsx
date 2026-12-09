@@ -1,12 +1,14 @@
 import { RotateCw, Send, X } from 'lucide-react';
 import { useState } from 'react';
-import { atLeast, useGet, type Delivery } from '../api';
+import { atLeast, call, useGet, useInvalidate, type Delivery } from '../api';
 import { DeliveryDetail } from '../components/DeliveryDetail';
 import { ReplayDialog, type ReplayRequest } from '../components/ReplayDialog';
-import { DeliveryBadge, Empty, ErrorState, HttpStatus, Loading, Tabs } from '../components/ui';
+import { DeliveryBadge, Empty, ErrorState, HttpStatus, Loading, Tabs, confirm, toast, toastError } from '../components/ui';
 import { ago } from '../lib/format';
 import { Link, navigate, useLocation, useParams } from '../router';
 import { useWorkspace } from '../session';
+
+const recoveryLimit = 50;
 
 type Status = '' | Delivery['status'];
 
@@ -20,6 +22,7 @@ export default function Deliveries() {
   const destinationId = query.get('destination_id') ?? undefined;
   const [cursor, setCursor] = useState<string[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [recoveryIDs, setRecoveryIDs] = useState<Set<string> | null>(null);
   const [replay, setReplay] = useState<ReplayRequest | null>(null);
   const q = useGet('/deliveries', { query: { status: status || undefined, replay_id: replayId, destination_id: destinationId, limit: 50, cursor: cursor[cursor.length - 1] } }, { refetchInterval: 5000 });
   const queue = useGet('/metrics/queue', undefined, { refetchInterval: 5000 });
@@ -31,18 +34,36 @@ export default function Deliveries() {
     else p.delete(key);
     setCursor([]);
     setChecked(new Set());
+    setRecoveryIDs(null);
     navigate(`/app/deliveries${delivery ? `/${delivery}` : ''}${p.size ? `?${p}` : ''}`, { replace: true });
   };
   const detailPath = (id?: string) => `/app/deliveries${id ? `/${id}` : ''}${query.size ? `?${query}` : ''}`;
   const open = (id?: string) => navigate(detailPath(id));
   const items = q.data?.items ?? [];
-  const toggle = (id: string) =>
-    setChecked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const recoveryMode = recoveryIDs !== null;
+  const selected = recoveryIDs ?? checked;
+  const [recovering, setRecovering] = useState(false);
+  const invalidate = useInvalidate();
+  const recover = async () => {
+    if (!recoveryIDs?.size || recoveryIDs.size > recoveryLimit) return;
+    const deliveryIDs = [...recoveryIDs];
+    if (!await confirm({ title: 'Recover selected deliveries?', label: 'Recover deliveries',
+      body: `Requeue ${deliveryIDs.length} selected deliveries as one operation. Each delivery must have an available source and no prior attempt.` })) return;
+    setRecovering(true);
+    try {
+      const recovered = await call('post', '/deliveries/recover', { body: { delivery_ids: deliveryIDs } });
+      toast(`Requeued ${recovered?.length ?? 0} deliveries.`);
+      setRecoveryIDs(null);
+      invalidate('/deliveries', '/metrics/queue');
+    } catch (error) { toastError(error); } finally { setRecovering(false); }
+  };
+  const toggle = (id: string) => {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else if (!recoveryMode || next.size < recoveryLimit) next.add(id);
+    if (recoveryMode) setRecoveryIDs(next);
+    else setChecked(next);
+  };
 
   return (
     <div className="split" style={{ gridTemplateColumns: delivery ? 'minmax(0, 1fr) minmax(360px, 46%)' : 'minmax(0, 1fr)' }}>
@@ -89,14 +110,21 @@ export default function Deliveries() {
             </button>
           )}
           <span className="grow" />
-          {checked.size > 0 && canWrite && (
-            <>
+          {canWrite && recoveryMode && <>
+            <span className="num muted" role="status">{selected.size} of {recoveryLimit} selected for recovery</span>
+            <button className="btn sm" disabled={recovering || !selected.size} onClick={() => void recover()}>Recover unsent</button>
+            <button className="btn sm" disabled={recovering} onClick={() => setRecoveryIDs(null)}>Cancel recovery</button>
+          </>}
+          {canWrite && !recoveryMode && <>
+            {(status === 'dead' || status === 'cancelled') &&
+              <button className="btn sm" onClick={() => setRecoveryIDs(new Set())}>Select for recovery</button>}
+            {checked.size > 0 && <>
               <span className="num muted">{checked.size} selected</span>
               <button className="btn sm" onClick={() => setReplay({ deliveryIds: [...checked] })}>
                 <Send /> Replay selected
               </button>
-            </>
-          )}
+            </>}
+          </>}
           <button className="btn ghost icon sm" aria-label="Refresh" onClick={() => void q.refetch()}>
             <RotateCw />
           </button>
@@ -129,7 +157,8 @@ export default function Deliveries() {
                     <tr key={d.id} className="clickable" aria-selected={d.id === delivery} onClick={() => open(d.id)}>
                       {canWrite && (
                         <td className="tight" onClick={(e) => e.stopPropagation()}>
-                          <input type="checkbox" disabled={d.status === 'held'} aria-label={`Select delivery to ${d.destination_name}`} checked={checked.has(d.id)} onChange={() => toggle(d.id)} style={{ accentColor: 'var(--ink)' }} />
+                          <input type="checkbox" disabled={d.status === 'held' || d.is_sequence || (recoveryMode && (recovering || (!selected.has(d.id) && selected.size >= recoveryLimit)))}
+                            aria-label={recoveryMode ? `Select for recovery to ${d.destination_name}` : `Select delivery to ${d.destination_name}`} checked={selected.has(d.id)} onChange={() => toggle(d.id)} style={{ accentColor: 'var(--ink)' }} />
                         </td>
                       )}
                       <td className="tight">

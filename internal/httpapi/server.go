@@ -228,6 +228,8 @@ func (s *Server) Handler(listener net.Addr) http.Handler {
 		info := infoFrom(ctx)
 		return info.OmittedHeaders + stripPlatformHeaders(info.DataCredentials.WithCookies(trailer.Values("Cookie")), trailer)
 	}))
+	root.Handle("/heartbeat/{capability}", publicPolicy("heartbeat"), http.HandlerFunc(s.handleHeartbeat))
+	root.Handle("/status/{capability}", publicPolicy("status-page"), http.HandlerFunc(s.handleStatusPage))
 	root.Handle("/mock/", publicPolicy("mock"), s.mocks.Handler(requestTransport))
 	root.Handle("/api/v1/proxy/{id}/forward", proxyPolicy, http.HandlerFunc(s.handleProxy))
 	root.Handle("GET /healthz", probePolicy, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -394,7 +396,16 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 		}
 		if p.Credentials == "strip" {
 			credentials := s.cfg.DataCredentials().WithCookies(r.Header.Values("Cookie"))
-			if credentials.ProtectedTarget(r.URL) {
+			if p.Action == "heartbeat" || p.Action == "status-page" {
+				if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || legacyReturn(r) {
+					http.NotFound(sw, r)
+					return
+				}
+				if !s.apiLimiter.Allow(info.IP) {
+					sw.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+			} else if credentials.ProtectedTarget(r.URL) {
 				http.Error(sw, "protected request target", http.StatusBadRequest)
 				return
 			}

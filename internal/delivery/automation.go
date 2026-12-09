@@ -74,6 +74,16 @@ func (e *Engine) writeAutomation(ctx context.Context, c *store.ClaimedDelivery, 
 		return o, wireErr
 	}
 	o = receiverOutcome(response, wireErr, true)
+	if c.Trigger == "workflow" {
+		var tlsError *outbound.Error
+		switch {
+		case wireErr == nil:
+			o.CertificateExpiresAt = response.CertificateExpiresAt
+		case errors.As(wireErr, &tlsError) && tlsError.ExpiredCertificateAt != nil:
+			o.NextStatus, o.ErrorKind = "dead", "tls_expired"
+			o.CertificateExpiresAt = tlsError.ExpiredCertificateAt
+		}
+	}
 	o.PublisherDispatched = true
 	if c.ReceiverDedup && wireErr == nil && (response.Status == 429 || response.Status == 503) {
 		now := time.Now()
@@ -95,6 +105,12 @@ func (e *Engine) writeAutomation(ctx context.Context, c *store.ClaimedDelivery, 
 // Keep the guard transaction alive through the physical write, then release
 // its locks while the worker waits for the receiver's response.
 func (e *Engine) writeReserved(ctx context.Context, c *store.ClaimedDelivery, prepared func(), req outbound.Request, guard func(context.Context) error) (*outbound.Response, error, bool) {
+	return e.writeReservedBefore(ctx, c, prepared, req, func(ctx context.Context) (time.Time, error) {
+		return time.Time{}, guard(ctx)
+	})
+}
+
+func (e *Engine) writeReservedBefore(ctx context.Context, c *store.ClaimedDelivery, prepared func(), req outbound.Request, guard func(context.Context) (time.Time, error)) (*outbound.Response, error, bool) {
 	wireCtx, cancel := context.WithDeadline(ctx, c.LeaseExpiresAt)
 	defer cancel()
 	type wireResult struct {
@@ -103,18 +119,29 @@ func (e *Engine) writeReserved(ctx context.Context, c *store.ClaimedDelivery, pr
 	}
 	var done chan wireResult
 	err := e.store.Atomic(wireCtx, func(ctx context.Context) error {
-		if err := guard(ctx); err != nil {
+		deadline, err := guard(ctx)
+		if err != nil {
 			return err
 		}
 		if !time.Now().Before(c.SendBy) {
 			return store.ErrDestinationBinding
+		}
+		requestCtx := wireCtx
+		cancelRequest := func() {}
+		if !deadline.IsZero() {
+			req.WriteDeadline = deadline
+			if !time.Now().Before(deadline) {
+				return store.ErrExecutionApproval
+			}
+			requestCtx, cancelRequest = context.WithDeadline(wireCtx, deadline)
 		}
 		written := make(chan struct{})
 		req.WriteFinished = sync.OnceFunc(func() { close(written) })
 		done = make(chan wireResult, 1)
 		go func() {
 			defer req.WriteFinished()
-			response, err := e.client.Do(wireCtx, req)
+			defer cancelRequest()
+			response, err := e.client.Do(requestCtx, req)
 			done <- wireResult{response, err}
 		}()
 		<-written

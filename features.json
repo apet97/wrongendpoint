@@ -1,6 +1,6 @@
 {
   "note": "Machine-readable feature checklist. status: done | partial | todo. 'verified' names the test or check that proves it. See docs/verification.md for gaps.",
-  "updated": "2026-12-05",
+  "updated": "2026-12-09",
   "features": [
     {
       "id": "1.auth",
@@ -40,9 +40,9 @@
     },
     {
       "id": "7.replay",
-      "name": "Replay events/deliveries, edits, bulk with confirm, preview, provenance",
+      "name": "Replay events and deliveries, previews, reviewed timed sequences, environment substitution, retained identities",
       "status": "done",
-      "verified": "TestReplaySemantics, TestBulkReplayRequiresConfirmationAndRespectsDestinationState; e2e replay"
+      "verified": "TestReplaySemantics, TestBulkReplayRequiresConfirmationAndRespectsDestinationState, TestSequenceReplay, TestReplayRetentionAndReplayHoldHousekeeping; e2e replay"
     },
     {
       "id": "8.mocks",
@@ -85,6 +85,12 @@
       "name": "Overview metrics, Prometheus, health/ready, structured logs, request ids, dashboard",
       "status": "done",
       "verified": "TestOperationalEndpointsAndHostSeparation; e2e operations"
+    },
+    {
+      "id": "13.monitoring",
+      "name": "Synthetic workflows, TLS expiry, heartbeat deadlines, maintenance and status pages, incident alerts and bulk recovery",
+      "status": "done",
+      "verified": "TestSynthetic, TestHeartbeat, TestMaintenanceStatus, TestIncidentTimeline, TestBulkRecovery; e2e m09-monitoring"
     },
     {
       "id": "14.lifecycle",

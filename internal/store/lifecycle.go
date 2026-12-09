@@ -65,7 +65,8 @@ func (s *Store) DeleteExpiredEvents(ctx context.Context, t RetentionTarget, cuto
 			WHERE ev.workspace_id = $1 AND ev.id < $2 AND ($3::uuid IS NULL OR ev.endpoint_id = $3)
 			AND NOT EXISTS (
             SELECT FROM deliveries d WHERE d.workspace_id=ev.workspace_id AND d.event_id=ev.id AND d.status IN ('pending','running')
-            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)))
+            AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id))
+            AND NOT (d.status='pending' AND d.sequence_replay_item IS NOT NULL))
 			ORDER BY ev.id LIMIT $4 FOR UPDATE OF ev SKIP LOCKED`, t.WorkspaceID, bound, t.EndpointID, batch)
 		if err != nil {
 			return err
@@ -85,6 +86,11 @@ func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string
 	// and hold settlement take the same row lock.
 	if _, err := tx.Exec(ctx, `SELECT id FROM deliveries WHERE workspace_id=$1 AND event_id=ANY($2::uuid[])
 		ORDER BY id FOR NO KEY UPDATE`, ws, eventIDs); err != nil {
+		return 0, 0, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE deliveries d SET status='dead',completed_at=clock_timestamp(),updated_at=clock_timestamp(),
+		last_error_kind='evidence_unavailable' WHERE d.workspace_id=$1 AND d.event_id=ANY($2::uuid[]) AND d.status='pending'
+		AND d.sequence_replay_item IS NOT NULL`, ws, eventIDs); err != nil {
 		return 0, 0, err
 	}
 	rows, err := tx.Query(ctx, `SELECT ev.id::text FROM events ev
@@ -121,6 +127,8 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 	}
 	steps := []func() error{
 		func() error { return s.cleanAutomation(ctx) },
+		func() error { return s.cleanMonitoring(ctx) },
+		func() error { return s.ExpireSequences(ctx) },
 		func() error {
 			_, err := s.Pool.Exec(ctx, `DELETE FROM delivery_upgrade_holds WHERE settled_at<=clock_timestamp()-interval '24 hours'`)
 			return err

@@ -135,6 +135,28 @@ func TestWorkspaceIsolation(t *testing.T) {
 	}
 	sqlExec(fa, "UPDATE deliveries SET status='held' WHERE workspace_id=$1 AND id=$2", a.Workspace, hold)
 
+	monitor := createHeartbeat(t, fa)
+	dueHeartbeat(fa, monitor.ID)
+	var incidentID string
+	testutil.Eventually(t, 5*time.Second, "workspace A's incident exists", func() bool {
+		rows := a.Get("/incidents").Want(200).Items()
+		if len(rows) == 0 {
+			return false
+		}
+		incidentID = rows[0]["id"].(string)
+		return true
+	})
+	window := api.MaintenanceInput{StartsAt: time.Now().Add(time.Hour), EndsAt: time.Now().Add(2 * time.Hour)}
+	windowID := a.Post("/monitors/"+monitor.ID+"/maintenance", window).Want(201).Str("id")
+	reviewer := invite(t, env, a, "isolation-replay-reviewer@example.com", "admin")
+	sequence := api.ReplayInput{EventIDs: []string{event2}, DestinationID: publishingDestination,
+		Sequence: &api.ReplaySequence{StartDelaySeconds: 60}}
+	replayActor := approveSequence(t, fa, reviewer, a, "user", ownerA, "isolation-sequence", sequence)
+	sequenceID := replayActor.Post("/replays", sequence).Want(201).Str("id")
+	sequenceItem := sequenceRows(fa, sequenceID)[0].DeliveryID
+	reviewerID := reviewer.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
+	a.Delete("/workspace/members/" + reviewerID).Want(204)
+
 	b := env.NewClient()
 	me := b.Post("/auth/register", map[string]any{"email": "mallory@example.com", "name": "Mallory", "password": "mallory long password"}).Want(200).Map()
 	b.Workspace = me["workspaces"].([]any)[0].(map[string]any)["id"].(string)
@@ -162,8 +184,16 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return customer
 		case param == "subscription_id":
 			return sub.Subscription.ID
+		case param == "delivery_id" && strings.Contains(path, "/sequence/"):
+			return sequenceItem
 		case param == "delivery_id":
 			return publisherDelivery
+		case param == "window_id":
+			return windowID
+		case strings.HasPrefix(path, "/monitors/"):
+			return monitor.ID
+		case strings.HasPrefix(path, "/incidents/"):
+			return incidentID
 		case param == "key_id":
 			return sub.Key.ID
 		case strings.HasPrefix(path, "/publishers/"):
@@ -228,6 +258,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return connector.ID
 		case strings.HasPrefix(path, "/deliveries/"):
 			return delivery
+		case strings.HasPrefix(path, "/replays/") && strings.Contains(path, "/sequence"):
+			return sequenceID
 		case strings.HasPrefix(path, "/replays/"):
 			return replayID
 		case strings.HasPrefix(path, "/environment-secrets/"):
@@ -261,8 +293,11 @@ func TestWorkspaceIsolation(t *testing.T) {
 		return ""
 	}
 	bodies := map[string]any{
-		"revise-test-suite": suiteDef,
-		"run-test-matrix":   map[string]int64{"revision": 1},
+		"set-monitor-state": map[string]bool{"enabled": false}, "create-maintenance-window": window,
+		"publish-status-page": map[string]string{"public_name": "Other service"}, "set-incident-state": map[string]bool{"resolved": true},
+		"settle-replay-sequence-item": map[string]string{"transmission_id": ids.New(), "disposition": "evidence_unavailable"},
+		"revise-test-suite":           suiteDef,
+		"run-test-matrix":             map[string]int64{"revision": 1},
 		"approve-suite-snapshot": api.SuiteSnapshotApproval{RunID: matrix.ID, Row: "default", Case: "case",
 			ObservedSHA256: strings.Repeat("0", 64)},
 		"revise-workflow":       api.WorkflowDefinition{Name: "Foreign update", Steps: workflow.Steps},
@@ -355,6 +390,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 	b.Post("/replays", map[string]any{"event_ids": []string{eventID}, "target": "destination", "destination_id": bDest}).Want(404)
 	b.Post("/replays/preview", map[string]any{"event_ids": []string{eventID}}).Want(404)
 	b.Post("/replays", map[string]any{"delivery_ids": []string{delivery}}).Want(404)
+	b.Post("/deliveries/recover", map[string][]string{"delivery_ids": {delivery}}).Want(404)
 	b.Post("/events/delete", map[string]any{"event_ids": []string{eventID, event2}}).Want(200)
 	b.Post("/test-cases", map[string]any{"name": "x", "target": map[string]any{"type": "endpoint", "id": epID}, "request": map[string]any{"method": "POST"}, "assertions": []any{}}).Want(422)
 	b.Post("/test-runs", map[string]any{"test_case_ids": []string{testID}}).Want(404)
@@ -367,9 +403,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 	b.Post("/endpoints", map[string]any{"name": "x", "project_id": project}).Want(422)
 	b.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github", "secret": "s"}, "endpoint_id": epID, "body": "x"}).Want(404)
 
-	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases", "/test-runs", "/test-suites", "/audit-log?limit=200"} {
+	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases", "/test-runs", "/test-suites", "/monitors", "/incidents", "/audit-log?limit=200"} {
 		resp := b.Get(path).Want(200)
-		if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), eventID) || strings.Contains(string(resp.Raw), "A endpoint") {
+		if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), eventID) || strings.Contains(string(resp.Raw), monitor.ID) || strings.Contains(string(resp.Raw), incidentID) || strings.Contains(string(resp.Raw), "A endpoint") {
 			t.Errorf("%s of workspace B contains data of workspace A", path)
 		}
 	}

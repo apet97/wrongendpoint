@@ -42,6 +42,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /connectors/{id}/invocations (invoke-connector): Invoke an approved connector once
 - POST /connectors/{id}/invocations/{invocation_id}/reconcile (reconcile-connector-invocation): Settle a held connector invocation with independent evidence
 - GET /deliveries (list-deliveries): List deliveries
+- POST /deliveries/recover (bulk-recover-deliveries): Recover selected dead letters without prior attempts
 - GET /deliveries/{id} (get-delivery): Get a delivery with its attempt history
 - GET /deliveries/{id}/attempts/{attempt_id}/receiver (reveal-delivery-receiver): Reveal a retained receiver response
 - POST /deliveries/{id}/cancel (cancel-delivery): Cancel a pending or running delivery
@@ -112,6 +113,9 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /http-client/requests/{id}/run (run-client-request): Run a saved request through guarded dispatch
 - GET /http-client/runs (list-client-runs): List HTTP client history
 - GET /http-client/runs/{id}/result (reveal-client-result): Reveal and audit a retained client result
+- GET /incidents (list-incidents): List grouped monitor failures
+- PATCH /incidents/{id} (set-incident-state): Resolve or reopen an incident
+- GET /incidents/{id}/timeline (list-incident-timeline): List the incident's observations and state changes
 - GET /instance (get-instance): Describe this installation
 - GET /invitations/{token} (preview-invitation): Look up an invitation
 - POST /invitations/{token}/accept (accept-invitation): Accept an invitation as the signed-in user
@@ -144,6 +148,17 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /mocks/{id}/rules/{rule_id} (get-mock-rule): Get a mock rule
 - PATCH /mocks/{id}/rules/{rule_id} (update-mock-rule): Update a mock rule
 - POST /mocks/{id}/verify (verify-mock-requests): Verify that expected requests were received
+- GET /monitors (list-monitors): List synthetic checks and heartbeats
+- POST /monitors (create-monitor): Create a heartbeat or schedule a pinned synthetic check
+- DELETE /monitors/{id} (retire-monitor): Retire a monitor and preserve its history
+- PATCH /monitors/{id} (set-monitor-state): Pause or resume a monitor
+- GET /monitors/{id}/maintenance (list-maintenance-windows): List active and scheduled maintenance windows
+- POST /monitors/{id}/maintenance (create-maintenance-window): Schedule up to 30 days of maintenance
+- POST /monitors/{id}/maintenance/{window_id}/end (end-maintenance-window): End active maintenance or remove a future window
+- GET /monitors/{id}/observations (list-monitor-observations): List check and heartbeat observations
+- POST /monitors/{id}/rotate-heartbeat (rotate-heartbeat): Rotate the heartbeat URL and revoke its previous capability
+- POST /monitors/{id}/status-page (publish-status-page): Publish approved availability and rotate the status page URL
+- POST /monitors/{id}/status-page/unpublish (unpublish-status-page): Revoke the public status page
 - DELETE /portable-reviews/{kind}/{id} (revoke-portable-resource): Revoke approval for a portable resource
 - GET /portable-reviews/{kind}/{id} (inspect-portable-resource): Inspect the exact bytes eligible for portable export
 - PUT /portable-reviews/{kind}/{id} (approve-portable-resource): Approve this reviewed resource revision for portable export
@@ -198,6 +213,8 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /replays (create-replay): Replay events or deliveries
 - POST /replays/preview (preview-replay): Preview the effect of a replay
 - GET /replays/{id} (get-replay): Get a replay
+- GET /replays/{id}/sequence (list-replay-sequence): Read the ordered replay receipts
+- POST /replays/{id}/sequence/{delivery_id}/settle (settle-replay-sequence-item): Settle a held replay item using independent receiver evidence
 - GET /routes (list-routes): List routes
 - POST /routes (create-route): Create a route
 - POST /routes/preview (preview-route): Dry-run a route against a captured event

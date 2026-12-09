@@ -134,7 +134,7 @@ const workflowScheduleCols = "id,name,workflow_id,revision,first_at,every_second
 
 func (s *Store) WorkflowSchedules(ctx context.Context, ws string, p PageParams) (api.Page[api.WorkflowSchedule], error) {
 	rows, err := queryAll[api.WorkflowSchedule](ctx, s.DB(ctx), `SELECT `+workflowScheduleCols+` FROM workflow_schedules
-		WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), p.limit()+1)
+		WHERE workspace_id=$1 AND NOT EXISTS(SELECT FROM monitors m WHERE (m.workspace_id,m.schedule_id)=(workflow_schedules.workspace_id,workflow_schedules.id)) AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), p.limit()+1)
 	return page(rows, p.limit(), func(row api.WorkflowSchedule) string { return row.ID }), err
 }
 
@@ -151,7 +151,7 @@ func (s *Store) SaveWorkflowSchedule(ctx context.Context, ws string, b api.Workf
 
 func (s *Store) EnableWorkflowSchedule(ctx context.Context, ws, id string, enabled bool) (*api.WorkflowSchedule, error) {
 	return queryOne[api.WorkflowSchedule](ctx, s.DB(ctx), `UPDATE workflow_schedules SET enabled=$3
-		WHERE workspace_id=$1 AND id=$2 RETURNING `+workflowScheduleCols, ws, id, enabled)
+		WHERE workspace_id=$1 AND id=$2 AND NOT EXISTS(SELECT FROM monitors m WHERE (m.workspace_id,m.schedule_id)=(workflow_schedules.workspace_id,workflow_schedules.id)) RETURNING `+workflowScheduleCols, ws, id, enabled)
 }
 
 func (s *Store) ConsumeWorkflowSchedules(ctx context.Context) error {
@@ -177,6 +177,18 @@ func (s *Store) ConsumeWorkflowSchedules(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if ok {
+			var monitored bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM monitors WHERE workspace_id=$1 AND schedule_id=$2)`, row.WorkspaceID, row.ID).Scan(&monitored); err != nil {
+				return err
+			}
+			if monitored {
+				ok, err = workflowActorCurrent(ctx, tx, row.WorkspaceID, a, true, "workspace:admin", "workflows:run", "destinations:write")
+				if err != nil {
+					return err
+				}
+			}
+		}
 		interval := time.Duration(row.Every) * time.Second
 		missed := row.Now.Sub(row.NextAt) / interval
 		occurrence := row.NextAt.Add(missed * interval)
@@ -197,10 +209,19 @@ func (s *Store) ConsumeWorkflowSchedules(ctx context.Context) error {
 				return err
 			}
 			if run != nil {
+				if _, err := tx.Exec(ctx, `UPDATE workflow_runs r SET monitor_projection_id=m.id FROM monitors m
+					WHERE (m.workspace_id,m.schedule_id)=(r.workspace_id,r.schedule_id) AND (r.workspace_id,r.id)=($1,$2)`, row.WorkspaceID, run.ID); err != nil {
+					return err
+				}
 				if err := s.InsertAudit(ctx, tx, AuditRecord{WorkspaceID: row.WorkspaceID, ActorType: a.Kind, ActorID: a.ID,
 					Action: "schedule.occurrence", TargetType: "workflow_run", TargetID: run.ID, Detail: map[string]any{"schedule_id": row.ID, "scheduled_for": occurrence}}); err != nil {
 					return err
 				}
+			}
+		}
+		if !ok {
+			if _, err := tx.Exec(ctx, `UPDATE monitors SET enabled=false WHERE workspace_id=$1 AND schedule_id=$2`, row.WorkspaceID, row.ID); err != nil {
+				return err
 			}
 		}
 		_, err = tx.Exec(ctx, "UPDATE workflow_schedules SET next_at=$3,enabled=$4,defer_until=NULL WHERE workspace_id=$1 AND id=$2",

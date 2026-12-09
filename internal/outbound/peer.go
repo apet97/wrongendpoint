@@ -129,7 +129,42 @@ func (p *Policy) dialPinned(ctx context.Context, network, address string) (net.C
 		address = pin.addr.String()
 	}
 	dialer := net.Dialer{Timeout: 10 * time.Second, ControlContext: p.control}
-	return dialer.DialContext(ctx, network, address)
+	deadline, bounded := ctx.Value(writeDeadlineKey{}).(time.Time)
+	if bounded {
+		// The HTTP transport may detach a dial from request cancellation.
+		// Carry the absolute cutoff to both the dial and the connection.
+		dialCtx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		ctx = dialCtx
+	}
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil || !bounded {
+		return conn, err
+	}
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return writeDeadlineConn{Conn: conn, deadline: deadline}, nil
+}
+
+type writeDeadlineConn struct {
+	net.Conn
+	deadline time.Time
+}
+
+func (c writeDeadlineConn) SetWriteDeadline(t time.Time) error {
+	if t.IsZero() || t.After(c.deadline) {
+		t = c.deadline
+	}
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c writeDeadlineConn) SetDeadline(t time.Time) error {
+	if err := c.Conn.SetReadDeadline(t); err != nil {
+		return err
+	}
+	return c.SetWriteDeadline(t)
 }
 
 const ConnectorResponseLimit = 256 << 10

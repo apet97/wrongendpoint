@@ -641,6 +641,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/deliveries/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recover selected dead letters without prior attempts
+         * @description Atomically requeues the same delivery IDs. Each item must have an available source and receiver binding and no prior attempt.
+         *
+         *     Requires workspace role `member` or higher. API tokens need the `deliveries:write` scope.
+         */
+        post: operations["bulk-recover-deliveries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deliveries/{id}": {
         parameters: {
             query?: never;
@@ -1844,6 +1866,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List grouped monitor failures
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+         */
+        get: operations["list-incidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/incidents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Resolve or reopen an incident
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        patch: operations["set-incident-state"];
+        trace?: never;
+    };
+    "/incidents/{id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the incident's observations and state changes
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+         */
+        get: operations["list-incident-timeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instance": {
         parameters: {
             query?: never;
@@ -2308,6 +2390,178 @@ export interface paths {
          *     Requires workspace role `viewer` or higher. API tokens need the `mocks:read` scope.
          */
         post: operations["verify-mock-requests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List synthetic checks and heartbeats
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+         */
+        get: operations["list-monitors"];
+        put?: never;
+        /**
+         * Create a heartbeat or schedule a pinned synthetic check
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["create-monitor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitors/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Retire a monitor and preserve its history
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        delete: operations["retire-monitor"];
+        options?: never;
+        head?: never;
+        /**
+         * Pause or resume a monitor
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        patch: operations["set-monitor-state"];
+        trace?: never;
+    };
+    "/monitors/{id}/maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List active and scheduled maintenance windows
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+         */
+        get: operations["list-maintenance-windows"];
+        put?: never;
+        /**
+         * Schedule up to 30 days of maintenance
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["create-maintenance-window"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitors/{id}/maintenance/{window_id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End active maintenance or remove a future window
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["end-maintenance-window"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitors/{id}/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List check and heartbeat observations
+         * @description Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+         */
+        get: operations["list-monitor-observations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitors/{id}/rotate-heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the heartbeat URL and revoke its previous capability
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["rotate-heartbeat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitors/{id}/status-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish approved availability and rotate the status page URL
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["publish-status-page"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/monitors/{id}/status-page/unpublish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke the public status page
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["unpublish-status-page"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3060,6 +3314,46 @@ export interface paths {
         get: operations["get-replay"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replays/{id}/sequence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the ordered replay receipts
+         * @description Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
+         */
+        get: operations["list-replay-sequence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replays/{id}/sequence/{delivery_id}/settle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Settle a held replay item using independent receiver evidence
+         * @description Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+         */
+        post: operations["settle-replay-sequence-item"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4317,6 +4611,8 @@ export interface components {
             fired_at: string;
             /** Format: uuid */
             id: string;
+            /** Format: uuid */
+            incident_id?: string;
             kind: string;
             /** Format: int64 */
             observed: number;
@@ -4344,7 +4640,12 @@ export interface components {
             /** @enum {string} */
             format: "generic" | "slack";
             /** @enum {string} */
-            kind: "destination_failing" | "dead_letters_over" | "queue_oldest_due_over";
+            kind: "destination_failing" | "dead_letters_over" | "queue_oldest_due_over" | "monitor_incident";
+            /**
+             * Format: uuid
+             * @description Required for monitor_incident.
+             */
+            monitor_id?: string;
             name: string;
             /**
              * Format: uuid
@@ -4373,7 +4674,12 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            kind: "destination_failing" | "dead_letters_over" | "queue_oldest_due_over";
+            kind: "destination_failing" | "dead_letters_over" | "queue_oldest_due_over" | "monitor_incident";
+            /**
+             * Format: uuid
+             * @description Required for monitor_incident.
+             */
+            monitor_id?: string;
             name: string;
             /**
              * Format: uuid
@@ -4513,6 +4819,12 @@ export interface components {
             name: string;
             /** Format: uuid */
             source_id: string;
+        };
+        BulkRecoveryBody: {
+            delivery_ids: string[] | null;
+        };
+        Capability: {
+            url: string;
         };
         CapabilityIssue: {
             /** Format: date-time */
@@ -4839,6 +5151,7 @@ export interface components {
             gateway_ordered?: boolean;
             /** Format: uuid */
             id: string;
+            is_sequence?: boolean;
             last_error: string;
             last_error_kind: string;
             /** Format: int64 */
@@ -4893,6 +5206,7 @@ export interface components {
             gateway_ordered?: boolean;
             /** Format: uuid */
             id: string;
+            is_sequence?: boolean;
             last_error: string;
             last_error_kind: string;
             /** Format: int64 */
@@ -5752,6 +6066,37 @@ export interface components {
             losses: string[] | null;
             requests: components["schemas"]["ClientRequestDefinition"][] | null;
         };
+        Incident: {
+            /** Format: int64 */
+            failures: number;
+            /** Format: date-time */
+            group_until: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_seen_at: string;
+            /** Format: uuid */
+            monitor_id: string;
+            /** Format: date-time */
+            opened_at: string;
+            /** Format: date-time */
+            resolved_at?: string;
+        };
+        IncidentEntry: {
+            /** Format: uuid */
+            actor_id?: string;
+            /** Format: date-time */
+            at: string;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "opened" | "failure" | "resolved" | "reopened";
+            /** Format: uuid */
+            observation_id?: string;
+        };
+        IncidentStateBody: {
+            resolved: boolean;
+        };
         InferRequest: {
             /** Format: uuid */
             event_id: string;
@@ -5862,6 +6207,20 @@ export interface components {
         LoginRequest: {
             email: string;
             password: string;
+        };
+        Maintenance: {
+            /** Format: date-time */
+            ends_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            starts_at: string;
+        };
+        MaintenanceInput: {
+            /** Format: date-time */
+            ends_at: string;
+            /** Format: date-time */
+            starts_at: string;
         };
         MappingDefinition: {
             expression?: string;
@@ -6169,6 +6528,78 @@ export interface components {
             incomplete: boolean;
             passed: boolean;
         };
+        Monitor: {
+            enabled: boolean;
+            /** Format: date-time */
+            heartbeat_due?: string;
+            /** Format: int64 */
+            heartbeat_seconds?: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            incident_window_seconds: number;
+            /** @enum {string} */
+            kind: "synthetic" | "heartbeat";
+            name: string;
+            /** Format: date-time */
+            retired_at?: string;
+            /** Format: uuid */
+            schedule_id?: string;
+            status_published: boolean;
+            /** Format: int64 */
+            tls_warning_days: number;
+        };
+        MonitorCreated: {
+            enabled: boolean;
+            /** Format: date-time */
+            heartbeat_due?: string;
+            /** Format: int64 */
+            heartbeat_seconds?: number;
+            heartbeat_url?: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            incident_window_seconds: number;
+            /** @enum {string} */
+            kind: "synthetic" | "heartbeat";
+            name: string;
+            /** Format: date-time */
+            retired_at?: string;
+            /** Format: uuid */
+            schedule_id?: string;
+            status_published: boolean;
+            /** Format: int64 */
+            tls_warning_days: number;
+        };
+        MonitorInput: {
+            /** Format: int64 */
+            heartbeat_seconds?: number;
+            /** Format: int64 */
+            incident_window_seconds: number;
+            /** @enum {string} */
+            kind: "synthetic" | "heartbeat";
+            name: string;
+            schedule?: components["schemas"]["WorkflowScheduleInput"];
+            /** Format: int64 */
+            tls_warning_days?: number;
+        };
+        MonitorObservation: {
+            /** Format: date-time */
+            certificate_expires_at?: string;
+            /** Format: uuid */
+            id: string;
+            maintenance: boolean;
+            /** Format: date-time */
+            observed_at: string;
+            reason: string;
+            /** @enum {string} */
+            status: "up" | "down" | "unknown";
+            /** Format: uuid */
+            workflow_run_id?: string;
+        };
+        MonitorStateBody: {
+            enabled: boolean;
+        };
         NamedInput: {
             name: string;
         };
@@ -6296,6 +6727,18 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageIncident: {
+            has_more: boolean;
+            items: components["schemas"]["Incident"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageIncidentEntry: {
+            has_more: boolean;
+            items: components["schemas"]["IncidentEntry"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageInstallationAuditEntry: {
             has_more: boolean;
             items: components["schemas"]["InstallationAuditEntry"][] | null;
@@ -6305,6 +6748,18 @@ export interface components {
         PageMock: {
             has_more: boolean;
             items: components["schemas"]["Mock"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageMonitor: {
+            has_more: boolean;
+            items: components["schemas"]["Monitor"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageMonitorObservation: {
+            has_more: boolean;
+            items: components["schemas"]["MonitorObservation"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
@@ -6618,6 +7073,9 @@ export interface components {
             payload: string;
             topic: string;
         };
+        PublishStatusBody: {
+            public_name: string;
+        };
         Publisher: {
             id: string;
             name: string;
@@ -6730,6 +7188,7 @@ export interface components {
             event_count: number;
             /** Format: uuid */
             id: string;
+            is_sequence: boolean;
             /** @enum {string} */
             kind: "events" | "deliveries";
             modifications?: components["schemas"]["ReplayModifications"];
@@ -6752,6 +7211,8 @@ export interface components {
             note?: string;
             /** @description Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited. */
             release_original?: boolean;
+            /** @description Replay accepted captured requests in recorded order to one independently approved destination. */
+            sequence?: components["schemas"]["ReplaySequence"];
             /**
              * @description For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id.
              * @enum {string}
@@ -6775,6 +7236,11 @@ export interface components {
             destination_id?: string;
             destination_name?: string;
             event_id: string;
+            /**
+             * Format: int64
+             * @description Milliseconds after the sequence begins.
+             */
+            offset_ms?: number;
             /** @description Rendered request; included for the first items only. */
             request?: components["schemas"]["RequestPreview"];
             route_id?: string;
@@ -6794,6 +7260,14 @@ export interface components {
             /** @description Digest of all resolved event, route and destination tuples, including items beyond the preview page. */
             replay_set: string;
             requires_confirmation: boolean;
+        };
+        ReplaySequence: {
+            /** @description A saved environment variable whose value is the destination ID. Capture content cannot select a variable or URL. */
+            destination_key?: string;
+            /** Format: uuid */
+            environment_id?: string;
+            /** Format: int64 */
+            start_delay_seconds?: number;
         };
         RequestPreview: {
             body: components["schemas"]["EventBody"];
@@ -7109,6 +7583,30 @@ export interface components {
             schema_status: string;
             verification_status: string;
         };
+        SequenceReplayItem: {
+            /** Format: uuid */
+            delivery_id: string;
+            /** Format: uuid */
+            destination_id: string;
+            /** Format: int64 */
+            destination_revision: number;
+            /** Format: date-time */
+            due_at: string;
+            /** Format: uuid */
+            environment_id?: string;
+            /** Format: int64 */
+            environment_revision?: number;
+            /** Format: uuid */
+            event_id: string;
+            /** Format: int64 */
+            position: number;
+            /** Format: date-time */
+            settled_at?: string;
+            /** @enum {string} */
+            status: "pending" | "running" | "succeeded" | "dead" | "cancelled" | "held" | "evidence_unavailable" | "confirmed_received" | "confirmed_not_received";
+            /** Format: uuid */
+            transmission_id?: string;
+        };
         Session: {
             /** Format: date-time */
             created_at: string;
@@ -7121,6 +7619,12 @@ export interface components {
             /** Format: date-time */
             last_seen_at: string;
             user_agent: string;
+        };
+        SettleSequenceBody: {
+            /** @enum {string} */
+            disposition: "confirmed_received" | "confirmed_not_received" | "evidence_unavailable";
+            /** Format: uuid */
+            transmission_id: string;
         };
         SetupRequest: {
             email: string;
@@ -9341,6 +9845,7 @@ export interface operations {
                             gateway_ordered?: boolean;
                             /** Format: uuid */
                             id?: string;
+                            is_sequence?: boolean;
                             last_error?: string;
                             last_error_kind?: string;
                             /** Format: int64 */
@@ -9377,6 +9882,39 @@ export interface operations {
                         /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
                         next_cursor?: string;
                     };
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "bulk-recover-deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkRecoveryBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Delivery"][] | null;
                 };
             };
             /** @description Error */
@@ -11994,6 +12532,114 @@ export interface operations {
             };
         };
     };
+    "list-incidents": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+                monitor_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageIncident"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "set-incident-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IncidentStateBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Incident"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-incident-timeline": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageIncidentEntry"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "get-instance": {
         parameters: {
             query?: never;
@@ -13117,6 +13763,373 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MockVerifyResult"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-monitors": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageMonitor"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MonitorInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorCreated"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "retire-monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "set-monitor-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MonitorStateBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Monitor"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-maintenance-windows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Maintenance"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-maintenance-window": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Maintenance"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "end-maintenance-window": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                window_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-monitor-observations": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageMonitorObservation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "rotate-heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Capability"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "publish-status-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishStatusBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Capability"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "unpublish-status-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -15117,6 +16130,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Replay"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-replay-sequence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SequenceReplayItem"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "settle-replay-sequence-item": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                delivery_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettleSequenceBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SequenceReplayItem"];
                 };
             };
             /** @description Error */

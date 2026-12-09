@@ -16,6 +16,12 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
   const destinations = useGet('/destinations', { query: { limit: 200 } });
   const [target, setTarget] = useState<'routes' | 'destination'>('routes');
   const [destinationId, setDestinationId] = useState('');
+  const [sequence, setSequence] = useState(false);
+  const [environment, setEnvironment] = useState('');
+  const [destinationKey, setDestinationKey] = useState('');
+  const [delay, setDelay] = useState(0);
+  const [startKey, setStartKey] = useState(() => crypto.randomUUID());
+  const environments = useGet('/environments', undefined, { enabled: sequence });
   const [edit, setEdit] = useState(false);
   const [body, setBody] = useState(request.body ?? '');
   const [method, setMethod] = useState('');
@@ -31,9 +37,11 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
     const out: ReplayInput = { event_ids: request.eventIds, delivery_ids: request.deliveryIds, note: note || undefined };
     if (isEvents) {
       out.target = target;
-      if (target === 'destination') out.destination_id = destinationId;
+      if (target === 'destination' && (!sequence || !environment)) out.destination_id = destinationId;
+      if (sequence) out.sequence = { start_delay_seconds: delay, environment_id: environment || undefined,
+        destination_key: environment ? destinationKey : undefined };
     }
-    if (single && edit) {
+    if (single && edit && !sequence) {
       const set_headers = headers
         .split('\n')
         .map((l) => l.trim())
@@ -47,9 +55,10 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
     return out;
   };
 
-  const ready = !isEvents || target === 'routes' || destinationId !== '';
+  const ready = !isEvents || target === 'routes' || (sequence && environment ? destinationKey !== '' : destinationId !== '');
   useEffect(() => {
     setNonce('');
+    setStartKey(crypto.randomUUID());
     setPreview(null);
     if (!ready) return;
     let stale = false;
@@ -71,16 +80,17 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
       stale = true;
       clearTimeout(t);
     };
-  }, [target, destinationId, edit, body, method, headers, note, ready]);
+  }, [target, destinationId, edit, body, method, headers, note, ready, sequence, environment, destinationKey, delay]);
 
   const submit = async () => {
     setBusy(true);
     try {
-      const replay = await call('post', '/replays', { body: input(), approvalNonce: preview?.requires_confirmation ? nonce : undefined });
+      const replay = await call('post', '/replays', { body: input(), approvalNonce: preview?.requires_confirmation ? nonce : undefined, idempotencyKey: sequence ? startKey : undefined });
       toast(`Replay started: ${replay.delivery_count} new deliver${replay.delivery_count === 1 ? 'y' : 'ies'}.`);
       invalidate('/deliveries', '/replays', '/metrics');
       onClose();
-      if (!single) navigate(`/app/deliveries?replay_id=${replay.id}`);
+      if (sequence) navigate(`/app/replays?sequence=${replay.id}`);
+      else if (!single) navigate(`/app/deliveries?replay_id=${replay.id}`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -117,7 +127,7 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
               <Segment
                 label="Replay target"
                 value={target}
-                onChange={setTarget}
+                onChange={value => { setTarget(value); if (value === 'routes') setSequence(false); }}
                 options={[
                   { value: 'routes', label: 'Current routes of the endpoint' },
                   { value: 'destination', label: 'One destination' },
@@ -125,7 +135,7 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
               />
             )}
           </Field>
-          {target === 'destination' && (
+          {target === 'destination' && (!sequence || !environment) && (
             <Field label="Destination">
               {(id) => (
                 <select id={id} className="select" value={destinationId} onChange={(e) => setDestinationId(e.target.value)}>
@@ -142,12 +152,32 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
           )}
         </div>
       )}
-      {single && (
+      {isEvents && target === 'destination' && <label className="check">
+        <input type="checkbox" checked={sequence} onChange={e => { setSequence(e.target.checked); setEdit(false); }} /> Preserve recorded order and spacing
+      </label>}
+      {sequence && <div className="form-grid">
+        <Field label="Start delay (seconds)">{id => <input id={id} type="number" className="input" min={0} max={60} value={delay}
+          onChange={e => setDelay(Number(e.target.value))} />}</Field>
+        {environments.data?.length ? <Field label="Destination environment">{id => <select id={id} className="select" value={environment}
+          onChange={e => { setEnvironment(e.target.value); setDestinationKey(''); }}>
+          <option value="">Use the selected destination</option>
+          {environments.data?.map(env => <option key={env.id} value={env.id}>{env.name}</option>)}
+        </select>}</Field> : null}
+        {environment && <Field label="Destination variable" hint="Select a saved variable whose value is a verified destination ID.">
+          {id => <select id={id} className="select" value={destinationKey} onChange={e => setDestinationKey(e.target.value)}>
+            <option value="">Select a variable</option>
+            {Object.entries(environments.data?.find(env => env.id === environment)?.client_variables ?? {}).filter(([, value]) =>
+              typeof value === 'string' && destinations.data?.items?.some(d => d.id === value && d.verified)).map(([key]) =>
+              <option key={key} value={key}>{key}</option>)}
+          </select>}
+        </Field>}
+      </div>}
+      {single && !sequence && (
         <label className="check">
           <input type="checkbox" checked={edit} onChange={(e) => setEdit(e.target.checked)} /> Edit the request before sending
         </label>
       )}
-      {single && edit && (
+      {single && edit && !sequence && (
         <div className="col gap-12">
           <div className="notice amber">
             <AlertTriangle />
@@ -206,7 +236,7 @@ export function ReplayDialog({ request, onClose }: { request: ReplayRequest; onC
                     </td>
                     <td>{it.skipped ? <span className="muted">{it.skipped}</span> : <span>→ {it.destination_name}</span>}</td>
                     <td className="mono muted truncate" style={{ maxWidth: 260 }}>
-                      {it.request ? `${it.request.method} ${it.request.url}` : ''}
+                      {it.offset_ms != null ? `+${(it.offset_ms / 1000).toFixed(3)} s` : it.request ? `${it.request.method} ${it.request.url}` : ''}
                     </td>
                   </tr>
                 ))}

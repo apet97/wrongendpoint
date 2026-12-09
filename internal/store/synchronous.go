@@ -222,7 +222,16 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		  WHEN 'system' THEN d.synchronous_action='alert.send' AND EXISTS(SELECT FROM alert_firings a
 		    JOIN alert_rules r ON (r.workspace_id,r.id)=(a.workspace_id,a.rule_id)
 		    WHERE (a.workspace_id,a.id,a.destination_id)=(d.workspace_id,d.id,d.destination_id)
-		      AND a.outcome='reserved' AND r.enabled AND r.destination_id=d.destination_id FOR SHARE OF a,r)
+		      AND a.outcome='reserved' AND r.enabled AND r.destination_id=d.destination_id
+          AND (a.incident_id IS NULL OR (r.kind='monitor_incident' AND EXISTS (
+            SELECT FROM incidents i JOIN monitors m ON (m.workspace_id,m.id)=(i.workspace_id,i.monitor_id)
+            JOIN destinations dst ON (dst.workspace_id,dst.id,dst.dispatch_version)=(d.workspace_id,d.destination_id,d.destination_version)
+            WHERE (i.workspace_id,i.id,i.monitor_id)=(a.workspace_id,a.incident_id,r.monitor_id)
+              AND i.resolved_at IS NULL AND m.enabled AND r.monitor_destination_revision=d.destination_version
+              AND destination_proven(dst.verified_at,dst.verification_method,dst.proof_revision,dst.dispatch_version,dst.operator_proof_expires_at)
+              AND NOT EXISTS(SELECT FROM monitor_maintenance w WHERE (w.workspace_id,w.monitor_id)=(m.workspace_id,m.id)
+                AND w.starts_at<=clock_timestamp() AND w.ends_at>clock_timestamp()) FOR SHARE OF i,m,dst)))
+          FOR SHARE OF a,r)
 		  ELSE false END`, c.WorkspaceID, c.ID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrExecutionApproval

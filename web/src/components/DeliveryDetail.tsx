@@ -86,7 +86,7 @@ export function DeliveryActions({ delivery, canWrite, onReplay }: { delivery: De
     try {
       await call('post', verb === 'retry' ? '/deliveries/{id}/retry' : '/deliveries/{id}/cancel', { path: { id: delivery.id } });
       toast(verb === 'retry' ? 'The delivery was queued again.' :
-        delivery.gateway_ordered && delivery.status === 'running' ? 'Cancellation requested.' : 'The delivery was cancelled.');
+        (delivery.gateway_ordered || delivery.is_sequence) && delivery.status === 'running' ? 'Cancellation requested.' : 'The delivery was cancelled.');
       invalidate('/deliveries', '/metrics', '/destinations');
     } catch (err) {
       toastError(err);
@@ -95,7 +95,7 @@ export function DeliveryActions({ delivery, canWrite, onReplay }: { delivery: De
   if (!canWrite) return null;
   return (
     <>
-      {!delivery.gateway_ordered && (delivery.status === 'dead' || delivery.status === 'cancelled') && (
+      {!delivery.is_sequence && !delivery.gateway_ordered && (delivery.status === 'dead' || delivery.status === 'cancelled') && (
         <button className="btn sm" onClick={() => void act('retry')} title="Continue this delivery with new attempts">
           <RotateCw /> Retry
         </button>
@@ -105,7 +105,7 @@ export function DeliveryActions({ delivery, canWrite, onReplay }: { delivery: De
           <Ban /> Cancel
         </button>
       )}
-      {onReplay && delivery.status !== 'held' && !(delivery.gateway_ordered && delivery.status === 'running') && (
+      {onReplay && !delivery.is_sequence && delivery.status !== 'held' && !(delivery.gateway_ordered && delivery.status === 'running') && (
         <button className="btn sm" onClick={() => onReplay(delivery.id)} title="Send again as a new delivery">
           <Send /> Replay
         </button>
@@ -128,7 +128,7 @@ export function DeliveryDetail({ id, canWrite, onReplay, showEventLink }: { id: 
         <div className="row wrap">
           <DeliveryBadge status={d.status} />
           <strong>{d.destination_name}</strong>
-          <span className="badge outline">{d.trigger === 'replay' ? 'Replay' : 'Route'}</span>
+          <span className="badge outline">{d.is_sequence ? 'Sequence' : d.trigger === 'replay' ? 'Replay' : 'Route'}</span>
           {d.modified && <span className="badge violet">Edited request</span>}
           <span className="grow" />
           <DeliveryActions delivery={d} canWrite={canWrite} onReplay={onReplay} />

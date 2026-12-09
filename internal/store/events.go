@@ -19,6 +19,10 @@ const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id
 	ev.content_type, ev.body_size, ev.remote_addr, ev.host, ev.proto, ev.tls, ev.user_agent, ev.request_id, ev.verification_status,
 	ev.schema_status, ev.accepted, ev.response_status, ev.response_delay_ms, ev.route_count,ev.sealed_meta, (ev.sealed_meta IS NOT NULL) AS payload_sealed`
 
+// Once a replay source's approved retention ends, project it as unavailable
+// while the janitor waits for any other delivery to release its payload.
+const sequenceEvidenceVisible = `sequence_capture_visible(ev.workspace_id,ev.id)`
+
 type EventRow struct {
 	InternalWorkflow      bool
 	ExchangeBytes         int
@@ -85,6 +89,9 @@ func (e *EventRow) Input() *rules.Input {
 }
 
 type NewDelivery struct {
+	Sequence           bool
+	NotBefore          time.Time
+	SequenceOffset     time.Duration
 	Gateway            *GatewayAdmission
 	executionApproval  *string
 	DestinationVersion *int64
@@ -134,9 +141,13 @@ func queueEvent(b *pgx.Batch, e *EventRow, searchText string) {
 
 func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
 	const insert = `INSERT INTO deliveries (id, workspace_id, event_id, destination_id, route_id, replay_id, source_delivery_id, trigger, status,
-        max_attempts, next_attempt_at, deadline_at, transform, destination_version, replay_projection,release_original,execution_approval,request_override,body_override) `
-	const values = `$1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,now(),$10,$11,$12,$13,$14,$15`
-	args := []any{d.ID, ws, d.EventID, d.DestinationID, d.RouteID, d.ReplayID, d.SourceDeliveryID, d.Trigger, d.MaxAttempts, d.DeadlineAt, d.Transform, d.DestinationVersion, d.ReplayProjection, d.ReleaseOriginal, d.executionApproval}
+        max_attempts, next_attempt_at, deadline_at, transform, destination_version, replay_projection,release_original,execution_approval,sequence_replay_item,request_override,body_override) `
+	const values = `$1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,coalesce($16::timestamptz,now()),$10,$11,$12,$13,$14,$15,CASE WHEN $17::bool THEN $1::uuid END`
+	var notBefore *time.Time
+	if !d.NotBefore.IsZero() {
+		notBefore = &d.NotBefore
+	}
+	args := []any{d.ID, ws, d.EventID, d.DestinationID, d.RouteID, d.ReplayID, d.SourceDeliveryID, d.Trigger, d.MaxAttempts, d.DeadlineAt, d.Transform, d.DestinationVersion, d.ReplayProjection, d.ReleaseOriginal, d.executionApproval, notBefore, d.Sequence}
 	if d.InheritOverride {
 		// Copy large replacement bodies in PostgreSQL. A vanished source must
 		// roll back the replay instead of falling back to the capture.
@@ -144,7 +155,7 @@ func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
             WHERE workspace_id=$2 AND id=$7 AND event_id=$3 FOR SHARE`, args...).Exec(func(tag pgconn.CommandTag) error { return affected(tag, nil) })
 		return
 	}
-	b.Queue(insert+"VALUES ("+values+",$16,$17)", append(args, d.Override, d.BodyOverride)...)
+	b.Queue(insert+"VALUES ("+values+",$18,$19)", append(args, d.Override, d.BodyOverride)...)
 
 }
 
@@ -354,7 +365,7 @@ func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p P
 	if f.After != "" {
 		order = "ASC"
 	}
-	filters := `ev.workspace_id = $1`
+	filters := `ev.workspace_id = $1 AND ` + sequenceEvidenceVisible
 	args := []any{ws, limit + 1}
 	if search != nil {
 		filters += " AND " + searchableProjection("$5")
@@ -408,7 +419,7 @@ func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p P
 	unfiltered := f == (EventFilter{Search: f.Search}) && p.Cursor == ""
 	key := shortPageKey(ws, *search)
 	if unfiltered && s.shortSearch.recent(key, time.Now()) {
-		return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id=$1 AND `+searchableProjection("$4")+` AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1, s.searchVersion)
+		return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id=$1 AND `+sequenceEvidenceVisible+` AND `+searchableProjection("$4")+` AND ev.search_text LIKE $2 ORDER BY ev.id DESC LIMIT $3`, ws, *search, limit+1, s.searchVersion)
 	}
 	rows, err := s.readSummaries(ctx, ws, `WITH hits AS MATERIALIZED (
 		SELECT `+summaryCols+` FROM (SELECT ev.* FROM events ev WHERE `+filters+` ORDER BY ev.id `+order+` LIMIT $4) ev
@@ -427,7 +438,7 @@ func (s *Store) listEventRows(ctx context.Context, ws string, f EventFilter, p P
 }
 
 func (s *Store) EventSummaries(ctx context.Context, ws string, eventIDs []string) ([]api.Event, error) {
-	return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
+	return s.readSummaries(ctx, ws, `SELECT `+summaryCols+` FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) AND `+sequenceEvidenceVisible+` ORDER BY ev.id`, ws, eventIDs)
 }
 
 func (s *Store) GetEvent(ctx context.Context, ws, id string) (*EventRow, error) {
@@ -447,7 +458,7 @@ func (s *Store) getEvent(ctx context.Context, ws, id string, exchange bool) (*Ev
 		ev.verification_revision,ev.admitted_at`
 	}
 	v, err := queryOne[EventRow](ctx, s.DB(ctx), `SELECT `+fields+`
-		FROM events ev LEFT JOIN endpoints ep ON (ep.workspace_id,ep.id)=(ev.workspace_id,ev.endpoint_id) WHERE ev.workspace_id=$1 AND ev.id=$2`, ws, id)
+		FROM events ev LEFT JOIN endpoints ep ON (ep.workspace_id,ep.id)=(ev.workspace_id,ev.endpoint_id) WHERE ev.workspace_id=$1 AND ev.id=$2 AND `+sequenceEvidenceVisible, ws, id)
 	if err != nil {
 		return nil, err
 	}
@@ -460,12 +471,12 @@ func (s *Store) getEvent(ctx context.Context, ws, id string, exchange bool) (*Ev
 // ReplayEvents joins the source policy to the same bounded page of payloads.
 func (s *Store) ReplayEvents(ctx context.Context, ws string, ids []string) ([]EventRow, error) {
 	return s.readFullEvents(ctx, `SELECT `+eventCols+`, ev.workspace_id,ev.headers,ev.body,ev.verification,ev.schema_errors,ev.sealed_details,coalesce(ep.redaction,'{}') AS redaction
-    FROM events ev LEFT JOIN endpoints ep ON ep.id=ev.endpoint_id AND ep.workspace_id=ev.workspace_id WHERE ev.workspace_id=$1 AND ev.id=ANY($2::uuid[]) ORDER BY ev.id`, ws, ids)
+    FROM events ev LEFT JOIN endpoints ep ON ep.id=ev.endpoint_id AND ep.workspace_id=ev.workspace_id WHERE ev.workspace_id=$1 AND ev.id=ANY($2::uuid[]) AND `+sequenceEvidenceVisible+` ORDER BY ev.id`, ws, ids)
 }
 
 func (s *Store) GetEvents(ctx context.Context, ws string, eventIDs []string) ([]EventRow, error) {
 	return s.readFullEvents(ctx, `SELECT `+eventCols+`, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details
-		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) ORDER BY ev.id`, ws, eventIDs)
+		FROM events ev WHERE ev.workspace_id = $1 AND ev.id = ANY($2::uuid[]) AND `+sequenceEvidenceVisible+` ORDER BY ev.id`, ws, eventIDs)
 }
 
 func (s *Store) DeleteEvents(ctx context.Context, ws string, eventIDs []string) (deleted int, bytes int64, kept int, err error) {

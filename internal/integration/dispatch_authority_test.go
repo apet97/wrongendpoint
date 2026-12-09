@@ -491,18 +491,16 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 	if err := reader.QueryRow(ctx, readResponse, ws, oldReceiver).Scan(&hidden); err != nil || !hidden {
 		t.Fatalf("cached previous reader did not protect the response: %v", err)
 	}
-	st := &store.Store{Pool: pool}
-	captured, err := st.GetTestCase(ctx, ws, tc)
-	if err != nil || captured.CaptureInput != "unknown" || len(captured.Assertions) != 1 || captured.Assertions[0].Value != "204" {
-		t.Fatal("historical capture classification or assertions lost")
+	// At the cutover fence only the historical schema is available.
+	var unclassified bool
+	if err := reader.QueryRow(ctx, `SELECT source_event_id IS NOT NULL AND capture_input IS NULL
+		AND assertions='[{"type":"status","value":"204"}]'::jsonb
+		FROM test_cases WHERE workspace_id=$1 AND id=$2`, ws, tc).Scan(&unclassified); err != nil || !unclassified {
+		t.Fatalf("historical capture classification or assertions lost: %v", err)
 	}
-	ordinary, err := st.GetTestCase(ctx, ws, plain)
-	if err != nil || ordinary.CaptureInput != "" {
-		t.Fatal("ordinary case reclassified")
-	}
-	historical, err := st.GetTestRun(ctx, ws, run)
-	if err != nil || historical.Shared {
-		t.Fatal("unclassified historical result was shared")
+	if err := reader.QueryRow(ctx, `SELECT capture_policy IS NULL FROM test_runs
+		WHERE workspace_id=$1 AND id=$2`, ws, run).Scan(&unclassified); err != nil || !unclassified {
+		t.Fatalf("historical run acquired a capture policy: %v", err)
 	}
 	var grants int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM action_approvals`).Scan(&grants); err != nil || grants != 0 {
@@ -522,6 +520,17 @@ func TestBoundApprovalHistoricalUpgrade(t *testing.T) {
 		t.Fatalf("reapplied on restart: %v %v", applied, err)
 	}
 	f := newFixture(t, testutil.Options{DBURL: dbURL})
+	captured, err := f.env.App.Store.GetTestCase(ctx, ws, tc)
+	if err != nil || captured.CaptureInput != "unknown" || len(captured.Assertions) != 0 {
+		t.Fatalf("missing-source capture was not scrubbed: %v", err)
+	}
+	ordinary, err := f.env.App.Store.GetTestCase(ctx, ws, plain)
+	if err != nil || ordinary.CaptureInput != "" {
+		t.Fatalf("ordinary case reclassified: %v", err)
+	}
+	if _, err := f.env.App.Store.GetTestRun(ctx, ws, run); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing-source capture run was not removed: %v", err)
+	}
 	owner := f.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"]
 	exec(`INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,'owner')`, ws, owner)
 	f.c.Workspace = ws

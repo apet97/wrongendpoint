@@ -280,6 +280,12 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 
 func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared func()) {
 	log := e.log.With("delivery_id", c.ID, "workspace_id", c.WorkspaceID, "destination_id", c.Dest.ID, "attempt", c.Attempt)
+	if c.Sequence {
+		if err := e.executeSequence(ctx, c, prepared); err != nil {
+			log.Warn("sequence attempt deferred", "error", err)
+		}
+		return
+	}
 	if c.Automation() {
 		if err := e.executeAutomation(ctx, c, prepared); err != nil {
 			log.Warn("automation delivery deferred", "error", err)

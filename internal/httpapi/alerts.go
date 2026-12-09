@@ -19,9 +19,12 @@ func (s *Server) registerAlerts() {
 		if (b.Kind == "destination_failing") != (b.SubjectDestinationID != nil) || b.Kind == "destination_failing" && b.Threshold < 1 {
 			return nil, errInvalid("subject_destination_id", "Only destination_failing requires a monitored destination and a positive failure threshold.")
 		}
+		if (b.Kind == "monitor_incident") != (b.MonitorID != nil) || b.Kind == "monitor_incident" && b.Threshold != 0 {
+			return nil, errInvalid("monitor_id", "Incident alerts require a monitor and a threshold of zero.")
+		}
 		v, err := s.store.SaveAlert(ctx, ws(ctx), id, b)
 		if err != nil {
-			return nil, s.mapStoreErr(err, "The rule or destination")
+			return nil, s.featureError(err, "alert rule or destination")
 		}
 		action := "alert.create"
 		if id != "" {
