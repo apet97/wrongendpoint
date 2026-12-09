@@ -405,6 +405,7 @@ type Request struct {
 }
 
 type Response struct {
+	CloseCode   int
 	Frames      []Frame
 	Termination string
 	Trailers    [][2]string

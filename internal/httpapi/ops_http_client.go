@@ -210,6 +210,15 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 			maps.Copy(vars, env.ClientVariables)
 			environmentRevision = &env.ClientVariablesRevision
 		}
+		if approval, ok := txCtx.Value(approvalKey{}).(*approvalUse); ok {
+			binding, err := s.store.ClientApprovalBinding(txCtx, ws, current.ID, current.Revision)
+			if err != nil {
+				return txCtx, err
+			}
+			if approval.clientBinding != digest([]byte(binding)) {
+				return txCtx, errForbidden("The reviewed HTTP Client binding changed.")
+			}
+		}
 		maps.Copy(vars, current.Variables)
 		maps.Copy(vars, input.Variables)
 		depth := 0
@@ -218,10 +227,8 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 			if err != nil {
 				return txCtx, err
 			}
-			previousRequest, err := s.store.ClientRequest(txCtx, ws, previous.RequestID, true)
-			if err != nil || previousRequest.CollectionID != current.CollectionID || previousRequest.DestinationID != d.ID ||
-				previousRequest.Revision != previous.Revision || previous.ChainDepth >= 4 {
-				return txCtx, errInvalid("previous_run_id", "The previous run is outside this collection, destination, revision or chain limit.")
+			if err := s.store.CheckClientChain(txCtx, ws, previous.ID, current.CollectionID, d); err != nil {
+				return txCtx, s.mapStoreErr(err, "previous run receiver")
 			}
 			if err := s.audit(txCtx, "http_client.chain", "client_run", previous.ID, map[string]any{"request_id": id}); err != nil {
 				return txCtx, err
@@ -241,7 +248,7 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 			return txCtx, err
 		}
 		req = prepared
-		if err := s.store.BeginClientRun(txCtx, ws, runID, current, revision, environmentRevision, depth); err != nil {
+		if err := s.store.BeginClientRun(txCtx, ws, runID, current, revision, environmentRevision, depth, input.PreviousRunID); err != nil {
 			return txCtx, err
 		}
 		if err := s.audit(txCtx, "http_client.run", "client_request", id, map[string]any{"run_id": runID, "revision": r.Revision, "profile_revision": revision}); err != nil {
@@ -253,7 +260,7 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 		func(ctx context.Context, operation string, resp *outbound.Response, sendErr error) error {
 			v := api.ClientResult{Body: displayBody(nil, false)}
 			if resp != nil {
-				v.Status, v.Termination = resp.Status, resp.Termination
+				v.Status, v.Termination, v.CloseCode = resp.Status, resp.Termination, resp.CloseCode
 				v.Body = displayBody(resp.Body, false)
 				v.Body.Truncated = v.Body.Truncated || resp.Truncated
 				for _, h := range resp.Headers {
@@ -290,7 +297,7 @@ func (s *Server) clientChainInput(ctx context.Context, ws string, input api.Clie
 	if err != nil {
 		return nil, s.mapStoreErr(err, "previous run evidence")
 	}
-	if source.Body.Encoding != "utf8" || source.Body.Truncated {
+	if source.Body.Encoding != "utf8" || source.Body.Truncated || source.Termination != "" || source.ErrorKind != "" {
 		return nil, errInvalid("previous_run_id", "The previous result is incomplete or is not a JSON document.")
 	}
 	doc, ok := rules.DecodeJSON([]byte(source.Body.Data))

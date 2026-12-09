@@ -117,11 +117,11 @@ func (s *Server) registerMappings() {
 			if err != nil {
 				return nil, errInvalid("definition", err.Error())
 			}
-			result, err := m.Evaluate(ctx, data, vars, b.Pinned)
+			result, err := m.EvaluateWithProvenance(ctx, data, vars, b.Pinned, b.Original)
 			if err != nil {
 				return nil, errInvalid("data", err.Error())
 			}
-			result.Revision, result.Protected = b.Revision, b.Original
+			result.Revision = b.Revision
 			return out(result), nil
 		}, maxBody(768<<10), func(op *huma.Operation) { op.Metadata["offline"] = true })
 }

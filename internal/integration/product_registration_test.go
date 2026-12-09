@@ -24,7 +24,7 @@ var handlerAudits = []string{
 	"create-mapping-profile mapping.save", "revise-mapping-profile mapping.save", "preview-mapping event.diagnose",
 	"create-client-collection http_client.collection_create", "create-client-request http_client.request_save",
 	"update-client-request http_client.request_save", "run-client-request http_client.run", "run-client-request http_client.chain",
-	"reveal-client-result http_client.result_reveal", "import-client-collection http_client.import", "export-client-request http_client.export",
+	"reveal-client-result http_client.result_reveal", "import-client-collection http_client.import", "export-client-request http_client.export", "export-client-collection http_client.export",
 	"create-environment environment.create",
 	"create-environment-secret environment_secret.create",
 	"rotate-environment-secret environment_secret.rotate",

@@ -78,3 +78,42 @@ test('two saved requests run with a shared authentication profile', async ({ pag
   const report = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   expect(report.violations.filter(v => v.impact === 'critical' || v.impact === 'serious').map(v => v.id)).toEqual([]);
 });
+
+test('a pending capture response settles in the open inspector', async ({ page, baseURL }) => {
+  await page.goto('/app/inbox');
+  await expect(page).toHaveURL(/\/(?:setup|login)(?:\?|$)/);
+  const setup = new URL(page.url()).pathname === '/setup';
+  if (setup) {
+    await page.getByLabel('Setup token').fill(process.env.WE_SETUP_TOKEN!);
+    await page.getByLabel('Your name').fill('Fixture Owner');
+    await page.getByLabel('Workspace name').fill('HTTP Client Fixture');
+  }
+  await page.getByLabel('Email').fill('owner@example.com');
+  await page.getByLabel('Password').fill('correct horse battery staple');
+  await page.getByRole('button', { name: setup ? 'Create account' : 'Sign in' }).click();
+  await expect(page).toHaveURL(/\/app\/inbox/);
+  const identity = await (await page.request.get('/api/v1/auth/me')).json();
+  const headers = { 'X-WrongEndpoint-Workspace': identity.workspaces[0].id };
+  const endpoint = await page.request.post('/api/v1/endpoints', {
+    headers, data: { name: 'Delayed response', response_body: 'fixture-delayed-capture', response_delay_ms: 6000 },
+  });
+  expect(endpoint.status()).toBe(201);
+  const { id, url } = await endpoint.json();
+  const sending = fetch(new URL(url, baseURL), { method: 'POST', body: 'fixture-request' });
+  try {
+    let event = '';
+    await expect.poll(async () => {
+      const list = await page.request.get(`/api/v1/events?endpoint_id=${id}`, { headers });
+      event = (await list.json()).items?.[0]?.id ?? '';
+      return event.length;
+    }).toBe(36);
+    await page.goto(`/app/inbox/${id}/${event}`);
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
+    const panel = page.getByRole('tabpanel', { name: 'response', exact: true });
+    await expect(panel.getByText('pending', { exact: true })).toBeVisible();
+    await expect(panel.getByText('protected', { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page).toHaveURL(new RegExp(event + '$'));
+  } finally {
+    await (await sending).text();
+  }
+});

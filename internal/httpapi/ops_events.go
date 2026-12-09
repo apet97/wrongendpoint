@@ -176,9 +176,12 @@ func (s *Server) eventDetail(ctx context.Context, ev *store.EventRow, reveal boo
 		if d.Exchange.ResponseState == "pending" || d.Exchange.ResponseState == "unknown" {
 			d.Exchange.ResponseBodyState = d.Exchange.ResponseState
 		}
-		if !reveal || d.Exchange.ResponseState != "available" {
+		if reveal && d.Exchange.ResponseState == "available" {
+			d.Exchange.ResponseHeaders = ingest.ResponseEvidence(d.Exchange, ev.ID, ev.RequestID)
+		} else {
 			d.Exchange.ResponseHeaders, d.Exchange.ResponseBody = nil, nil
 		}
+		d.Exchange.ResponseHeadersVersion, d.Exchange.ResponseDefaultType = 0, false
 		if !reveal && d.Exchange.ResponseState == "available" {
 			d.Exchange.ResponseState = "protected"
 			d.Exchange.ResponseBodyState = "protected"

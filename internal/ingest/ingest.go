@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -158,6 +160,7 @@ type Request struct {
 	Trailers       []api.Header
 	OmittedFields  int
 	ForceQuery     bool
+	TokenOnlyPath  bool
 	PublicResponse bool
 	WireURI        string
 	Method         string
@@ -188,6 +191,7 @@ func (r *Request) header(name string) string {
 }
 
 type Result struct {
+	prepared     *preparedResponse
 	workspaceID  string
 	EventID      string
 	Status       int
@@ -369,6 +373,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 	if pinDestinations {
 		revision = &c.ApprovalRevision
 	}
+	initial := res
 	err = s.store.AdmitEndpointCapture(ctx, ev, revision, req.Return, func(txCtx context.Context, verification store.CaptureVerification) ([]store.NewDelivery, error) {
 		if verification.Revision != c.ApprovalRevision {
 			current := *c
@@ -380,11 +385,23 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 			s.compileRoutes(&current, routes)
 			c = &current
 		}
+		res = initial
 		deliveries := s.planCapture(txCtx, token, req, c, ev, &res, verification, pinDestinations)
+		res.prepared = res.prepare(req.Method, req.RequestID)
 		captureExchange(req, ev, res)
 		return deliveries, nil
 	})
 	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrWorkspaceExpired):
+			return refuse(http.StatusGone, "workspace_expired", "This workspace has expired.")
+		case errors.Is(err, store.ErrEndpointArchived):
+			return refuse(http.StatusGone, "endpoint_archived", "This endpoint is archived.")
+		case errors.Is(err, store.ErrEndpointPaused):
+			r := refuse(http.StatusServiceUnavailable, "endpoint_paused", "This endpoint is paused.")
+			r.RetryAfter = 60
+			return r
+		}
 		if errors.Is(err, store.ErrEndpointExpired) {
 			return refuse(http.StatusGone, "endpoint_expired", "This endpoint has expired.")
 		}
@@ -456,7 +473,7 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 		res.Status = http.StatusLoopDetected
 		res.Headers = map[string]string{"Content-Type": "application/json"}
 		res.Body = `{"error":{"code":"loop_detected","message":"The request was forwarded through too many WrongEndpoint endpoints."}}`
-	} else if res.Accepted && len(c.routes) > 0 {
+	} else if res.Accepted && !verification.DiagnosticOnly && len(c.routes) > 0 {
 		in := ev.Input()
 		for _, r := range c.routes {
 			routingAllowed := signatureAllowsRouting
@@ -503,7 +520,7 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 	switch {
 	case !ev.Accepted:
 		eligibility = "rejected"
-	case ev.Origin != "ingest":
+	case ev.Origin != "ingest" || verification.DiagnosticOnly:
 	case ev.VerificationStatus == signature.StatusNone:
 		eligibility = "unsigned"
 	case ev.VerificationStatus != signature.StatusValid:
@@ -516,12 +533,13 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 }
 
 func captureExchange(req *Request, ev *store.EventRow, res Result) {
+	ev.ExchangeBytes = 0
 	trailers := make([]api.Header, 0, len(req.Trailers))
 	for _, h := range req.Trailers {
 		trailers = append(trailers, api.Header{Name: sanitize(h.Name), Value: sanitize(h.Value)})
 		ev.ExchangeBytes += len(h.Name) + len(h.Value)
 	}
-	ex := &api.CaptureExchange{RequestTrailers: trailers, OmittedFields: req.OmittedFields, ForceQuery: req.ForceQuery,
+	ex := &api.CaptureExchange{RequestTrailers: trailers, OmittedFields: req.OmittedFields, ForceQuery: req.ForceQuery, TokenOnlyPath: req.TokenOnlyPath,
 		RequestBodyState: "missing", ResponseBodyState: "missing"}
 	if len(req.Body) > 0 || req.HasBody {
 		ex.RequestBodyState = "available"
@@ -535,16 +553,18 @@ func captureExchange(req *Request, ev *store.EventRow, res Result) {
 			ev.ResponseStatus = http.StatusNoContent
 		}
 	} else if res.Status >= 200 {
-		for name, value := range res.Headers {
-			if ResponseHeaderAllowed(name) && rules.ValidHeaderValue(value) {
+		ex.ResponseHeadersVersion = 1
+		ex.ResponseDefaultType = res.prepared.defaultType
+		for _, name := range sortedHeaderNames(res.prepared.configured) {
+			for _, value := range res.prepared.configured[name] {
 				ev.ExchangeBytes += len(name) + len(value)
-				ex.ResponseHeaders = append(ex.ResponseHeaders, api.Header{Name: http.CanonicalHeaderKey(name), Value: value})
+				ex.ResponseHeaders = append(ex.ResponseHeaders, api.Header{Name: name, Value: value})
 			}
 		}
-		if req.Method != http.MethodHead && res.Status != http.StatusNoContent && res.Status != http.StatusNotModified {
-			data := api.EventBody{Size: len(res.Body), Encoding: "utf8", Data: res.Body}
-			if !utf8.ValidString(res.Body) {
-				data.Data, data.Encoding = base64.StdEncoding.EncodeToString([]byte(res.Body)), "base64"
+		if res.prepared.hasBody {
+			data := api.EventBody{Size: len(res.prepared.body), Encoding: "utf8", Data: string(res.prepared.body)}
+			if !utf8.Valid(res.prepared.body) {
+				data.Data, data.Encoding = base64.StdEncoding.EncodeToString(res.prepared.body), "base64"
 			}
 			ex.ResponseBody = &data
 			ex.ResponseBodyState = "available"
@@ -597,27 +617,110 @@ func ProtectResponse(h http.Header) {
 	h.Set("Referrer-Policy", "no-referrer")
 }
 
-func WriteUntrusted(w http.ResponseWriter, status int, headers map[string]string, body []byte, extra map[string]string) bool {
-	h := w.Header()
-	for name, value := range headers {
-		if ResponseHeaderAllowed(name) && rules.ValidHeaderValue(value) {
-			h.Set(name, value)
+type preparedResponse struct {
+	configured  http.Header
+	defaultType bool
+	status      int
+	headers     http.Header
+	body        []byte
+	hasBody     bool
+}
+
+func (res Result) prepare(method, requestID string) *preparedResponse {
+	extra := map[string]string{}
+	if res.EventID != "" {
+		extra["X-Wrongendpoint-Event-Id"] = res.EventID
+	}
+	if requestID != "" {
+		extra["X-Request-Id"] = requestID
+	}
+	if res.RetryAfter > 0 {
+		extra["Retry-After"] = strconv.Itoa(res.RetryAfter)
+	}
+	prepared := prepareResponse(res.Status, res.Headers, []byte(res.Body), extra)
+	if method == http.MethodHead {
+		prepared.hasBody = false
+	}
+	return prepared
+}
+
+// ResponseEvidence restores the fixed policy and correlation headers from
+// their version and owning event, without storing a second copy per exchange.
+func ResponseEvidence(ex api.CaptureExchange, eventID, requestID string) []api.Header {
+	if ex.ResponseHeadersVersion != 1 {
+		return ex.ResponseHeaders
+	}
+	h := make(http.Header, len(ex.ResponseHeaders)+7)
+	for _, field := range ex.ResponseHeaders {
+		h.Add(field.Name, field.Value)
+	}
+	ProtectResponse(h)
+	if eventID != "" {
+		h.Set("X-Wrongendpoint-Event-Id", eventID)
+	}
+	if requestID != "" {
+		h.Set("X-Request-Id", requestID)
+	}
+	if ex.ResponseDefaultType {
+		h.Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	fields := make([]api.Header, 0, len(h))
+	for _, name := range sortedHeaderNames(h) {
+		for _, value := range h[name] {
+			fields = append(fields, api.Header{Name: name, Value: value})
 		}
 	}
+	return fields
+}
+
+func sortedHeaderNames(h http.Header) []string {
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func prepareResponse(status int, headers map[string]string, body []byte, extra map[string]string) *preparedResponse {
+	configured := make(http.Header, len(headers))
+	for name, value := range headers {
+		if ResponseHeaderAllowed(name) && rules.ValidHeaderValue(value) {
+			configured.Set(name, value)
+		}
+	}
+	h := configured.Clone()
 	for name, value := range extra {
+		configured.Del(name)
 		h.Set(name, value)
 	}
 	ProtectResponse(h)
-	if h.Get("Content-Type") == "" && len(body) > 0 {
-		h.Set("Content-Type", "text/plain; charset=utf-8")
-	}
 	if status < 100 || status > 599 {
 		status = 200
 	}
-	w.WriteHeader(status)
-	if status != http.StatusNoContent && status != http.StatusNotModified && status >= 200 {
-		n, err := w.Write(body)
-		return n == len(body) && err == nil
+	hasBody := status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified
+	defaultType := hasBody && h.Get("Content-Type") == "" && len(body) > 0
+	if defaultType {
+		h.Set("Content-Type", "text/plain; charset=utf-8")
 	}
-	return status >= 200
+	return &preparedResponse{status: status, headers: h, body: body, hasBody: hasBody,
+		configured: configured, defaultType: defaultType}
+}
+
+func (r *preparedResponse) write(w http.ResponseWriter) bool {
+	h := w.Header()
+	ProtectResponse(h)
+	for name, values := range r.headers {
+		h[name] = values
+	}
+	w.WriteHeader(r.status)
+	if r.hasBody {
+		n, err := w.Write(r.body)
+		return n == len(r.body) && err == nil
+	}
+	return r.status >= 200
+}
+
+func WriteUntrusted(w http.ResponseWriter, status int, headers map[string]string, body []byte, extra map[string]string) bool {
+	return prepareResponse(status, headers, body, extra).write(w)
 }

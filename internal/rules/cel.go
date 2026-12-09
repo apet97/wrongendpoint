@@ -19,6 +19,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
+	"cel.dev/cel-go/interpreter"
 	"github.com/google/uuid"
 )
 
@@ -38,7 +39,7 @@ const (
 )
 
 // This revision identifies the fixed declarations, extensions, functions and parser limits.
-const celEnvironmentVersion = 1
+const celEnvironmentVersion = 2
 
 var environments = sync.OnceValues(func() (map[CELProfile]*cel.Env, error) {
 	str := cel.MapType(cel.StringType, cel.StringType)
@@ -205,6 +206,16 @@ func compile(key expressionKey) (*Expression, error) {
 	}
 	prg, err := env.Program(ast,
 		cel.CostLimit(key.costLimit),
+		cel.MemoryLimit(32<<20),
+		cel.CustomDecoratorV2(func(step interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
+			if call, ok := step.(interpreter.InterpretableCall); ok {
+				switch call.Function() {
+				case "format", "replace", "join", "flatten":
+					return nil, fmt.Errorf("%s exceeds the supported allocation model", call.Function())
+				}
+			}
+			return step, nil
+		}),
 		cel.InterruptCheckFrequency(100),
 	)
 	if err != nil {

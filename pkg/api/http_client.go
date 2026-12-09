@@ -55,6 +55,7 @@ type ClientFrame struct {
 }
 
 type ClientResult struct {
+	CloseCode   int           `json:"close_code,omitempty"`
 	Status      int           `json:"status,omitempty"`
 	ErrorKind   string        `json:"error_kind,omitempty"`
 	Termination string        `json:"termination,omitempty"`

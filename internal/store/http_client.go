@@ -106,9 +106,9 @@ func (s *Store) ClientProfile(ctx context.Context, ws, profile, environment stri
 	return value, &row.Revision, err
 }
 
-func (s *Store) BeginClientRun(ctx context.Context, ws, id string, request *api.ClientRequestDefinition, profileRevision, environmentRevision *int64, depth int) error {
-	_, err := s.DB(ctx).Exec(ctx, `INSERT INTO client_runs(workspace_id,id,request_id,revision,profile_id,profile_revision,chain_depth,environment_revision)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, ws, id, request.ID, request.Revision, nullable(request.ProfileID), profileRevision, depth, environmentRevision)
+func (s *Store) BeginClientRun(ctx context.Context, ws, id string, request *api.ClientRequestDefinition, profileRevision, environmentRevision *int64, depth int, chainSource string) error {
+	_, err := s.DB(ctx).Exec(ctx, `INSERT INTO client_runs(workspace_id,id,request_id,revision,profile_id,profile_revision,chain_depth,environment_revision,collection_id,chain_source_run_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, ws, id, request.ID, request.Revision, nullable(request.ProfileID), profileRevision, depth, environmentRevision, request.CollectionID, nullable(chainSource))
 	return err
 }
 
@@ -187,4 +187,84 @@ func (s *Store) UpdateClientEnvironment(ctx context.Context, ws, id string, revi
 	return queryOne[Environment](ctx, s.DB(ctx), `UPDATE environments SET client_variables=$4,client_variables_revision=client_variables_revision+1
 		WHERE workspace_id=$1 AND id=$2 AND client_variables_revision=$3
 		RETURNING id,name,client_variables_revision,client_variables`, ws, id, revision, variables)
+}
+
+// ClientApprovalBinding identifies each independently versioned dependency
+// without retaining the wire payload or opening credentials.
+func (s *Store) ClientApprovalBinding(ctx context.Context, ws, id string, revision int64) (string, error) {
+	var binding string
+	err := s.DB(ctx).QueryRow(ctx, `SELECT jsonb_build_array(r.id,r.revision,d.id,d.dispatch_version,
+	    e.id,e.client_variables_revision,p.id,p.revision,p.environment_id,k.id,k.revision,p.secret_revision,
+	    p.revoked_at,k.revoked_at)::text
+	    FROM client_requests r
+	    JOIN destinations d ON (d.workspace_id,d.id)=(r.workspace_id,r.destination_id)
+	    LEFT JOIN environments e ON e.workspace_id=r.workspace_id AND e.id=(r.definition->>'environment_id')::uuid
+	    LEFT JOIN auth_profiles p ON (p.workspace_id,p.id)=(r.workspace_id,r.profile_id)
+	    LEFT JOIN environment_secrets k ON (k.workspace_id,k.id)=(p.workspace_id,p.secret_id)
+	    WHERE r.workspace_id=$1 AND r.id=$2 AND r.revision=$3`, ws, id, revision).Scan(&binding)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrConflict
+	}
+	return binding, err
+}
+
+// A retained result belongs to the receiver revision in effect at its send.
+func (s *Store) CheckClientChain(ctx context.Context, ws, run, collection string, d *api.Destination) error {
+	var found int
+	err := s.DB(ctx).QueryRow(ctx, `SELECT 1 FROM client_runs r JOIN deliveries dl USING (workspace_id,id)
+		WHERE r.workspace_id=$1 AND r.id=$2 AND r.collection_id=$3 AND dl.destination_id=$4 AND dl.destination_version=$5
+		AND r.chain_depth<4 AND dl.status IN ('succeeded','dead') AND r.result_ciphertext IS NOT NULL AND r.result_expires_at>clock_timestamp()
+		FOR SHARE OF r,dl`, ws, run, collection, d.ID, d.DispatchVersion).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrDestinationBinding
+	}
+	return err
+}
+
+type ClientExportItem struct {
+	clientRequestRow
+	URL                 string
+	DestinationRevision int64
+	AuthType            string
+}
+
+func (i ClientExportItem) Request() api.ClientRequestDefinition { return i.clientRequestRow.api() }
+
+// Read the entire binding in one PostgreSQL snapshot. The caller exports
+// these exact values only after matching the reviewed snapshot.
+func (s *Store) ClientExportItems(ctx context.Context, ws, collection, request string) (string, []ClientExportItem, error) {
+	rows, err := s.DB(ctx).Query(ctx, `SELECT c.name,r.id,r.collection_id,r.revision,coalesce(r.definition,'{}'::jsonb),d.url,d.dispatch_version,d.auth_type
+		FROM client_collections c
+		LEFT JOIN client_requests r ON (r.workspace_id,r.collection_id)=(c.workspace_id,c.id)
+		LEFT JOIN destinations d ON (d.workspace_id,d.id)=(r.workspace_id,r.destination_id)
+		WHERE c.workspace_id=$1 AND ($2::uuid IS NULL OR c.id=$2)
+		  AND ($3::uuid IS NULL OR r.id=$3)
+		ORDER BY r.id`, ws, nullable(collection), nullable(request))
+	if err != nil {
+		return "", nil, err
+	}
+	defer rows.Close()
+	var name string
+	items := []ClientExportItem{}
+	for rows.Next() {
+		var id *string
+		var item ClientExportItem
+		var col, url, auth *string
+		var rev, dv *int64
+		if err := rows.Scan(&name, &id, &col, &rev, &item.Definition, &url, &dv, &auth); err != nil {
+			return "", nil, err
+		}
+		if id != nil {
+			item.ID, item.CollectionID, item.Revision = *id, *col, *rev
+			item.URL, item.DestinationRevision, item.AuthType = *url, *dv, *auth
+			items = append(items, item)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", nil, err
+	}
+	if name == "" {
+		return "", nil, ErrNotFound
+	}
+	return name, items, nil
 }

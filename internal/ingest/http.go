@@ -64,14 +64,15 @@ func (s *Service) Handler(transport func(context.Context) (string, bool), cleanT
 		token, rest := SplitTokenPath(r.URL.EscapedPath(), "/in/")
 		ip, secure := transport(r.Context())
 		write := func(res Result) {
-			extra := map[string]string{}
+			prepared := res.prepared
+			if prepared == nil {
+				prepared = res.prepare(r.Method, w.Header().Get("X-Request-Id"))
+			}
+			complete := prepared.write(w)
 			if res.EventID != "" {
-				extra["X-Wrongendpoint-Event-Id"] = res.EventID
+				complete = complete && http.NewResponseController(w).Flush() == nil && r.Context().Err() == nil
+				s.recordResponse(r.Context(), res, complete)
 			}
-			if res.RetryAfter > 0 {
-				extra["Retry-After"] = strconv.Itoa(res.RetryAfter)
-			}
-			s.recordResponse(r.Context(), res, WriteUntrusted(w, res.Status, res.Headers, []byte(res.Body), extra))
 		}
 		if len(token) < 8 || len(token) > 64 {
 			write(refuse(http.StatusNotFound, "endpoint_not_found", "No endpoint exists at this URL."))
@@ -104,7 +105,7 @@ func (s *Service) Handler(transport func(context.Context) (string, bool), cleanT
 		res := s.Capture(r.Context(), token, &Request{
 			WireURI: r.URL.RequestURI(), Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: HeadersFromRequest(r), Body: body,
 			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: secure,
-			Origin: "ingest", PublicResponse: true, ForceQuery: r.URL.ForceQuery, HasBody: r.Body != http.NoBody || r.Header.Get("Content-Length") != "",
+			Origin: "ingest", PublicResponse: true, TokenOnlyPath: r.URL.EscapedPath() == "/in/"+token, ForceQuery: r.URL.ForceQuery, HasBody: r.Body != http.NoBody || r.Header.Get("Content-Length") != "",
 			OmittedFields: cleanTrailers(r.Context(), r.Trailer), Trailers: flattenHeaders(r.Trailer), RequestID: w.Header().Get("X-Request-Id"),
 		})
 		if res.DelayMs > 0 && res.ErrorCode == "" {

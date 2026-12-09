@@ -1464,6 +1464,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/http-client/collections/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export a reviewed Postman collection
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        post: operations["export-client-collection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/http-client/collections/{id}/export-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read exact saved definitions and receiver bindings for export review
+         * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+         */
+        get: operations["review-client-collection-export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/http-client/collections/{id}/requests": {
         parameters: {
             query?: never;
@@ -1538,7 +1578,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Export a reviewed request revision
+         * Export a reviewed request and receiver revision
          * @description Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
          */
         post: operations["export-client-request"];
@@ -3138,6 +3178,8 @@ export interface components {
             response_headers?: components["schemas"]["Header"][] | null;
             /** @enum {string} */
             response_state: "available" | "pending" | "unknown" | "missing" | "protected" | "legacy";
+            /** @description True when the ingest token had no path suffix. The normalized routing path is still /. */
+            token_only_path?: boolean;
         };
         CaptureObserver: {
             allow_unsigned: boolean;
@@ -3179,6 +3221,16 @@ export interface components {
             variables: {
                 [key: string]: unknown;
             };
+        };
+        ClientExportBinding: {
+            /** Format: int64 */
+            destination_revision: number;
+            request: components["schemas"]["ClientRequestDefinition"];
+            url: string;
+        };
+        ClientExportReview: {
+            fingerprint: string;
+            items: components["schemas"]["ClientExportBinding"][] | null;
         };
         ClientFrame: {
             body: components["schemas"]["EventBody"];
@@ -3234,6 +3286,8 @@ export interface components {
         };
         ClientResult: {
             body: components["schemas"]["EventBody"];
+            /** Format: int64 */
+            close_code?: number;
             error_kind?: string;
             frames?: components["schemas"]["ClientFrame"][] | null;
             headers?: components["schemas"]["Header"][] | null;
@@ -3272,6 +3326,10 @@ export interface components {
             variables?: {
                 [key: string]: unknown;
             };
+        };
+        CollectionExportRequest: {
+            fingerprint: string;
+            reviewed: boolean;
         };
         CollectionRequest: {
             name: string;
@@ -4093,15 +4151,13 @@ export interface components {
             verification_status: "none" | "valid" | "invalid" | "missing" | "expired" | "error";
         };
         ExportRequest: {
+            /** Format: int64 */
+            destination_revision: number;
             /** @enum {string} */
             format: "curl" | "postman";
             reviewed: boolean;
             /** Format: int64 */
             revision: number;
-        };
-        Exported: {
-            document: string;
-            losses: string[] | null;
         };
         FieldMatch: {
             /** @description Header name, query parameter name, or JSON path such as data.object.status. */
@@ -4288,6 +4344,12 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        MappingReference: {
+            /** Format: uuid */
+            id: string;
             /** Format: int64 */
             revision: number;
         };
@@ -5047,6 +5109,8 @@ export interface components {
             forward_path?: boolean;
             /** @description Append the query string of the event. */
             forward_query?: boolean;
+            /** @description Pinned mapping profile revision for the outgoing body. */
+            mapping?: components["schemas"]["MappingReference"];
             /**
              * @description Override the HTTP method.
              * @enum {string}
@@ -8833,6 +8897,75 @@ export interface operations {
             };
         };
     };
+    "export-client-collection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollectionExportRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostmanExport"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "review-client-collection-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientExportReview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-client-requests": {
         parameters: {
             query?: never;
@@ -8992,7 +9125,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Exported"];
+                    "application/json": components["schemas"]["PostmanExport"];
                 };
             };
             /** @description Error */

@@ -573,6 +573,9 @@ components:
             - protected
             - legacy
           type: string
+        token_only_path:
+          description: True when the ingest token had no path suffix. The normalized routing path is still /.
+          type: boolean
       required:
         - request_body_state
         - response_body_state
@@ -669,6 +672,36 @@ components:
       required:
         - revision
         - variables
+      type: object
+    ClientExportBinding:
+      additionalProperties: false
+      properties:
+        destination_revision:
+          format: int64
+          type: integer
+        request:
+          $ref: "#/components/schemas/ClientRequestDefinition"
+        url:
+          type: string
+      required:
+        - request
+        - destination_revision
+        - url
+      type: object
+    ClientExportReview:
+      additionalProperties: false
+      properties:
+        fingerprint:
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/ClientExportBinding"
+          type:
+            - array
+            - "null"
+      required:
+        - fingerprint
+        - items
       type: object
     ClientFrame:
       additionalProperties: false
@@ -828,6 +861,9 @@ components:
       properties:
         body:
           $ref: "#/components/schemas/EventBody"
+        close_code:
+          format: int64
+          type: integer
         error_kind:
           type: string
         frames:
@@ -923,6 +959,19 @@ components:
           type: object
       required:
         - revision
+      type: object
+    CollectionExportRequest:
+      additionalProperties: false
+      properties:
+        fingerprint:
+          maxLength: 64
+          minLength: 64
+          type: string
+        reviewed:
+          type: boolean
+      required:
+        - fingerprint
+        - reviewed
       type: object
     CollectionRequest:
       additionalProperties: false
@@ -2745,6 +2794,10 @@ components:
     ExportRequest:
       additionalProperties: false
       properties:
+        destination_revision:
+          format: int64
+          minimum: 1
+          type: integer
         format:
           enum:
             - curl
@@ -2758,23 +2811,9 @@ components:
           type: integer
       required:
         - revision
+        - destination_revision
         - format
         - reviewed
-      type: object
-    Exported:
-      additionalProperties: false
-      properties:
-        document:
-          type: string
-        losses:
-          items:
-            type: string
-          type:
-            - array
-            - "null"
-      required:
-        - document
-        - losses
       type: object
     FieldMatch:
       additionalProperties: false
@@ -3247,6 +3286,20 @@ components:
         - name
         - revision
         - definition
+      type: object
+    MappingReference:
+      additionalProperties: false
+      properties:
+        id:
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - id
+        - revision
       type: object
     MappingResult:
       additionalProperties: false
@@ -5035,6 +5088,9 @@ components:
         forward_query:
           description: Append the query string of the event.
           type: boolean
+        mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Pinned mapping profile revision for the outgoing body.
         method:
           description: Override the HTTP method.
           enum:
@@ -10169,6 +10225,85 @@ paths:
         - HTTP Client
       x-required-role: member
       x-required-scope: http-client:write
+  /http-client/collections/{id}/export:
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+      operationId: export-client-collection
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollectionExportRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostmanExport"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Export a reviewed Postman collection
+      tags:
+        - HTTP Client
+      x-required-role: member
+      x-required-scope: http-client:write
+  /http-client/collections/{id}/export-review:
+    get:
+      description: Requires workspace role `member` or higher. API tokens need the `http-client:write` scope.
+      operationId: review-client-collection-export
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientExportReview"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                description: Strong validator for this representation.
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read exact saved definitions and receiver bindings for export review
+      tags:
+        - HTTP Client
+      x-required-role: member
+      x-required-scope: http-client:write
   /http-client/collections/{id}/requests:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `http-client:read` scope.
@@ -10341,7 +10476,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Exported"
+                $ref: "#/components/schemas/PostmanExport"
           description: OK
         default:
           content:
@@ -10352,7 +10487,7 @@ paths:
       security:
         - bearerAuth: []
         - sessionCookie: []
-      summary: Export a reviewed request revision
+      summary: Export a reviewed request and receiver revision
       tags:
         - HTTP Client
       x-required-role: member

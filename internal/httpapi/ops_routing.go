@@ -122,14 +122,17 @@ func (s *Server) renderPreview(ctx context.Context, ws string, ev *store.EventRo
 	if err != nil {
 		return nil, err
 	}
-	return renderProjectedPreview(ctx, ev, t, ov, bodyOv, dest, cfg)
+	return s.renderProjectedPreview(ctx, ev, t, ov, bodyOv, dest, cfg)
 }
 
-func renderProjectedPreview(ctx context.Context, ev *store.EventRow, t *rules.Transform, ov *store.RequestOverride, bodyOv []byte, dest *api.Destination, cfg api.Redaction) (*api.RequestPreview, error) {
+func (s *Server) renderProjectedPreview(ctx context.Context, ev *store.EventRow, t *rules.Transform, ov *store.RequestOverride, bodyOv []byte, dest *api.Destination, cfg api.Redaction) (*api.RequestPreview, error) {
 	if ov != nil {
 		ev = delivery.ProjectRequest(ev, ov, bodyOv, cfg)
 	}
-	req, err := delivery.BuildRequest(ctx, ev, t, nil, nil, dest.URL)
+	if t != nil && t.Mapping != nil && !mustPrincipal(ctx).HasScope("routes:read") {
+		return nil, errForbidden("Previewing a mapping profile requires routes:read.")
+	}
+	req, err := delivery.BuildRequestWithMapping(ctx, s.store, ev, t, nil, nil, dest.URL, false)
 	if err != nil {
 		return nil, err
 	}
@@ -562,6 +565,14 @@ func (s *Server) registerRouting() {
 		}
 		if _, err := rules.CompileTransformProfile(r.Transform, profile); err != nil {
 			return errInvalid("transform", err.Error())
+		}
+		if mapping := r.Transform.Mapping; mapping != nil {
+			if !mustPrincipal(ctx).HasScope("routes:read") {
+				return errForbidden("Using a mapping profile requires routes:read.")
+			}
+			if _, err := s.store.MappingProfile(ctx, ws, mapping.ID, mapping.Revision); err != nil {
+				return s.mapStoreErr(err, "mapping revision")
+			}
 		}
 		if len(r.DestinationIDs) == 0 {
 			return errInvalid("destination_ids", "A route needs at least one destination.")

@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -427,5 +428,60 @@ func TestEnvironmentProxyIsIgnored(t *testing.T) {
 	resp, err := c.Do(context.Background(), Request{Method: "GET", URL: target.URL, Timeout: 5 * time.Second})
 	if err != nil || string(resp.Body) != "direct" || proxyHit {
 		t.Fatalf("request must go direct: %v", err)
+	}
+}
+
+func TestClientStreamsCancellationAndDeadline(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		timeout time.Duration
+	}{
+		{"cancelled", 5 * time.Second},
+		{"deadline", time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			started := make(chan struct{})
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: ready\n\n")
+				w.(http.Flusher).Flush()
+				close(started)
+				<-r.Context().Done()
+			}))
+			defer peer.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), test.timeout)
+			defer cancel()
+			client := NewClient(Policy{Mode: "trusted"}, "test")
+			type evidence struct {
+				response *Response
+				err      error
+			}
+			done := make(chan evidence, 1)
+			go func() {
+				response, err := client.Do(ctx, Request{Method: http.MethodGet, URL: peer.URL, Mode: "sse"})
+				done <- evidence{response, err}
+			}()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("stream did not start")
+			}
+			if test.name == "cancelled" {
+				cancel()
+			}
+			select {
+			case got := <-done:
+				var failure *Error
+				if got.response == nil && test.name == "cancelled" && errors.As(got.err, &failure) && failure.Kind == KindCanceled {
+					// Cancellation also owns the race with delivery of the response headers.
+					return
+				}
+				if got.err != nil || got.response == nil || got.response.Termination != test.name {
+					t.Fatalf("termination = %+v (%v)", got.response, got.err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("stream did not stop")
+			}
+		})
 	}
 }

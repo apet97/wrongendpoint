@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
@@ -11,11 +12,17 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
+)
+
+const (
+	maxPostmanItems         = 100
+	maxClientImportDocument = 524288
 )
 
 type portableRequest struct {
@@ -192,7 +199,7 @@ func parsePostman(collection, environment string) (clientInterchange, error) {
 			return errors.New("Postman folder nesting exceeds the limit")
 		}
 		for _, entry := range entries {
-			if len(result.Requests) >= 100 {
+			if len(result.Requests) >= maxPostmanItems {
 				return errors.New("Postman import exceeds 100 requests")
 			}
 			if len(entry.Event) > 2 {
@@ -467,46 +474,174 @@ func (s *Server) registerClientInterchange() {
 			}
 			return out(result), nil
 		}, status(http.StatusCreated), maxBody(2<<20))
+	s.registerClientExports()
+}
+
+type clientExportBinding struct {
+	Request             api.ClientRequestDefinition `json:"request"`
+	DestinationRevision int64                       `json:"destination_revision"`
+	URL                 string                      `json:"url"`
+}
+
+type clientExportReview struct {
+	Fingerprint string                `json:"fingerprint"`
+	Items       []clientExportBinding `json:"items"`
+}
+
+func exportReview(collection string, items []store.ClientExportItem) clientExportReview {
+	review := clientExportReview{Items: make([]clientExportBinding, 0, len(items))}
+	var binding strings.Builder
+	binding.WriteString(collection)
+	for _, item := range items {
+		r := item.Request()
+		review.Items = append(review.Items, clientExportBinding{r, item.DestinationRevision, item.URL})
+		fmt.Fprintf(&binding, "\n%s:%d:%s:%d", r.ID, r.Revision, r.DestinationID, item.DestinationRevision)
+	}
+	review.Fingerprint = digest([]byte(binding.String()))
+	return review
+}
+
+func portableLiteral(r api.ClientRequestDefinition, url string) bool {
+	if r.Protocol != "rest" || strings.Contains(r.Body, "{{") || strings.Contains(url, "{{") || len(r.Variables) > 0 || r.EnvironmentID != "" {
+		return false
+	}
+	for _, header := range r.Headers {
+		if strings.Contains(header.Value, "{{") {
+			return false
+		}
+	}
+	return true
+}
+
+func postmanCollection(name string, items []store.ClientExportItem) (postmanExport, error) {
+	result := postmanExport{Losses: []string{}}
+	type document struct {
+		Info  map[string]string `json:"info"`
+		Items []json.RawMessage `json:"item"`
+	}
+	collection := document{
+		Info:  map[string]string{"name": name, "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+		Items: make([]json.RawMessage, 0, min(len(items), maxPostmanItems)),
+	}
+	empty, err := json.Marshal(collection)
+	if err != nil {
+		return result, err
+	}
+	size := len(empty)
+	for _, item := range items {
+		r := item.Request()
+		if !portableLiteral(r, item.URL) {
+			result.Losses = append(result.Losses, "Request "+r.Name+" was omitted because it uses an unsupported protocol, environment or template.")
+			continue
+		}
+		headers := make([]map[string]string, 0, len(r.Headers))
+		for _, h := range r.Headers {
+			headers = append(headers, map[string]string{"key": h.Name, "value": h.Value})
+		}
+		request := map[string]any{"method": r.Method, "url": item.URL, "header": headers}
+		if r.Body != "" {
+			request["body"] = map[string]any{"mode": "raw", "raw": r.Body}
+		}
+		encoded, err := json.Marshal(map[string]any{"name": r.Name, "request": request})
+		if err != nil {
+			return result, err
+		}
+		if len(collection.Items) >= maxPostmanItems || size+len(encoded)+1 > maxClientImportDocument {
+			result.Losses = append(result.Losses, "Request "+r.Name+" was omitted to keep the collection within import limits.")
+			continue
+		}
+		if r.ProfileID != "" || item.AuthType != "none" {
+			result.Losses = append(result.Losses, "The auth binding was omitted for "+r.Name+".")
+		}
+		collection.Items = append(collection.Items, encoded)
+		size += len(encoded) + 1
+	}
+	raw, err := json.Marshal(collection)
+	result.Document = string(raw)
+	return result, err
+}
+
+func canReviewClientExport(p *auth.Principal) bool {
+	return p.HasScope("http-client:read") && p.HasScope("destinations:read")
+}
+
+func (s *Server) registerClientExports() {
+	member := perm(api.RoleMember, "http-client:write")
+	regRead(s, http.MethodGet, "/http-client/collections/{id}/export-review", "review-client-collection-export", clientTag, "Read exact saved definitions and receiver bindings for export review", member,
+		func(ctx context.Context, in *IDIn) (*Out[clientExportReview], error) {
+			p := mustPrincipal(ctx)
+			if !canReviewClientExport(p) {
+				return nil, errForbidden("Export requires request and destination access.")
+			}
+			_, items, err := s.store.ClientExportItems(ctx, p.WorkspaceID, in.ID, "")
+			if err != nil {
+				return nil, s.mapStoreErr(err, "collection")
+			}
+			return out(exportReview(in.ID, items)), nil
+		})
+	type collectionExportIn struct {
+		IDIn
+		Body struct {
+			Fingerprint string `json:"fingerprint" minLength:"64" maxLength:"64"`
+			Reviewed    bool   `json:"reviewed"`
+		}
+	}
+	reg(s, http.MethodPost, "/http-client/collections/{id}/export", "export-client-collection", clientTag, "Export a reviewed Postman collection", member,
+		func(ctx context.Context, in *collectionExportIn) (*Out[postmanExport], error) {
+			p := mustPrincipal(ctx)
+			if !canReviewClientExport(p) || !in.Body.Reviewed {
+				return nil, errForbidden("Export requires request and destination access and review of saved literals.")
+			}
+			name, items, err := s.store.ClientExportItems(ctx, p.WorkspaceID, in.ID, "")
+			if err != nil {
+				return nil, s.mapStoreErr(err, "collection")
+			}
+			review := exportReview(in.ID, items)
+			if review.Fingerprint != in.Body.Fingerprint {
+				return nil, errConflict("precondition_failed", "Review the current request and destination revisions.")
+			}
+			result, err := postmanCollection(name, items)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.audit(ctx, "http_client.export", "client_collection", in.ID, map[string]any{"fingerprint": review.Fingerprint, "requests": len(items)}); err != nil {
+				return nil, err
+			}
+			return out(result), nil
+		})
 	type exportIn struct {
 		IDIn
 		Body struct {
-			Revision int64  `json:"revision" minimum:"1"`
-			Format   string `json:"format" enum:"curl,postman"`
-			Reviewed bool   `json:"reviewed"`
+			Revision            int64  `json:"revision" minimum:"1"`
+			DestinationRevision int64  `json:"destination_revision" minimum:"1"`
+			Format              string `json:"format" enum:"curl,postman"`
+			Reviewed            bool   `json:"reviewed"`
 		}
 	}
-	type exported struct {
-		Document string   `json:"document"`
-		Losses   []string `json:"losses"`
-	}
-	reg(s, http.MethodPost, "/http-client/requests/{id}/export", "export-client-request", clientTag, "Export a reviewed request revision", perm(api.RoleMember, "http-client:write"),
-		func(ctx context.Context, in *exportIn) (*Out[exported], error) {
+	reg(s, http.MethodPost, "/http-client/requests/{id}/export", "export-client-request", clientTag, "Export a reviewed request and receiver revision", member,
+		func(ctx context.Context, in *exportIn) (*Out[postmanExport], error) {
 			p := mustPrincipal(ctx)
-			if !p.HasScope("http-client:read") || !p.HasScope("destinations:read") || !in.Body.Reviewed {
+			if !canReviewClientExport(p) || !in.Body.Reviewed {
 				return nil, errForbidden("Export requires request and destination access and review of saved literals.")
 			}
-			r, err := s.store.ClientRequest(ctx, p.WorkspaceID, in.ID, false)
+			_, items, err := s.store.ClientExportItems(ctx, p.WorkspaceID, "", in.ID)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "request")
 			}
-			if r.Revision != in.Body.Revision {
-				return nil, errConflict("precondition_failed", "Review the current saved revision.")
+			item := items[0]
+			r := item.Request()
+			if r.Revision != in.Body.Revision || item.DestinationRevision != in.Body.DestinationRevision {
+				return nil, errConflict("precondition_failed", "Review the current request and destination revisions.")
 			}
-			d, err := s.store.GetDestination(ctx, p.WorkspaceID, r.DestinationID, true)
-			if err != nil {
-				return nil, s.mapStoreErr(err, "destination")
+			if !portableLiteral(r, item.URL) {
+				return nil, errInvalid("format", "Portable export requires a REST request with reviewed literals.")
 			}
-			if r.Protocol != "rest" {
-				return nil, errInvalid("format", "Portable export currently supports REST requests.")
-			}
-			if strings.Contains(r.Body, "{{") || len(r.Variables) > 0 || r.EnvironmentID != "" {
-				return nil, errInvalid("format", "Replace template expressions and variables with reviewed literals before export.")
-			}
-			result := exported{Losses: []string{}}
-			if r.ProfileID != "" || d.AuthType != "none" {
-				result.Losses = append(result.Losses, "The auth binding was omitted.")
-			}
+			var result postmanExport
 			if in.Body.Format == "curl" {
+				result.Losses = []string{}
+				if r.ProfileID != "" || item.AuthType != "none" {
+					result.Losses = append(result.Losses, "The auth binding was omitted.")
+				}
 				var b strings.Builder
 				b.WriteString("curl --globoff -X " + shellQuote(r.Method))
 				for _, h := range r.Headers {
@@ -515,25 +650,16 @@ func (s *Server) registerClientInterchange() {
 				if r.Body != "" {
 					b.WriteString(" --data-raw " + shellQuote(r.Body))
 				}
-				b.WriteString(" " + shellQuote(d.URL))
+				b.WriteString(" " + shellQuote(item.URL))
 				result.Document = b.String()
 			} else {
-				headers := make([]map[string]string, 0, len(r.Headers))
-				for _, h := range r.Headers {
-					headers = append(headers, map[string]string{"key": h.Name, "value": h.Value})
-				}
-				request := map[string]any{"method": r.Method, "url": d.URL, "header": headers}
-				if r.Body != "" {
-					request["body"] = map[string]any{"mode": "raw", "raw": r.Body}
-				}
-				raw, err := json.Marshal(map[string]any{"info": map[string]string{"name": r.Name, "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
-					"item": []any{map[string]any{"name": r.Name, "request": request}}})
+				result, err = postmanCollection(r.Name, items)
 				if err != nil {
 					return nil, err
 				}
-				result.Document = string(raw)
 			}
-			if err := s.audit(ctx, "http_client.export", "client_request", r.ID, map[string]any{"revision": r.Revision, "origin": outbound.OriginOf(d.URL)}); err != nil {
+			if err := s.audit(ctx, "http_client.export", "client_request", r.ID, map[string]any{"revision": r.Revision,
+				"destination_revision": item.DestinationRevision, "origin": outbound.OriginOf(item.URL)}); err != nil {
 				return nil, err
 			}
 			return out(result), nil

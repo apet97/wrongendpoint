@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/jackc/pgx/v5"
@@ -51,7 +53,12 @@ func queueCaptureObservers(batch *pgx.Batch, e *EventRow) {
 // ConsumeCaptureObservations is a polling transaction. It takes ownership
 // and settles the immutable observation together, without depending on a wake.
 func (s *Store) ConsumeCaptureObservations(ctx context.Context) error {
-	_, err := s.Pool.Exec(ctx, `WITH picked AS (
+	_, err := s.consumeCaptureObservations(ctx)
+	return err
+}
+
+func (s *Store) consumeCaptureObservations(ctx context.Context) (int64, error) {
+	tag, err := s.Pool.Exec(ctx, `WITH picked AS (
 		SELECT w.workspace_id,w.event_id,w.observer_id,w.revision,w.direction,
 			CASE WHEN e.id IS NULL OR (w.direction='response' AND e.exchange_response_state IS DISTINCT FROM 'available')
 				THEN 'evidence_unavailable' ELSE 'observed' END AS disposition
@@ -63,5 +70,28 @@ func (s *Store) ConsumeCaptureObservations(ctx context.Context) error {
 	UPDATE capture_observations w SET observed_at=clock_timestamp(),disposition=p.disposition
 	FROM picked p WHERE (w.workspace_id,w.event_id,w.observer_id,w.revision,w.direction)=
 		(p.workspace_id,p.event_id,p.observer_id,p.revision,p.direction)`)
-	return err
+	return tag.RowsAffected(), err
+}
+
+// RunCaptureObservers drains ready batches under row locks independently of
+// janitor maintenance. A bus wake is unnecessary even across worker restarts.
+func (s *Store) RunCaptureObservers(ctx context.Context, log *slog.Logger) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		next := time.Second
+		n, err := s.consumeCaptureObservations(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("consume capture observations", "error", err)
+		}
+		if n == 500 {
+			next = 10 * time.Millisecond
+		}
+		timer.Reset(next)
+	}
 }

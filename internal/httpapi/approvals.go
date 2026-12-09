@@ -23,11 +23,11 @@ const approvalHeader = "X-WrongEndpoint-Approval"
 
 type approvalKey struct{}
 type approvalUse struct {
-	nonce, operation, path, bodyHash string
-	budget                           int
-	revision                         int64
-	expiresAt                        time.Time
-	approverID, replaySet            string
+	nonce, operation, path, bodyHash     string
+	budget                               int
+	revision                             int64
+	expiresAt                            time.Time
+	approverID, replaySet, clientBinding string
 }
 
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -138,9 +138,23 @@ func (s *Server) registerApprovals() {
 				return nil, errInvalid("replay_set", "Supply the set digest from the routed replay preview.")
 			}
 		}
+		var clientBinding *string
+		if b.Operation == "run-client-request" {
+			var input api.ClientRunInput
+			if err := json.Unmarshal([]byte(b.RequestBody), &input); err != nil || input.Revision < 1 {
+				return nil, errInvalid("request_body", "Supply the reviewed saved request revision.")
+			}
+			id := strings.Split(b.Path, "/")[3]
+			binding, err := s.store.ClientApprovalBinding(ctx, p.WorkspaceID, id, input.Revision)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "reviewed HTTP client request")
+			}
+			hash := digest([]byte(binding))
+			clientBinding = &hash
+		}
 		nonce := ids.Token(32)
-		tag, err := s.store.DB(ctx).Exec(ctx, `INSERT INTO action_approvals(nonce_hash,workspace_id,approver_id,actor_kind,actor_id,operation,path,body_hash,revision,budget,expires_at,replay_set)
- SELECT $1,id,$3,$4,$5,$6,$7,$8,approval_revision,$9,clock_timestamp()+interval '5 minutes',$11 FROM workspaces WHERE id=$2 AND approval_revision=$10 FOR SHARE`, digest([]byte(nonce)), p.WorkspaceID, p.UserID, b.ActorKind, b.ActorID, b.Operation, b.Path, hash, b.Budget, b.Revision, b.ReplaySet)
+		tag, err := s.store.DB(ctx).Exec(ctx, `INSERT INTO action_approvals(nonce_hash,workspace_id,approver_id,actor_kind,actor_id,operation,path,body_hash,revision,budget,expires_at,replay_set,client_binding)
+ SELECT $1,id,$3,$4,$5,$6,$7,$8,approval_revision,$9,clock_timestamp()+interval '5 minutes',$11,$12 FROM workspaces WHERE id=$2 AND approval_revision=$10 FOR SHARE`, digest([]byte(nonce)), p.WorkspaceID, p.UserID, b.ActorKind, b.ActorID, b.Operation, b.Path, hash, b.Budget, b.Revision, b.ReplaySet, clientBinding)
 		if err != nil {
 			return nil, s.mapStoreErr(err, "approval")
 		}
@@ -187,7 +201,7 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 	err := db.QueryRow(ctx, `DELETE FROM action_approvals a USING memberships m,users u
  WHERE a.nonce_hash=$1 AND a.workspace_id=$2 AND a.actor_kind=$3 AND a.actor_id=$4 AND a.operation=$5 AND a.path=$6 AND a.body_hash=$7 AND a.revision=$8
  AND a.approver_id<>$9::uuid AND a.expires_at>clock_timestamp() AND m.workspace_id=a.workspace_id AND m.user_id=a.approver_id AND m.role IN ('admin','owner') AND u.id=m.user_id AND u.disabled_at IS NULL
- RETURNING a.budget,a.approver_id,a.revision,a.expires_at,a.replay_set`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev, p.UserID).Scan(&a.budget, &a.approverID, &a.revision, &a.expiresAt, &a.replaySet)
+ RETURNING a.budget,a.approver_id,a.revision,a.expires_at,a.replay_set,coalesce(a.client_binding,'')`, a.nonce, p.WorkspaceID, p.Kind, p.ActorID(), a.operation, a.path, a.bodyHash, rev, p.UserID).Scan(&a.budget, &a.approverID, &a.revision, &a.expiresAt, &a.replaySet, &a.clientBinding)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errForbidden("The approval is absent, expired, used, or does not match this request and revision.")
 	}

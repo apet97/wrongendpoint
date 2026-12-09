@@ -32,7 +32,7 @@ func (s *Store) GetProfileEffect(ctx context.Context, start StartIdentity) (*Eff
 
 func (s *Store) RequireEffect(ctx context.Context, ws, id string) error {
 	var exists bool
-	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries WHERE workspace_id=$1 AND id=$2 AND (trigger IN ('effect','synchronous') OR EXISTS(SELECT FROM delivery_upgrade_holds WHERE delivery_id=$2)))`, ws, id).Scan(&exists)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT FROM deliveries WHERE workspace_id=$1 AND id=$2 AND trigger IN ('effect','synchronous')) OR EXISTS(SELECT FROM delivery_upgrade_holds WHERE workspace_id=$1 AND delivery_id=$2 AND settled_at IS NULL)`, ws, id).Scan(&exists)
 	if err == nil && !exists {
 		return ErrNotFound
 	}
@@ -207,11 +207,23 @@ func settleUpgradeHold(ctx context.Context, tx pgx.Tx, r EffectReceipt, status, 
 	err := tx.QueryRow(ctx, `SELECT d.id FROM deliveries d JOIN delivery_upgrade_holds h
         ON (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)
         WHERE d.workspace_id=$1 AND d.id=$2 AND d.event_id IS NOT NULL AND h.generation=$3
-          AND $4=(SELECT id FROM delivery_attempts WHERE workspace_id=$1 AND delivery_id=d.id ORDER BY attempt DESC LIMIT 1)
+          AND $4=(SELECT id FROM delivery_attempts WHERE workspace_id=$1 AND delivery_id=d.id
+            AND (transmission_reserved_at IS NOT NULL OR request_method<>'' OR status='lost')
+            ORDER BY attempt DESC LIMIT 1)
           AND clock_timestamp()<$5 AND $5<=clock_timestamp()+interval '15 minutes'
         FOR NO KEY UPDATE OF d FOR UPDATE OF h`, r.WorkspaceID, r.EffectID, r.Generation, r.TransmissionID, r.ExpiresAt).Scan(&delivery)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrConflict
+		tag, err := tx.Exec(ctx, `UPDATE delivery_upgrade_holds SET settled_at=clock_timestamp()
+			WHERE workspace_id=$1 AND delivery_id=$2 AND generation=$3 AND transmission_id=$4
+			  AND purged_at IS NOT NULL AND settled_at IS NULL AND clock_timestamp()<$5 AND $5<=clock_timestamp()+interval '15 minutes'`,
+			r.WorkspaceID, r.EffectID, r.Generation, r.TransmissionID, r.ExpiresAt)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, ErrConflict
+		}
+		return &EffectOperation{ID: r.EffectID, Outcome: outcome}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -227,6 +239,15 @@ func settleUpgradeHold(ctx context.Context, tx pgx.Tx, r EffectReceipt, status, 
 	if _, err = tx.Exec(ctx, `UPDATE delivery_attempts SET status='lost',lease_expires_at=clock_timestamp(),
         finished_at=coalesce(finished_at,clock_timestamp()),will_retry=FALSE
         WHERE workspace_id=$1 AND delivery_id=$2 AND status='running'`, r.WorkspaceID, delivery); err != nil {
+		return nil, err
+	}
+	// A following capture purge can remove the terminal delivery. Keep the
+	// start binding for the full post-settlement window without replay bytes.
+	if _, err := tx.Exec(ctx, `UPDATE idempotency_keys k SET finished_at=clock_timestamp(),response=NULL
+		FROM deliveries d JOIN events e ON (e.workspace_id,e.id)=(d.workspace_id,d.event_id)
+		WHERE d.workspace_id=$1 AND d.id=$2 AND k.workspace_id=d.workspace_id
+		AND (k.capture_event_id=coalesce(e.execution_root_id,e.id) OR k.replay_id=d.replay_id)`,
+		r.WorkspaceID, delivery); err != nil {
 		return nil, err
 	}
 	return &EffectOperation{ID: delivery, Outcome: outcome}, nil

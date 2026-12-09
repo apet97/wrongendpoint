@@ -75,3 +75,21 @@ func TestCompileCacheConcurrentLimitsAndEviction(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCELProfileExpandingOverloadsFailBeforeAllocation(t *testing.T) {
+	for _, profile := range []CELProfile{StrictCEL, DynamicMockCEL, LegacyRouteCEL} {
+		for _, source := range []string{
+			`size(raw.replace("", raw))`, `size(["a","b"].join(raw))`,
+			`size("%s".format([raw]))`, `size([[raw]].flatten())`,
+		} {
+			if _, err := CompileExpressionProfile(source, false, profile); err == nil {
+				t.Fatalf("%s admitted expanding call %s", profile, source)
+			}
+			if n := testing.AllocsPerRun(50, func() {
+				_, _ = CompileExpressionProfile(source, false, profile)
+			}); n > 10 {
+				t.Fatalf("%s rejection allocated %.0f objects on a warm cache", profile, n)
+			}
+		}
+	}
+}

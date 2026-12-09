@@ -33,13 +33,22 @@ func streamTermination(ctx context.Context) string {
 
 func readEventStream(ctx context.Context, body io.Reader, result *Response) {
 	limited := &io.LimitedReader{R: body, N: streamBytes + 1}
-	scanner := bufio.NewScanner(limited)
-	scanner.Buffer(make([]byte, 1024), streamFrameBytes+1)
+	reader := bufio.NewReaderSize(limited, streamFrameBytes+2)
 	var data []string
 	size := 0
 	eventType := "message"
-	for scanner.Scan() {
-		line := scanner.Text()
+	var readErr error
+	for {
+		raw, err := reader.ReadSlice('\n')
+		if err != nil {
+			readErr = err
+			break
+		}
+		line := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+		if len(line) > streamFrameBytes {
+			result.Termination = "frame_size_limit"
+			return
+		}
 		if line == "" {
 			if len(data) != 0 {
 				result.Frames = append(result.Frames, Frame{Type: eventType, Data: []byte(strings.Join(data, "\n"))})
@@ -72,10 +81,32 @@ func readEventStream(ctx context.Context, body io.Reader, result *Response) {
 		result.Termination = streamTermination(ctx)
 	case limited.N == 0:
 		result.Termination = "byte_limit"
-	case scanner.Err() != nil:
-		result.Termination = "incomplete"
+	case errors.Is(readErr, bufio.ErrBufferFull):
+		result.Termination = "frame_size_limit"
+	case !errors.Is(readErr, io.EOF):
+		result.Termination = "disconnected"
 	default:
 		result.Termination = "end_of_stream"
+	}
+}
+
+func settleWebSocket(ctx context.Context, result *Response, err error) {
+	var closeErr websocket.CloseError
+	switch {
+	case errors.Is(err, websocket.ErrMessageTooBig):
+		result.Termination = "frame_size_limit"
+	case errors.As(err, &closeErr):
+		result.CloseCode = int(closeErr.Code)
+		switch closeErr.Code {
+		case websocket.StatusNormalClosure, websocket.StatusGoingAway:
+			result.Termination = "closed"
+		case websocket.StatusAbnormalClosure:
+			result.Termination = "disconnected"
+		default:
+			result.Termination = "peer_closed"
+		}
+	default:
+		result.Termination = streamTermination(ctx)
 	}
 }
 
@@ -92,29 +123,23 @@ func (c *Client) webSocket(ctx context.Context, req Request, h http.Header) (*Re
 	})
 	if err != nil {
 		if resp != nil {
-			return &Response{Status: resp.StatusCode, Termination: "handshake_rejected"}, nil
+			return &Response{Status: resp.StatusCode, Headers: boundedHeaders(resp.Header), Termination: "handshake_rejected"}, nil
 		}
 		return nil, classify(ctx, err)
 	}
 	defer conn.CloseNow() //nolint:errcheck
 	conn.SetReadLimit(streamFrameBytes)
-	result := &Response{Status: http.StatusSwitchingProtocols}
+	result := &Response{Status: http.StatusSwitchingProtocols, Headers: boundedHeaders(resp.Header)}
 	for _, frame := range req.Frames {
 		if err := conn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
-			result.Termination = streamTermination(ctx)
+			settleWebSocket(ctx, result, err)
 			return result, nil
 		}
 	}
 	for len(result.Frames) < streamFrames {
 		kind, value, err := conn.Read(ctx)
 		if err != nil {
-			var closeErr websocket.CloseError
-			switch {
-			case errors.As(err, &closeErr):
-				result.Termination = "closed"
-			default:
-				result.Termination = streamTermination(ctx)
-			}
+			settleWebSocket(ctx, result, err)
 			return result, nil
 		}
 		frameType := "binary"

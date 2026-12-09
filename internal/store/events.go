@@ -177,11 +177,63 @@ func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedR
 			}
 		}
 		e.VerificationRevision, e.AdmittedAt = &p.approvalRevision, &p.verification.At
-		deliveries, err := decide(context.WithValue(ctx, editTxKey{}, tx), p.verification)
-		if err != nil {
-			return err
+		for {
+			deliveries, err := decide(context.WithValue(ctx, editTxKey{}, tx), p.verification)
+			if err != nil {
+				return err
+			}
+			verified := e.Verification != nil && e.Verification.Status == signature.StatusValid && e.Verification.MatchedSecretID != ""
+			if !verified && p.endpointExpiry == nil && p.workspaceExpiry == nil {
+				return s.writeEvent(ctx, tx, e, deliveries, p.seal)
+			}
+			attempt, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if err := s.writeEvent(ctx, attempt, e, deliveries, p.seal); err != nil {
+				return err
+			}
+			// The insert may have waited on the cross-replica storage budget.
+			// Sample database time after the writes and before their commit.
+			var current time.Time
+			var keyCurrent bool
+			var keyID, use string
+			var generation int64
+			if verified && !p.verification.DiagnosticOnly {
+				keyID, generation, use = e.Verification.MatchedSecretID, e.Verification.MatchedSecretGeneration, e.Verification.MatchedSecretUseClass
+			}
+			err = attempt.QueryRow(ctx, `WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
+				SELECT at, $3::uuid IS NULL OR EXISTS(SELECT FROM endpoint_secrets k
+				WHERE k.workspace_id=$1 AND k.endpoint_id=$2 AND k.id=$3 AND k.generation=$4 AND k.use_class=$5
+				AND coalesce(k.expires_at,'infinity')>decision.at) FROM decision`,
+				e.WorkspaceID, e.EndpointID, nullable(keyID), generation, use).Scan(&current, &keyCurrent)
+			if err != nil {
+				return err
+			}
+			if p.workspaceExpiry != nil && !p.workspaceExpiry.After(current) {
+				return ErrWorkspaceExpired
+			}
+			if p.endpointExpiry != nil && !p.endpointExpiry.After(current) {
+				return ErrEndpointExpired
+			}
+			signatureCurrent := !verified || e.Verification.Timestamp == nil ||
+				current.Unix()-*e.Verification.Timestamp <= int64(e.Verification.Tolerance)
+			if keyCurrent && (signatureCurrent || p.verification.DiagnosticOnly) {
+				if _, err := attempt.Exec(ctx, `UPDATE events SET admitted_at=$3 WHERE workspace_id=$1 AND id=$2`, e.WorkspaceID, e.ID, current); err != nil {
+					return err
+				}
+				return attempt.Commit(ctx)
+			}
+			if err := attempt.Rollback(ctx); err != nil {
+				return err
+			}
+			p.verification.At = current
+			p.verification.DiagnosticOnly = true
+			p.verification.Keys, err = s.activeEndpointSecrets(ctx, tx, e.WorkspaceID, *e.EndpointID, false)
+			if err != nil {
+				return err
+			}
 		}
-		return s.writeEvent(ctx, tx, e, deliveries, p.seal)
 	})
 }
 

@@ -268,14 +268,17 @@ type EventBody struct {
 }
 
 type CaptureExchange struct {
-	RequestBodyState  string     `json:"request_body_state" enum:"available,missing,truncated,protected,legacy"`
-	ResponseBodyState string     `json:"response_body_state" enum:"available,missing,truncated,protected,pending,unknown,legacy"`
-	RequestTrailers   []Header   `json:"request_trailers"`
-	OmittedFields     int        `json:"omitted_fields"`
-	ForceQuery        bool       `json:"force_query"`
-	ResponseState     string     `json:"response_state" enum:"available,pending,unknown,missing,protected,legacy"`
-	ResponseHeaders   []Header   `json:"response_headers,omitempty"`
-	ResponseBody      *EventBody `json:"response_body,omitempty"`
+	TokenOnlyPath          bool       `json:"token_only_path,omitempty" doc:"True when the ingest token had no path suffix. The normalized routing path is still /."`
+	RequestBodyState       string     `json:"request_body_state" enum:"available,missing,truncated,protected,legacy"`
+	ResponseBodyState      string     `json:"response_body_state" enum:"available,missing,truncated,protected,pending,unknown,legacy"`
+	RequestTrailers        []Header   `json:"request_trailers"`
+	OmittedFields          int        `json:"omitted_fields"`
+	ForceQuery             bool       `json:"force_query"`
+	ResponseState          string     `json:"response_state" enum:"available,pending,unknown,missing,protected,legacy"`
+	ResponseHeadersVersion int        `json:"response_headers_version,omitempty" hidden:"true"`
+	ResponseDefaultType    bool       `json:"response_default_type,omitempty" hidden:"true"`
+	ResponseHeaders        []Header   `json:"response_headers,omitempty"`
+	ResponseBody           *EventBody `json:"response_body,omitempty"`
 }
 
 type EventDetail struct {

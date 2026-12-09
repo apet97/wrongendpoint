@@ -168,7 +168,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 	bodies := map[string]any{
 		"create-capture-share": map[string]int{"lifetime_seconds": 60}, "revise-mapping-profile": mappingBody,
 		"create-client-request": clientDefinition, "update-client-request": map[string]any{"revision": 1, "name": "Other", "destination_id": destID, "method": "GET", "protocol": "rest"},
-		"run-client-request": api.ClientRunInput{Revision: 1}, "export-client-request": map[string]any{"revision": 1, "format": "curl", "reviewed": true},
+		"run-client-request": api.ClientRunInput{Revision: 1}, "export-client-request": map[string]any{"revision": 1, "format": "curl", "reviewed": true, "destination_revision": 1},
+		"export-client-collection":         map[string]any{"fingerprint": strings.Repeat("0", 64), "reviewed": true},
 		"set-client-environment-variables": map[string]any{"revision": 1, "variables": map[string]string{"example": "value"}},
 		"export-postman-environment":       map[string]any{"revision": 1, "reviewed": true},
 		"update-endpoint":                  map[string]any{"name": "pwned"}, "add-endpoint-secret": map[string]any{"secret": "x"},

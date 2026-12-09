@@ -274,7 +274,9 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
   const [replay, setReplay] = useState<ReplayRequest | null>(null);
   const [dialog, setDialog] = useState<'compare' | 'delete' | 'share' | null>(null);
   const invalidate = useInvalidate();
-  const q = useGet('/events/{id}', { path: { id: eventId }, query: { reveal: reveal || undefined } });
+  const q = useGet('/events/{id}', { path: { id: eventId }, query: { reveal: reveal || undefined } }, {
+    refetchInterval: query => (query.state.data as EventDetail | undefined)?.exchange?.response_state === 'pending' ? 1000 : false,
+  });
   const deliveries = useGet('/deliveries', { query: { event_id: eventId, limit: 100 } });
   useEffect(() => setReveal(false), [eventId]);
 
@@ -324,7 +326,7 @@ export function Inspector({ eventId, onClose, onDeleted }: { eventId: string; on
           )}
           <Method method={ev.method} />
           <span className="inspector-title grow">
-            {ev.path}
+            {ev.exchange?.token_only_path ? '(no path suffix)' : ev.path}
             {(ev.query || ev.exchange?.force_query) && <span className="faint">?{ev.query}</span>}
           </span>
         </div>

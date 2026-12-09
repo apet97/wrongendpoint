@@ -10,9 +10,17 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
+type MappingReference struct {
+	ID       string `json:"id" format:"uuid"`
+	Revision int64  `json:"revision" minimum:"1"`
+}
+
 type Transform struct {
+	Mapping        *MappingReference `json:"mapping,omitempty" doc:"Pinned mapping profile revision for the outgoing body."`
 	Method         string            `json:"method,omitempty" enum:"GET,POST,PUT,PATCH,DELETE" doc:"Override the HTTP method."`
 	Path           string            `json:"path,omitempty" maxLength:"1024" doc:"Text appended to the destination URL path. Supports {{ expression }} placeholders."`
 	ForwardPath    bool              `json:"forward_path,omitempty" doc:"Append the path the event was received on (below the endpoint URL)."`
@@ -25,7 +33,7 @@ type Transform struct {
 
 func (t Transform) IsZero() bool {
 	return t.Method == "" && t.Path == "" && !t.ForwardPath && !t.ForwardQuery && len(t.SetHeaders) == 0 &&
-		len(t.RemoveHeaders) == 0 && t.BodyExpression == "" && t.BodyTemplate == nil
+		len(t.RemoveHeaders) == 0 && t.BodyExpression == "" && t.BodyTemplate == nil && t.Mapping == nil
 }
 
 type OutRequest struct {
@@ -34,6 +42,7 @@ type OutRequest struct {
 	Headers      [][2]string
 	Body         []byte
 	BodyModified bool
+	Protected    bool
 }
 
 var droppedForwardHeaders = map[string]bool{
@@ -90,6 +99,14 @@ func CompileTransform(t Transform) (*CompiledTransform, error) {
 }
 
 func CompileTransformProfile(t Transform, profile CELProfile) (*CompiledTransform, error) {
+	if t.Mapping != nil {
+		if !ids.Valid(t.Mapping.ID) || t.Mapping.Revision < 1 {
+			return nil, errors.New("mapping requires a valid profile ID and pinned revision")
+		}
+		if t.BodyExpression != "" || t.BodyTemplate != nil {
+			return nil, errors.New("mapping, body_expression and body_template are mutually exclusive")
+		}
+	}
 	c := &CompiledTransform{spec: t, remove: map[string]bool{}}
 	switch t.Method {
 	case "", "GET", "POST", "PUT", "PATCH", "DELETE":

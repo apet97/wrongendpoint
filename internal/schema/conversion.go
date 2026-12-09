@@ -104,7 +104,19 @@ func EncodeFormat(format string, value any) (string, error) {
 			return "", errors.New("CSV output requires an array of string arrays")
 		}
 		w := csv.NewWriter(&buf)
-		if err := w.WriteAll(rows); err != nil {
+		for _, row := range rows {
+			if len(row) == 0 {
+				return "", errors.New("CSV records require at least one field")
+			}
+			if len(row) == 1 && row[0] == "" {
+				w.Flush()
+				buf.WriteString("\"\"\n")
+			} else if err := w.Write(row); err != nil {
+				return "", errors.New("CSV encoding failed")
+			}
+		}
+		w.Flush()
+		if err := w.Error(); err != nil {
 			return "", errors.New("CSV encoding failed")
 		}
 	case "xml":

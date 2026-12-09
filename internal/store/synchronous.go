@@ -146,8 +146,15 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery) error {
 	var current int
 	err := tx.QueryRow(ctx, `SELECT 1 FROM deliveries d CROSS JOIN execution_cutover f
+        LEFT JOIN client_runs cr ON (cr.workspace_id,cr.id)=(d.workspace_id,d.id)
 		WHERE d.workspace_id=$1 AND d.id=$2 AND d.trigger='synchronous'
 		  AND d.synchronous_generation=CASE f.phase WHEN 'legacy' THEN f.bootstrap_generation WHEN 'active' THEN f.generation END
+		  AND (cr.chain_source_run_id IS NULL OR EXISTS(
+            SELECT FROM client_runs src WHERE (src.workspace_id,src.id)=(d.workspace_id,cr.chain_source_run_id)
+            AND src.result_ciphertext IS NOT NULL AND src.result_expires_at>clock_timestamp() FOR SHARE))
+          AND (d.synchronous_action<>'http_client.run' OR EXISTS(
+            SELECT FROM destinations dst WHERE (dst.workspace_id,dst.id,dst.dispatch_version)=(d.workspace_id,d.destination_id,d.destination_version)
+            AND destination_proven(dst.verified_at,dst.verification_method,dst.proof_revision,dst.dispatch_version,dst.operator_proof_expires_at)))
 		  AND CASE d.synchronous_actor_kind
 		  WHEN 'user' THEN EXISTS(SELECT FROM sessions s JOIN users u ON u.id=s.user_id
 		    JOIN memberships m ON m.user_id=u.id AND m.workspace_id=d.workspace_id
@@ -155,20 +162,19 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		    WHERE s.id=d.synchronous_session_id AND u.id=d.synchronous_actor_id AND u.disabled_at IS NULL
 		      AND m.role IN ('member','admin','owner') AND s.expires_at>clock_timestamp()
 		      AND (NOT w.require_mfa OR s.mfa_verified)
-		      AND (NOT d.synchronous_reveal OR m.role IN ('admin','owner')) FOR SHARE OF s,u,m,w)
+		      AND (NOT (d.synchronous_reveal OR cr.chain_source_run_id IS NOT NULL) OR m.role IN ('admin','owner')) FOR SHARE OF s,u,m,w)
 		  WHEN 'token' THEN EXISTS(SELECT FROM api_tokens t JOIN users u ON u.id=t.user_id
 		    JOIN memberships m ON m.user_id=u.id AND m.workspace_id=d.workspace_id
 		    WHERE t.id=d.synchronous_actor_id AND t.workspace_id=d.workspace_id
 		      AND u.disabled_at IS NULL AND m.role IN ('member','admin','owner')
 		      AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())
 		      AND (NOT t.approval_required OR d.execution_approval IS NOT NULL)
-		      AND (NOT d.synchronous_reveal OR m.role IN ('admin','owner')
+		      AND (NOT (d.synchronous_reveal OR cr.chain_source_run_id IS NOT NULL) OR m.role IN ('admin','owner')
 		        AND (ARRAY['destinations:read','receiver-results:reveal']::text[] <@ t.scopes OR '*'=ANY(t.scopes)))
 		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes))
 		      AND (d.synchronous_action<>'http_client.run' OR '*'=ANY(t.scopes) OR
 		          ARRAY['destinations:read','http-client:read']::text[] <@ t.scopes
-		          AND (NOT EXISTS(SELECT FROM client_runs cr WHERE (cr.workspace_id,cr.id)=(d.workspace_id,d.id)
-		              AND cr.profile_id IS NOT NULL) OR 'auth-profiles:use'=ANY(t.scopes)))
+		          AND (cr.profile_id IS NULL OR 'auth-profiles:use'=ANY(t.scopes)))
 		      FOR SHARE OF t,u,m)
 		  WHEN 'system' THEN d.synchronous_action='alert.send' AND EXISTS(SELECT FROM alert_firings a
 		    JOIN alert_rules r ON (r.workspace_id,r.id)=(a.workspace_id,a.rule_id)

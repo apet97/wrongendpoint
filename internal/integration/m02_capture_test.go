@@ -38,6 +38,9 @@ func TestExchangeFidelityAndSharedProjection(t *testing.T) {
 	if resp.StatusCode != 201 || event == "" {
 		t.Fatalf("capture response: %d", resp.StatusCode)
 	}
+	testutil.Eventually(t, 3*time.Second, "successful response flush recorded", func() bool {
+		return countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND exchange_response_state='available'`, event) == 1
+	})
 	var detail api.EventDetail
 	f.c.Get("/events/" + event + "?reveal=true").Want(200).JSON(&detail)
 	if detail.Path != "/section/a%2Fb" || detail.Query != "tag=%2B&tag=x+y" ||
@@ -56,6 +59,24 @@ func TestExchangeFidelityAndSharedProjection(t *testing.T) {
 	}
 	if detail.Exchange.ResponseState != "available" || detail.Exchange.ResponseBody.Data != "response value" {
 		t.Fatal("response was not retained")
+	}
+	capturedHeaders := http.Header{}
+	for _, h := range detail.Exchange.ResponseHeaders {
+		capturedHeaders.Add(h.Name, h.Value)
+	}
+	for _, name := range []string{"Content-Type", "Cache-Control", "Content-Security-Policy", "X-Reply", "X-Wrongendpoint-Event-Id"} {
+		if got := capturedHeaders.Get(name); got == "" || got != resp.Header.Get(name) {
+			t.Fatalf("response header %s differed: %q vs %q", name, got, resp.Header.Get(name))
+		}
+	}
+	for _, suffix := range []string{"", "/"} {
+		exact, _ := sendSignedCapture(t, u+suffix, "")
+		detail = api.EventDetail{}
+
+		f.c.Get("/events/" + exact).Want(200).JSON(&detail)
+		if detail.Exchange.TokenOnlyPath != (suffix == "") {
+			t.Fatal("capture conflated token-only and trailing slash targets")
+		}
 	}
 	protected := f.c.Get("/events/" + event).Want(200)
 	if bytes.Contains(protected.Raw, []byte("response value")) {
@@ -198,7 +219,7 @@ func TestCaptureEligibilityTrustedCaptureOriginAndAdmissionKeyFreshness(t *testi
 }
 
 func TestCaptureHandoffConsumerRetention(t *testing.T) {
-	f := newFixture(t, testutil.Options{})
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
 	id, u := f.endpoint(nil)
 	o := observer(f, id, true)
 	e, _ := sendSignedCapture(t, u, "")
@@ -452,4 +473,171 @@ func TestCaptureHandoffSerializesDefinitionEdit(t *testing.T) {
 	if countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1 AND revision=3`, next) != 2 {
 		t.Fatal("eligible capture did not pin the new revision")
 	}
+}
+
+type captureFlushFailure struct{ *httptest.ResponseRecorder }
+
+func (captureFlushFailure) FlushError() error { return io.ErrClosedPipe }
+
+func TestExchangeFidelityFlushFailure(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	_, target := f.endpoint(map[string]any{"response_body": "buffered but never flushed"})
+	service := ingest.New(f.env.Cfg, f.env.App.Store, f.env.App.Notifier, f.env.App.Log)
+	h := service.Handler(func(context.Context) (string, bool) { return "127.0.0.1", false }, func(context.Context, http.Header) int { return 0 })
+	writer := captureFlushFailure{httptest.NewRecorder()}
+	h.ServeHTTP(writer, httptest.NewRequest(http.MethodGet, target, nil))
+	event := writer.Header().Get("X-Wrongendpoint-Event-Id")
+	if writer.Body.Len() == 0 || event == "" || countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND exchange_response_state='unknown'`, event) != 1 {
+		t.Fatal("a successful buffered write with a failed flush was classified as delivered")
+	}
+}
+
+func TestAdmissionKeyFreshnessAfterStorageWait(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	id, target := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"}, "secret": "key-through-budget", "reject_invalid": true})
+	observer(f, id, false)
+	if _, status := sendSignedCapture(t, target, "key-through-budget"); status != 200 {
+		t.Fatal("positive control failed")
+	}
+	var expiry time.Time
+	if err := f.env.App.Pool.QueryRow(t.Context(), `UPDATE endpoint_secrets SET expires_at=clock_timestamp()+interval '2 seconds'
+		WHERE endpoint_id=$1 RETURNING expires_at`, id).Scan(&expiry); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.env.App.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	if _, err := tx.Exec(t.Context(), `SELECT workspace_id FROM workspace_usage WHERE workspace_id=$1 FOR UPDATE`, f.c.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("blocked admission")
+	headers, err := signature.Sign(signature.Policy{Provider: signature.GitHub}, "key-through-budget", signature.SignInput{Body: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	type result struct {
+		response *http.Response
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() { r, err := http.DefaultClient.Do(req); done <- result{r, err} }()
+	testutil.Eventually(t, time.Second, "event insert waiting on budget", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND wait_event_type='Lock' AND query LIKE '%INSERT INTO events%'`) > 0
+	})
+	time.Sleep(max(0, time.Until(expiry)+10*time.Millisecond))
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		defer got.response.Body.Close()
+		ev := got.response.Header.Get("X-Wrongendpoint-Event-Id")
+		if got.response.StatusCode != 401 || countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1`, ev) != 0 ||
+			countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND NOT accepted AND capture_eligibility='rejected' AND admitted_at >= $2`, ev, expiry) != 1 {
+			t.Fatal("key expiring during the budget wait admitted production work")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture failed to leave the transaction")
+	}
+}
+
+func TestCaptureEligibilityMissedEndpointStateInvalidation(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	stale := ingest.New(f.env.Cfg, f.env.App.Store, f.env.App.Notifier, f.env.App.Log)
+	server := httptest.NewServer(stale.Handler(func(context.Context) (string, bool) { return "127.0.0.1", false }, func(context.Context, http.Header) int { return 0 }))
+	defer server.Close()
+	for _, tc := range []struct {
+		query  string
+		status int
+	}{
+		{`UPDATE endpoints SET paused=true WHERE id=$1`, 503},
+		{`UPDATE endpoints SET archived_at=clock_timestamp() WHERE id=$1`, 410},
+		{`UPDATE workspaces SET expires_at=clock_timestamp()-interval '1 second' WHERE id=(SELECT workspace_id FROM endpoints WHERE id=$1)`, 410},
+	} {
+		id, target := f.endpoint(nil)
+		observer(f, id, true)
+		target = server.URL + target[strings.LastIndex(target, "/in/"):]
+		if _, status := sendSignedCapture(t, target, ""); status != 200 {
+			t.Fatal("warmup failed")
+		}
+		sqlExec(f, tc.query, id)
+		ev, status := sendSignedCapture(t, target, "")
+		if status != tc.status || ev != "" || countRows(f, `SELECT count(*) FROM events WHERE endpoint_id=$1`, id) != 1 {
+			t.Fatalf("stale admission wrote an exchange: status %d, event %q", status, ev)
+		}
+	}
+}
+
+func TestProtectedMappingPinnedDelivery(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	sink := newSink(t)
+	sink.setHandler(func(_ int, r received) (int, string, time.Duration) { return 200, string(r.Body), 0 })
+	dest := f.destination("Mapping receiver", sink.URL, nil)
+	id, target := f.endpoint(map[string]any{"redaction": map[string][]string{"json_fields": {"hidden"}}})
+	def := func(expression string) map[string]any {
+		return map[string]any{"input_format": "json", "output_format": "json", "expression": expression}
+	}
+	mapping := f.c.Post("/mapping-profiles", map[string]any{"name": "invoice", "definition": def(`{"mapped": body.visible, "mask": body.hidden}`)}).Want(201).Str("id")
+	f.c.Post("/routes", map[string]any{"name": "Mapped dispatch", "endpoint_id": id, "destination_ids": []string{dest},
+		"transform": map[string]any{"mapping": map[string]any{"id": mapping, "revision": 1}}}).Want(201)
+	f.c.Do("PUT", "/mapping-profiles/"+mapping, map[string]any{"name": "invoice", "revision": 1, "definition": def(`{"edited": true}`)}).Want(200)
+	_, ev := send(t, target, `{"visible":"mapped-fixture-canary","hidden":"hidden-fixture-canary"}`, map[string]string{"Content-Type": "application/json"})
+	testutil.Eventually(t, 5*time.Second, "mapped delivery settled", func() bool {
+		return countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1 AND status='succeeded'`, ev) == 1
+	})
+	body := string(sink.Requests()[0].Body)
+	if !strings.Contains(body, `"mapped":"mapped-fixture-canary"`) || strings.Contains(body, "hidden-fixture-canary") || strings.Contains(body, "edited") {
+		t.Fatalf("delivery used the wrong mapping input or revision: %s", body)
+	}
+	var deliveryID string
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM deliveries WHERE event_id=$1`, ev).Scan(&deliveryID); err != nil {
+		t.Fatal(err)
+	}
+	history := f.c.Get("/deliveries/" + deliveryID).Want(200)
+	if bytes.Contains(history.Raw, []byte("mapped-fixture-canary")) {
+		t.Fatal("ordinary history disclosed mapped content")
+	}
+	var detail api.DeliveryDetail
+	history.JSON(&detail)
+	if len(detail.Attempts) != 1 || detail.Attempts[0].ResponseBody != nil {
+		t.Fatal("mapped receiver result should require audited reveal")
+	}
+	if response := f.c.Get("/deliveries/" + deliveryID + "/attempts/" + detail.Attempts[0].ID + "/receiver").Want(409); response.Code() != "evidence_unavailable" {
+		t.Fatal("unretained mapped response did not report evidence_unavailable")
+	}
+}
+
+func TestCaptureHandoffWorkerDrainsBacklog(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	id, target := f.endpoint(nil)
+	for range 8 {
+		observer(f, id, true)
+	}
+	for range 64 {
+		if _, status := sendSignedCapture(t, target, ""); status != 200 {
+			t.Fatalf("capture status %d", status)
+		}
+	}
+	want := 64 * 8 * 2
+	if found := countRows(f, `SELECT count(*) FROM capture_observations WHERE observed_at IS NULL`); found != want {
+		t.Fatalf("want %d durable entries, found %d", want, found)
+	}
+	workers := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
+	defer workers.Stop()
+	testutil.Eventually(t, 4*time.Second, "worker drained more than one observer batch", func() bool {
+		return countRows(f, `SELECT count(*) FROM capture_observations WHERE disposition='observed'`) == want
+	})
 }

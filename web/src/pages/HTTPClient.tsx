@@ -37,6 +37,17 @@ function Editor({ collection, saved }: { collection: string; saved?: Definition 
   const activeRun = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => activeRun.current?.abort(), []);
   const [reviewed, setReviewed] = useState(false);
+  const [review, setReview] = useState<S['ClientExportBinding']>();
+  async function reviewRequest() {
+    setBusy(true);
+    try {
+      const snapshot = await call('get', '/http-client/collections/{id}/export-review', { path: { id: collection } });
+      setReview((snapshot.items ?? []).find(item => item.request.id === saved?.id));
+      setReviewed(false);
+      setExported(undefined);
+    } catch (error) { toastError(error); }
+    finally { setBusy(false); }
+  }
   const [exported, setExported] = useState<{ document: string; losses: string[] | null }>();
   const dests = useGet('/destinations', { query: { cursor } });
   const current = useGet('/destinations/{id}', { path: { id: form.destination_id } }, { enabled: !!form.destination_id });
@@ -95,11 +106,11 @@ function Editor({ collection, saved }: { collection: string; saved?: Definition 
   }
 
   async function exportRequest(format: 'curl' | 'postman') {
-    if (!saved) return;
+    if (!saved || !review) return;
     setBusy(true);
     try {
       setExported(await call('post', '/http-client/requests/{id}/export', {
-        path: { id: saved.id }, body: { revision: saved.revision, format, reviewed },
+        path: { id: saved.id }, body: { revision: review.request.revision, destination_revision: review.destination_revision, format, reviewed },
       }));
     } catch (error) { toastError(error); }
     finally { setBusy(false); }
@@ -156,7 +167,8 @@ function Editor({ collection, saved }: { collection: string; saved?: Definition 
       {operation && <p role="status">Run {operation.status}. Result {operation.result_state.replaceAll('_', ' ')}.</p>}
       {saved.protocol === 'rest' && <details>
         <summary>Export request</summary>
-        <label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed the saved request and destination for credential literals.</label>
+        <button className="btn" disabled={busy} onClick={() => void reviewRequest()}>Load saved literals for review</button>
+        {review && <><ExportLiterals binding={review} /><label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed the saved request and destination for credential literals.</label></>}
         <div className="row wrap">
           <button className="btn" onClick={() => void exportRequest('curl')} disabled={!reviewed || busy}>Export cURL</button>
           <button className="btn" onClick={() => void exportRequest('postman')} disabled={!reviewed || busy}>Export Postman</button>
@@ -192,7 +204,7 @@ function RunHistory({ request }: { request: string }) {
             </button>}
         </div>
         {result?.id === run.id && <div className="col gap-8">
-          <span>{result.value.status ? `HTTP ${result.value.status}` : result.value.error_kind} {result.value.termination}</span>
+          <span>{result.value.status ? `HTTP ${result.value.status}` : result.value.error_kind} {result.value.termination?.replaceAll('_', ' ')}{result.value.close_code ? ` (close code ${result.value.close_code})` : ''}</span>
           {result.value.body.encoding && <BodyView body={result.value.body} contentType="" />}
           {result.value.frames?.map((frame, i) => <div key={i}><span>{frame.type}</span><BodyView body={frame.body} contentType="" /></div>)}
           {result.value.headers?.length ? <CodeBlock code={JSON.stringify(result.value.headers, null, 2)} /> : null}
@@ -245,6 +257,42 @@ function ImportCollection({ close }: { close: () => void }) {
   </Dialog>;
 }
 
+function ExportLiterals({ binding }: { binding: S['ClientExportBinding'] }) {
+  const { protocol, method, headers, body, graphql_query, variables, frames } = binding.request;
+  return <CodeBlock code={JSON.stringify({ url: binding.url, protocol, method, headers, body, graphql_query, variables, frames }, null, 2)} />;
+}
+
+function ExportCollection({ collection, close }: { collection: string; close: () => void }) {
+  const review = useGet('/http-client/collections/{id}/export-review', { path: { id: collection } });
+  const [approved, setApproved] = useState('');
+  const [result, setResult] = useState<S['PostmanExport']>();
+  const [busy, setBusy] = useState(false);
+  const fingerprint = review.data?.fingerprint ?? '';
+  async function download() {
+    setBusy(true);
+    try {
+      setResult(await call('post', '/http-client/collections/{id}/export', {
+        path: { id: collection }, body: { fingerprint: approved, reviewed: true },
+      }));
+    } catch (error) { toastError(error); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title="Export Postman collection" onClose={close}>
+    <div className="col gap-12">
+      {review.isPending ? <Loading /> : review.isError ? <ErrorState error={review.error} /> : <>
+        {(review.data?.items ?? []).map(binding =>
+          <details key={binding.request.id}><summary>{binding.request.name}</summary><ExportLiterals binding={binding} /></details>)}
+        <label><input type="checkbox" checked={!!fingerprint && approved === fingerprint}
+          onChange={e => setApproved(e.target.checked ? fingerprint : '')} /> I reviewed the saved requests and destinations for credential literals.</label>
+        <button className="btn primary" disabled={!fingerprint || approved !== fingerprint || busy}
+          onClick={() => void download()}>Export collection</button>
+      </>}
+      {result && <><CodeBlock code={result.document} /><CopyButton text={result.document} label="Copy collection" />
+        {(result.losses ?? []).map((loss, i) => <p key={i}>{loss}</p>)}</>}
+    </div>
+  </Dialog>;
+}
+
 export default function HTTPClient() {
   const { collection, request } = useParams('/app/http-client/:collection?/:request?');
   const workspace = useWorkspace();
@@ -254,6 +302,7 @@ export default function HTTPClient() {
   const invalidate = useInvalidate();
   const [name, setName] = useState('');
   const [importing,setImporting] = useState(false);
+  const [exporting, setExporting] = useState<string>();
   const [busy, setBusy] = useState(false);
   async function create() {
     setBusy(true);
@@ -271,6 +320,7 @@ export default function HTTPClient() {
       {atLeast(workspace,'member') && <button className="btn" onClick={() => setImporting(true)}>Import requests</button>}
     </div>
     {importing && <ImportCollection close={() => setImporting(false)} />}
+    {exporting && <ExportCollection key={exporting} collection={exporting} close={() => setExporting(undefined)} />}
     {atLeast(workspace,'member') && <form className="row wrap" onSubmit={e => { e.preventDefault(); void create(); }}>
       <Field label="Collection name">{id => <input id={id} className="input" required maxLength={100} value={name} onChange={e => setName(e.target.value)} />}</Field>
       <button className="btn primary" disabled={busy || !name.trim()}>Create collection</button>
@@ -282,7 +332,10 @@ export default function HTTPClient() {
       <nav aria-label="Saved requests" className="row wrap">
         {(requests.data ?? []).map(row => <Link key={row.id} className="btn" aria-current={row.id === request ? 'page' : undefined}
           to={`/app/http-client/${collection}/${row.id}`}>{row.name}</Link>)}
-        {atLeast(workspace,'member') && <Link className="btn" to={`/app/http-client/${collection}`}>New request</Link>}
+        {atLeast(workspace,'member') && <>
+          <Link className="btn" to={`/app/http-client/${collection}`}>New request</Link>
+          {(requests.data?.length ?? 0) > 0 && <button className="btn" onClick={() => setExporting(collection)}>Export Postman collection</button>}
+        </>}
       </nav>
       {request && !current ? <Empty title="Saved request unavailable" /> : (current || atLeast(workspace,'member')) &&
         <Editor key={current ? `${current.id}:${current.revision}` : collection} collection={collection} saved={current} />}

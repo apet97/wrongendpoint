@@ -90,11 +90,13 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /export (export-data): Export workspace data as NDJSON
 - GET /http-client/collections (list-client-collections): List HTTP collections
 - POST /http-client/collections (create-client-collection): Create an HTTP collection
+- POST /http-client/collections/{id}/export (export-client-collection): Export a reviewed Postman collection
+- GET /http-client/collections/{id}/export-review (review-client-collection-export): Read exact saved definitions and receiver bindings for export review
 - GET /http-client/collections/{id}/requests (list-client-requests): List saved requests
 - POST /http-client/collections/{id}/requests (create-client-request): Save an HTTP request
 - POST /http-client/import (import-client-collection): Import reviewed requests into a collection
 - PUT /http-client/requests/{id} (update-client-request): Save a new request revision
-- POST /http-client/requests/{id}/export (export-client-request): Export a reviewed request revision
+- POST /http-client/requests/{id}/export (export-client-request): Export a reviewed request and receiver revision
 - POST /http-client/requests/{id}/run (run-client-request): Run a saved request through guarded dispatch
 - GET /http-client/runs (list-client-runs): List HTTP client history
 - GET /http-client/runs/{id}/result (reveal-client-result): Reveal and audit a retained client result

@@ -87,6 +87,10 @@ func CompileMapping(def MappingDefinition) (*CompiledMapping, error) {
 }
 
 func (m *CompiledMapping) Evaluate(ctx context.Context, data []byte, source map[string]any, pinned PinnedInputs) (MappingResult, error) {
+	return m.EvaluateWithProvenance(ctx, data, source, pinned, false)
+}
+
+func (m *CompiledMapping) EvaluateWithProvenance(ctx context.Context, data []byte, source map[string]any, pinned PinnedInputs, protected bool) (MappingResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
 	document, err := DecodeFormat(m.definition.InputFormat, data)
@@ -139,7 +143,7 @@ func (m *CompiledMapping) Evaluate(ctx context.Context, data []byte, source map[
 	if err != nil {
 		return MappingResult{}, err
 	}
-	entry := MappingResult{Output: output, Format: m.definition.OutputFormat}
+	entry := MappingResult{Output: output, Format: m.definition.OutputFormat, Protected: protected}
 	if m.group != nil {
 		value, err := m.group.Eval(ctx, vars)
 		if err != nil {

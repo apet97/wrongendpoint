@@ -42,6 +42,18 @@ func TestConversionRoundTrips(t *testing.T) {
 	}
 }
 
+func TestConversionCSVPreservesEmptyRecord(t *testing.T) {
+	const wire = "first\n\"\"\nlast\n"
+	value, err := DecodeFormat("csv", []byte(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := EncodeFormat("csv", value)
+	if err != nil || got != wire {
+		t.Fatalf("encoded %q (%v)", got, err)
+	}
+}
+
 func TestMappingPinnedFieldMap(t *testing.T) {
 	compiled, err := CompileMapping(MappingDefinition{InputFormat: "json", OutputFormat: "json",
 		Fields:      []MappingField{{Name: "bucket", Expression: "body.category"}, {Name: "number", Expression: "pinned.draw"}},
@@ -59,14 +71,22 @@ func TestMappingPinnedFieldMap(t *testing.T) {
 }
 
 func FuzzConversion(f *testing.F) {
-	for _, seed := range []string{"{}", "<x/>", "a=1&a=2", "a,b\nc,d", `<!DOCTYPE svg SYSTEM "https://invalid.example/schema">`} {
+	for _, seed := range []string{"{}", "<x/>", "\"\"\n", "a=1&a=2", "a,b\nc,d", `<!DOCTYPE svg SYSTEM "https://invalid.example/schema">`} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		for _, format := range []string{"json", "xml", "csv", "form"} {
 			value, err := DecodeFormat(format, []byte(s))
-			if err == nil {
-				_, _ = EncodeFormat(format, value)
+			if err != nil {
+				continue
+			}
+			wire, err := EncodeFormat(format, value)
+			if err != nil {
+				continue
+			}
+			roundTrip, err := DecodeFormat(format, []byte(wire))
+			if err != nil || !reflect.DeepEqual(value, roundTrip) {
+				t.Fatalf("%s changed a supported value: %v", format, err)
 			}
 		}
 	})

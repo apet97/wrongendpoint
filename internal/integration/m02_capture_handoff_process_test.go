@@ -60,7 +60,7 @@ func TestCaptureHandoffCrashAfterCommit(t *testing.T) {
 	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM events WHERE endpoint_id=$1 AND request_id='m02-crash-barrier'`, endpoint).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
-	workers := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker"; c.JanitorInterval = 25 * time.Millisecond }})
+	workers := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) { c.Role = "worker" }})
 	for range 3 {
 		workers.App.Notifier.EventCommitted(f.c.Workspace, event)
 	}

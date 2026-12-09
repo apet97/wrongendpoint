@@ -298,8 +298,12 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			ev.VerificationStatus = verified
 			override, body = nil, nil
 		}
+		if c.Transform != nil && c.Transform.Mapping != nil {
+			// Mapped content can carry derived values in arbitrary fields.
+			o.ProtectedRequest = true
+		}
 		render := func() (*rules.OutRequest, error) {
-			return BuildRequest(ctx, ev, c.Transform, override, body, c.Dest.URL)
+			return BuildRequestWithMapping(ctx, e.store, ev, c.Transform, override, body, c.Dest.URL, o.ProtectedRequest)
 		}
 		var req *rules.OutRequest
 		var err error
@@ -344,7 +348,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			o.ProtectedRequest = bodyProtected || headerProtected
 		}
 		o.FilteredRequest = true
-		o.ProtectedRequest = o.ProtectedRequest || e.store.ProtectedDispatch(req.URL, send)
+		o.ProtectedRequest = o.ProtectedRequest || req.Protected || e.store.ProtectedDispatch(req.URL, send)
 		o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize = req.Method, req.URL, display, len(req.Body)
 		if !time.Now().Before(c.SendBy) {
 			log.Warn("claim no longer has time for the request; leaving it for lease recovery")
