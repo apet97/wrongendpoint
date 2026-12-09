@@ -3,15 +3,16 @@ package api
 import "time"
 
 type GatewayPolicy struct {
-	ReceiverDedup bool   `json:"receiver_dedup,omitempty" doc:"The verified receiver deduplicates by X-WrongEndpoint-Delivery-Id. Enables bounded HTTP 429 and 503 retries for grouped sends."`
-	Mode          string `json:"mode" enum:"single,batch,count" doc:"Single forwards each admitted event. Batch sends capture references. Count sends only a count per key and window."`
-	Key           string `json:"key,omitempty" maxLength:"4096" doc:"Strict CEL string expression on the projected request. Required for ordering and count."`
-	DedupKey      string `json:"dedup_key,omitempty" maxLength:"4096" doc:"Strict CEL identity expression for deduplication."`
-	DedupSeconds  int    `json:"dedup_seconds,omitempty" minimum:"0" maximum:"3600"`
-	Ordered       bool   `json:"ordered,omitempty" doc:"Keep each key blocked behind its oldest pending, running or held delivery. Dead and cancelled deliveries release successors."`
-	Priority      int    `json:"priority,omitempty" minimum:"0" maximum:"9"`
-	WindowSeconds int    `json:"window_seconds,omitempty" minimum:"0" maximum:"300"`
-	BatchSize     int    `json:"batch_size,omitempty" minimum:"0" maximum:"100"`
+	GroupMapping  *MappingReference `json:"group_mapping,omitempty" doc:"Use the pinned mapping grouping key on each projected event. The batch or count wire format stays fixed."`
+	ReceiverDedup bool              `json:"receiver_dedup,omitempty" doc:"The verified receiver deduplicates by X-WrongEndpoint-Delivery-Id. Enables bounded HTTP 429 and 503 retries for grouped sends."`
+	Mode          string            `json:"mode" enum:"single,batch,count" doc:"Single forwards each admitted event. Batch sends capture references. Count sends only a count per key and window."`
+	Key           string            `json:"key,omitempty" maxLength:"4096" doc:"Strict CEL string expression on the projected request. Required for ordering and count."`
+	DedupKey      string            `json:"dedup_key,omitempty" maxLength:"4096" doc:"Strict CEL identity expression for deduplication."`
+	DedupSeconds  int               `json:"dedup_seconds,omitempty" minimum:"0" maximum:"3600"`
+	Ordered       bool              `json:"ordered,omitempty" doc:"Keep each key blocked behind its oldest pending, running or held delivery. Dead and cancelled deliveries release successors."`
+	Priority      int               `json:"priority,omitempty" minimum:"0" maximum:"9"`
+	WindowSeconds int               `json:"window_seconds,omitempty" minimum:"0" maximum:"300"`
+	BatchSize     int               `json:"batch_size,omitempty" minimum:"0" maximum:"100"`
 }
 
 type GatewayDisposition struct {
@@ -27,7 +28,7 @@ type GatewayDisposition struct {
 }
 
 func (p GatewayPolicy) Active() bool {
-	return p.Mode == "batch" || p.Mode == "count" || p.Ordered || p.DedupSeconds != 0 || p.Priority != 0
+	return p.GroupMapping != nil || p.Mode == "batch" || p.Mode == "count" || p.Ordered || p.DedupSeconds != 0 || p.Priority != 0
 }
 
 type GatewayGroup struct {

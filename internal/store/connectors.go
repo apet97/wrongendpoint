@@ -184,20 +184,23 @@ func externalDatabasePeer(conn *pgx.Conn, b connectors.Binding) bool {
 	return true
 }
 
-const connectorReceiptCols = `d.id, d.connector_id AS binding_id, b.action, b.version, d.synchronous_generation AS generation, d.created_at,
+const connectorReceiptCols = `d.id, d.connector_id AS binding_id, b.action, b.version, coalesce(d.synchronous_generation,d.automation_generation) AS generation, d.created_at,
 	a.id AS transmission_id, CASE d.status WHEN 'held' THEN 'held'
-	WHEN 'succeeded' THEN 'acknowledged' WHEN 'cancelled' THEN 'cancelled'
+	WHEN 'succeeded' THEN 'acknowledged' WHEN 'cancelled' THEN CASE WHEN d.last_error_kind='action_denied' THEN 'denied' ELSE 'cancelled' END
 	WHEN 'dead' THEN CASE WHEN d.last_error_kind='unroutable' THEN 'unroutable' ELSE 'rejected' END
 	ELSE 'pending' END AS status`
 const connectorReceiptFrom = ` FROM deliveries d JOIN connector_bindings b ON (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
 	LEFT JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id,a.attempt)=(d.workspace_id,d.id,1) AND a.transmission_reserved_at IS NOT NULL`
 
-func (s *Store) ListConnectorReceipts(ctx context.Context, ws, id, actorKind, actorID string, admin bool, params PageParams) (api.Page[api.ConnectorReceipt], error) {
+func (s *Store) ListConnectorReceipts(ctx context.Context, ws, id, actorKind, actorID string, admin, protectedWorkflowResults bool, params PageParams) (api.Page[api.ConnectorReceipt], error) {
 	limit := params.limit()
 	rows, err := queryAll[api.ConnectorReceipt](ctx, s.DB(ctx), `SELECT `+connectorReceiptCols+connectorReceiptFrom+
 		` WHERE d.workspace_id=$1 AND d.connector_id=$2
-		AND ($5 OR (d.synchronous_actor_kind=$3 AND d.synchronous_actor_id=$4))
-		AND ($6::uuid IS NULL OR d.id<$6) ORDER BY d.id DESC LIMIT $7`, ws, id, actorKind, actorID, admin, nullable(params.Cursor), limit+1)
+		AND ($5 OR (d.synchronous_actor_kind=$3 AND d.synchronous_actor_id=$4) OR EXISTS (
+			SELECT FROM workflow_steps st JOIN workflow_runs r ON (r.workspace_id,r.id)=(st.workspace_id,st.run_id)
+			WHERE (st.workspace_id,st.delivery_id)=(d.workspace_id,d.id) AND r.actor_kind=$3 AND r.actor_id=$4))
+		AND ($8 OR d.trigger<>'workflow' OR NOT (b.document ? 'secret_id') OR a.id IS NULL)
+        AND ($6::uuid IS NULL OR d.id<$6) ORDER BY d.id DESC LIMIT $7`, ws, id, actorKind, actorID, admin, nullable(params.Cursor), limit+1, protectedWorkflowResults)
 	return page(rows, limit, func(r api.ConnectorReceipt) string { return r.ID }), err
 }
 
@@ -242,7 +245,8 @@ func (s *Store) ReconcileConnector(ctx context.Context, r ConnectorSettlement) (
 		updated_at=clock_timestamp(), last_error='', last_error_kind=''
 		FROM connector_bindings b, delivery_attempts a
 		WHERE d.workspace_id=$1 AND d.connector_id=$2 AND d.id=$3 AND d.status='held'
-		  AND d.trigger='synchronous' AND d.synchronous_action='connector.invoke' AND d.synchronous_generation=$5
+		  AND (d.trigger='synchronous' AND d.synchronous_action='connector.invoke' AND d.synchronous_generation=$5
+		     OR d.trigger='workflow' AND d.automation_generation=$5)
 		  AND (b.workspace_id,b.id)=(d.workspace_id,d.connector_id) AND b.action=$6 AND b.version=$7
 		  AND (a.workspace_id,a.delivery_id,a.attempt)=(d.workspace_id,d.id,1)
 		  AND a.id=$4 AND a.transmission_reserved_at IS NOT NULL
@@ -253,6 +257,9 @@ func (s *Store) ReconcileConnector(ctx context.Context, r ConnectorSettlement) (
 	}
 	if tag.RowsAffected() != 1 {
 		return nil, ErrConflict
+	}
+	if err := s.resumeSettledWorkflowConnector(ctx, tx, r.WorkspaceID, r.InvocationID); err != nil {
+		return nil, err
 	}
 	return s.ConnectorReceipt(ctx, r.WorkspaceID, r.InvocationID)
 }

@@ -265,6 +265,10 @@ func (s *Store) Publications(ctx context.Context, ws, app string, p PageParams) 
 }
 
 func (s *Store) Publish(ctx context.Context, ws, app string, actor ExecutionActor, key, topic, payload string) (*api.Publication, bool, error) {
+	return s.publishForActor(ctx, ws, app, actor, key, topic, payload, nil)
+}
+
+func (s *Store) publishForActor(ctx context.Context, ws, app string, actor ExecutionActor, key, topic, payload string, root *workflowRunRow) (*api.Publication, bool, error) {
 	q := s.DB(ctx)
 	if err := s.checkExecution(ctx, q); err != nil {
 		return nil, false, err
@@ -272,10 +276,21 @@ func (s *Store) Publish(ctx context.Context, ws, app string, actor ExecutionActo
 	if err := featureLock(ctx, q, ws); err != nil {
 		return nil, false, err
 	}
-	if err := liveExecutionActor(ctx, q, ws, actor, "publishing:send"); err != nil {
-		return nil, false, err
-	}
 	keyHash, requestHash := featureDigest(key), featureDigest(topic, payload)
+	if root == nil {
+		if err := liveExecutionActor(ctx, q, ws, actor, "publishing:send"); err != nil {
+			return nil, false, err
+		}
+	} else {
+		ok, err := workflowActorCurrent(ctx, q, ws, root.actor(), root.Source == "capture", "publishing:read", "publishing:send")
+		if err != nil || !ok {
+			if err == nil {
+				err = ErrExecutionApproval
+			}
+			return nil, false, err
+		}
+		keyHash = "workflow:" + keyHash
+	}
 	var prior api.Publication
 	var oldHash string
 	err := q.QueryRow(ctx, `SELECT id,topic,delivery_count,created_at,request_hash FROM publications
@@ -330,7 +345,7 @@ func (s *Store) Publish(ctx context.Context, ws, app string, actor ExecutionActo
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND trigger='publish' AND (status IN ('pending','running') OR (status='held' AND updated_at>clock_timestamp()-interval '24 hours'))`, ws).Scan(&outstanding); err != nil {
 		return nil, false, err
 	}
-	if outstanding+len(targets) > 4000 {
+	if outstanding+len(targets) > 4000 || root != nil && len(targets) > root.Remaining {
 		return nil, false, ErrFeatureBudget
 	}
 	b := &pgx.Batch{}
@@ -382,7 +397,15 @@ func (s *Store) PublisherWire(ctx context.Context, c *ClaimedDelivery) (*Publish
 		}
 		return nil, mapErr(err)
 	}
-	if err := liveExecutionActor(ctx, q, c.WorkspaceID, a, "publishing:send"); err != nil {
+	var workflowOwned bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_steps WHERE workspace_id=$1 AND publication_id=$2)`, c.WorkspaceID, pub).Scan(&workflowOwned); err != nil {
+		return nil, err
+	}
+	if workflowOwned {
+		if err := s.workflowDeliveryAuthority(ctx, q, c, false); err != nil {
+			return nil, err
+		}
+	} else if err := liveExecutionActor(ctx, q, c.WorkspaceID, a, "publishing:send"); err != nil {
 		return nil, err
 	}
 	type key struct {

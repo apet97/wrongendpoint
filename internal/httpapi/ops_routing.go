@@ -560,8 +560,17 @@ func (s *Server) registerRouting() {
 		})
 
 	validateRoute := func(ctx context.Context, ws string, r *api.Route, dry *DryRun, profile rules.CELProfile) error {
-		if err := rules.ValidateGatewayPolicy(r.Gateway.Mode, r.Gateway.Key, r.Gateway.DedupKey, r.Gateway.DedupSeconds, r.Gateway.Ordered, r.Gateway.Priority, r.Gateway.WindowSeconds, r.Gateway.BatchSize); err != nil {
+		if err := rules.ValidateGatewayPolicy(r.Gateway.Mode, r.Gateway.Key, r.Gateway.DedupKey, r.Gateway.DedupSeconds, r.Gateway.Ordered, r.Gateway.Priority, r.Gateway.WindowSeconds, r.Gateway.BatchSize, r.Gateway.GroupMapping != nil); err != nil {
 			return errInvalid("gateway", err.Error())
+		}
+		if r.Gateway.GroupMapping != nil {
+			mapping, err := s.bindMapping(ctx, *r.Gateway.GroupMapping)
+			if err != nil {
+				return err
+			}
+			if mapping.Definition.GroupingKey == "" {
+				return errInvalid("gateway.group_mapping", "Select a mapping revision that defines a grouping key.")
+			}
 		}
 		if r.Gateway.Active() {
 			profile = rules.StrictCEL

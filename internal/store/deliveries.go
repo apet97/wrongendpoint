@@ -302,6 +302,7 @@ type ClaimedDelivery struct {
 	Transform             *rules.Transform
 	Override              *RequestOverride `db:"request_override"`
 	BodyOverride          []byte
+	AutomationContentType string
 	AttemptID             string `db:"-"`
 	LeaseExpiresAt        time.Time
 	SendBy                time.Time            `db:"-"`
@@ -334,8 +335,12 @@ type ClaimDestination struct {
 	Now                time.Time
 }
 
-func (s *Store) DueDestinations(ctx context.Context, limit int) ([]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT d.id::text FROM destinations d
+// ConnectorQueue is a scan candidate for the workflow-owned connector binding
+// queue. It cannot be confused with a destination UUID.
+const ConnectorQueue = "workflow-connectors"
+
+func (s *Store) DueDestinations(ctx context.Context, limit int, includeConnectors bool) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, `(SELECT d.id::text FROM destinations d
 		WHERE NOT d.paused AND d.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM destination_breakers br WHERE br.destination_id=d.id AND (br.open_until>now() OR br.probe_until>now())) AND EXISTS (
 			SELECT 1 FROM deliveries x WHERE x.destination_id = d.id AND x.status = 'pending' AND x.next_attempt_at <= now()
 			  AND (x.event_id IS NOT NULL OR x.trigger='publish' OR (x.trigger IN ('gateway','workflow') AND x.body_override IS NOT NULL) OR (x.trigger='effect' AND x.effect_retry_until IS NULL
@@ -347,7 +352,10 @@ func (s *Store) DueDestinations(ctx context.Context, limit int) ([]string, error
 			        AND prior.status IN ('pending','running','held')) AND NOT EXISTS (SELECT FROM delivery_upgrade_holds h
 					WHERE h.gateway_destination_id=x.destination_id AND h.gateway_route_id=x.gateway_route_id
 					AND h.gateway_partition=x.gateway_partition AND h.gateway_seq<x.gateway_seq AND h.settled_at IS NULL)))
-		LIMIT $1`, limit)
+		LIMIT $1)
+		UNION ALL SELECT $3::text WHERE $2 AND EXISTS(SELECT FROM deliveries
+			WHERE trigger='workflow' AND connector_id IS NOT NULL AND status='pending'
+			AND next_attempt_at<=now() AND deadline_at>now())`, limit, includeConnectors, ConnectorQueue)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +472,7 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
             lease_owner=$2,lease_expires_at=statement_timestamp()+$3::interval,updated_at=now()
         FROM candidates c WHERE d.id=c.id AND c.allowed
         RETURNING d.id,d.workspace_id,coalesce(d.event_id::text,'') AS event_id,d.trigger,d.attempt_count,d.max_attempts,d.deadline_at,
-            d.created_at,d.lease_expires_at,d.transform,d.request_override,d.body_override,d.replay_projection, d.release_original AS original_replay,
+            d.created_at,d.lease_expires_at,d.transform,d.request_override,d.body_override,coalesce(d.automation_content_type,'') AS automation_content_type,d.replay_projection, d.release_original AS original_replay,
             (d.effect_retry_until IS NOT NULL) AS ambiguous_retry,coalesce(d.synchronous_action,'') AS synchronous_action,coalesce(d.effect_profile_id::text,'') AS effect_profile_id,coalesce(d.effect_revision,0) AS effect_revision,
             coalesce(d.effect_generation::text,'') AS effect_generation,
 			(d.gateway_route_id IS NOT NULL) AS gateway_managed,(d.gateway_partition IS NOT NULL AND d.event_id IS NOT NULL) AS gateway_ordered,
@@ -591,6 +599,19 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		if c.Automation() {
 			if err := s.automationAuthority(ctx, tx, c, true); err != nil {
 				return err
+			}
+		}
+		if c.Trigger == "publish" {
+			var joined bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_steps st JOIN deliveries d
+				ON (d.workspace_id,d.publication_id)=(st.workspace_id,st.publication_id)
+				WHERE (d.workspace_id,d.id)=($1,$2))`, c.WorkspaceID, c.ID).Scan(&joined); err != nil {
+				return err
+			}
+			if joined {
+				if err := s.workflowDeliveryAuthority(ctx, tx, c, true); err != nil {
+					return err
+				}
 			}
 		}
 		if c.Trigger == "synchronous" {
@@ -862,6 +883,7 @@ type ReapedDelivery struct {
 	ID          string
 	WorkspaceID string
 	Status      string
+	Connector   bool
 }
 
 func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDelivery, error) {
@@ -888,7 +910,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 				last_error = 'the worker stopped before recording the outcome of the attempt', last_error_kind = 'lost',
 				completed_at = CASE WHEN NOT expired.hold AND (dl.ordered_cancel_requested OR dl.attempt_count >= dl.max_attempts) THEN now() END, updated_at = now()
 			FROM expired WHERE dl.id = expired.id
-			RETURNING dl.id, dl.workspace_id, dl.attempt_count, dl.status, dl.trigger, expired.hold),
+			RETURNING dl.id, dl.workspace_id, dl.attempt_count, dl.status, dl.trigger, expired.hold, dl.connector_id IS NOT NULL AS connector),
 		att AS (
 			UPDATE delivery_attempts a SET status = 'lost', finished_at = now(), error_kind = 'lost',
 				lease_expires_at = CASE WHEN upd.trigger='effect' AND NOT upd.hold THEN now() ELSE a.lease_expires_at END,
@@ -897,7 +919,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 					ELSE 'the worker stopped before recording the outcome; the destination may have received this request' END,
 				will_retry = (upd.status = 'pending')
 			FROM upd WHERE a.delivery_id = upd.id AND a.attempt = upd.attempt_count AND a.status = 'running')
-		SELECT id, workspace_id, status FROM upd`, limit)
+		SELECT id, workspace_id, status, connector FROM upd`, limit)
 }
 
 type QueueDepth struct {

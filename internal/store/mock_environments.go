@@ -25,7 +25,7 @@ func (s *Store) LockMock(ctx context.Context, ws, id string) (*api.Mock, error) 
 
 func (s *Store) MockEnvironment(ctx context.Context, ws, mockID, id string) (*MockEnvironment, error) {
 	return queryOne[MockEnvironment](ctx, s.DB(ctx), `SELECT `+mockEnvironmentCols+` FROM mock_environments
-		WHERE workspace_id=$1 AND mock_id=$2 AND id=$3`, ws, mockID, id)
+		WHERE workspace_id=$1 AND mock_id=$2 AND id=$3 AND suite_expires_at IS NULL`, ws, mockID, id)
 }
 
 func (s *Store) LockMockEnvironment(ctx context.Context, ws, mockID, id string) (*MockEnvironment, error) {
@@ -35,13 +35,13 @@ func (s *Store) LockMockEnvironment(ctx context.Context, ws, mockID, id string) 
 
 func (s *Store) ListMockFixtures(ctx context.Context, ws, mockID string) ([]MockEnvironment, error) {
 	return queryAll[MockEnvironment](ctx, s.DB(ctx), `SELECT `+mockEnvironmentCols+` FROM mock_environments
-		WHERE workspace_id=$1 AND mock_id=$2 AND token IS NOT NULL ORDER BY name,id LIMIT 32`, ws, mockID)
+		WHERE workspace_id=$1 AND mock_id=$2 AND token IS NOT NULL AND suite_expires_at IS NULL ORDER BY name,id LIMIT 32`, ws, mockID)
 }
 
 func (s *Store) CreateMockFixture(ctx context.Context, ws, mockID string, in api.MockFixtureInput) (*MockEnvironment, error) {
 	created, err := queryOne[MockEnvironment](ctx, s.DB(ctx), `INSERT INTO mock_environments(workspace_id,mock_id,id,token,name,pinned_clock,pinned_id,seed)
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE (SELECT count(*) FROM mock_environments
-			WHERE workspace_id=$1 AND mock_id=$2 AND token IS NOT NULL)<32 RETURNING `+mockEnvironmentCols,
+			WHERE workspace_id=$1 AND mock_id=$2 AND token IS NOT NULL AND suite_expires_at IS NULL)<32 RETURNING `+mockEnvironmentCols,
 		ws, mockID, ids.New(), "f_"+ids.Token(16), in.Name, in.PinnedClock, in.PinnedID, in.Seed)
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrMockLimit

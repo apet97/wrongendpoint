@@ -31,7 +31,7 @@ func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDeliver
 	o := store.AttemptOutcome{Status: "failed", NextStatus: "cancelled", ErrorKind: "config", ProtectedRequest: true}
 	switch {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrExecutionApproval), errors.Is(err, store.ErrDestinationBinding):
-	case errors.Is(err, store.ErrTransmissionBudget):
+	case errors.Is(err, store.ErrTransmissionBudget), errors.Is(err, store.ErrRootBudget):
 		o.ErrorKind = "budget"
 	case err != nil:
 		return err

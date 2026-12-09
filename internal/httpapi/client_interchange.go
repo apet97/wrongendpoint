@@ -502,7 +502,7 @@ func exportReview(collection string, items []store.ClientExportItem) clientExpor
 }
 
 func portableLiteral(r api.ClientRequestDefinition, url string) bool {
-	if r.Protocol != "rest" || strings.Contains(r.Body, "{{") || strings.Contains(url, "{{") || len(r.Variables) > 0 || r.EnvironmentID != "" {
+	if r.Protocol != "rest" || r.Mapping != nil || strings.Contains(r.Body, "{{") || strings.Contains(url, "{{") || len(r.Variables) > 0 || r.EnvironmentID != "" {
 		return false
 	}
 	for _, header := range r.Headers {
@@ -530,6 +530,10 @@ func postmanCollection(name string, items []store.ClientExportItem) (postmanExpo
 	size := len(empty)
 	for _, item := range items {
 		r := item.Request()
+		if r.Mapping != nil {
+			result.Losses = append(result.Losses, "Request "+r.Name+" was omitted because its body requires a pinned mapping.")
+			continue
+		}
 		if !portableLiteral(r, item.URL) {
 			result.Losses = append(result.Losses, "Request "+r.Name+" was omitted because it uses an unsupported protocol, environment or template.")
 			continue
@@ -632,6 +636,9 @@ func (s *Server) registerClientExports() {
 			r := item.Request()
 			if r.Revision != in.Body.Revision || item.DestinationRevision != in.Body.DestinationRevision {
 				return nil, errConflict("precondition_failed", "Review the current request and destination revisions.")
+			}
+			if r.Mapping != nil {
+				return nil, errInvalid("format", "Portable export does not support pinned body mappings.")
 			}
 			if !portableLiteral(r, item.URL) {
 				return nil, errInvalid("format", "Portable export requires a REST request with reviewed literals.")

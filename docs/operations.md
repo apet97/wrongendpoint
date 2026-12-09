@@ -242,7 +242,8 @@ need the disk space back.
 - Set `WE_ROLE=api` on processes behind the load balancer and `WE_ROLE=worker` on
   delivery processes. Any number of each.
 - Budget `WE_DB_MAX_CONNS` pooled connections and one dedicated notification connection
-  per process when sizing PostgreSQL's `max_connections`.
+  per process when sizing PostgreSQL's `max_connections`. During a cleanup pass a
+  worker uses one additional connection to hold the janitor lock.
 - Rate limits for ingest and for the API are per process.
 
 ## PostgreSQL failover

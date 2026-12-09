@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestPostgresAction(t *testing.T) {
+func TestPostgresAction(t *testing.T) { postgresAction(t, false) }
+
+func postgresAction(t *testing.T, workflow bool) {
 	f := connectorTest(t)
 	const database = "connector_customer"
 	const password = "connector-test-password"
@@ -48,7 +50,7 @@ func TestPostgresAction(t *testing.T) {
 	t.Setenv("PGUSER", "wrong-user")
 	t.Setenv("PGPASSWORD", "wrong-password")
 	t.Setenv("PGOPTIONS", "-c statement_timeout=1")
-	f.assertReceipt(b, f.invoke(b, "ordinary", input), "acknowledged")
+	f.acknowledge(b, "ordinary", input, workflow)
 	var matched bool
 	if err := pg.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM public.requests WHERE body=$1::jsonb)`, *input.Payload).Scan(&matched); err != nil || !matched {
 		t.Fatalf("independent reader did not observe the parameterized insert: %v", err)

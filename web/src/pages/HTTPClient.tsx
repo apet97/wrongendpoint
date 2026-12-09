@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { atLeast, call, useGet, useInvalidate, type components } from '../api';
+import { MappingPicker } from '../components/MappingPicker';
 import { BodyView } from '../components/BodyView';
 import { CodeBlock, CopyButton, Dialog, Empty, ErrorState, Field, Loading, toast, toastError } from '../components/ui';
 import { dateTime } from '../lib/format';
@@ -19,7 +20,7 @@ function Editor({ collection, saved }: { collection: string; saved?: Definition 
   const invalidate = useInvalidate();
   const [form, setForm] = useState<RequestInput>(() => saved ? {
     name: saved.name, destination_id: saved.destination_id, profile_id: saved.profile_id, environment_id: saved.environment_id, method: saved.method, protocol: saved.protocol,
-    headers: saved.headers, body: saved.body, graphql_query: saved.graphql_query, operation_name: saved.operation_name,
+    mapping: saved.mapping, headers: saved.headers, body: saved.body, graphql_query: saved.graphql_query, operation_name: saved.operation_name,
     variables: saved.variables, frames: saved.frames,
   } : blank);
   const [headers, setHeaders] = useState(JSON.stringify(saved?.headers ?? [], null, 2));
@@ -66,6 +67,7 @@ function Editor({ collection, saved }: { collection: string; saved?: Definition 
         headers: JSON.parse(headers),
         variables: JSON.parse(variables),
         frames: form.protocol === 'websocket' ? JSON.parse(frames) : undefined,
+        mapping: form.protocol === 'rest' && !['GET','HEAD'].includes(form.method) ? form.mapping : undefined,
         body: form.protocol === 'rest' && !['GET','HEAD'].includes(form.method) ? form.body : undefined,
         graphql_query: form.protocol === 'graphql' ? form.graphql_query : undefined,
         operation_name: form.protocol === 'graphql' ? form.operation_name : undefined,
@@ -142,7 +144,10 @@ function Editor({ collection, saved }: { collection: string; saved?: Definition 
         {profileChoices.map(p => <option key={p.id} value={p.id}>{p.name} · revision {p.revision}</option>)}
       </select>}</Field> : form.profile_id && <p>Uses a shared authentication profile.</p>}
       <Field label="Headers (JSON array)">{id => <textarea id={id} className="input mono" rows={3} disabled={!canEdit} value={headers} onChange={e => setHeaders(e.target.value)} />}</Field>
-      {form.protocol === 'rest' && !['GET','HEAD'].includes(form.method) && <Field label="Request body" hint="Use a CEL placeholder such as {{ pinned.name }} for a saved variable.">{id =>
+      {form.protocol === 'rest' && !['GET','HEAD'].includes(form.method) &&
+        <MappingPicker value={form.mapping} disabled={!canEdit} onChange={value => edit('mapping', value)} />}
+      {form.protocol === 'rest' && !['GET','HEAD'].includes(form.method) && <Field label="Request body"
+        hint={form.mapping ? 'Enter literal input for the mapping.' : 'Use a CEL placeholder such as {{ pinned.name }} for a saved variable.'}>{id =>
         <textarea id={id} className="input mono" rows={5} disabled={!canEdit} value={form.body ?? ''} onChange={e => edit('body', e.target.value)} />}</Field>}
       {form.protocol === 'graphql' && <>
         <Field label="GraphQL document">{id => <textarea id={id} className="input mono" disabled={!canEdit} rows={5} value={form.graphql_query ?? ''} onChange={e => edit('graphql_query',e.target.value)} />}</Field>
@@ -155,7 +160,7 @@ function Editor({ collection, saved }: { collection: string; saved?: Definition 
       {canEdit && <div><button className="btn primary" disabled={busy || !form.name.trim() || !form.destination_id}>Save request</button></div>}
     </form>
     {saved && canEdit && <div className="col gap-8">
-      {admin && <label><input type="checkbox" checked={chain} onChange={e => setChain(e.target.checked)} /> Chain a retained result</label>}
+      {admin && !saved.mapping && <label><input type="checkbox" checked={chain} onChange={e => setChain(e.target.checked)} /> Chain a retained result</label>}
       {chain && <div className="form-grid">
         <Field label="Previous run ID">{id => <input id={id} className="input" value={previous} onChange={e => setPrevious(e.target.value)} />}</Field>
         <Field label="Result JSON path">{id => <input id={id} className="input" value={path} onChange={e => setPath(e.target.value)} />}</Field>

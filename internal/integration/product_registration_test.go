@@ -17,6 +17,8 @@ var transactionalAudits = []string{
 }
 
 var handlerAudits = []string{
+	"create-test-suite test_suite.save", "revise-test-suite test_suite.save",
+	"run-test-matrix test_suite.run", "approve-suite-snapshot test_suite.snapshot_approve",
 	"reset-mock mock.reset",
 	"create-mock-fixture mock_fixture.create", "replace-mock-fixture mock_fixture.update",
 	"delete-mock-fixture mock_fixture.delete", "reset-mock-fixture mock_fixture.reset",
@@ -24,7 +26,7 @@ var handlerAudits = []string{
 	"reveal-proxy-exchange proxy_exchange.reveal",
 	"proxy-data-plane proxy_exchange.dispatch", "proxy-data-plane proxy_exchange.inline_reveal",
 	"skip-gateway-hold gateway.hold_skip", "create-workflow workflow.save", "revise-workflow workflow.save",
-	"start-workflow workflow.start", "cancel-workflow-run workflow.cancel", "decide-workflow-approval workflow.approval",
+	"start-workflow workflow.start", "list-workflow-runs workflow.result.read", "get-workflow-run workflow.result.read", "cancel-workflow-run workflow.cancel", "decide-workflow-approval workflow.approval",
 	"save-workflow-trigger workflow.trigger", "create-schedule schedule.create", "update-schedule schedule.state",
 	"import-postman-environment environment.postman_import", "export-postman-environment environment.postman_export",
 	"set-client-environment-variables environment.client_variables_save",
@@ -115,7 +117,7 @@ var handlerAudits = []string{
 var ciphertextOwners = map[string][]string{
 	"internal/store.sealProxyEvidence":         {"proxy_exchanges.evidence"},
 	"internal/store.RotatePublisherKey":        {"publisher_signing_keys.ciphertext"},
-	"internal/store.Publish":                   {"publications.payload_ciphertext"},
+	"internal/store.publishForActor":           {"publications.payload_ciphertext"},
 	"internal/store.PinRenderedTransform":      {"deliveries.rendered_transform"},
 	"internal/store.SaveClientResult":          {"client_runs.result_ciphertext"},
 	"internal/store.sealEnvironmentCredential": {"environment_secrets.ciphertext"},
@@ -149,7 +151,7 @@ var transportSites = []string{
 	"internal/httpapi.clientWire outbound.Request", "internal/httpapi.runClientRequest outbound.Request",
 	"internal/outbound.webSocket Dial", "internal/outbound.webSocket net/http.Client",
 	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
-	"internal/httpapi.registerRouting outbound.Request", "internal/httpapi.runTestCase outbound.Request",
+	"internal/httpapi.registerRouting outbound.Request", "internal/httpapi.runTestCaseWithFixture outbound.Request",
 	// Verification can dispatch a challenge POST and a well-known GET.
 	"internal/httpapi.verifyOwnership outbound.Request", "internal/httpapi.verifyOwnership outbound.Request",
 	"internal/outbound.roundTrip RoundTrip",

@@ -810,6 +810,9 @@ components:
         id:
           format: uuid
           type: string
+        mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Map the literal REST body before dispatch.
         method:
           enum:
             - GET
@@ -881,6 +884,9 @@ components:
           type:
             - array
             - "null"
+        mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Map the literal REST body before dispatch.
         method:
           enum:
             - GET
@@ -1234,6 +1240,7 @@ components:
             - unroutable
             - held
             - cancelled
+            - denied
           type: string
         transmission_id:
           format: uuid
@@ -2012,6 +2019,9 @@ components:
           type:
             - array
             - "null"
+        mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Map the literal REST body before dispatch.
         method:
           enum:
             - GET
@@ -3258,6 +3268,9 @@ components:
           maximum: 3600
           minimum: 0
           type: integer
+        group_mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Use the pinned mapping grouping key on each projected event. The batch or count wire format stays fixed.
         key:
           description: Strict CEL string expression on the projected request. Required for ordering and count.
           maxLength: 4096
@@ -3743,6 +3756,9 @@ components:
         id:
           format: uuid
           type: string
+        pinned:
+          $ref: "#/components/schemas/PinnedInputs"
+          description: Explicit clock, ID and draw for reproducible execution. Omitted pins use the consumer's default.
         revision:
           format: int64
           minimum: 1
@@ -4943,6 +4959,24 @@ components:
         - items
         - has_more
       type: object
+    PageTestSuite:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/TestSuite"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PageTunnelBinding:
       additionalProperties: false
       properties:
@@ -5379,6 +5413,9 @@ components:
         id:
           format: uuid
           type: string
+        mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Map the submitted body when the caller authorizes mutation.
         method:
           enum:
             - GET
@@ -5447,6 +5484,9 @@ components:
           enum:
             - unavailable
           type: string
+        mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Map the submitted body when the caller authorizes mutation.
         method:
           enum:
             - GET
@@ -6501,6 +6541,16 @@ components:
           description: Headers to add or replace. Values support {{ expression }} placeholders.
           type: object
       type: object
+    Run-test-matrixRequest:
+      additionalProperties: false
+      properties:
+        revision:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - revision
+      type: object
     RunTestCaseRequest:
       additionalProperties: false
       properties:
@@ -6892,6 +6942,128 @@ components:
         - subscription
         - key
       type: object
+    SuiteCase:
+      additionalProperties: false
+      properties:
+        assert:
+          description: Strict CEL Boolean over the authorized response body and pinned inputs.
+          maxLength: 4096
+          type: string
+        body:
+          description: Strict CEL yielding a JSON body. Use pinned.fixture, pinned.parameters and pinned.results.
+          maxLength: 4096
+          type: string
+        extract:
+          description: JSON path to retain from a successful mock fixture result under this case name.
+          maxLength: 256
+          type: string
+        fixture_id:
+          description: Named strict mock fixture used to initialize independent state for each matrix row.
+          format: uuid
+          type: string
+        name:
+          maxLength: 60
+          minLength: 1
+          type: string
+        snapshot:
+          description: Compare the complete JSON result of a strict mock fixture against its approved snapshot.
+          type: boolean
+        test_case_id:
+          format: uuid
+          type: string
+      required:
+        - name
+        - test_case_id
+      type: object
+    SuiteCaseResult:
+      additionalProperties: false
+      properties:
+        actual_sha256:
+          type: string
+        expected_sha256:
+          type: string
+        failure:
+          type: string
+        name:
+          type: string
+        row:
+          type: string
+        snapshot:
+          enum:
+            - match
+            - different
+            - missing
+            - unavailable
+          type: string
+        snapshot_revision:
+          format: int64
+          type: integer
+        status:
+          enum:
+            - passed
+            - failed
+            - error
+            - incomplete
+          type: string
+        test_run_id:
+          format: uuid
+          type: string
+      required:
+        - row
+        - name
+        - status
+      type: object
+    SuiteSnapshot:
+      additionalProperties: false
+      properties:
+        case:
+          type: string
+        document:
+          description: Approved canonical JSON from a complete authorized fixture response.
+          type: string
+        revision:
+          format: int64
+          type: integer
+        row:
+          type: string
+        sha256:
+          type: string
+      required:
+        - row
+        - case
+        - revision
+        - sha256
+        - document
+      type: object
+    SuiteSnapshotApproval:
+      additionalProperties: false
+      properties:
+        case:
+          maxLength: 60
+          minLength: 1
+          type: string
+        expected_revision:
+          format: int64
+          minimum: 0
+          type: integer
+        observed_sha256:
+          maxLength: 64
+          minLength: 64
+          type: string
+        row:
+          maxLength: 60
+          minLength: 1
+          type: string
+        run_id:
+          format: uuid
+          type: string
+      required:
+        - run_id
+        - row
+        - case
+        - expected_revision
+        - observed_sha256
+      type: object
     Template:
       additionalProperties: false
       properties:
@@ -7047,6 +7219,59 @@ components:
         target:
           $ref: "#/components/schemas/TestTarget"
           description: Defaults to the endpoint that captured the event.
+      type: object
+    TestMatrixRow:
+      additionalProperties: false
+      properties:
+        name:
+          maxLength: 60
+          minLength: 1
+          type: string
+        values:
+          additionalProperties: {}
+          type: object
+      required:
+        - name
+      type: object
+    TestMatrixRun:
+      additionalProperties: false
+      properties:
+        cases:
+          items:
+            $ref: "#/components/schemas/SuiteCaseResult"
+          type:
+            - array
+            - "null"
+        created_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          type: integer
+        status:
+          enum:
+            - running
+            - passed
+            - failed
+            - incomplete
+          type: string
+        suite_id:
+          format: uuid
+          type: string
+        total:
+          format: int64
+          type: integer
+      required:
+        - id
+        - suite_id
+        - revision
+        - status
+        - created_at
+        - total
+        - cases
       type: object
     TestProfileRequest:
       additionalProperties: false
@@ -7226,6 +7451,82 @@ components:
         - status
         - duration_ms
         - results
+      type: object
+    TestSuite:
+      additionalProperties: false
+      properties:
+        cases:
+          items:
+            $ref: "#/components/schemas/SuiteCase"
+          maxItems: 16
+          minItems: 1
+          type:
+            - array
+            - "null"
+        fixture:
+          additionalProperties: {}
+          description: Shared JSON values. Reinitialized for each row.
+          type: object
+        id:
+          format: uuid
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        project_id:
+          description: Optional collection of saved cases. All selected cases must belong to it.
+          format: uuid
+          type: string
+        revision:
+          format: int64
+          type: integer
+        rows:
+          items:
+            $ref: "#/components/schemas/TestMatrixRow"
+          maxItems: 16
+          type:
+            - array
+            - "null"
+      required:
+        - id
+        - revision
+        - name
+        - cases
+      type: object
+    TestSuiteDefinition:
+      additionalProperties: false
+      properties:
+        cases:
+          items:
+            $ref: "#/components/schemas/SuiteCase"
+          maxItems: 16
+          minItems: 1
+          type:
+            - array
+            - "null"
+        fixture:
+          additionalProperties: {}
+          description: Shared JSON values. Reinitialized for each row.
+          type: object
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        project_id:
+          description: Optional collection of saved cases. All selected cases must belong to it.
+          format: uuid
+          type: string
+        rows:
+          items:
+            $ref: "#/components/schemas/TestMatrixRow"
+          maxItems: 16
+          type:
+            - array
+            - "null"
+      required:
+        - name
+        - cases
       type: object
     TestSuiteInput:
       additionalProperties: false
@@ -7939,6 +8240,25 @@ components:
         - name
         - steps
       type: object
+    WorkflowConnectorAction:
+      additionalProperties: false
+      properties:
+        action:
+          maxLength: 64
+          minLength: 1
+          type: string
+        binding_id:
+          format: uuid
+          type: string
+        version:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - action
+        - version
+        - binding_id
+      type: object
     WorkflowDefinition:
       additionalProperties: false
       properties:
@@ -7957,6 +8277,20 @@ components:
       required:
         - name
         - steps
+      type: object
+    WorkflowPublishAction:
+      additionalProperties: false
+      properties:
+        publisher_id:
+          format: uuid
+          type: string
+        topic:
+          maxLength: 80
+          minLength: 1
+          type: string
+      required:
+        - publisher_id
+        - topic
       type: object
     WorkflowRun:
       additionalProperties: false
@@ -8180,6 +8514,8 @@ components:
           type:
             - array
             - "null"
+        connector:
+          $ref: "#/components/schemas/WorkflowConnectorAction"
         destination_id:
           format: uuid
           type: string
@@ -8197,9 +8533,16 @@ components:
             - delay
             - approval
             - http
+            - connector
+            - publish
             - subflow
             - join
           type: string
+        mapping:
+          $ref: "#/components/schemas/MappingReference"
+          description: Map the pinned workflow input before dispatch.
+        publication:
+          $ref: "#/components/schemas/WorkflowPublishAction"
         repeat:
           description: Repeat an HTTP or delay step a bounded number of times. Defaults to one.
           format: int64
@@ -8247,6 +8590,9 @@ components:
         iteration:
           format: int64
           type: integer
+        publication_id:
+          format: uuid
+          type: string
         ready_at:
           format: date-time
           type: string
@@ -8263,6 +8609,7 @@ components:
             - held
             - evidence_unavailable
             - destination_unavailable
+            - action_denied
           type: string
         step_id:
           type: string
@@ -9825,7 +10172,7 @@ paths:
   /connectors/{id}/invocations/{invocation_id}/reconcile:
     post:
       description: |-
-        Accepts signed applied or no-effect evidence. Settlement never authorizes a transmission.
+        Records signed applied or no-effect evidence even if the binding was revoked. Workflow progression still requires the pinned action, a current binding, and current actor and result authority.
 
         Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
       operationId: reconcile-connector-invocation
@@ -14968,7 +15315,7 @@ paths:
       security:
         - bearerAuth: []
         - sessionCookie: []
-      summary: Evaluate a strict mapping offline
+      summary: Evaluate a strict mapping offline using capture identity and time as default pins
       tags:
         - Mappings
       x-required-role: viewer
@@ -18420,6 +18767,337 @@ paths:
         - Testing
       x-required-role: viewer
       x-required-scope: tests:read
+  /test-suite-runs/{id}:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+      operationId: get-test-matrix
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestMatrixRun"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read retained case results
+      tags:
+        - Testing
+      x-required-role: viewer
+      x-required-scope: tests:read
+  /test-suites:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+      operationId: list-test-suites
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageTestSuite"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List saved integration suites
+      tags:
+        - Testing
+      x-required-role: viewer
+      x-required-scope: tests:read
+    post:
+      description: Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+      operationId: create-test-suite
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestSuiteDefinition"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestSuite"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Save an integration suite
+      tags:
+        - Testing
+      x-required-role: member
+      x-required-scope: tests:write
+  /test-suites/{id}:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+      operationId: get-test-suite
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: revision
+          schema:
+            format: int64
+            minimum: 0
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestSuite"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read a suite revision
+      tags:
+        - Testing
+      x-required-role: viewer
+      x-required-scope: tests:read
+    put:
+      description: Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+      operationId: revise-test-suite
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: revision
+          required: true
+          schema:
+            format: int64
+            minimum: 1
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestSuiteDefinition"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestSuite"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Publish an integration suite revision
+      tags:
+        - Testing
+      x-required-role: member
+      x-required-scope: tests:write
+  /test-suites/{id}/runs:
+    post:
+      description: |-
+        The receipt returns immediately. Poll get-test-matrix for the terminal result. Suites use the saved query projection, and each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run.
+
+        Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+      operationId: run-test-matrix
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 200
+            minLength: 16
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Run-test-matrixRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestMatrixRun"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Queue a pinned integration suite
+      tags:
+        - Testing
+      x-required-role: member
+      x-required-scope: tests:write
+  /test-suites/{id}/snapshots:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+      operationId: list-suite-snapshots
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - explode: false
+          in: query
+          name: revision
+          schema:
+            format: int64
+            minimum: 0
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/SuiteSnapshot"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read approved fixture snapshots
+      tags:
+        - Testing
+      x-required-role: viewer
+      x-required-scope: tests:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `tests:write` scope.
+      operationId: approve-suite-snapshot
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SuiteSnapshotApproval"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuiteSnapshot"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Approve an observed fixture snapshot
+      tags:
+        - Testing
+      x-required-role: admin
+      x-required-scope: tests:write
   /tokens:
     get:
       description: |-

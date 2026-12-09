@@ -41,7 +41,7 @@ func TestWorkflowAndGatewayStrictCacheOrder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := rules.ValidateGatewayPolicy("count", expression, "", 0, true, 0, 10, 0); err == nil {
+			if err := rules.ValidateGatewayPolicy("count", expression, "", 0, true, 0, 10, 0, false); err == nil {
 				t.Fatalf("strict gateway accepted %q", expression)
 			}
 			if _, err := rules.CompileExpressionProfile(expression, false, rules.LegacyRouteCEL); err != nil {

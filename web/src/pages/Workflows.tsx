@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { atLeast, call, errorMessage, useGet, useInvalidate, WrongEndpointError, type components } from '../api';
+import { MappingPicker } from '../components/MappingPicker';
 import { Page } from '../components/Shell';
 import { Dialog, ErrorState, Field, Loading, Segment, confirm, toast, toastError } from '../components/ui';
 import { Link, navigate, useParams } from '../router';
@@ -12,7 +13,7 @@ type Step = Models['WorkflowStep'];
 type Trigger = Models['WorkflowTriggerInput'];
 
 const kindNames: Record<Step['kind'], string> = {
-  branch: 'Branch', delay: 'Delay', approval: 'Approval', http: 'HTTP delivery', subflow: 'Subflow', join: 'Join',
+  branch: 'Branch', delay: 'Delay', approval: 'Approval', http: 'HTTP delivery', connector: 'Connector action', publish: 'Publish webhook', subflow: 'Subflow', join: 'Join',
 };
 
 function parseObject(source: string) {
@@ -91,10 +92,10 @@ function Editor({ workflow, close }: { workflow?: Workflow; close: () => void })
             }} />}</Field>
             <Field label="Action">{id => <select id={id} className="select" value={step.kind}
               onChange={e => patch(i, { kind: e.target.value as Step['kind'], seconds: e.target.value === 'delay' ? 1 : undefined,
-                when: e.target.value === 'approval' ? undefined : step.when, repeat: undefined, destination_id: undefined, workflow_id: undefined, revision: undefined })}>
+                when: e.target.value === 'approval' ? undefined : step.when, repeat: undefined, destination_id: undefined, workflow_id: undefined, revision: undefined, connector: undefined, publication: undefined, mapping: undefined })}>
               {Object.entries(kindNames).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
             </select>}</Field>
-            {step.kind !== 'approval' && <Field label="Condition (CEL)" hint="Use body for manual input and params for dependency status.">
+            {step.kind !== 'approval' && <Field label="Condition (CEL)" hint="Use body for manual input and params for dependency status. A connector acknowledgement has status succeeded.">
               {id => <input id={id} className="input mono" value={step.when ?? ''} onChange={e => patch(i, { when: e.target.value })} />}
             </Field>}
             {step.kind === 'delay' && <Field label="Delay (seconds)">{id => <input id={id} className="input" type="number" min={1} max={3600}
@@ -105,6 +106,10 @@ function Editor({ workflow, close }: { workflow?: Workflow; close: () => void })
               <option value="">Choose destination</option>
               {destinations.data?.items?.filter(d => d.verified).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>}</Field>}
+            {step.kind === 'connector' && <ConnectorFields value={step.connector} onChange={connector => patch(i, { connector })} />}
+            {step.kind === 'publish' && <PublicationFields value={step.publication} onChange={publication => patch(i, { publication })} />}
+            {['http', 'connector', 'publish'].includes(step.kind) &&
+              <MappingPicker value={step.mapping} json={step.kind !== 'http'} onChange={mapping => patch(i, { mapping })} />}
             {step.kind === 'subflow' && <>
               <Field label="Child workflow">{id => <select id={id} className="select" value={step.workflow_id ?? ''} onChange={e => {
                 const pick = workflows.data?.items?.find(w => w.id === e.target.value);
@@ -128,6 +133,55 @@ function Editor({ workflow, close }: { workflow?: Workflow; close: () => void })
         }}>Add step</button>
       </>}
   </Dialog>;
+}
+
+function ConnectorFields({ value, onChange }: { value?: Step['connector']; onChange: (value?: Step['connector']) => void }) {
+  const actions = useGet('/connector-actions');
+  const bindings = useGet('/connectors', { query: { limit: 200 } });
+  const selected = value ? value.action + ':' + value.version : '';
+  return <>
+    <Field label="Catalog action">{id => <select id={id} className="select" value={selected} onChange={event => {
+      const choice = actions.data?.find(item => event.target.value === item.id + ':' + item.version);
+      onChange(choice ? { action: choice.id, version: choice.version, binding_id: '' } : undefined);
+    }}>
+      <option value="">Choose action</option>
+      {value && !actions.data?.some(item => item.id === value.action && item.version === value.version) &&
+        <option value={selected}>{value.action} · version {value.version}</option>}
+      {actions.data?.map(item => <option key={item.id + ':' + item.version} value={item.id + ':' + item.version}>{item.label} · version {item.version}</option>)}
+    </select>}</Field>
+    {value && <Field label="Connector binding">{id => <select id={id} className="select" value={value.binding_id}
+      onChange={event => onChange({ ...value, binding_id: event.target.value })}>
+      <option value="">Choose binding</option>
+      {value.binding_id && !bindings.data?.items?.some(item => item.id === value.binding_id) &&
+        <option value={value.binding_id}>{value.binding_id}</option>}
+      {bindings.data?.items?.filter(item => item.action === value.action && item.version === value.version &&
+        (!item.revoked_at && new Date(item.expires_at).getTime() > Date.now() || item.id === value.binding_id))
+        .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select>}</Field>}
+    {actions.isError && <ErrorState error={actions.error} />}
+    {bindings.isError && <ErrorState error={bindings.error} />}
+  </>;
+}
+
+function PublicationFields({ value, onChange }: { value?: Step['publication']; onChange: (value?: Step['publication']) => void }) {
+  const publishers = useGet('/publishers', { query: { limit: 200 } });
+  const topics = useGet('/publishers/{id}/topics', { path: { id: value?.publisher_id ?? '' }, query: { limit: 200 } },
+    { enabled: !!value?.publisher_id });
+  return <>
+    <Field label="Publisher">{id => <select id={id} className="select" value={value?.publisher_id ?? ''} onChange={event => {
+      onChange(event.target.value ? { publisher_id: event.target.value, topic: '' } : undefined);
+    }}>
+      <option value="">Choose publisher</option>
+      {publishers.data?.items?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select>}</Field>
+    {value && <Field label="Publication topic">{id => <select id={id} className="select" value={value.topic}
+      onChange={event => onChange({ ...value, topic: event.target.value })}>
+      <option value="">Choose topic</option>
+      {topics.data?.items?.map(topic => <option key={topic}>{topic}</option>)}
+    </select>}</Field>}
+    {publishers.isError && <ErrorState error={publishers.error} />}
+    {topics.isError && <ErrorState error={topics.error} />}
+  </>;
 }
 
 function TriggerEditor({ workflow, close }: { workflow: Workflow; close: () => void }) {
@@ -195,7 +249,7 @@ function RunHistory({ workflow, selected }: { workflow: Workflow; selected?: str
     try { await action(); invalidate('/workflow-runs', '/workflows'); } catch (error) { toastError(error); }
   };
   const data = run.data;
-  const active = data?.status === 'running' || data?.status === 'waiting';
+  const active = data?.status === 'running' || data?.status === 'waiting' || data?.status === 'held';
   let detail: ReactNode;
   if (selected) detail = run.isPending ? <Loading /> : run.isError ? <ErrorState error={run.error} /> : data && <section className="panel pad col gap-12">
     <div className="row gap-8" style={{ flexWrap: 'wrap' }}><h3 className="grow">Run {data.id.slice(-8)}</h3>
@@ -211,6 +265,8 @@ function RunHistory({ workflow, selected }: { workflow: Workflow; selected?: str
       <thead><tr><th>Step</th><th>Iteration</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
       <tbody>{data.steps?.map(s => <tr key={`${s.step_id}:${s.iteration}`}><td>{s.step_id}</td><td>{s.iteration}</td><td>{s.status.replaceAll('_', ' ')}
         {s.ready_at && <> · {new Date(s.ready_at).toLocaleTimeString()}</>}</td><td>
+        {s.delivery_id && <code title="Delivery receipt">{s.delivery_id}</code>}
+        {s.publication_id && <code title="Publication receipt">{s.publication_id}</code>}
         {s.child_id && <button className="btn sm" onClick={() => void mutate(async () => {
           const child = await call('get', '/workflow-runs/{id}', { path: { id: s.child_id! } });
           navigate(`/app/workflows/${child.workflow_id}/${child.id}`);

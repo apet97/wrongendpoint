@@ -3,9 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"time"
+
+	"github.com/apet97/wrongendpoint/internal/rules"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/schema"
+	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -60,4 +65,44 @@ func (s *Store) SaveMappingProfile(ctx context.Context, ws string, p MappingProf
 		return nil, err
 	}
 	return &p, nil
+}
+
+// ResolveMapping requires an exact revision. The current revision is never a
+// substitute when a consumer recovers a pinned definition.
+func (s *Store) ResolveMapping(ctx context.Context, ws string, ref api.MappingReference) (*MappingProfile, error) {
+	if !ids.Valid(ref.ID) || ref.Revision < 1 {
+		return nil, ErrNotFound
+	}
+	return s.MappingProfile(ctx, ws, ref.ID, ref.Revision)
+}
+
+func (s *Store) EvaluateMapping(ctx context.Context, ws string, ref api.MappingReference, data []byte, vars map[string]any, pinned schema.PinnedInputs, protected bool) (schema.MappingResult, error) {
+	row, err := s.ResolveMapping(ctx, ws, ref)
+	if err != nil {
+		return schema.MappingResult{}, err
+	}
+	mapping, err := schema.CompileMapping(row.Definition)
+	if err != nil {
+		return schema.MappingResult{}, err
+	}
+	if ref.Pinned != nil {
+		pinned = schema.OverridePins(pinned, *ref.Pinned)
+	}
+	result, err := mapping.EvaluateWithProvenance(ctx, data, vars, pinned, protected)
+	result.Revision = ref.Revision
+	return result, err
+}
+
+// CaptureMappingInput defaults pins to capture identity and time. The visible
+// projection omits verification metadata alongside other protected findings.
+func CaptureMappingInput(ev *EventRow, projection *api.Redaction) (*rules.Input, schema.PinnedInputs) {
+	input := *ev
+	// PostgreSQL persists microsecond precision. Ingest can evaluate a
+	// grouping mapping before the capture has made that round trip.
+	input.ReceivedAt = ev.ReceivedAt.UTC().Truncate(time.Microsecond)
+	if projection != nil {
+		input.Headers = slices.Clone(ev.Headers)
+		input.Project(*projection)
+	}
+	return input.Input(), schema.PinnedInputs{Clock: &input.ReceivedAt, ID: ev.ID}
 }

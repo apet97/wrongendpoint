@@ -1,3 +1,4 @@
+import { MappingPicker } from './MappingPicker';
 import { Plus, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import { call, errorMessage, useGet, useInvalidate, type components, type Route, type RouteFilter, type RoutePreview, type RouteTransform } from '../api';
@@ -198,14 +199,16 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
       <div className="form-grid">
         <Field label="Delivery mode">{id => <select id={id} className="select" value={gateway.mode} onChange={e => {
           const mode = e.target.value as GatewayPolicy['mode'];
-          setGateway({ ...gateway, mode, window_seconds: mode === 'single' ? undefined : gateway.window_seconds ?? 30,
+          setGateway({ ...gateway, mode, group_mapping: mode === 'single' && !gateway.ordered ? undefined : gateway.group_mapping, window_seconds: mode === 'single' ? undefined : gateway.window_seconds ?? 30,
             batch_size: mode === 'batch' ? gateway.batch_size ?? 20 : undefined, receiver_dedup: mode === 'single' ? undefined : gateway.receiver_dedup });
         }}>
           <option value="single">Single event</option><option value="batch">Batch capture references</option><option value="count">Count by key</option>
         </select>}</Field>
         <Field label="Priority" hint="Higher priority advances ready work by up to 45 seconds.">{id => <input id={id} className="input" type="number" min={0} max={9}
           value={gateway.priority ?? 0} onChange={e => setGateway({ ...gateway, priority: Number(e.target.value) })} />}</Field>
-        {(gateway.mode !== 'single' || gateway.ordered) && <Field label="Group key (CEL)" hint="Return a short string, for example body.customer_id.">
+        {(gateway.mode !== 'single' || gateway.ordered) && <MappingPicker grouping value={gateway.group_mapping}
+          onChange={group_mapping => setGateway({ ...gateway, group_mapping, key: group_mapping ? undefined : gateway.key })} />}
+        {(gateway.mode !== 'single' || gateway.ordered) && !gateway.group_mapping && <Field label="Group key (CEL)" hint="Return a short string, for example body.customer_id.">
           {id => <input id={id} className="input mono" value={gateway.key ?? ''} onChange={e => setGateway({ ...gateway, key: e.target.value })} />}
         </Field>}
         {gateway.mode !== 'single' && <Field label="Window (seconds)">{id => <input id={id} className="input" type="number" min={1} max={300} value={gateway.window_seconds}
@@ -216,7 +219,7 @@ export function RouteEditor({ endpointId, route: initial, onClose }: { endpointI
           onChange={e => { const n = Number(e.target.value); setGateway({ ...gateway, dedup_seconds: n, dedup_key: n ? gateway.dedup_key : undefined }); }} />}</Field>
         {!!gateway.dedup_seconds && <Field label="Deduplication key (CEL)">{id => <input id={id} className="input mono" value={gateway.dedup_key ?? ''}
           onChange={e => setGateway({ ...gateway, dedup_key: e.target.value })} />}</Field>}
-        <label className="check"><input type="checkbox" checked={gateway.ordered ?? false} onChange={e => setGateway({ ...gateway, ordered: e.target.checked })} /> Preserve order within a key</label>
+        <label className="check"><input type="checkbox" checked={gateway.ordered ?? false} onChange={e => setGateway({ ...gateway, ordered: e.target.checked, group_mapping: gateway.mode === 'single' && !e.target.checked ? undefined : gateway.group_mapping })} /> Preserve order within a key</label>
         {gateway.mode !== 'single' && <label className="check"><input type="checkbox" checked={gateway.receiver_dedup ?? false}
           onChange={e => setGateway({ ...gateway, receiver_dedup: e.target.checked })} /> Receiver deduplicates by delivery ID</label>}
       </div>

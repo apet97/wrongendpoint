@@ -30,6 +30,9 @@ func validateClientRequest(v *api.ClientRequestInput) error {
 	default:
 		return errInvalid("method", "Choose a supported HTTP method.")
 	}
+	if v.Mapping != nil && (v.Protocol != "rest" || v.Method == http.MethodGet || v.Method == http.MethodHead) {
+		return errInvalid("mapping", "A mapping requires a REST method that accepts a body.")
+	}
 	switch v.Protocol {
 	case "rest":
 		if v.Method == http.MethodGet || v.Method == http.MethodHead {
@@ -37,8 +40,10 @@ func validateClientRequest(v *api.ClientRequestInput) error {
 				return errInvalid("body", "GET and HEAD requests cannot have a body.")
 			}
 		}
-		if _, err := rules.CompileTemplate(v.Body); err != nil {
-			return errInvalid("body", err.Error())
+		if v.Mapping == nil {
+			if _, err := rules.CompileTemplate(v.Body); err != nil {
+				return errInvalid("body", err.Error())
+			}
 		}
 	case "graphql":
 		if v.Method != http.MethodPost || strings.TrimSpace(v.GraphQLQuery) == "" || v.Body != "" {
@@ -72,7 +77,7 @@ func validateClientRequest(v *api.ClientRequestInput) error {
 	return nil
 }
 
-func clientWire(ctx context.Context, d *api.Destination, r *api.ClientRequestDefinition, vars map[string]any, auth *api.DestinationAuth) (outbound.Request, error) {
+func (s *Server) clientWire(ctx context.Context, d *api.Destination, r *api.ClientRequestDefinition, vars map[string]any, auth *api.DestinationAuth) (outbound.Request, error) {
 	var request outbound.Request
 	wire := &rules.OutRequest{Method: r.Method, URL: d.URL}
 	for _, h := range r.Headers {
@@ -95,6 +100,14 @@ func clientWire(ctx context.Context, d *api.Destination, r *api.ClientRequestDef
 		wire.Body, wire.BodyModified = body, true
 		wire.Headers = append(wire.Headers, [2]string{"Content-Type", "application/json"})
 	case "rest":
+		if r.Mapping != nil {
+			result, err := s.store.EvaluateMapping(ctx, mustPrincipal(ctx).WorkspaceID, *r.Mapping, []byte(r.Body), nil, schema.PinnedInputs{}, false)
+			if err != nil {
+				return request, errInvalid("mapping", "The pinned mapping could not process the literal request body.")
+			}
+			delivery.ApplyMappedBody(wire, result)
+			break
+		}
 		t, err := rules.CompileTemplate(r.Body)
 		if err != nil {
 			return request, errInvalid("body", err.Error())
@@ -150,6 +163,15 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 	}
 	if r.Revision != input.Revision {
 		return nil, errConflict("precondition_failed", "The saved request revision changed.")
+	}
+	if r.Mapping != nil {
+		if err := requireMappingGrant(p); err != nil {
+			return nil, err
+		}
+		if input.PreviousRunID != "" {
+			return nil, errInvalid("previous_run_id", "A mapped request uses its pinned literal input.")
+		}
+		start.UsesMapping = true
 	}
 	if r.ProfileID != "" && !p.HasScope("auth-profiles:use") {
 		return nil, errForbidden("Executing this request requires auth-profiles:use.")
@@ -245,7 +267,7 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 		if _, err := schema.EncodeFormat("json", vars); err != nil {
 			return txCtx, errInvalid("variables", "Run variables exceed the supported limits.")
 		}
-		prepared, err := clientWire(txCtx, d, current, vars, credential)
+		prepared, err := s.clientWire(txCtx, d, current, vars, credential)
 		if err != nil {
 			return txCtx, err
 		}
@@ -362,6 +384,11 @@ func (s *Server) registerHTTPClient() {
 		p := mustPrincipal(ctx)
 		if !p.HasScope("destinations:read") || b.ProfileID != "" && !p.HasScope("auth-profiles:use") {
 			return nil, errForbidden("Saving a request requires read access to the destination and use access to any auth profile.")
+		}
+		if b.Mapping != nil {
+			if _, err := s.bindMapping(ctx, *b.Mapping); err != nil {
+				return nil, err
+			}
 		}
 		row, err := s.store.SaveClientRequest(ctx, p.WorkspaceID, id, collection, revision, b)
 		if err != nil {

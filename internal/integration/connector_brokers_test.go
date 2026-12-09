@@ -16,7 +16,9 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-func TestNATSAction(t *testing.T) {
+func TestNATSAction(t *testing.T) { natsAction(t, false) }
+
+func natsAction(t *testing.T, workflow bool) {
 	f := connectorTest(t)
 	nats := testfixture.Start(t, "4222", nil, "nats:2.11-alpine")
 	var sub net.Conn
@@ -50,7 +52,7 @@ func TestNATSAction(t *testing.T) {
 	f.c.Post("/connectors", f.proof(b)).Want(201)
 	in := api.ConnectorInput{Payload: textValue("NATS fixture")}
 	f.deniedInOtherWorkspace(b, in)
-	f.assertReceipt(b, f.invoke(b, "publish", in), "acknowledged")
+	f.acknowledge(b, "publish", in, workflow)
 	header, err := lines.ReadString('\n')
 	if err != nil || header != "MSG approved.nats 7 12\r\n" {
 		t.Fatalf("NATS subscriber got %q (%v)", header, err)
@@ -97,7 +99,9 @@ func mqttRead(r *bufio.Reader) (byte, []byte, error) {
 	return 0, nil, io.ErrUnexpectedEOF
 }
 
-func TestMQTTAction(t *testing.T) {
+func TestMQTTAction(t *testing.T) { mqttAction(t, false) }
+
+func mqttAction(t *testing.T, workflow bool) {
 	f := connectorTest(t)
 	service := testfixture.Start(t, "1883", []string{"--entrypoint", "sh"}, "eclipse-mosquitto:2.0", "-c",
 		"printf 'listener 1883 0.0.0.0\nallow_anonymous true\n' >/tmp/fixture.conf && exec mosquitto -c /tmp/fixture.conf")
@@ -166,7 +170,7 @@ func TestMQTTAction(t *testing.T) {
 	good := f.binding("mqtt.publish", "tcp://"+service.Addr)
 	good.Resource = b.Resource
 	f.c.Post("/connectors", f.proof(good)).Want(201)
-	f.assertReceipt(good, f.invoke(good, "ack-confirmed", in), "acknowledged")
+	f.acknowledge(good, "ack-confirmed", in, workflow)
 	assertMQTT()
 	_ = sub.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	if _, _, err := mqttRead(reader); err == nil || dials.Load() != 1 {
@@ -174,7 +178,9 @@ func TestMQTTAction(t *testing.T) {
 	}
 }
 
-func TestAMQPAction(t *testing.T) {
+func TestAMQPAction(t *testing.T) { amqpAction(t, false) }
+
+func amqpAction(t *testing.T, workflow bool) {
 	f := connectorTest(t)
 	const user, password = "fixture", "amqp-test-password"
 	service := testfixture.Start(t, "5672", []string{"--env", "RABBITMQ_DEFAULT_USER=" + user,
@@ -205,7 +211,7 @@ func TestAMQPAction(t *testing.T) {
 	f.c.Post("/connectors", f.proof(b)).Want(201)
 	in := api.ConnectorInput{Payload: textValue("AMQP fixture payload")}
 	f.deniedInOtherWorkspace(b, in)
-	f.assertReceipt(b, f.invoke(b, "confirm", in), "acknowledged")
+	f.acknowledge(b, "confirm", in, workflow)
 	consume := func() {
 		t.Helper()
 		message, ok, err := ch.Get("inspection", true)
@@ -257,7 +263,9 @@ func TestAMQPAction(t *testing.T) {
 	}
 }
 
-func TestKafkaAction(t *testing.T) {
+func TestKafkaAction(t *testing.T) { kafkaAction(t, false) }
+
+func kafkaAction(t *testing.T, workflow bool) {
 	f := connectorTest(t)
 	listener := testfixture.Listen(t)
 	advertised := listener.Addr().String()
@@ -311,7 +319,7 @@ func TestKafkaAction(t *testing.T) {
 	f.c.Post("/connectors", f.proof(b)).Want(201)
 	in := api.ConnectorInput{Key: textValue("fixture-key"), Payload: textValue("fixture-record")}
 	f.deniedInOtherWorkspace(b, in)
-	f.assertReceipt(b, f.invoke(b, "ack", in), "acknowledged")
+	f.acknowledge(b, "ack", in, workflow)
 	lost := api.ConnectorInput{Key: textValue("held-key"), Payload: textValue("held-record")}
 	f.assertReceipt(b, f.invoke(b, "lost", lost), "held")
 	f.invoke(b, "lost", lost).Want(200)

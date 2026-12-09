@@ -162,7 +162,7 @@ func (s *Server) splitSensitiveTestHeaders(ctx context.Context, ws string, t *ap
 	return sensitive, nil
 }
 
-func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.TestCase) error {
+func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.TestCase, revision *string) error {
 	masked := false
 	for _, h := range tc.Request.Headers {
 		if h.Sensitive {
@@ -173,7 +173,7 @@ func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.Tes
 	if !masked {
 		return nil
 	}
-	real, err := s.store.TestCaseSensitiveHeaders(ctx, ws, tc.ID)
+	real, err := s.store.TestCaseSensitiveHeadersAt(ctx, ws, tc.ID, revision)
 	if err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.Tes
 }
 
 func (s *Server) lastTestRun(ctx context.Context, ws string, t *api.TestCase, includeProtected bool) (protected bool, err error) {
-	last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID}, includeProtected)
+	last, err := s.store.LastTestRuns(ctx, ws, []string{t.ID}, includeProtected, mustPrincipal(ctx).HasScope("mocks:read"))
 	if err != nil {
 		return false, err
 	}
@@ -236,6 +236,9 @@ func (s *Server) readTestRun(ctx context.Context, id string) (*api.TestRun, erro
 	if err != nil {
 		return nil, err
 	}
+	if r.SuiteFixture && !p.HasScope("mocks:read") {
+		return nil, errForbidden("Fixture observations require mocks:read.")
+	}
 	if !r.Shared && r.TestCaseID != nil {
 		tc, err := s.store.GetTestCase(ctx, p.WorkspaceID, *r.TestCaseID)
 		if err != nil {
@@ -258,7 +261,7 @@ func (s *Server) authorizeTestResults(ctx context.Context, runIDs, originalIDs [
 	if err := s.checkDispatchAuthority(ctx); err != nil {
 		return err
 	}
-	visible, err := s.store.TestResultsVisible(ctx, mustPrincipal(ctx).WorkspaceID, runIDs, originalIDs)
+	visible, err := s.store.TestResultsVisible(ctx, mustPrincipal(ctx).WorkspaceID, runIDs, originalIDs, mustPrincipal(ctx).HasScope("mocks:read"))
 	if err != nil {
 		return s.mapStoreErr(err, "The test results")
 	}
@@ -342,6 +345,17 @@ type executedTestCase struct {
 }
 
 func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string, triggerWorkflow bool) (*executedTestCase, error) {
+	return s.runTestCaseWithFixture(ctx, p, tc, secret, key, triggerWorkflow, testRunFixture{})
+}
+
+type testRunFixture struct {
+	Token          string
+	PositiveProof  bool
+	HeaderRevision string
+	MatrixID       string
+}
+
+func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string, triggerWorkflow bool, fixture testRunFixture) (*executedTestCase, error) {
 	ws := p.WorkspaceID
 	run := &api.TestRun{TestCaseID: &tc.ID, TestName: tc.Name, Runner: "server", ActorLabel: p.Label(), Results: []api.AssertionResult{}}
 	start := time.Now()
@@ -360,6 +374,16 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		return &executedTestCase{recovery: &api.TestRunRecovery{TestCaseID: tc.ID, ReceiverOperation: *op}}, nil
 	}
 	identity := synchronousStart(p, key, "tests:write", tc.ID, false)
+	var headerRevision *string
+	if fixture.PositiveProof {
+		headerRevision = &fixture.HeaderRevision
+		identity.Prepare = func(ctx context.Context, operation string) (context.Context, error) {
+			if err := s.checkDispatchAuthority(ctx); err != nil {
+				return ctx, err
+			}
+			return ctx, s.store.BindMatrixReceiver(ctx, ws, fixture.MatrixID, operation)
+		}
+	}
 	if key != "" || tc.Target.Type == "destination" {
 		prior, err := s.store.LookupSynchronousStart(ctx, identity.StartIdentity)
 		if err != nil {
@@ -380,7 +404,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		if !run.ResponseProtected {
 			run.DurationMs = int(time.Since(start).Milliseconds())
 		}
-		saved, err := s.store.InsertTestRun(ctx, ws, run, policy)
+		saved, err := s.store.InsertTestRunWithFixture(ctx, ws, run, policy, fixture.Token != "")
 		if err != nil {
 			return nil, s.mapStoreErr(err, "The test run")
 		}
@@ -418,7 +442,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		} else {
 			tc.Request.Body = string(body)
 		}
-	} else if err := s.openTestCaseHeaders(ctx, ws, tc); err != nil {
+	} else if err := s.openTestCaseHeaders(ctx, ws, tc, headerRevision); err != nil {
 		run.Status, run.Error = "error", "the stored credential headers could not be read"
 		return save()
 	}
@@ -435,14 +459,14 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 	send := api.SendInput{TriggerWorkflow: triggerWorkflow, Method: tc.Request.Method, Path: tc.Request.Path, Query: tc.Request.Query, Headers: tc.Request.Headers,
 		Body: tc.Request.Body, BodyEncoding: tc.Request.BodyEncoding, Signing: signing}
 
-	var authorizeDispatch func() error
+	var authorizeDispatch func(context.Context) error
 	if _, bound := approvalBudget(ctx); bound || ctx.Value(recheckKey) != nil || policy != nil {
-		authorizeDispatch = func() error {
-			if err := s.checkDispatchAuthority(ctx); err != nil {
+		authorizeDispatch = func(dispatchCtx context.Context) error {
+			if err := s.checkDispatchAuthority(dispatchCtx); err != nil {
 				return err
 			}
 			if policy != nil {
-				live, err := s.store.CaptureRunPolicy(ctx, ws, tc)
+				live, err := s.store.CaptureRunPolicy(dispatchCtx, ws, tc)
 				if err != nil {
 					return s.mapStoreErr(err, "The capture policy")
 				}
@@ -481,6 +505,10 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 			HasEvent: res.EventID != "", Verification: res.Verification, SchemaStatus: res.SchemaStatus, Deliveries: res.RouteCount}
 		obs.DurationMs = int(time.Since(start).Milliseconds()) + res.DelayMs
 		eventID = res.EventID
+		if fixture.PositiveProof && storedHeaders {
+			run.ResponseProtected = true
+			fail("This request used protected credentials. Receiver output and assertions are withheld.")
+		}
 	case "mock":
 		m, err := s.store.GetMock(ctx, ws, tc.Target.ID)
 		if err != nil {
@@ -489,14 +517,33 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		}
 		run.TargetLabel = "mock " + m.Name
 		send.Signing = nil
+		if fixture.Token != "" {
+			send.Query = redact.RawQuery(strings.TrimPrefix(send.Query, "?"))
+		}
 		req, err := s.buildSend(ctx, ws, nil, send, "test")
 		if err != nil {
 			fail(err.Error())
 			break
 		}
-		resp, err := s.mocks.ServeAuthorized(ctx, m.Token, req, authorizeDispatch)
+		token := m.Token
+		if fixture.Token != "" {
+			token = fixture.Token
+		}
+		resp, err := s.mocks.ServeAuthorized(ctx, token, req, authorizeDispatch)
 		if err != nil {
 			return nil, err
+		}
+		if fixture.Token != "" {
+			credentials := s.cfg.DataCredentials()
+			protected := credentials.ContainsOutputCredential(string(resp.Body))
+			for name, value := range resp.Headers {
+				protected = protected || sensitiveTestHeader(api.Redaction{}, name) || credentials.ContainsOutputCredential(value)
+			}
+			if protected {
+				run.ResponseProtected = true
+				fail("The fixture output is protected.")
+				break
+			}
 		}
 		if resp.Fault != "" {
 			fail("the mock simulated a transport fault (" + resp.Fault + ")")
@@ -506,7 +553,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		obs.DurationMs = int(time.Since(start).Milliseconds()) + int(resp.Delay.Milliseconds())
 		eventID = resp.EventID
 	case "destination":
-		d, destAuth, err := s.store.DestinationForDispatch(ctx, ws, tc.Target.ID, s.requireVerified())
+		d, destAuth, err := s.store.DestinationForDispatch(ctx, ws, tc.Target.ID, s.requireVerified() || fixture.PositiveProof)
 		if err != nil {
 			fail("the target destination no longer exists")
 			break
@@ -540,7 +587,7 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 		}
 		// All URL, credential and request bytes are now pinned in memory.
 		if authorizeDispatch != nil {
-			if err := authorizeDispatch(); err != nil {
+			if err := authorizeDispatch(ctx); err != nil {
 				return nil, err
 			}
 		}
@@ -652,6 +699,7 @@ var signatureHeaders = map[string]bool{
 func (s *Server) registerTests() {
 	const tag = "Testing"
 	read, write := perm(api.RoleViewer, "tests:read"), perm(api.RoleMember, "tests:write")
+	s.registerTestMatrices(read, write)
 
 	reg(s, http.MethodGet, "/templates", "list-templates", tag, "List sample webhook payloads", read,
 		func(ctx context.Context, _ *struct{}) (*Out[[]api.Template], error) {
@@ -753,7 +801,7 @@ func (s *Server) registerTests() {
 			for i, t := range pg.Items {
 				caseIDs[i] = t.ID
 			}
-			last, err := s.store.LastTestRuns(ctx, ws, caseIDs, false)
+			last, err := s.store.LastTestRuns(ctx, ws, caseIDs, false, mustPrincipal(ctx).HasScope("mocks:read"))
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test runs")
 			}
@@ -826,7 +874,7 @@ func (s *Server) registerTests() {
 				if err := s.checkTestSource(ctx, t, protectedRun || protectedTestInput(t)); err != nil {
 					return nil, err
 				}
-				if err := s.openTestCaseHeaders(ctx, ws, t); err != nil {
+				if err := s.openTestCaseHeaders(ctx, ws, t, nil); err != nil {
 					return nil, s.mapStoreErr(err, "The stored credential headers")
 				}
 				if err := s.audit(ctx, "test_case.reveal", "test_case", t.ID, nil); err != nil {
@@ -1237,7 +1285,7 @@ func (s *Server) registerTests() {
 					return nil, err
 				}
 			}
-			pg, err := s.store.ListTestRuns(ctx, ws, in.TestCaseID, in.Status, in.params(), in.Reveal)
+			pg, err := s.store.ListTestRuns(ctx, ws, in.TestCaseID, in.Status, in.params(), in.Reveal, mustPrincipal(ctx).HasScope("mocks:read"))
 			if err != nil {
 				return nil, s.mapStoreErr(err, "test runs")
 			}

@@ -67,7 +67,14 @@ func GatewayKey(ctx context.Context, expression string, in *rules.Input) (string
 	}
 	value, err := compiled.Eval(ctx, in.Vars())
 	key, ok := value.(string)
-	if err != nil || !ok || key == "" || len(key) > 256 {
+	if err != nil || !ok {
+		return "", false
+	}
+	return GatewayKeyDigest(key)
+}
+
+func GatewayKeyDigest(key string) (string, bool) {
+	if key == "" || len(key) > 256 {
 		return "", false
 	}
 	digest := sha256.Sum256([]byte(key))

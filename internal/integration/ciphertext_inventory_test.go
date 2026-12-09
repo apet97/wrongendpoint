@@ -96,7 +96,7 @@ func observedCiphertextBindings(t *testing.T, f *fixture, binaryFields []string)
 		aad    string
 	}{
 		{"internal/store.RotatePublisherKey", st.Box, "publisher-key:" + ws + ":" + issue.Key.ID},
-		{"internal/store.Publish", st.Box, "publication:" + ws + ":" + publication},
+		{"internal/store.publishForActor", st.Box, "publication:" + ws + ":" + publication},
 		{"internal/store.sealProxyEvidence", st.Box, "proxy-evidence:" + ws + ":" + proxyOperation(proxyResponse)},
 		{"internal/store.SaveClientResult", st.Box, "client_result:" + ws + ":" + run},
 		{"internal/store.PinRenderedTransform", st.Box, "rendered_transform:" + ws + ":" + legacyDelivery},

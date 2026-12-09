@@ -10,6 +10,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
 )
@@ -17,6 +18,7 @@ import (
 func formatRevision(revision int64) string { return strconv.FormatInt(revision, 10) }
 
 type workflowRunRow struct {
+	ProtectedConnectorResult bool
 	api.WorkflowRun
 	ActorKind, ActorID, ActorUserID     string
 	Depth, Remaining, RemainingChildren int
@@ -26,7 +28,7 @@ type workflowRunRow struct {
 	Generation                          string
 }
 
-const workflowPrivateCols = workflowRunCols + `,depth,input,actor_kind,actor_id,actor_user_id,cancel_requested,expires_at,remaining,remaining_children,generation`
+const workflowPrivateCols = workflowRunCols + `,depth,input,actor_kind,actor_id,actor_user_id,cancel_requested,expires_at,remaining,remaining_children,generation,protected_connector_result`
 
 func (r *workflowRunRow) actor() WorkflowActor {
 	return WorkflowActor{Kind: r.ActorKind, ID: r.ActorID, UserID: r.ActorUserID}
@@ -60,7 +62,7 @@ func (s *Store) AdvanceWorkflows(ctx context.Context) error {
 	for _, owner := range rows {
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := s.Tx(attempt, func(tx pgx.Tx) error {
-			ctx := attempt
+			ctx := context.WithValue(attempt, editTxKey{}, tx)
 			if err := s.checkExecution(ctx, tx); err != nil {
 				return err
 			}
@@ -121,7 +123,7 @@ func (s *Store) advanceWorkflow(ctx context.Context, tx pgx.Tx, ws string, root,
 	if err != nil {
 		return err
 	}
-	steps, err := queryAll[api.WorkflowStepRun](ctx, tx, `SELECT DISTINCT ON (step_id) step_id,iteration,status,ready_at,delivery_id,child_id
+	steps, err := queryAll[api.WorkflowStepRun](ctx, tx, `SELECT DISTINCT ON (step_id) step_id,iteration,status,ready_at,delivery_id,child_id,publication_id
 		FROM workflow_steps WHERE workspace_id=$1 AND run_id=$2 ORDER BY step_id,iteration DESC`, ws, run.ID)
 	if err != nil {
 		return err
@@ -141,7 +143,7 @@ func (s *Store) advanceWorkflow(ctx context.Context, tx pgx.Tx, ws string, root,
 		}
 		if stop == "" {
 			switch step.Status {
-			case "failed", "destination_unavailable":
+			case "failed", "destination_unavailable", "action_denied":
 				stop = "failed"
 			case "cancelled":
 				stop = "cancelled"
@@ -156,7 +158,7 @@ func (s *Store) advanceWorkflow(ctx context.Context, tx pgx.Tx, ws string, root,
 		status := step.Status
 		switch status {
 		case "running":
-			settled, err := settleWorkflowStep(ctx, tx, ws, run.ID, spec, step, stop)
+			settled, err := s.settleWorkflowStep(ctx, tx, ws, root, run.ID, spec, step, stop)
 			if err != nil {
 				return err
 			}
@@ -166,8 +168,11 @@ func (s *Store) advanceWorkflow(ctx context.Context, tx pgx.Tx, ws string, root,
 			if settled {
 				return tickWorkflow(ctx, tx, ws, run.ID, "running", now)
 			}
-		case "succeeded", "skipped", "failed", "cancelled", "held", "evidence_unavailable", "destination_unavailable":
+		case "succeeded", "skipped", "failed", "cancelled", "held", "evidence_unavailable", "destination_unavailable", "action_denied":
 		default:
+			if stop == "held" {
+				continue
+			}
 			if stop != "" {
 				if err := putWorkflowStep(ctx, tx, ws, run.ID, spec.ID, max(1, step.Iteration), "cancelled", nil, nil, nil); err != nil {
 					return err
@@ -232,7 +237,7 @@ func tickWorkflow(ctx context.Context, q DBTX, ws, id, status string, at time.Ti
 }
 
 func finishWorkflow(ctx context.Context, q DBTX, ws, id, status string) error {
-	_, err := q.Exec(ctx, `UPDATE workflow_runs SET status=$3,completed_at=CASE WHEN $3<>'held' THEN clock_timestamp() END,input=NULL
+	_, err := q.Exec(ctx, `UPDATE workflow_runs SET status=$3,completed_at=CASE WHEN $3<>'held' THEN clock_timestamp() END,input=CASE WHEN $3='held' THEN input END
 		WHERE workspace_id=$1 AND id=$2`, ws, id, status)
 	return err
 }
@@ -245,12 +250,45 @@ func putWorkflowStep(ctx context.Context, q DBTX, ws, run, step string, iteratio
 	return err
 }
 
-func settleWorkflowStep(ctx context.Context, q DBTX, ws, run string, spec api.WorkflowStep, step api.WorkflowStepRun, stop string) (bool, error) {
-	var status string
+func (s *Store) settleWorkflowStep(ctx context.Context, q DBTX, ws string, root *workflowRunRow, run string, spec api.WorkflowStep, step api.WorkflowStepRun, stop string) (bool, error) {
+	if step.PublicationID != nil {
+		return settleWorkflowPublication(ctx, q, ws, run, step, stop)
+	}
+	var status, errorKind string
 	var err error
 	switch {
 	case step.DeliveryID != nil:
-		err = q.QueryRow(ctx, "SELECT status FROM deliveries WHERE workspace_id=$1 AND id=$2", ws, *step.DeliveryID).Scan(&status)
+		err = q.QueryRow(ctx, "SELECT status,coalesce(last_error_kind,'') FROM deliveries WHERE workspace_id=$1 AND id=$2", ws, *step.DeliveryID).Scan(&status, &errorKind)
+		if err == nil && spec.Connector != nil && status != "pending" && status != "running" && status != "held" {
+			var bindingID string
+			var version int
+			var protected, authorized, transmitted bool
+			err = q.QueryRow(ctx, `SELECT d.connector_id,d.destination_version,b.document ? 'secret_id',d.workflow_result_authorized,
+				EXISTS(SELECT FROM delivery_attempts a WHERE a.workspace_id=d.workspace_id AND a.delivery_id=d.id AND a.transmission_reserved_at IS NOT NULL)
+				FROM deliveries d JOIN connector_bindings b ON (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
+				WHERE (d.workspace_id,d.id)=($1,$2)`, ws, *step.DeliveryID).Scan(&bindingID, &version, &protected, &authorized, &transmitted)
+			if err == nil && protected && transmitted {
+				var granted bool
+				granted, err = workflowActorCurrent(ctx, q, ws, root.actor(), true, "receiver-results:reveal")
+				if !granted || !authorized {
+					status = "evidence_unavailable"
+				}
+			}
+			if err == nil && status == "succeeded" {
+				switch {
+				case !transmitted || bindingID != spec.Connector.BindingID || version != spec.Connector.Version:
+					status = "evidence_unavailable"
+				default:
+					err = s.workflowConnectorProgressAuthority(ctx, q, ws, root.actor(), *spec.Connector)
+					if errors.Is(err, ErrConnectorBinding) || errors.Is(err, ErrExecutionApproval) {
+						status, err = "action_denied", nil
+					}
+				}
+			}
+		}
+		if errorKind == "action_denied" && stop != "cancelled" {
+			status = "action_denied"
+		}
 	case step.ChildID != nil:
 		err = q.QueryRow(ctx, "SELECT status FROM workflow_runs WHERE workspace_id=$1 AND id=$2", ws, *step.ChildID).Scan(&status)
 	default:
@@ -279,7 +317,7 @@ func settleWorkflowStep(ctx context.Context, q DBTX, ws, run string, spec api.Wo
 		status = "cancelled"
 	case "running", "waiting":
 		return false, nil
-	case "succeeded", "held", "cancelled", "evidence_unavailable":
+	case "succeeded", "held", "cancelled", "evidence_unavailable", "action_denied":
 	default:
 		status = "failed"
 	}
@@ -356,10 +394,30 @@ func (s *Store) startWorkflowStep(ctx context.Context, q DBTX, ws string, root, 
 		if err != nil {
 			return err
 		}
+		contentType := ""
+		if spec.Mapping != nil {
+			mapped, err := s.workflowMapping(ctx, q, ws, root, *spec.Mapping)
+			switch {
+			case errors.Is(err, ErrExecutionApproval):
+				return record("destination_unavailable", nil, nil, nil)
+			case errors.Is(err, ErrNotFound):
+				return record("evidence_unavailable", nil, nil, nil)
+			case err != nil:
+				return record("failed", nil, nil, nil)
+			}
+			b, contentType = []byte(mapped.Output), mapped.ContentType()
+		}
 		if err := s.insertAutomationDelivery(ctx, q, ws, id, spec.DestinationID, spec.DestinationRev, "workflow", 3, now, minTime(root.ExpiresAt, now.Add(time.Hour)), b); err != nil {
 			return err
 		}
+		if contentType != "" {
+			if _, err := q.Exec(ctx, "UPDATE deliveries SET automation_content_type=$3 WHERE workspace_id=$1 AND id=$2", ws, id, contentType); err != nil {
+				return err
+			}
+		}
 		return record("running", nil, &id, nil)
+	case "connector", "publish":
+		return s.startWorkflowAction(ctx, q, ws, root, run, spec, now)
 	case "subflow":
 		if root.RemainingChildren == 0 || run.Depth >= 4 {
 			return record("failed", nil, nil, nil)
@@ -384,6 +442,12 @@ func (s *Store) workflowRootAuthority(ctx context.Context, q DBTX, ws string, ro
 	if err != nil || !ok {
 		return ok, err
 	}
+	if root.ProtectedConnectorResult {
+		ok, err = workflowActorCurrent(ctx, q, ws, root.actor(), true, "receiver-results:reveal")
+		if err != nil || !ok {
+			return ok, err
+		}
+	}
 	switch root.Source {
 	case "capture":
 		return workflowCaptureCurrent(ctx, q, ws, root.ID)
@@ -400,7 +464,8 @@ func (s *Store) workflowRootAuthority(ctx context.Context, q DBTX, ws string, ro
 func (s *Store) workflowDeliveryAuthority(ctx context.Context, q DBTX, c *ClaimedDelivery, charge bool) error {
 	root, err := queryOne[workflowRunRow](ctx, q, `SELECT `+workflowPrivateCols+` FROM workflow_runs
 		WHERE workspace_id=$1 AND id=(SELECT r.root_id FROM workflow_steps st JOIN workflow_runs r ON (r.workspace_id,r.id)=(st.workspace_id,st.run_id)
-			WHERE st.workspace_id=$1 AND st.delivery_id=$2 AND st.status='running' AND r.status='running')
+			WHERE st.workspace_id=$1 AND (st.delivery_id=$2 OR st.publication_id=(SELECT publication_id FROM deliveries WHERE workspace_id=$1 AND id=$2))
+			  AND st.status='running' AND r.status='running' AND NOT r.cancel_requested)
 		AND NOT cancel_requested AND status='running' AND expires_at>clock_timestamp() FOR UPDATE`, c.WorkspaceID, c.ID)
 	if errors.Is(err, ErrNotFound) {
 		return ErrExecutionApproval
@@ -415,14 +480,43 @@ func (s *Store) workflowDeliveryAuthority(ctx context.Context, q DBTX, c *Claime
 	if !ok {
 		return ErrExecutionApproval
 	}
+	if c.AutomationContentType != "" || c.ConnectorID != "" || c.Trigger == "publish" {
+		if err := workflowMappingAuthority(ctx, q, c.WorkspaceID, root); err != nil {
+			return err
+		}
+	}
+	protectedConnector := false
+	if c.ConnectorID != "" {
+		b, err := s.connectorBindingForDispatch(ctx, c.WorkspaceID, c.ConnectorID)
+		if err != nil {
+			return err
+		}
+		if err := workflowConnectorAuthority(ctx, q, c.WorkspaceID, root.actor(), b); err != nil {
+			return err
+		}
+		if err := workflowConnectorResultAuthority(ctx, q, c.WorkspaceID, root.actor(), b); err != nil {
+			return err
+		}
+		protectedConnector = b.SecretID != ""
+	}
+	if c.Trigger == "publish" {
+		ok, err := workflowActorCurrent(ctx, q, c.WorkspaceID, root.actor(), root.Source == "capture", "publishing:read", "publishing:send")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrExecutionApproval
+		}
+	}
 	if err := requireWorkflowApprovals(ctx, q, c, root); err != nil {
 		return err
 	}
 	if !charge {
 		return nil
 	}
-	tag, err := q.Exec(ctx, `UPDATE workflow_runs r SET remaining=r.remaining-1,spent=r.spent+1 FROM workspaces w
-		WHERE (r.workspace_id,r.id)=($1,$2) AND w.id=r.workspace_id AND r.remaining>0 AND r.spent<w.outbound_root_limit`, c.WorkspaceID, root.ID)
+	tag, err := q.Exec(ctx, `UPDATE workflow_runs r SET remaining=r.remaining-1,spent=r.spent+1,
+        protected_connector_result=protected_connector_result OR $3 FROM workspaces w
+        WHERE (r.workspace_id,r.id)=($1,$2) AND w.id=r.workspace_id AND r.remaining>0 AND r.spent<w.outbound_root_limit`, c.WorkspaceID, root.ID, protectedConnector)
 	if err != nil {
 		return err
 	}
@@ -435,7 +529,7 @@ func (s *Store) workflowDeliveryAuthority(ctx context.Context, q DBTX, c *Claime
 		}
 	}
 	return s.InsertAudit(ctx, q, AuditRecord{WorkspaceID: c.WorkspaceID, ActorType: root.ActorKind, ActorID: root.ActorID,
-		Action: "workflow.dispatch", TargetType: "workflow_run", TargetID: root.ID, Detail: map[string]any{"delivery_id": c.ID, "attempt": c.Attempt}})
+		Action: "workflow.dispatch", TargetType: "workflow_run", TargetID: root.ID, Detail: map[string]any{"delivery_id": c.ID, "attempt": c.Attempt, "connector_result_authorized": c.ConnectorID != ""}})
 }
 
 // A subflow enters with the launch step's prerequisites. Its completion
@@ -445,7 +539,7 @@ func (s *Store) workflowDeliveryAuthority(ctx context.Context, q DBTX, c *Claime
 func requireWorkflowApprovals(ctx context.Context, q DBTX, c *ClaimedDelivery, root *workflowRunRow) error {
 	var invalid bool
 	err := q.QueryRow(ctx, `WITH RECURSIVE required(run_id,step_id) AS (
-		SELECT st.run_id,st.step_id FROM workflow_steps st WHERE st.workspace_id=$1 AND st.delivery_id=$2
+		SELECT st.run_id,st.step_id FROM workflow_steps st WHERE st.workspace_id=$1 AND (st.delivery_id=$2 OR st.publication_id=(SELECT publication_id FROM deliveries WHERE workspace_id=$1 AND id=$2))
 		UNION
 		SELECT edge.run_id,edge.step_id FROM required d
 		JOIN workflow_runs r ON (r.workspace_id,r.id)=($1,d.run_id)
@@ -504,4 +598,42 @@ func chargeCaptureWorkflowRoot(ctx context.Context, q DBTX, ws, event string) er
 		return ErrRootBudget
 	}
 	return err
+}
+
+func workflowMappingAuthority(ctx context.Context, q DBTX, ws string, root *workflowRunRow) error {
+	scopes := []string{"routes:read"}
+	if root.EventID != nil {
+		scopes = append(scopes, "events:read")
+	}
+	ok, err := workflowActorCurrent(ctx, q, ws, root.actor(), root.Source == "capture", scopes...)
+	if err == nil && !ok {
+		return ErrExecutionApproval
+	}
+	return err
+}
+
+func (s *Store) workflowMapping(ctx context.Context, q DBTX, ws string, root *workflowRunRow, ref api.MappingReference) (schema.MappingResult, error) {
+	if err := workflowMappingAuthority(ctx, q, ws, root); err != nil {
+		return schema.MappingResult{}, err
+	}
+	if root.EventID != nil {
+		ev, err := s.GetEvent(ctx, ws, *root.EventID)
+		if err != nil {
+			return schema.MappingResult{}, err
+		}
+		input, pins := CaptureMappingInput(ev, &ev.Redaction)
+		return s.EvaluateMapping(ctx, ws, ref, input.Body, input.Vars(), pins, false)
+	}
+	var expired bool
+	if err := q.QueryRow(ctx, "SELECT $1::timestamptz+interval '24 hours'<=clock_timestamp()", root.CreatedAt).Scan(&expired); err != nil {
+		return schema.MappingResult{}, err
+	}
+	if expired {
+		return schema.MappingResult{}, ErrNotFound
+	}
+	data := root.Input
+	if len(data) == 0 {
+		data = json.RawMessage("{}")
+	}
+	return s.EvaluateMapping(ctx, ws, ref, data, nil, schema.PinnedInputs{}, false)
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ingest"
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -381,6 +382,12 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 		}
 		request.PermitPeer = func(peer netip.AddrPort) bool { return s.applicationTargetAllowed(u, peer.Addr()) }
 	}
+	start.UsesMapping = options.Mutate && route.Mapping != nil
+	if start.UsesMapping {
+		if err := requireMappingGrant(mustPrincipal(ctx)); err != nil {
+			return delivery.ReceiverResult{}, evidence, err
+		}
+	}
 	start.ProxyWire = &request
 	start.Prepare = func(txCtx context.Context, id string) (context.Context, error) {
 		current, err := s.store.ProxyRoute(txCtx, ws, route.ID, true)
@@ -403,6 +410,22 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 			for _, name := range slices.Sorted(maps.Keys(route.RequestHeaders)) {
 				evidence.RequestHeaders = slices.DeleteFunc(evidence.RequestHeaders, func(h api.Header) bool { return strings.EqualFold(h.Name, name) })
 				evidence.RequestHeaders = append(evidence.RequestHeaders, api.Header{Name: name, Value: route.RequestHeaders[name]})
+			}
+		}
+		if start.UsesMapping {
+			mapped, err := s.store.EvaluateMapping(txCtx, ws, *current.Mapping, input.RequestBody, nil, schema.PinnedInputs{}, false)
+			if err != nil || len(mapped.Output) > proxyMaxBody {
+				return txCtx, errInvalid("body", "The pinned mapping could not process the proxy body within its limit.")
+			}
+			mutation := &rules.OutRequest{}
+			for _, h := range evidence.RequestHeaders {
+				mutation.Headers = append(mutation.Headers, [2]string{h.Name, h.Value})
+			}
+			delivery.ApplyMappedBody(mutation, mapped)
+			evidence.RequestBody = mutation.Body
+			evidence.RequestHeaders = make([]api.Header, 0, len(mutation.Headers))
+			for _, h := range mutation.Headers {
+				evidence.RequestHeaders = append(evidence.RequestHeaders, api.Header{Name: h[0], Value: h[1]})
 			}
 		}
 		if credentials.ContainsOutputCredential(string(evidence.RequestBody)) || credentials.ContainsOutputCredential(d.URL) {

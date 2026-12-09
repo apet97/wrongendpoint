@@ -271,11 +271,11 @@ func (s *Service) Capture(ctx context.Context, token string, req *Request) Resul
 
 // CaptureAuthorized loads a fresh configuration before the final approval
 // check. The capture uses that same configuration after authorization.
-func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Request, authorize func() error) (Result, error) {
+func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Request, authorize func(context.Context) error) (Result, error) {
 	start := time.Now()
 	c, loadErr := s.config(ctx, token, authorize != nil)
 	if authorize != nil {
-		if err := authorize(); err != nil {
+		if err := authorize(ctx); err != nil {
 			return Result{}, err
 		}
 	}
@@ -522,6 +522,12 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 			var gateway *store.GatewayAdmission
 			if r.Gateway.Active() {
 				key, keyOK := store.GatewayKey(ctx, r.Gateway.Key, input)
+				if ref := r.Gateway.GroupMapping; ref != nil {
+					projected, pins := store.CaptureMappingInput(ev, &verification.Redaction)
+					mapped, err := s.store.EvaluateMapping(ctx, ev.WorkspaceID, *ref, projected.Body, projected.Vars(), pins, false)
+					key, keyOK = store.GatewayKeyDigest(mapped.GroupingKey)
+					keyOK = keyOK && err == nil
+				}
 				dedup, dedupOK := store.GatewayKey(ctx, r.Gateway.DedupKey, input)
 				gateway = &store.GatewayAdmission{
 					Policy: r.Gateway, Revision: r.Revision, Key: key, DedupKey: dedup, InvalidKey: !keyOK || !dedupOK,

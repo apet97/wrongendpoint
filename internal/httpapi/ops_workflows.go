@@ -126,7 +126,39 @@ func (s *Server) registerWorkflows() {
 		if err := workflow.Validate(b); err != nil {
 			return nil, errInvalid("steps", err.Error())
 		}
-		row, err := s.store.SaveWorkflow(ctx, p.WorkspaceID, id, revision, b)
+		for _, step := range b.Steps {
+			if step.Mapping != nil {
+				profile, err := s.bindMapping(ctx, *step.Mapping)
+				if err != nil {
+					return nil, err
+				}
+				if (step.Connector != nil || step.Publication != nil) && profile.Definition.OutputFormat != "json" {
+					return nil, errInvalid("mapping", "Connector and publication mappings must output JSON.")
+				}
+			}
+			if action := step.Connector; action != nil {
+				d, ok := s.connectorDriver(action.Action)
+				if !ok || action.Version != d.Version {
+					return nil, errInvalid("connector", "Select a supported action version.")
+				}
+				if !connectorMayInvoke(p, d) {
+					return nil, errForbidden("This action requires connector invocation authority.")
+				}
+				b, err := s.connectorReadBinding(ctx, action.BindingID)
+				if err != nil {
+					return nil, err
+				}
+				if b.Action != action.Action || b.Version != action.Version || b.RevokedAt != nil {
+					return nil, errInvalid("connector", "Select an active binding for this action version.")
+				}
+			}
+			if step.Publication != nil {
+				if err := workflowGrant(p, "publishing:read", "publishing:send"); err != nil {
+					return nil, err
+				}
+			}
+		}
+		row, err := s.store.SaveWorkflow(ctx, p.WorkspaceID, id, revision, b, workflowActor(p))
 		if err != nil {
 			return nil, s.featureError(err, "workflow revision")
 		}
@@ -181,9 +213,15 @@ func (s *Server) registerWorkflows() {
 	}
 	reg(s, http.MethodGet, workflowPath+"/runs", "list-workflow-runs", tag, "List workflow runs", read,
 		func(ctx context.Context, in *runList) (*Out[api.Page[api.WorkflowRun]], error) {
-			rows, err := s.store.WorkflowRuns(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.params())
+			p := mustPrincipal(ctx)
+			rows, protected, err := s.store.WorkflowRuns(ctx, p.WorkspaceID, in.ID, in.params(), p.Allows(perm(api.RoleAdmin, "receiver-results:reveal")))
 			if err != nil {
 				return nil, s.mapStoreErr(err, "workflow runs")
+			}
+			if protected {
+				if err := s.audit(ctx, "workflow.result.read", "workflow", in.ID, nil); err != nil {
+					return nil, err
+				}
 			}
 			return out(rows), nil
 		})
@@ -194,9 +232,14 @@ func (s *Server) registerWorkflows() {
 			if p.Allows(approve) && workflowGrant(p) == nil {
 				reviewer = workflowActor(p)
 			}
-			row, err := s.store.WorkflowRun(ctx, p.WorkspaceID, in.ID, reviewer)
+			row, protected, err := s.store.WorkflowRun(ctx, p.WorkspaceID, in.ID, reviewer, p.Allows(perm(api.RoleAdmin, "receiver-results:reveal")))
 			if err != nil {
 				return nil, s.mapStoreErr(err, "workflow run")
+			}
+			if protected {
+				if err := s.audit(ctx, "workflow.result.read", "workflow_run", in.ID, nil); err != nil {
+					return nil, err
+				}
 			}
 			return out(*row), nil
 		})

@@ -51,6 +51,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 	testID := a.Post("/test-cases", map[string]any{"name": "A test", "target": map[string]any{"type": "endpoint", "id": epID},
 		"request": map[string]any{"method": "POST", "body": "{}"}, "assertions": []map[string]any{{"type": "status", "value": "200"}}}).Want(201).Str("id")
 	runID := a.Post("/test-cases/"+testID+"/run", map[string]any{}).Want(200).Str("id")
+	suiteDef := api.TestSuiteDefinition{Name: marker, Cases: []api.SuiteCase{{Name: "case", TestCaseID: testID}}}
+	suiteID := a.Post("/test-suites", suiteDef).Want(201).Str("id")
+	matrix := suiteRun(t, a, suiteID, 1, ids.New())
 	tokenA := a.Post("/tokens", map[string]any{"name": "A token", "scopes": []string{"*"}}).Want(201)
 	invID := a.Post("/workspace/invitations", map[string]any{"email": "guest@example.com", "role": "member"}).Want(201).Str("id")
 	ownerA := a.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
@@ -237,6 +240,10 @@ func TestWorkspaceIsolation(t *testing.T) {
 			return epID
 		case strings.HasPrefix(path, "/mocks/"):
 			return mockID
+		case strings.HasPrefix(path, "/test-suites/"):
+			return suiteID
+		case strings.HasPrefix(path, "/test-suite-runs/"):
+			return matrix.ID
 		case strings.HasPrefix(path, "/test-cases/"):
 			return testID
 		case strings.HasPrefix(path, "/test-runs/"):
@@ -254,6 +261,10 @@ func TestWorkspaceIsolation(t *testing.T) {
 		return ""
 	}
 	bodies := map[string]any{
+		"revise-test-suite": suiteDef,
+		"run-test-matrix":   map[string]int64{"revision": 1},
+		"approve-suite-snapshot": api.SuiteSnapshotApproval{RunID: matrix.ID, Row: "default", Case: "case",
+			ObservedSHA256: strings.Repeat("0", 64)},
 		"revise-workflow":       api.WorkflowDefinition{Name: "Foreign update", Steps: workflow.Steps},
 		"save-workflow-trigger": api.WorkflowTriggerInput{EndpointID: epID, Enabled: true},
 		"update-schedule":       map[string]bool{"enabled": false},
@@ -298,7 +309,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		}
 		path := param.ReplaceAllStringFunc(op.Path, func(m string) string { return idFor(op.Path, m[1:len(m)-1]) })
 		switch op.ID {
-		case "replace-proxy-route", "delete-proxy-route":
+		case "replace-proxy-route", "delete-proxy-route", "revise-test-suite":
 			path += "?revision=1"
 		case "revise-workflow":
 			path += "?from_revision=1"
@@ -318,7 +329,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 			if op.ID == "test-auth-profile" || op.ID == "run-client-request" || op.ID == "publish-webhook" || op.ID == "start-workflow" || strings.HasPrefix(op.ID, "start-tunnel-") {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-profile-fixture"}
 			}
-			if op.ID == "invoke-connector" {
+			if op.ID == "invoke-connector" || op.ID == "run-test-matrix" {
 				requester.Headers = map[string]string{"Idempotency-Key": "other-workspace-connector"}
 			}
 			resp := requester.Do(op.Method, path, body)
@@ -356,7 +367,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 	b.Post("/endpoints", map[string]any{"name": "x", "project_id": project}).Want(422)
 	b.Post("/signatures", map[string]any{"signing": map[string]any{"provider": "github", "secret": "s"}, "endpoint_id": epID, "body": "x"}).Want(404)
 
-	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases", "/test-runs", "/audit-log?limit=200"} {
+	for _, path := range []string{"/events?q=" + marker, "/events", "/deliveries", "/replays", "/mocks", "/test-cases", "/test-runs", "/test-suites", "/audit-log?limit=200"} {
 		resp := b.Get(path).Want(200)
 		if strings.Contains(string(resp.Raw), marker) || strings.Contains(string(resp.Raw), eventID) || strings.Contains(string(resp.Raw), "A endpoint") {
 			t.Errorf("%s of workspace B contains data of workspace A", path)

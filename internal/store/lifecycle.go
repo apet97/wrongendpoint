@@ -20,25 +20,28 @@ const maintenanceNamespace = `COALESCE(
 )::int`
 
 func (s *Store) WithJanitorLock(ctx context.Context, fn func(ctx context.Context) error) (bool, error) {
-	conn, err := s.Pool.Acquire(ctx)
+	// The advisory lock owns its session for the whole pass. The cleanup
+	// queries and transactions still need the application pool.
+	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
 	if err != nil {
 		return false, err
 	}
-	defer conn.Release()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+	}()
 	var locked bool
 	// Older replicas take this key exclusively. A shared lock preserves
 	// exclusion during an upgrade while allowing independent schemas to proceed.
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock_shared($1)", janitorLockKey).Scan(&locked); err != nil || !locked {
 		return false, err
 	}
-	defer conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock_shared($1)", janitorLockKey) //nolint:errcheck
-	var namespace int32
-	const acquire = `SELECT ns, pg_try_advisory_lock($1, ns)
+	const acquire = `SELECT pg_try_advisory_lock($1, ns)
 		FROM (SELECT ` + maintenanceNamespace + ` AS ns) resource`
-	if err := conn.QueryRow(ctx, acquire, janitorLockClass).Scan(&namespace, &locked); err != nil || !locked {
+	if err := conn.QueryRow(ctx, acquire, janitorLockClass).Scan(&locked); err != nil || !locked {
 		return false, err
 	}
-	defer conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1,$2)", janitorLockClass, namespace) //nolint:errcheck
 	return true, fn(ctx)
 }
 
@@ -241,6 +244,11 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
                 AND NOT EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.execution_approval)=(a.workspace_id,a.id))`)
 			return err
 		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM mock_environments WHERE suite_expires_at<=clock_timestamp()`)
+			return err
+		},
+		func() error { return s.CleanTestMatrices(ctx) },
 		func() error {
 			return run(&c.TestRuns, `DELETE FROM test_runs WHERE created_at < now() - $1::interval`, testRunRetention.String())
 		},

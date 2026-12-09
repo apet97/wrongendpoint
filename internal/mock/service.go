@@ -143,7 +143,7 @@ func (s *Service) Serve(ctx context.Context, token string, req *ingest.Request) 
 }
 
 // ServeAuthorized commits selected scenario state before releasing the reply.
-func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest.Request, authorize func() error) (*Response, error) {
+func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest.Request, authorize func(context.Context) error) (*Response, error) {
 	c, loadErr := s.config(ctx, token)
 	if loadErr != nil {
 		if errors.Is(loadErr, errUnknownMock) {
@@ -186,7 +186,7 @@ func (s *Service) ServeAuthorized(ctx context.Context, token string, req *ingest
 			return errMockSnapshot
 		}
 		if authorize != nil {
-			authorityErr = authorize()
+			authorityErr = authorize(txCtx)
 			if authorityErr != nil {
 				return authorityErr
 			}
