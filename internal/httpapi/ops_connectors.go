@@ -56,6 +56,12 @@ func (s *Server) connectorTargetAllowed(b connectors.Binding, d connectors.Drive
 	if !ok {
 		return false
 	}
+	if targetPort == s.listenerAddr.Port() {
+		listener := s.listenerAddr.Addr()
+		if listener.Unmap().WithZone("") == peer.Unmap() || (listener.IsUnspecified() && outbound.IsLocalPeer(peer)) {
+			return false
+		}
+	}
 	host := outbound.CanonicalHost(u.Hostname())
 	protected := func(origin *url.URL) bool {
 		if origin == nil {
@@ -116,7 +122,7 @@ func (s *Server) registerConnectors() {
 			return out(actions), nil
 		})
 	reg(s, http.MethodGet, "/connectors", "list-connectors", tag, "List connector bindings", read,
-		func(ctx context.Context, _ *struct{}) (*Out[[]api.ConnectorBinding], error) {
+		func(ctx context.Context, in *PageIn) (*Out[api.Page[api.ConnectorBinding]], error) {
 			p := mustPrincipal(ctx)
 			allowed := []string{}
 			for _, d := range s.connectorDrivers {
@@ -124,8 +130,16 @@ func (s *Server) registerConnectors() {
 					allowed = append(allowed, d.ID)
 				}
 			}
-			rows, err := s.store.ListConnectorBindings(ctx, p.WorkspaceID, allowed)
+			rows, err := s.store.ListConnectorBindings(ctx, p.WorkspaceID, allowed, in.params())
 			return out(rows), s.mapStoreErr(err, "connector bindings")
+		})
+	reg(s, http.MethodGet, "/connectors/{id}", "get-connector", tag, "Get a connector binding", read,
+		func(ctx context.Context, in *IDIn) (*Out[api.ConnectorBinding], error) {
+			row, err := s.connectorReadBinding(ctx, in.ID)
+			if err != nil {
+				return nil, err
+			}
+			return out(*row), nil
 		})
 	type enrollment struct {
 		Body struct {

@@ -23,6 +23,8 @@ The active generation is the value of `SELECT coalesce(generation, bootstrap_gen
 
 Each workspace can enroll up to 200 live bindings. Revocation, expiry, and credential or generation changes release capacity. An expired record is eligible for removal 24 hours after its original proof expires, once its invocation receipts have been removed. Revoked proof IDs stay reserved throughout their original validity period.
 
+`GET /api/v1/connectors` lists permitted bindings in descending binding ID order. Pass its `next_cursor` as `cursor` to get the next page. The default page size is 50 and the maximum is 200. Read a retained binding directly at `GET /api/v1/connectors/{id}` and its receipts at `GET /api/v1/connectors/{id}/invocations`.
+
 Member sessions can use approved connectors. Tokens need `connectors:read`, `connectors:invoke`, and the catalog action's protocol scope. Using any credential reference also requires `auth-profiles:use`. Workspace admins need `connectors:manage` and the corresponding action grant to enroll or revoke a binding. Approval-required agent tokens cannot invoke these actions.
 
 Choose an explicit, verified network peer. Stream targets use `tls://hostname:port`. HTTP targets use HTTPS. Cleartext bindings are limited to loopback in explicitly local or trusted policy modes. A deployment still needs to allow the target port, host, and peer through its outbound policy. A TLS server must present a certificate trusted by the installation for the signed hostname. The connector never follows redirects or discovered endpoints.

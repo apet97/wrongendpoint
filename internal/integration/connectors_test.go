@@ -2,9 +2,11 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,17 +31,27 @@ type connectorFixture struct {
 
 func connectorTest(t *testing.T, configure ...func(*testutilConfig)) *connectorFixture {
 	t.Helper()
-	public, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) {
-		c.DestinationAttestationKey = public
+	return connectorTestWithOptions(t, testutil.Options{Config: func(c *testutilConfig) {
 		for _, fn := range configure {
 			fn(c)
 		}
 	}})
-	return &connectorFixture{f, key}
+}
+
+func connectorTestWithOptions(t *testing.T, opts testutil.Options) *connectorFixture {
+	t.Helper()
+	public, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configure := opts.Config
+	opts.Config = func(c *testutilConfig) {
+		c.DestinationAttestationKey = public
+		if configure != nil {
+			configure(c)
+		}
+	}
+	return &connectorFixture{newFixture(t, opts), key}
 }
 
 func (f *connectorFixture) binding(action, target string) connectors.Binding {
@@ -342,6 +354,96 @@ func TestConnectorCatalogProtectedListenerPort(t *testing.T) {
 	if visits.Load() != 0 {
 		t.Fatal("a protected listener received connector traffic")
 	}
+}
+
+func TestConnectorCatalogProtectedBoundListener(t *testing.T) {
+	var logs bytes.Buffer
+	f := connectorTestWithOptions(t, testutil.Options{
+		Log: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Config: func(c *testutilConfig) {
+			c.ListenAddr = "localhost:0"
+		},
+	})
+	b := f.binding("http.post", f.env.BaseURL+"/in/bound-listener-probe")
+	u, err := url.Parse(b.Target)
+	if err != nil || u.Port() == "" || u.Port() == "0" {
+		t.Fatal("expected the kernel-assigned listener port")
+	}
+	u.Host = net.JoinHostPort("localhost", u.Port())
+	b.Target = u.String()
+	f.c.Post("/connectors", f.proof(b)).Want(422)
+
+	// A binding can predate a listener move. Exercise dispatch validation
+	// independently of enrollment by installing the previously approved row.
+	s := f.env.App.Store
+	if err := s.Atomic(t.Context(), func(ctx context.Context) error {
+		_, err := s.CreateConnectorBinding(ctx, b)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.invoke(b, "bound-listener", api.ConnectorInput{Payload: textValue("")}).Want(409)
+	if countRows(f.fixture, `SELECT count(*) FROM deliveries WHERE connector_id=$1`, b.ID) != 0 {
+		t.Fatal("protected listener acquired a transmission")
+	}
+
+	// Positive control demonstrates that this alias reaches the real listener
+	// and records an access observation even when host routing denies it.
+	status, _ := send(t, b.Target, "", nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("listener control returned %d", status)
+	}
+	f.env.Stop()
+	if n := bytes.Count(logs.Bytes(), []byte(`"route":"/in/"`)); n != 1 {
+		t.Fatalf("expected only the control request at the bound listener, got %d", n)
+	}
+}
+
+func TestConnectorCatalogBindingPagination(t *testing.T) {
+	f := connectorTest(t)
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { dropHTTPResponse(t, w) }))
+	defer sink.Close()
+	old := f.binding("http.post", sink.URL)
+	f.c.Post("/connectors", f.proof(old)).Want(201)
+	held := f.invoke(old, "old-held", api.ConnectorInput{Payload: textValue("")})
+	f.assertReceipt(old, held, "held")
+	f.c.Delete("/connectors/" + old.ID).Want(204)
+
+	// Retained bindings are allowed to exceed the live admission limit.
+	sqlExec(f.fixture, `INSERT INTO connector_bindings(id,workspace_id,action,version,name,generation,issuer,document,expires_at,revoked_at)
+		SELECT ('ffffffff-ffff-4fff-8fff-'||lpad(i::text,12,'0'))::uuid,workspace_id,
+			CASE WHEN i=206 THEN 'nats.publish' ELSE action END,version,name,generation,issuer,document,expires_at,now()
+		FROM connector_bindings CROSS JOIN generate_series(1,206) AS i WHERE id=$1`, old.ID)
+	var first api.Page[api.ConnectorBinding]
+	f.c.Get("/connectors").Want(200).JSON(&first)
+	if len(first.Items) != 50 || !first.HasMore || first.NextCursor != first.Items[49].ID {
+		t.Fatal("default connector list must return exactly one bounded page")
+	}
+	token := f.c.Post("/tokens", map[string]any{"name": "HTTP bindings", "scopes": []string{"connectors:read", "connectors:http"}}).Want(201).Str("secret")
+	reader := f.c.WithToken(token)
+	reader.Get("/connectors?limit=200").Want(200).JSON(&first)
+	if len(first.Items) != 200 || !first.HasMore || first.NextCursor != first.Items[199].ID ||
+		first.Items[0].Action != "http.post" || first.Items[0].ID != "ffffffff-ffff-4fff-8fff-000000000205" {
+		t.Fatal("expected the first 200 action-scoped bindings in descending ID order")
+	}
+	var last api.Page[api.ConnectorBinding]
+	reader.Get("/connectors?limit=200&cursor=" + first.NextCursor).Want(200).JSON(&last)
+	if len(last.Items) != 6 || last.HasMore || last.NextCursor != "" ||
+		last.Items[0].ID >= first.NextCursor || last.Items[5].ID != old.ID {
+		t.Fatal("older page must start after the cursor and include the retained binding")
+	}
+	path := "/connectors/" + old.ID
+	var receipts api.Page[api.ConnectorReceipt]
+	reader.Get(invocations(old)).Want(200).JSON(&receipts)
+	if reader.Get(path).Want(200).Str("id") != old.ID || len(receipts.Items) != 1 ||
+		receipts.Items[0].ID != held.Str("id") || receipts.Items[0].Status != "held" {
+		t.Fatal("could not open the older binding and its protected receipt directly")
+	}
+	reader.Get("/connectors/ffffffff-ffff-4fff-8fff-000000000206").Want(404)
+	ws := f.c.Post("/workspaces", map[string]string{"name": "Other binding history"}).Want(201).Str("id")
+	other := *f.c
+	other.Workspace = ws
+	other.Get(path).Want(404)
 }
 
 func TestConnectorCatalogRenewalAndRetention(t *testing.T) {

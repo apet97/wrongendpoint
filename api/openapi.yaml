@@ -3327,6 +3327,24 @@ components:
         - items
         - has_more
       type: object
+    PageConnectorBinding:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/ConnectorBinding"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PageConnectorReceipt:
       additionalProperties: false
       properties:
@@ -6647,16 +6665,32 @@ paths:
     get:
       description: Requires workspace role `member` or higher. API tokens need the `connectors:read` scope.
       operationId: list-connectors
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  $ref: "#/components/schemas/ConnectorBinding"
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PageConnectorBinding"
           description: OK
         default:
           content:
@@ -6732,6 +6766,39 @@ paths:
         - Connectors
       x-required-role: admin
       x-required-scope: connectors:manage
+    get:
+      description: Requires workspace role `member` or higher. API tokens need the `connectors:read` scope.
+      operationId: get-connector
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConnectorBinding"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Get a connector binding
+      tags:
+        - Connectors
+      x-required-role: member
+      x-required-scope: connectors:read
   /connectors/{id}/invocations:
     get:
       description: Requires workspace role `member` or higher. API tokens need the `connectors:read` scope.

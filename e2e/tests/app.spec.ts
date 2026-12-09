@@ -102,6 +102,35 @@ test.describe('first run', () => {
       const invocation = page.locator('form').filter({ has: page.getByLabel('Request body') });
       await expect(invocation.getByRole('status')).toHaveText('Acknowledged');
       expect(await (await page.request.get(base + '/count?empty')).json()).toBe(1);
+
+      const originalPath = new URL(page.url()).pathname;
+      const workspace = account.workspaces[0].id;
+      for (let i = 0; i < 20; i++) {
+        const newerProof = await page.request.get(base + '/proof?workspace=' + workspace);
+        expect(newerProof.ok()).toBeTruthy();
+        const row = await page.request.post('/api/v1/connectors', {
+          headers: { 'X-WrongEndpoint-Workspace': workspace },
+          data: { evidence: await newerProof.text() },
+        });
+        expect(row.status()).toBe(201);
+      }
+      await page.getByRole('link', { name: 'All connectors' }).click();
+      const bindings = page.getByRole('list', { name: 'Connector bindings' });
+      await expect(bindings.getByRole('listitem')).toHaveCount(20);
+      await page.getByRole('button', { name: 'Older bindings' }).click();
+      await expect(bindings.getByRole('listitem')).toHaveCount(1);
+      await expect(bindings.getByRole('link')).toHaveAttribute('href', originalPath);
+      await expectAccessible(page, 'older connector bindings');
+      await page.getByRole('button', { name: 'Newest bindings' }).click();
+      await expect(bindings.getByRole('listitem')).toHaveCount(20);
+
+      let listReads = 0;
+      page.on('request', request => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/v1/connectors') listReads++;
+      });
+      await page.goto(originalPath);
+      await expect(page.getByRole('list', { name: 'Receipts' })).toContainText('Acknowledged');
+      expect(listReads).toBe(0);
     } finally {
       await context.close();
     }

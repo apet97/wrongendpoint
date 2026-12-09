@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"reflect"
 	"runtime/debug"
 	"strings"
@@ -47,6 +49,7 @@ type Server struct {
 	static   fs.FS
 
 	connectorDrivers []connectors.Driver
+	listenerAddr     netip.AddrPort
 	api              huma.API
 	ops              []OperationInfo
 	loginLimiter     *netutil.KeyedLimiter
@@ -160,7 +163,10 @@ API requests are limited per client address (default 50 per second, burst 200; o
 to 1 MiB unless an operation documents otherwise. Rate-limited requests receive ` + "`429`" + ` with ` + "`Retry-After`" + `.
 `
 
-func (s *Server) Handler() http.Handler {
+func (s *Server) Handler(listener net.Addr) http.Handler {
+	if tcp, ok := listener.(*net.TCPAddr); ok {
+		s.listenerAddr = tcp.AddrPort()
+	}
 	apiMux := http.NewServeMux()
 	hc := huma.DefaultConfig("WrongEndpoint API", APIVersion)
 	hc.CreateHooks = nil

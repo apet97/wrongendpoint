@@ -538,7 +538,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get a connector binding
+         * @description Requires workspace role `member` or higher. API tokens need the `connectors:read` scope.
+         */
+        get: operations["get-connector"];
         put?: never;
         post?: never;
         /**
@@ -4102,6 +4106,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageConnectorBinding: {
+            has_more: boolean;
+            items: components["schemas"]["ConnectorBinding"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageConnectorReceipt: {
             has_more: boolean;
             items: components["schemas"]["ConnectorReceipt"][] | null;
@@ -6115,7 +6125,12 @@ export interface operations {
     };
     "list-connectors": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -6128,7 +6143,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ConnectorBinding"][] | null;
+                    "application/json": components["schemas"]["PageConnectorBinding"];
                 };
             };
             /** @description Error */
@@ -6157,6 +6172,38 @@ export interface operations {
         responses: {
             /** @description Created */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorBinding"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-connector": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

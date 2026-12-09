@@ -21,9 +21,21 @@ var ErrConnectorBinding = errors.New("the connector binding, proof or credential
 
 const connectorBindingCols = "id,name,action,version,expires_at,revoked_at"
 
-func (s *Store) ListConnectorBindings(ctx context.Context, ws string, actions []string) ([]api.ConnectorBinding, error) {
-	return queryAll[api.ConnectorBinding](ctx, s.DB(ctx), `SELECT `+connectorBindingCols+`
-		FROM connector_bindings WHERE workspace_id=$1 AND action=ANY($2) ORDER BY name,id`, ws, actions)
+func (s *Store) ListConnectorBindings(ctx context.Context, ws string, actions []string, params PageParams) (api.Page[api.ConnectorBinding], error) {
+	limit := params.limit()
+	// Fetch at most one page per granted action using the action index. This
+	// avoids scanning retained bindings for other actions to fill a sparse page.
+	query := `SELECT b.* FROM unnest($2::text[]) AS allowed(action) CROSS JOIN LATERAL (
+		SELECT ` + connectorBindingCols + ` FROM connector_bindings
+		WHERE workspace_id=$1 AND action=allowed.action`
+	args := []any{ws, actions, limit + 1}
+	if params.Cursor != "" {
+		query += ` AND id<$4`
+		args = append(args, params.Cursor)
+	}
+	rows, err := queryAll[api.ConnectorBinding](ctx, s.DB(ctx), query+`
+		ORDER BY id DESC LIMIT $3) b ORDER BY b.id DESC LIMIT $3`, args...)
+	return page(rows, limit, func(b api.ConnectorBinding) string { return b.ID }), err
 }
 
 func (s *Store) CreateConnectorBinding(ctx context.Context, b connectors.Binding) (*api.ConnectorBinding, error) {

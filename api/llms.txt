@@ -36,6 +36,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /connectors (list-connectors): List connector bindings
 - POST /connectors (enroll-connector): Enroll an operator-approved connector binding
 - DELETE /connectors/{id} (revoke-connector): Revoke a connector binding
+- GET /connectors/{id} (get-connector): Get a connector binding
 - GET /connectors/{id}/invocations (list-connector-invocations): List protected connector receipts
 - POST /connectors/{id}/invocations (invoke-connector): Invoke an approved connector once
 - POST /connectors/{id}/invocations/{invocation_id}/reconcile (reconcile-connector-invocation): Settle a held connector invocation with independent evidence
