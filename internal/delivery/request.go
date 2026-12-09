@@ -109,29 +109,11 @@ func BuildRequestWithMapping(ctx context.Context, st *store.Store, ev *store.Eve
 		if st == nil {
 			return nil, fmt.Errorf("a mapping revision could not be loaded")
 		}
-		profile, err := st.MappingProfile(ctx, ev.WorkspaceID, t.Mapping.ID, t.Mapping.Revision)
-		if err != nil {
-			return nil, fmt.Errorf("the pinned mapping revision is unavailable")
-		}
-		mapping, err := schema.CompileMapping(profile.Definition)
-		if err != nil {
-			return nil, fmt.Errorf("the pinned mapping revision is invalid")
-		}
-		result, err := mapping.EvaluateWithProvenance(ctx, in.Body, in.Vars(), schema.PinnedInputs{Clock: &ev.ReceivedAt, ID: ev.ID}, protected)
+		result, err := st.EvaluateMapping(ctx, ev.WorkspaceID, *t.Mapping, in.Body, in.Vars(), schema.PinnedInputs{Clock: &ev.ReceivedAt, ID: ev.ID}, protected)
 		if err != nil {
 			return nil, fmt.Errorf("the pinned mapping could not process the request")
 		}
-		out.Body, out.BodyModified, out.Protected = []byte(result.Output), true, result.Protected
-		out.Headers = slices.DeleteFunc(out.Headers, func(h [2]string) bool {
-			switch strings.ToLower(h[0]) {
-			case "content-type", "content-encoding", "content-md5", "digest", "content-digest":
-				return true
-			default:
-				return false
-			}
-		})
-		contentType := map[string]string{"json": "application/json", "xml": "application/xml", "csv": "text/csv", "form": "application/x-www-form-urlencoded"}
-		out.Headers = append(out.Headers, [2]string{"Content-Type", contentType[result.Format]})
+		ApplyMappedBody(out, result)
 	}
 	if ov != nil && ov.HasBody {
 		out.BodyModified = true
@@ -226,4 +208,18 @@ func PublisherSignature(body []byte, deliveryID string, keys []string, now time.
 	return [][2]string{{"Content-Type", "application/json"}, {"webhook-id", deliveryID},
 		{"webhook-timestamp", strconv.FormatInt(now.Unix(), 10)}, {"webhook-signature", strings.Join(signatures, " ")},
 		{HeaderDeliveryID, deliveryID}}, nil
+}
+
+// ApplyMappedBody replaces body metadata that described the source bytes.
+func ApplyMappedBody(out *rules.OutRequest, result schema.MappingResult) {
+	out.Body, out.BodyModified, out.Protected = []byte(result.Output), true, result.Protected
+	out.Headers = slices.DeleteFunc(out.Headers, func(h [2]string) bool {
+		switch strings.ToLower(h[0]) {
+		case "content-type", "content-length", "content-encoding", "content-md5", "digest", "content-digest", "repr-digest":
+			return true
+		default:
+			return false
+		}
+	})
+	out.Headers = append(out.Headers, [2]string{"Content-Type", result.ContentType()})
 }

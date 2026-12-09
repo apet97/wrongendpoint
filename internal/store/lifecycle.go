@@ -242,6 +242,14 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 			return err
 		},
 		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM mock_environments WHERE suite_expires_at<=clock_timestamp()`)
+			return err
+		},
+		func() error {
+			_, err := s.Pool.Exec(ctx, `DELETE FROM test_matrix_runs WHERE status IN ('passed','failed') AND deadline_at<clock_timestamp()-interval '30 days'`)
+			return err
+		},
+		func() error {
 			return run(&c.TestRuns, `DELETE FROM test_runs WHERE created_at < now() - $1::interval`, testRunRetention.String())
 		},
 		func() error {

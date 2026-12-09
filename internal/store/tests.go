@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -206,6 +208,10 @@ const sharedTestRun = `NOT EXISTS (SELECT 1 FROM test_cases c WHERE c.workspace_
     OR test_runs.capture_policy IS NULL OR test_runs.capture_policy IS DISTINCT FROM test_capture_policy(c)))`
 
 func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun, policy json.RawMessage) (*api.TestRun, error) {
+	return s.InsertTestRunWithFixture(ctx, ws, r, policy, false)
+}
+
+func (s *Store) InsertTestRunWithFixture(ctx context.Context, ws string, r *api.TestRun, policy json.RawMessage, fixture bool) (*api.TestRun, error) {
 	if r.Results == nil {
 		r.Results = []api.AssertionResult{}
 	}
@@ -213,17 +219,17 @@ func (s *Store) InsertTestRun(ctx context.Context, ws string, r *api.TestRun, po
 	if id == "" {
 		id = ids.New()
 	}
-	return queryOne[api.TestRun](ctx, s.DB(ctx), `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label,capture_policy,response_protected)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,$13,$14) RETURNING `+testRunCols,
-		id, ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel, policy, r.ResponseProtected)
+	return queryOne[api.TestRun](ctx, s.DB(ctx), `INSERT INTO test_runs (id, workspace_id, test_case_id, test_name, status, runner, target_label, duration_ms, results, response, error, actor_label,capture_policy,response_protected,suite_fixture)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING `+testRunCols,
+		id, ws, r.TestCaseID, r.TestName, r.Status, r.Runner, r.TargetLabel, r.DurationMs, r.Results, r.Response, r.Error, r.ActorLabel, policy, r.ResponseProtected, fixture)
 }
 
-func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams, includeProtected bool) (api.Page[api.TestRun], error) {
+func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string, p PageParams, includeProtected, includeFixture bool) (api.Page[api.TestRun], error) {
 	limit := p.limit()
 	rows, err := queryAll[api.TestRun](ctx, s.Pool, `SELECT `+testRunCols+`, `+testRunReceiver+` FROM visible_test_runs test_runs
 		WHERE workspace_id = $1 AND ($2::uuid IS NULL OR id < $2) AND ($3::uuid IS NULL OR test_case_id = $3) AND ($4 = '' OR status = $4)
-		  AND ($6 OR `+sharedTestRun+`)
-		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1, includeProtected)
+		  AND ($6 OR `+sharedTestRun+`) AND ($7 OR NOT suite_fixture)
+		ORDER BY id DESC LIMIT $5`, ws, nullable(p.Cursor), nullable(testCaseID), status, limit+1, includeProtected, includeFixture)
 	if err != nil {
 		return api.Page[api.TestRun]{}, err
 	}
@@ -232,16 +238,24 @@ func (s *Store) ListTestRuns(ctx context.Context, ws, testCaseID, status string,
 
 type TestRunRecord struct {
 	api.TestRun
-	Shared bool
+	Shared, SuiteFixture bool
 }
 
 func (s *Store) GetTestRun(ctx context.Context, ws, id string) (*TestRunRecord, error) {
-	return queryOne[TestRunRecord](ctx, s.DB(ctx), `SELECT `+testRunCols+`, `+sharedTestRun+` AS shared FROM visible_test_runs test_runs WHERE workspace_id=$1 AND id=$2`, ws, id)
+	const result = `SELECT ` + testRunCols + `, ` + sharedTestRun + ` AS shared`
+	const source = ` FROM visible_test_runs test_runs WHERE workspace_id=$1 AND id=$2`
+	row, err := queryOne[TestRunRecord](ctx, s.DB(ctx), result+`, suite_fixture`+source, ws, id)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42703" {
+		// Read the same historical projection during the staged upgrade.
+		return queryOne[TestRunRecord](ctx, s.DB(ctx), result+source, ws, id)
+	}
+	return row, err
 }
 
-func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string, includeProtected bool) (map[string]*TestRunRecord, error) {
-	rows, err := queryAll[TestRunRecord](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+`, `+testRunReceiver+`, `+sharedTestRun+` AS shared FROM visible_test_runs test_runs
-		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) AND ($3 OR `+sharedTestRun+`) ORDER BY test_case_id, id DESC`, ws, testCaseIDs, includeProtected)
+func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []string, includeProtected, includeFixture bool) (map[string]*TestRunRecord, error) {
+	rows, err := queryAll[TestRunRecord](ctx, s.DB(ctx), `SELECT DISTINCT ON (test_case_id) `+testRunCols+`, `+testRunReceiver+`, `+sharedTestRun+` AS shared, suite_fixture FROM visible_test_runs test_runs
+		WHERE workspace_id = $1 AND test_case_id = ANY($2::uuid[]) AND ($3 OR `+sharedTestRun+`) AND ($4 OR NOT suite_fixture) ORDER BY test_case_id, id DESC`, ws, testCaseIDs, includeProtected, includeFixture)
 	if err != nil {
 		return nil, err
 	}
@@ -257,12 +271,12 @@ func (s *Store) LastTestRuns(ctx context.Context, ws string, testCaseIDs []strin
 // Check the entire response in one snapshot, including missing (deleted) runs.
 // Only an explicitly authorized original run may bypass the shared projection,
 // and only while its source still exists.
-func (s *Store) TestResultsVisible(ctx context.Context, ws string, ids, originals []string) (bool, error) {
+func (s *Store) TestResultsVisible(ctx context.Context, ws string, ids, originals []string, includeFixture bool) (bool, error) {
 	var visible bool
-	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*)=cardinality($2::uuid[]) FROM test_runs WHERE workspace_id=$1 AND id=ANY($2)
+	err := s.DB(ctx).QueryRow(ctx, `SELECT count(*)=cardinality($2::uuid[]) FROM test_runs WHERE workspace_id=$1 AND ($4 OR NOT suite_fixture) AND id=ANY($2)
 		AND (`+sharedTestRun+` OR (id=ANY($3::uuid[]) AND EXISTS (
 			SELECT 1 FROM test_cases c JOIN events e ON e.workspace_id=c.workspace_id AND e.id=c.source_event_id
 			WHERE c.workspace_id=test_runs.workspace_id AND c.id=test_runs.test_case_id AND c.capture_input IS DISTINCT FROM 'projected')))`,
-		ws, ids, originals).Scan(&visible)
+		ws, ids, originals, includeFixture).Scan(&visible)
 	return visible, err
 }

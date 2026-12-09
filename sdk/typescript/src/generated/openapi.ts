@@ -3454,6 +3454,120 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/test-suite-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read retained case results
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+         */
+        get: operations["get-test-matrix"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/test-suites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List saved integration suites
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+         */
+        get: operations["list-test-suites"];
+        put?: never;
+        /**
+         * Save an integration suite
+         * @description Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+         */
+        post: operations["create-test-suite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/test-suites/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a suite revision
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+         */
+        get: operations["get-test-suite"];
+        /**
+         * Publish an integration suite revision
+         * @description Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+         */
+        put: operations["revise-test-suite"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/test-suites/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a pinned integration suite
+         * @description Each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run.
+         *
+         *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
+         */
+        post: operations["run-test-matrix"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/test-suites/{id}/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read approved fixture snapshots
+         * @description Requires workspace role `viewer` or higher. API tokens need the `tests:read` scope.
+         */
+        get: operations["list-suite-snapshots"];
+        put?: never;
+        /**
+         * Approve an observed fixture snapshot
+         * @description Requires workspace role `admin` or higher. API tokens need the `tests:write` scope.
+         */
+        post: operations["approve-suite-snapshot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tokens": {
         parameters: {
             query?: never;
@@ -4489,6 +4603,8 @@ export interface components {
             headers?: components["schemas"]["Header"][] | null;
             /** Format: uuid */
             id: string;
+            /** @description Map the literal REST body before dispatch. */
+            mapping?: components["schemas"]["MappingReference"];
             /** @enum {string} */
             method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
             name: string;
@@ -4512,6 +4628,8 @@ export interface components {
             frames?: string[] | null;
             graphql_query?: string;
             headers?: components["schemas"]["Header"][] | null;
+            /** @description Map the literal REST body before dispatch. */
+            mapping?: components["schemas"]["MappingReference"];
             /** @enum {string} */
             method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
             name: string;
@@ -4648,7 +4766,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            status: "pending" | "acknowledged" | "rejected" | "unroutable" | "held" | "cancelled";
+            status: "pending" | "acknowledged" | "rejected" | "unroutable" | "held" | "cancelled" | "denied";
             /** Format: uuid */
             transmission_id?: string;
             /** Format: int64 */
@@ -4995,6 +5113,8 @@ export interface components {
             frames?: string[] | null;
             graphql_query?: string;
             headers?: components["schemas"]["Header"][] | null;
+            /** @description Map the literal REST body before dispatch. */
+            mapping?: components["schemas"]["MappingReference"];
             /** @enum {string} */
             method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
             name: string;
@@ -5567,6 +5687,8 @@ export interface components {
             dedup_key?: string;
             /** Format: int64 */
             dedup_seconds?: number;
+            /** @description Use the pinned mapping grouping key on each projected event. The batch or count wire format stays fixed. */
+            group_mapping?: components["schemas"]["MappingReference"];
             /** @description Strict CEL string expression on the projected request. Required for ordering and count. */
             key?: string;
             /**
@@ -5769,6 +5891,8 @@ export interface components {
         MappingReference: {
             /** Format: uuid */
             id: string;
+            /** @description Explicit clock, ID and draw for reproducible execution. Omitted pins use the consumer's default. */
+            pinned?: components["schemas"]["PinnedInputs"];
             /** Format: int64 */
             revision: number;
         };
@@ -6256,6 +6380,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageTestSuite: {
+            has_more: boolean;
+            items: components["schemas"]["TestSuite"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageTunnelBinding: {
             has_more: boolean;
             items: components["schemas"]["TunnelBinding"][] | null;
@@ -6415,6 +6545,8 @@ export interface components {
             fault?: "unavailable";
             /** Format: uuid */
             id: string;
+            /** @description Map the submitted body when the caller authorizes mutation. */
+            mapping?: components["schemas"]["MappingReference"];
             /** @enum {string} */
             method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
             name: string;
@@ -6443,6 +6575,8 @@ export interface components {
             enabled: boolean;
             /** @enum {string} */
             fault?: "unavailable";
+            /** @description Map the submitted body when the caller authorizes mutation. */
+            mapping?: components["schemas"]["MappingReference"];
             /** @enum {string} */
             method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
             name: string;
@@ -6907,6 +7041,10 @@ export interface components {
                 [key: string]: string;
             };
         };
+        "Run-test-matrixRequest": {
+            /** Format: int64 */
+            revision: number;
+        };
         RunTestCaseRequest: {
             /** @description Signing secret for this run only. It is not stored. */
             secret?: string;
@@ -7064,6 +7202,57 @@ export interface components {
             key: components["schemas"]["SigningKeyIssue"];
             subscription: components["schemas"]["PublisherSubscription"];
         };
+        SuiteCase: {
+            /** @description Strict CEL Boolean over the authorized response body and pinned inputs. */
+            assert?: string;
+            /** @description Strict CEL yielding a JSON body. Use pinned.fixture, pinned.parameters and pinned.results. */
+            body?: string;
+            /** @description JSON path to retain from a successful mock fixture result under this case name. */
+            extract?: string;
+            /**
+             * Format: uuid
+             * @description Named strict mock fixture used to initialize independent state for each matrix row.
+             */
+            fixture_id?: string;
+            name: string;
+            /** @description Compare the complete JSON result of a strict mock fixture against its approved snapshot. */
+            snapshot?: boolean;
+            /** Format: uuid */
+            test_case_id: string;
+        };
+        SuiteCaseResult: {
+            actual_sha256?: string;
+            expected_sha256?: string;
+            failure?: string;
+            name: string;
+            row: string;
+            /** @enum {string} */
+            snapshot?: "match" | "different" | "missing" | "unavailable";
+            /** Format: int64 */
+            snapshot_revision?: number;
+            /** @enum {string} */
+            status: "passed" | "failed" | "error" | "incomplete";
+            /** Format: uuid */
+            test_run_id?: string;
+        };
+        SuiteSnapshot: {
+            case: string;
+            /** @description Approved canonical JSON from a complete authorized fixture response. */
+            document: string;
+            /** Format: int64 */
+            revision: number;
+            row: string;
+            sha256: string;
+        };
+        SuiteSnapshotApproval: {
+            case: string;
+            /** Format: int64 */
+            expected_revision: number;
+            observed_sha256: string;
+            row: string;
+            /** Format: uuid */
+            run_id: string;
+        };
         Template: {
             body: string;
             content_type: string;
@@ -7124,6 +7313,27 @@ export interface components {
             name?: string;
             /** @description Defaults to the endpoint that captured the event. */
             target?: components["schemas"]["TestTarget"];
+        };
+        TestMatrixRow: {
+            name: string;
+            values?: {
+                [key: string]: unknown;
+            };
+        };
+        TestMatrixRun: {
+            cases: components["schemas"]["SuiteCaseResult"][] | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            status: "running" | "passed" | "failed" | "incomplete";
+            /** Format: uuid */
+            suite_id: string;
+            /** Format: int64 */
+            total: number;
         };
         TestProfileRequest: {
             /** Format: uuid */
@@ -7190,6 +7400,38 @@ export interface components {
             target_label?: string;
             /** Format: uuid */
             test_case_id: string;
+        };
+        TestSuite: {
+            cases: components["schemas"]["SuiteCase"][] | null;
+            /** @description Shared JSON values. Reinitialized for each row. */
+            fixture?: {
+                [key: string]: unknown;
+            };
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: uuid
+             * @description Optional collection of saved cases. All selected cases must belong to it.
+             */
+            project_id?: string;
+            /** Format: int64 */
+            revision: number;
+            rows?: components["schemas"]["TestMatrixRow"][] | null;
+        };
+        TestSuiteDefinition: {
+            cases: components["schemas"]["SuiteCase"][] | null;
+            /** @description Shared JSON values. Reinitialized for each row. */
+            fixture?: {
+                [key: string]: unknown;
+            };
+            name: string;
+            /**
+             * Format: uuid
+             * @description Optional collection of saved cases. All selected cases must belong to it.
+             */
+            project_id?: string;
+            rows?: components["schemas"]["TestMatrixRow"][] | null;
         };
         TestSuiteInput: {
             /** Format: uuid */
@@ -7495,9 +7737,21 @@ export interface components {
             revision: number;
             steps: components["schemas"]["WorkflowStep"][] | null;
         };
+        WorkflowConnectorAction: {
+            action: string;
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: int64 */
+            version: number;
+        };
         WorkflowDefinition: {
             name: string;
             steps: components["schemas"]["WorkflowStep"][] | null;
+        };
+        WorkflowPublishAction: {
+            /** Format: uuid */
+            publisher_id: string;
+            topic: string;
         };
         WorkflowRun: {
             /** Format: date-time */
@@ -7589,13 +7843,17 @@ export interface components {
         };
         WorkflowStep: {
             after?: string[] | null;
+            connector?: components["schemas"]["WorkflowConnectorAction"];
             /** Format: uuid */
             destination_id?: string;
             /** Format: int64 */
             readonly destination_revision?: number;
             id: string;
             /** @enum {string} */
-            kind: "branch" | "delay" | "approval" | "http" | "subflow" | "join";
+            kind: "branch" | "delay" | "approval" | "http" | "connector" | "publish" | "subflow" | "join";
+            /** @description Map the pinned workflow input before dispatch. */
+            mapping?: components["schemas"]["MappingReference"];
+            publication?: components["schemas"]["WorkflowPublishAction"];
             /**
              * Format: int64
              * @description Repeat an HTTP or delay step a bounded number of times. Defaults to one.
@@ -7623,10 +7881,12 @@ export interface components {
             delivery_id?: string;
             /** Format: int64 */
             iteration: number;
+            /** Format: uuid */
+            publication_id?: string;
             /** Format: date-time */
             ready_at?: string;
             /** @enum {string} */
-            status: "pending" | "waiting" | "blocked" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "held" | "evidence_unavailable" | "destination_unavailable";
+            status: "pending" | "waiting" | "blocked" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "held" | "evidence_unavailable" | "destination_unavailable" | "action_denied";
             step_id: string;
         };
         WorkflowTrigger: {
@@ -15833,6 +16093,285 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-test-matrix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestMatrixRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-test-suites": {
+        parameters: {
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageTestSuite"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-test-suite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestSuiteDefinition"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestSuite"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-test-suite": {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestSuite"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revise-test-suite": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestSuiteDefinition"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestSuite"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "run-test-matrix": {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Run-test-matrixRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestMatrixRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-suite-snapshots": {
+        parameters: {
+            query?: {
+                revision?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteSnapshot"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "approve-suite-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuiteSnapshotApproval"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuiteSnapshot"];
                 };
             };
             /** @description Error */

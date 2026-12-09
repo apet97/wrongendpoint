@@ -705,7 +705,8 @@ func (a *app) testCmd() *cobra.Command {
 	}})
 
 	var all, noReport bool
-	var targetURL, secret, format string
+	var targetURL, secret, format, suiteID, suiteKey string
+	var suiteRevision int64
 	run := &cobra.Command{
 		Use:   "run [test-case-id...]",
 		Short: "Run test cases and exit non-zero when any fails",
@@ -720,8 +721,8 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails, erro
 		Example: `  wrongendpoint test run --all --format junit > wrongendpoint.xml
   wrongendpoint test run 0192... --target-url http://localhost:3000/webhooks --secret "$STRIPE_SECRET"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) == 0 && !all {
-				return &exitError{ExitUsage, "name test cases to run, or pass --all"}
+			if len(args) == 0 && !all && suiteID == "" {
+				return &exitError{ExitUsage, "name test cases to run, or pass --all or --suite"}
 			}
 			if a.json() && format == "text" {
 				format = "json"
@@ -734,6 +735,18 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails, erro
 				return err
 			}
 			ctx := cmd.Context()
+			if suiteID != "" {
+				if !ids.Valid(suiteID) || suiteRevision < 1 || len(args) != 0 || all || targetURL != "" || secret != "" || noReport {
+					return &exitError{ExitUsage, "Use --suite with a suite ID, --revision and an optional --key and --format."}
+				}
+				if suiteKey == "" {
+					suiteKey = ids.New()
+				}
+				return a.runMatrix(ctx, c, suiteID, suiteRevision, suiteKey, format)
+			}
+			if suiteRevision != 0 || suiteKey != "" {
+				return &exitError{ExitUsage, "--revision and --key require --suite"}
+			}
 			if secret == "" {
 				secret = os.Getenv("WRONGENDPOINT_SIGNING_SECRET")
 			}
@@ -845,13 +858,9 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails, erro
 						Error: &junitMessage{Message: "test result unavailable", Text: r.detail},
 					})
 				}
-				fmt.Fprint(a.out, xml.Header)
-				enc := xml.NewEncoder(a.out)
-				enc.Indent("", "  ")
-				if err := enc.Encode(doc); err != nil {
+				if err := writeJUnit(a.out, doc); err != nil {
 					return err
 				}
-				fmt.Fprintln(a.out)
 			default:
 				for _, r := range suite.Runs {
 					mark := map[string]string{"passed": "PASS", "failed": "FAIL", "error": "ERROR"}[r.Status]
@@ -882,12 +891,101 @@ Formats: text (default), json, junit. The exit code is 1 when a test fails, erro
 	}
 	rf := run.Flags()
 	rf.BoolVar(&all, "all", false, "run every test case of the workspace")
+	rf.StringVar(&suiteID, "suite", "", "run a versioned integration suite")
+	rf.Int64Var(&suiteRevision, "revision", 0, "suite revision to run")
+	rf.StringVar(&suiteKey, "key", "", "idempotency key for CI recovery")
 	rf.StringVar(&targetURL, "target-url", "", "authorize a loopback HTTP(S) target and run the tests from this machine")
 	rf.StringVar(&secret, "secret", "", "signing secret for tests that sign their request (or WRONGENDPOINT_SIGNING_SECRET)")
 	rf.StringVar(&format, "format", "text", "output format: text, json or junit")
 	rf.BoolVar(&noReport, "no-report", false, "do not record locally executed runs on the server")
 	cmd.AddCommand(run)
 	return cmd
+}
+
+func writeJUnit(w io.Writer, doc junitSuites) error {
+	if _, err := fmt.Fprint(w, xml.Header); err != nil {
+		return err
+	}
+	enc := xml.NewEncoder(w)
+	enc.Indent("", "  ")
+	if err := enc.Encode(doc); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintln(w)
+	return err
+}
+
+func (a *app) runMatrix(ctx context.Context, c *client.Client, id string, revision int64, key, format string) error {
+	result, err := c.RunTestMatrix(ctx, id, revision, key)
+	if err != nil {
+		return err
+	}
+	switch format {
+	case "json":
+		if err := json.NewEncoder(a.out).Encode(result); err != nil {
+			return err
+		}
+	case "junit":
+		suite, err := c.TestSuite(ctx, id, revision)
+		if err != nil {
+			return err
+		}
+		if err := writeJUnit(a.out, matrixJUnit(result, suite)); err != nil {
+			return err
+		}
+	default:
+		for _, item := range result.Cases {
+			fmt.Fprintf(a.out, "%s %s / %s", strings.ToUpper(item.Status), item.Row, item.Name)
+			if item.Failure != "" {
+				fmt.Fprintf(a.out, " · %s", item.Failure)
+			}
+			fmt.Fprintln(a.out)
+		}
+		fmt.Fprintf(a.out, "%s · %d of %d cases recorded\n", result.Status, len(result.Cases), result.Total)
+	}
+	if result.Status != "passed" {
+		return &exitError{ExitFailure, ""}
+	}
+	return nil
+}
+
+func matrixJUnit(run api.TestMatrixRun, suite api.TestSuite) junitSuites {
+	var doc junitSuites
+	results := make(map[[2]string]api.SuiteCaseResult, len(run.Cases))
+	for _, item := range run.Cases {
+		results[[2]string{item.Row, item.Name}] = item
+	}
+	rows := suite.Rows
+	if len(rows) == 0 {
+		rows = []api.TestMatrixRow{{Name: "default"}}
+	}
+	for _, row := range rows {
+		for _, spec := range suite.Cases {
+			item := results[[2]string{row.Name, spec.Name}]
+			jc := junitCase{Name: spec.Name, Classname: suite.Name + "." + row.Name, Time: "0.000"}
+			switch item.Status {
+			case "passed":
+			case "failed":
+				message := item.Failure
+				if item.Snapshot == "different" {
+					message += " Expected " + item.ExpectedSHA256 + " and observed " + item.ActualSHA256 + "."
+				}
+				jc.Failure = &junitMessage{Message: message}
+				doc.Failures++
+			default:
+				message := item.Failure
+				if message == "" {
+					message = "No retained result for this case."
+				}
+				jc.Error = &junitMessage{Message: message}
+				doc.Errors++
+			}
+			doc.Suite.Cases = append(doc.Suite.Cases, jc)
+		}
+	}
+	doc.Tests, doc.Time = len(doc.Suite.Cases), "0.000"
+	doc.Suite.Name, doc.Suite.Tests, doc.Suite.Failures, doc.Suite.Errors, doc.Suite.Time = suite.Name, doc.Tests, doc.Failures, doc.Errors, doc.Time
+	return doc
 }
 
 func copyExport(dst io.Writer, src io.Reader) (int, error) {

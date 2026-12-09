@@ -207,16 +207,18 @@ func (s *Store) ServeMockByToken(ctx context.Context, token string, lock bool) (
 		clause = " FOR SHARE OF m"
 	}
 	return queryOne[ServeMock](ctx, s.DB(ctx), `WITH binding AS (
-		SELECT workspace_id,id AS mock_id,id AS environment_id,true AS baseline FROM mocks WHERE token=$1
+		SELECT workspace_id,id AS mock_id,id AS environment_id,true AS baseline,NULL::bigint AS suite_rules_revision FROM mocks WHERE token=$1
 		UNION ALL
-		SELECT workspace_id,mock_id,id,false FROM mock_environments WHERE token=$1
+		SELECT workspace_id,mock_id,id,false,suite_rules_revision FROM mock_environments WHERE token=$1
+          AND coalesce(suite_expires_at,'infinity')>clock_timestamp()
 	)
 	SELECT m.id,m.workspace_id,b.environment_id,m.profile,m.enabled,m.rules_revision,m.rules_bytes,
 		(m.record_requests AND b.baseline) AS record_requests,w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate,w.max_events AS ws_max_events,w.max_storage_bytes AS ws_max_storage,
 		(w.expires_at IS NOT NULL AND w.expires_at<clock_timestamp()) AS workspace_expired
 		FROM binding b JOIN mocks m ON (m.workspace_id,m.id)=(b.workspace_id,b.mock_id)
-			JOIN workspaces w ON w.id=m.workspace_id`+clause, token)
+			JOIN workspaces w ON w.id=m.workspace_id
+        WHERE b.suite_rules_revision IS NULL OR b.suite_rules_revision=m.rules_revision AND m.profile='strict'`+clause, token)
 }
 
 func (s *Store) MockEvents(ctx context.Context, ws, mockID string, since any, limit int) ([]EventRow, error) {

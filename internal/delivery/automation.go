@@ -16,8 +16,12 @@ func (e *Engine) executeAutomation(ctx context.Context, c *store.ClaimedDelivery
 	start := time.Now()
 	outcome := store.AttemptOutcome{Status: "failed", NextStatus: "cancelled", ErrorKind: "config", ProtectedRequest: true}
 	if c.Dest.VerificationMethod != "operator_test" && c.Dest.VerificationMethod != "local_enrollment" && start.Before(c.DeadlineAt) {
+		contentType := c.AutomationContentType
+		if contentType == "" {
+			contentType = "application/json"
+		}
 		render := &rules.OutRequest{Method: http.MethodPost, URL: c.Dest.URL, Body: c.BodyOverride,
-			Headers: [][2]string{{"Content-Type", "application/json"}}}
+			Headers: [][2]string{{"Content-Type", contentType}}}
 		headers, display, err := Finalize(render, DeliveryIdentity{DeliveryID: c.ID, Attempt: c.Attempt}, c.Auth, start)
 		if err == nil {
 			reserve, cancel := context.WithDeadline(ctx, c.SendBy)

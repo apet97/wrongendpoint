@@ -12,7 +12,7 @@ type Receipt = components['schemas']['ConnectorReceipt'];
 
 const labels: Record<Receipt['status'], string> = {
   acknowledged: 'Acknowledged', rejected: 'Rejected', pending: 'Awaiting result',
-  held: 'Held for review', unroutable: 'Unroutable', cancelled: 'Cancelled',
+  held: 'Held for review', unroutable: 'Unroutable', cancelled: 'Cancelled', denied: 'Denied',
 };
 
 function Enroll({ onClose }: { onClose: () => void }) {

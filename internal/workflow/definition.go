@@ -34,9 +34,20 @@ func Validate(d api.WorkflowDefinition) error {
 			}
 		}
 		switch step.Kind {
-		case "branch", "join", "approval", "delay", "http", "subflow":
+		case "branch", "join", "approval", "delay", "http", "connector", "publish", "subflow":
 		default:
 			return fmt.Errorf("step %s has an unknown action", step.ID)
+		}
+		if step.Mapping != nil && (!mappedKind(step.Kind) || !ids.Valid(step.Mapping.ID) || step.Mapping.Revision < 1) {
+			return fmt.Errorf("step %s has an invalid mapping revision", step.ID)
+		}
+		if (step.Kind == "connector") != (step.Connector != nil) ||
+			step.Connector != nil && (!ids.Valid(step.Connector.BindingID) || step.Connector.Action == "" || step.Connector.Version < 1 || step.Mapping == nil) {
+			return fmt.Errorf("step %s needs a catalog action, binding and mapping revision", step.ID)
+		}
+		if (step.Kind == "publish") != (step.Publication != nil) ||
+			step.Publication != nil && (!ids.Valid(step.Publication.PublisherID) || !TopicName.MatchString(step.Publication.Topic) || step.Mapping == nil) {
+			return fmt.Errorf("step %s needs a publisher, topic and mapping revision", step.ID)
 		}
 		if step.Kind == "approval" && step.When != "" {
 			return fmt.Errorf("approval %s cannot have a condition", step.ID)
@@ -62,4 +73,10 @@ func Validate(d api.WorkflowDefinition) error {
 		}
 	}
 	return nil
+}
+
+var TopicName = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,79}$`)
+
+func mappedKind(kind string) bool {
+	return kind == "http" || kind == "connector" || kind == "publish"
 }

@@ -277,6 +277,19 @@ export class WrongEndpoint {
     delete: (id: string, o?: RequestOptions) => this.http.call('delete', '/test-cases/{id}', { ...o, path: { id } }),
     run: (id: string, options?: { secret?: string } & RequestOptions) => this.http.call('post', '/test-cases/{id}/run', { ...options, path: { id }, body: { secret: options?.secret } }),
     runSuite: (body: S['TestSuiteInput'] = {}, o?: RequestOptions) => this.http.call('post', '/test-runs', { ...o, body }),
+    listSuites: (query?: Query<'list-test-suites'>, o?: RequestOptions) => this.http.call('get', '/test-suites', { ...o, query }),
+    getSuite: (id: string, revision?: number, o?: RequestOptions) =>
+      this.http.call('get', '/test-suites/{id}', { ...o, path: { id }, query: { revision } }),
+    createSuite: (body: S['TestSuiteDefinition'], o?: RequestOptions) => this.http.call('post', '/test-suites', { ...o, body }),
+    reviseSuite: (id: string, revision: number, body: S['TestSuiteDefinition'], o?: RequestOptions) =>
+      this.http.call('put', '/test-suites/{id}', { ...o, path: { id }, query: { revision }, body }),
+    runMatrix: (id: string, revision: number, idempotencyKey: string, o?: RequestOptions) =>
+      this.http.call('post', '/test-suites/{id}/runs', { ...o, path: { id }, idempotencyKey, body: { revision } }),
+    getMatrixRun: (id: string, o?: RequestOptions) => this.http.call('get', '/test-suite-runs/{id}', { ...o, path: { id } }),
+    listSnapshots: (id: string, revision?: number, o?: RequestOptions) =>
+      this.http.call('get', '/test-suites/{id}/snapshots', { ...o, path: { id }, query: { revision } }),
+    approveSnapshot: (id: string, body: S['SuiteSnapshotApproval'], o?: RequestOptions) =>
+      this.http.call('post', '/test-suites/{id}/snapshots', { ...o, path: { id }, body }),
     listRuns: (query?: Query<'list-test-runs'>, o?: RequestOptions) => this.http.call('get', '/test-runs', { ...o, query }),
   };
 

@@ -1,3 +1,4 @@
+import TestSuites from '../components/TestSuites';
 import { CheckCircle2, CircleSlash, FlaskConical, Play, Plus, Trash2, X, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { atLeast, call, errorMessage, useGet, useInvalidate, type Assertion, type SendResult, type TestCase, type TestRun, type TestRunRecovery, type TestSuiteResult } from '../api';
@@ -803,12 +804,14 @@ export default function Tests() {
         onChange={(t) => navigate(`/app/tests/${t}`)}
         tabs={[
           { id: 'cases', label: 'Test cases' },
+          { id: 'suites', label: 'Integration suites' },
           { id: 'send', label: 'Send event' },
           { id: 'runs', label: 'Run history' },
           { id: 'tools', label: 'Signature & schema tools' },
         ]}
       />
       {tab === 'cases' && <Cases selected={id} canWrite={canWrite} />}
+      {tab === 'suites' && <TestSuites selected={id} canWrite={canWrite} canApprove={atLeast(ws, 'admin')} />}
       {tab === 'send' && <Compose canWrite={canWrite} />}
       {tab === 'runs' && <Runs />}
       {tab === 'tools' && <Tools />}

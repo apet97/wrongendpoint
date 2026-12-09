@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowLeftRight, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { atLeast, call, errorMessage, useFeaturePages, useGet, useInvalidate, type components } from '../api';
+import { MappingPicker } from '../components/MappingPicker';
 import { Page } from '../components/Shell';
 import { CodeBlock, CopyButton, Dialog, Empty, ErrorState, Field, Loading, Method, Spinner, confirm, toast, toastError } from '../components/ui';
 import { Link, navigate, useParams } from '../router';
@@ -16,7 +17,7 @@ function RouteEditor({ route, close }: { route?: Route; close: () => void }) {
   const [draft, setDraft] = useState<Settings>(route ? {
     name: route.name, method: route.method, enabled: route.enabled, destination_id: route.destination_id,
     shadow_destination_id: route.shadow_destination_id, profile_id: route.profile_id,
-    request_headers: route.request_headers, request_body: route.request_body, reply: route.reply,
+    mapping: route.mapping, request_headers: route.request_headers, request_body: route.request_body, reply: route.reply,
     fault: route.fault, delay_ms: route.delay_ms,
   } : { name: '', method: 'POST', enabled: true, destination_id: '' });
   const [headerText, setHeaderText] = useState(Object.entries(route?.request_headers ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'));
@@ -64,7 +65,8 @@ function RouteEditor({ route, close }: { route?: Route; close: () => void }) {
   </>}>
     <div className="form-grid">
       <Field label="Route name">{id => <input id={id} autoFocus className="input" value={draft.name} maxLength={100} onChange={e => setDraft({ ...draft, name: e.target.value })} />}</Field>
-      <Field label="Method">{id => <select className="select" id={id} value={draft.method} onChange={e => setDraft({ ...draft, method: e.target.value as Settings['method'] })}>
+      <Field label="Method">{id => <select className="select" id={id} value={draft.method} onChange={e => setDraft({ ...draft, method: e.target.value as Settings['method'],
+          mapping: ['GET', 'HEAD'].includes(e.target.value) ? undefined : draft.mapping })}>
         {methods.map(method => <option key={method}>{method}</option>)}
       </select>}</Field>
       <Field label="Verified receiver">{id => <select className="select" id={id} value={draft.destination_id} onChange={e => setDraft({ ...draft, destination_id: e.target.value })}>
@@ -86,7 +88,9 @@ function RouteEditor({ route, close }: { route?: Route; close: () => void }) {
     <h3>Mutations</h3>
     <p className="muted">Clients opt in with <code>X-WrongEndpoint-Proxy-Mutate: true</code> and the <code>proxy:mutate</code> grant.</p>
     <Field label="Replace request headers" hint="One Name: value per line.">{id => <textarea id={id} className="textarea mono" rows={3} value={headerText} onChange={e => setHeaderText(e.target.value)} />}</Field>
-    <label className="check"><input type="checkbox" checked={draft.request_body !== undefined} onChange={e => setDraft({ ...draft, request_body: e.target.checked ? '' : undefined })} /> Replace request body</label>
+    {!['GET', 'HEAD'].includes(draft.method) && <MappingPicker value={draft.mapping}
+      onChange={mapping => setDraft({ ...draft, mapping, request_body: mapping ? undefined : draft.request_body })} />}
+    <label className="check"><input type="checkbox" checked={draft.request_body !== undefined} onChange={e => setDraft({ ...draft, request_body: e.target.checked ? '' : undefined, mapping: e.target.checked ? undefined : draft.mapping })} /> Replace request body</label>
     {draft.request_body !== undefined && <Field label="Request body replacement">{id => <textarea id={id} className="textarea mono" rows={3} value={draft.request_body} maxLength={65536} onChange={e => setDraft({ ...draft, request_body: e.target.value })} />}</Field>}
     <div className="form-grid">
       <Field label="Client delay (ms)">{id => <input id={id} className="input" type="number" min={0} max={2000} value={draft.delay_ms ?? 0} onChange={e => setDraft({ ...draft, delay_ms: Number(e.target.value) })} />}</Field>

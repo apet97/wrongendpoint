@@ -6,6 +6,7 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/schema"
+	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -60,4 +61,38 @@ func (s *Store) SaveMappingProfile(ctx context.Context, ws string, p MappingProf
 		return nil, err
 	}
 	return &p, nil
+}
+
+// ResolveMapping requires an exact revision. The current revision is never a
+// substitute when a consumer recovers a pinned definition.
+func (s *Store) ResolveMapping(ctx context.Context, ws string, ref api.MappingReference) (*MappingProfile, error) {
+	if !ids.Valid(ref.ID) || ref.Revision < 1 {
+		return nil, ErrNotFound
+	}
+	return s.MappingProfile(ctx, ws, ref.ID, ref.Revision)
+}
+
+func (s *Store) EvaluateMapping(ctx context.Context, ws string, ref api.MappingReference, data []byte, vars map[string]any, pinned schema.PinnedInputs, protected bool) (schema.MappingResult, error) {
+	row, err := s.ResolveMapping(ctx, ws, ref)
+	if err != nil {
+		return schema.MappingResult{}, err
+	}
+	mapping, err := schema.CompileMapping(row.Definition)
+	if err != nil {
+		return schema.MappingResult{}, err
+	}
+	if ref.Pinned != nil {
+		if ref.Pinned.Clock != nil {
+			pinned.Clock = ref.Pinned.Clock
+		}
+		if ref.Pinned.ID != "" {
+			pinned.ID = ref.Pinned.ID
+		}
+		if ref.Pinned.Draw != nil {
+			pinned.Draw = ref.Pinned.Draw
+		}
+	}
+	result, err := mapping.EvaluateWithProvenance(ctx, data, vars, pinned, protected)
+	result.Revision = ref.Revision
+	return result, err
 }

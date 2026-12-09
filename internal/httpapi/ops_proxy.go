@@ -45,6 +45,14 @@ func (s *Server) prepareProxyRoute(ctx context.Context, ws string, b api.ProxySe
 	if b.Name == "" || !store.ProxyMethod(b.Method) || b.DestinationID == b.ShadowDestinationID {
 		return nil, errInvalid("", "Choose a name, a supported method and distinct receivers.")
 	}
+	if b.Mapping != nil {
+		if !proxyAcceptsRequestBody(b.Method) || b.RequestBody != nil {
+			return nil, errInvalid("mapping", "Choose a body-capable method and either a mapping or a body override.")
+		}
+		if _, err := s.bindMapping(ctx, *b.Mapping); err != nil {
+			return nil, err
+		}
+	}
 	credentials := s.cfg.DataCredentials()
 	for k, v := range b.RequestHeaders {
 		if len(k) > 128 || len(v) > 4096 || !rules.ValidHeaderName(k) || !rules.ValidHeaderValue(v) ||

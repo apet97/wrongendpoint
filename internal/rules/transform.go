@@ -10,13 +10,21 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
+type PinnedInputs struct {
+	Clock *time.Time `json:"clock,omitempty"`
+	ID    string     `json:"id,omitempty" maxLength:"100"`
+	Draw  *int64     `json:"draw,omitempty"`
+}
+
 type MappingReference struct {
-	ID       string `json:"id" format:"uuid"`
-	Revision int64  `json:"revision" minimum:"1"`
+	ID       string        `json:"id" format:"uuid"`
+	Revision int64         `json:"revision" minimum:"1"`
+	Pinned   *PinnedInputs `json:"pinned,omitempty" doc:"Explicit clock, ID and draw for reproducible execution. Omitted pins use the consumer's default."`
 }
 
 type Transform struct {

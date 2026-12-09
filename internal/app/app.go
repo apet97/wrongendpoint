@@ -7,13 +7,17 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/apet97/wrongendpoint/internal/config"
+	"github.com/apet97/wrongendpoint/internal/connectors"
+	"github.com/apet97/wrongendpoint/internal/connectors/catalog"
 	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/httpapi"
@@ -164,6 +168,16 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			ec.ResponseCapture = cfg.ResponseCaptureSize
 		}
 		a.Engine = delivery.NewEngine(ec, a.Store, a.Outbound, log)
+		allow := func(b connectors.Binding, d connectors.Driver) bool {
+			return connectors.TargetAllowed(cfg, netip.AddrPort{}, a.Outbound.Policy(), b, d)
+		}
+		if a.Server != nil {
+			allow = a.Server.ConnectorTargetAllowed
+		}
+		a.Engine.WorkflowConnectors = &delivery.WorkflowConnectors{
+			Drivers: catalog.Drivers(func() pgconn.Config { return pool.Config().ConnConfig.Config }),
+			Allow:   allow,
+		}
 		a.Alerts = &delivery.Alerts{Store: a.Store, Client: a.Outbound, RequireVerified: cfg.DestinationVerification == "required", Log: log}
 		a.Engine.OnAttempt = a.Notifier.DeliveryChanged
 		a.Notifier.OnWake = a.Engine.Wake

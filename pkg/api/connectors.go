@@ -52,7 +52,7 @@ type ConnectorReceipt struct {
 	BindingID      string    `json:"binding_id" format:"uuid"`
 	Action         string    `json:"action"`
 	Version        int       `json:"version"`
-	Status         string    `json:"status" enum:"pending,acknowledged,rejected,unroutable,held,cancelled"`
+	Status         string    `json:"status" enum:"pending,acknowledged,rejected,unroutable,held,cancelled,denied"`
 	TransmissionID *string   `json:"transmission_id,omitempty" format:"uuid"`
 	CreatedAt      time.Time `json:"created_at"`
 }

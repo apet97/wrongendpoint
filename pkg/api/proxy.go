@@ -1,6 +1,7 @@
 package api
 
 type ProxySettings struct {
+	Mapping             *MappingReference `json:"mapping,omitempty" doc:"Map the submitted body when the caller authorizes mutation."`
 	Name                string            `json:"name" minLength:"1" maxLength:"100"`
 	Enabled             bool              `json:"enabled"`
 	Method              string            `json:"method" enum:"GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS"`

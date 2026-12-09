@@ -23,11 +23,7 @@ type MappingDefinition struct {
 	GroupingKey  string         `json:"grouping_key,omitempty" maxLength:"4096"`
 }
 
-type PinnedInputs struct {
-	Clock *time.Time `json:"clock,omitempty"`
-	ID    string     `json:"id,omitempty" maxLength:"100"`
-	Draw  *int64     `json:"draw,omitempty"`
-}
+type PinnedInputs = rules.PinnedInputs
 
 type MappingResult struct {
 	Output      string `json:"output"`
@@ -156,4 +152,17 @@ func (m *CompiledMapping) EvaluateWithProvenance(ctx context.Context, data []byt
 		entry.GroupingKey = key
 	}
 	return entry, nil
+}
+
+func (r MappingResult) ContentType() string {
+	switch r.Format {
+	case "xml":
+		return "application/xml"
+	case "csv":
+		return "text/csv"
+	case "form":
+		return "application/x-www-form-urlencoded"
+	default:
+		return "application/json"
+	}
 }

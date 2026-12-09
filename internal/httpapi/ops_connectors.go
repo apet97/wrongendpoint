@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -13,13 +12,10 @@ import (
 
 	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/connectors"
-	"github.com/apet97/wrongendpoint/internal/connectors/brokers"
-	"github.com/apet97/wrongendpoint/internal/connectors/chat"
-	"github.com/apet97/wrongendpoint/internal/connectors/mail"
-	"github.com/apet97/wrongendpoint/internal/connectors/storage"
+	"github.com/apet97/wrongendpoint/internal/connectors/catalog"
 	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
-	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -43,75 +39,18 @@ func connectorMayInvoke(p *auth.Principal, d connectors.Driver) bool {
 		(!d.RequiresCredential || p.HasScope("auth-profiles:use"))
 }
 
-func (s *Server) connectorTargetAllowed(b connectors.Binding, d connectors.Driver) bool {
-	peer := b.Addr()
-	if !peer.IsValid() || len(b.Target) > 2048 || !d.ValidateBinding(b, s.outbound.Policy()) {
-		return false
-	}
-	u, err := url.Parse(b.Target)
-	if err != nil {
-		return false
-	}
-	return s.applicationTargetAllowed(u, peer)
+func (s *Server) ConnectorTargetAllowed(b connectors.Binding, d connectors.Driver) bool {
+	return connectors.TargetAllowed(s.cfg, s.listenerAddr, s.outbound.Policy(), b, d)
 }
 
-// Check both the canonical origin and the actual bound socket. Callers
-// evaluating a hostname before resolution also check the final numeric peer.
 func (s *Server) applicationTargetAllowed(u *url.URL, peer netip.Addr) bool {
-	targetPort, ok := outbound.URLPort(u)
-	if !ok {
-		return false
-	}
-	if peer.IsValid() && targetPort == s.listenerAddr.Port() {
-		listener := s.listenerAddr.Addr()
-		if listener.Unmap().WithZone("") == peer.Unmap() || (listener.IsUnspecified() && outbound.IsLocalPeer(peer)) {
-			return false
-		}
-	}
-	host := outbound.CanonicalHost(u.Hostname())
-	protected := func(origin *url.URL) bool {
-		if origin == nil {
-			return false
-		}
-		port, ok := outbound.URLPort(origin)
-		return ok && port == targetPort && host == outbound.CanonicalHost(origin.Hostname())
-	}
-	if protected(s.cfg.BaseURL) || protected(s.cfg.IngestBaseURL) {
-		return false
-	}
-	for _, origin := range s.cfg.SelfReturnOrigins {
-		if protected(origin) {
-			return false
-		}
-	}
-	listenHost, rawPort, err := net.SplitHostPort(s.cfg.ListenAddr)
-	listenPort, ok := outbound.TCPPort(rawPort)
-	if err != nil || !ok || targetPort != listenPort {
-		return true
-	}
-	listenHost = outbound.CanonicalHost(listenHost)
-	listener, _ := netip.ParseAddr(listenHost)
-	if host == listenHost || listener.Unmap() == peer.Unmap() {
-		return false
-	}
-	if listenHost == "localhost" {
-		return !peer.IsLoopback()
-	}
-	if peer.IsValid() && (listenHost == "" || listener.IsUnspecified()) {
-		return !outbound.IsLocalPeer(peer)
-	}
-	return true
+	return connectors.ApplicationTargetAllowed(s.cfg, s.listenerAddr, u, peer)
 }
 
 func (s *Server) registerConnectors() {
-	s.connectorDrivers = []connectors.Driver{
-		connectors.HTTPAction(), connectors.PostgresAction(func() pgconn.Config {
-			return s.store.Pool.Config().ConnConfig.Config
-		}),
-		brokers.Kafka(), brokers.NATS(), brokers.MQTT(), brokers.AMQP(),
-		storage.S3(), mail.SMTP(),
-		chat.Slack(), chat.Pumble(), chat.Teams(), chat.Discord(),
-	}
+	s.connectorDrivers = catalog.Drivers(func() pgconn.Config {
+		return s.store.Pool.Config().ConnConfig.Config
+	})
 	const tag = "Connectors"
 	read := perm(api.RoleMember, "connectors:read")
 	manage := perm(api.RoleAdmin, "connectors:manage")
@@ -168,7 +107,7 @@ func (s *Server) registerConnectors() {
 				return nil, errInvalid("evidence", "Supply an operator-signed binding for this workspace.")
 			}
 			d, ok := s.connectorDriver(b.Action)
-			if !ok || b.Version != d.Version || !connectorAllowed(p, d) || !s.connectorTargetAllowed(b, d) {
+			if !ok || b.Version != d.Version || !connectorAllowed(p, d) || !s.ConnectorTargetAllowed(b, d) {
 				return nil, errInvalid("evidence", "The binding does not match a permitted action and target.")
 			}
 			if b.SecretID != "" && !p.HasScope("auth-profiles:use") {
@@ -311,7 +250,7 @@ func (s *Server) invokeConnector(ctx context.Context, id, key string, in api.Con
 	var credential *api.DestinationAuth
 	var expires time.Time
 	validate := func(ctx context.Context, b connectors.Binding) error {
-		if b.Action != in.Action || b.Version != in.Version || !s.connectorTargetAllowed(b, d) {
+		if b.Action != in.Action || b.Version != in.Version || !s.ConnectorTargetAllowed(b, d) {
 			return store.ErrConnectorBinding
 		}
 		if b.SecretID != "" && !p.HasScope("auth-profiles:use") {
@@ -334,7 +273,7 @@ func (s *Server) invokeConnector(ctx context.Context, id, key string, in api.Con
 	}
 	// Reserve a conservative ceiling for all supported encodings, including
 	// JSON escaping, MIME encoding and protocol framing.
-	claim, worker, receipt, err := s.store.BeginConnectorTransmission(ctx, start, id, 6*byteCount+8192+outbound.ConnectorResponseLimit, validate, audit)
+	claim, worker, receipt, err := s.store.BeginConnectorTransmission(ctx, start, id, delivery.ConnectorWireBudget(byteCount), validate, audit)
 	if err != nil {
 		return nil, s.connectorError(err)
 	}
@@ -354,17 +293,8 @@ func (s *Server) invokeConnector(ctx context.Context, id, key string, in api.Con
 		result = send(wire, s.outbound, credential)
 		cancel()
 	}
-	outcome := store.AttemptOutcome{Status: "failed", NextStatus: "dead", ProtectedRequest: true, Duration: time.Since(started)}
-	switch result {
-	case connectors.Acknowledged:
-		outcome.Status, outcome.NextStatus, receipt.Status = "succeeded", "succeeded", "acknowledged"
-	case connectors.Rejected:
-		outcome.ErrorKind, receipt.Status = "rejected", "rejected"
-	case connectors.Unroutable:
-		outcome.ErrorKind, receipt.Status = "unroutable", "unroutable"
-	default:
-		outcome.NextStatus, outcome.ErrorKind, receipt.Status = "held", "ambiguous", "held"
-	}
+	outcome, disposition := delivery.ConnectorOutcome(result, time.Since(started))
+	receipt.Status = disposition
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if applied, err := s.store.CompleteAttempt(settle, claim, worker, outcome); err != nil || !applied {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-func ValidateGatewayPolicy(mode, key, dedupKey string, dedupSeconds int, ordered bool, priority, window, size int) error {
+func ValidateGatewayPolicy(mode, key, dedupKey string, dedupSeconds int, ordered bool, priority, window, size int, mappedKey bool) error {
 	switch mode {
 	case "single":
 		if window != 0 || size != 0 {
@@ -22,8 +22,11 @@ func ValidateGatewayPolicy(mode, key, dedupKey string, dedupSeconds int, ordered
 	default:
 		return errors.New("choose single, batch or count mode")
 	}
-	if (ordered || mode == "count") && key == "" {
-		return errors.New("ordering and count mode require a key expression")
+	if mappedKey && (key != "" || mode == "single" && !ordered) {
+		return errors.New("a grouping mapping replaces the key expression for grouping or ordering")
+	}
+	if (ordered || mode == "count") && key == "" && !mappedKey {
+		return errors.New("ordering and count mode require a key expression or grouping mapping")
 	}
 	if (dedupSeconds > 0) != (dedupKey != "") || dedupSeconds < 0 || dedupSeconds > 3600 {
 		return errors.New("deduplication requires both a key and a window of 1–3600 seconds")

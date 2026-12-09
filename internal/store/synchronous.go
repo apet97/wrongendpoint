@@ -16,7 +16,7 @@ type SynchronousStart struct {
 	StartIdentity
 	ActorKind, ActorID, SessionID, Scope string
 	FiringID                             string
-	Reveal                               bool
+	Reveal, UsesMapping                  bool
 	ProxyWire                            *outbound.Request
 	// Prepare runs inside the start transaction before the claim is reserved.
 	Prepare func(context.Context, string) (context.Context, error)
@@ -102,12 +102,12 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO deliveries(id,workspace_id,destination_id,destination_version,trigger,status,
 			max_attempts,next_attempt_at,deadline_at,synchronous_action,execution_approval,
-			synchronous_actor_kind,synchronous_actor_id,synchronous_session_id,synchronous_scope,synchronous_reveal,synchronous_generation)
+			synchronous_actor_kind,synchronous_actor_id,synchronous_session_id,synchronous_scope,synchronous_reveal,synchronous_generation,synchronous_uses_mapping)
 			SELECT $1,d.workspace_id,d.id,d.dispatch_version,'synchronous','pending',1,now(),now()+interval '1 minute',$5,$6,
-				$7,$8,$9,$10,$11,CASE c.phase WHEN 'legacy' THEN c.bootstrap_generation WHEN 'active' THEN c.generation END
+				$7,$8,$9,$10,$11,CASE c.phase WHEN 'legacy' THEN c.bootstrap_generation WHEN 'active' THEN c.generation END,$12
 			FROM destinations d CROSS JOIN execution_cutover c WHERE d.workspace_id=$2 AND d.id=$3 AND d.dispatch_version=$4 AND d.archived_at IS NULL
 			ON CONFLICT(id) DO NOTHING`,
-			owner, start.WorkspaceID, id, version, action, executionApproval(ctx), start.ActorKind, nullable(start.ActorID), nullable(start.SessionID), nullable(start.Scope), start.Reveal)
+			owner, start.WorkspaceID, id, version, action, executionApproval(ctx), start.ActorKind, nullable(start.ActorID), nullable(start.SessionID), nullable(start.Scope), start.Reveal, start.UsesMapping)
 		if err != nil {
 			return err
 		}
@@ -198,6 +198,7 @@ func synchronousActorCurrent(ctx context.Context, tx pgx.Tx, c *ClaimedDelivery)
 		      AND (NOT (d.synchronous_reveal OR cr.chain_source_run_id IS NOT NULL) OR m.role IN ('admin','owner')
 		        AND (ARRAY['destinations:read','receiver-results:reveal']::text[] <@ t.scopes OR '*'=ANY(t.scopes)))
 		      AND (d.synchronous_scope=ANY(t.scopes) OR '*'=ANY(t.scopes))
+          AND (NOT d.synchronous_uses_mapping OR 'routes:read'=ANY(t.scopes) OR '*'=ANY(t.scopes))
 		      AND (d.connector_id IS NULL OR EXISTS(SELECT FROM connector_bindings b
 		        WHERE (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
 		          AND ('*'=ANY(t.scopes) OR (

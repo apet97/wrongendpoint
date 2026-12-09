@@ -532,6 +532,19 @@ func (c *Client) RunTestSuite(ctx context.Context, in api.TestSuiteInput) (out a
 	return out, c.Do(ctx, http.MethodPost, "/test-runs", nil, in, &out)
 }
 
+func (c *Client) RunTestMatrix(ctx context.Context, suite string, revision int64, key string) (out api.TestMatrixRun, err error) {
+	body := struct {
+		Revision int64 `json:"revision"`
+	}{Revision: revision}
+	err = c.do(ctx, http.MethodPost, "/test-suites/"+url.PathEscape(suite)+"/runs", nil, body, &out, key)
+	return
+}
+
+func (c *Client) TestSuite(ctx context.Context, suite string, revision int64) (out api.TestSuite, err error) {
+	return out, c.Do(ctx, http.MethodGet, "/test-suites/"+url.PathEscape(suite),
+		url.Values{"revision": {strconv.FormatInt(revision, 10)}}, nil, &out)
+}
+
 func (c *Client) ReportTestRun(ctx context.Context, in api.TestRunReport) (out api.TestRun, err error) {
 	return out, c.Do(ctx, http.MethodPost, "/test-runs/report", nil, in, &out)
 }

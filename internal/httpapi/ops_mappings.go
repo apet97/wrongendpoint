@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/schema"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
@@ -124,4 +125,20 @@ func (s *Server) registerMappings() {
 			result.Revision = b.Revision
 			return out(result), nil
 		}, maxBody(768<<10), func(op *huma.Operation) { op.Metadata["offline"] = true })
+}
+
+func requireMappingGrant(p *auth.Principal) error {
+	if !p.HasScope("routes:read") {
+		return errForbidden("Using a mapping revision requires routes:read.")
+	}
+	return nil
+}
+
+func (s *Server) bindMapping(ctx context.Context, ref api.MappingReference) (*store.MappingProfile, error) {
+	p := mustPrincipal(ctx)
+	if err := requireMappingGrant(p); err != nil {
+		return nil, err
+	}
+	row, err := s.store.ResolveMapping(ctx, p.WorkspaceID, ref)
+	return row, s.mapStoreErr(err, "mapping revision")
 }

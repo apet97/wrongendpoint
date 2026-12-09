@@ -6,12 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/config"
 	"github.com/apet97/wrongendpoint/internal/store"
+	"github.com/apet97/wrongendpoint/internal/workflow"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
@@ -28,8 +28,6 @@ type SubscriptionPath struct {
 type NamedInput struct {
 	Name string `json:"name" minLength:"1" maxLength:"100"`
 }
-
-var safeTopic = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,79}$`)
 
 func executionActor(p *auth.Principal) store.ExecutionActor {
 	return store.ExecutionActor{Kind: string(p.Kind), ID: p.ActorID(), Session: p.SessionID}
@@ -128,7 +126,7 @@ func (s *Server) registerPublishing() {
 			if err := featureMutation(p); err != nil {
 				return nil, err
 			}
-			if !safeTopic.MatchString(in.Body.Topic) {
+			if !workflow.TopicName.MatchString(in.Body.Topic) {
 				return nil, errInvalid("topic", "Use a lowercase topic with letters, digits, dots, underscores or hyphens.")
 			}
 			if err := s.store.AddPublisherTopic(ctx, p.WorkspaceID, in.ID, in.Body.Topic); err != nil {
@@ -304,7 +302,7 @@ func (s *Server) registerPublishing() {
 			if err := featureMutation(p); err != nil {
 				return nil, err
 			}
-			if !safeTopic.MatchString(in.Body.Topic) {
+			if !workflow.TopicName.MatchString(in.Body.Topic) {
 				return nil, errInvalid("topic", "Choose a registered topic.")
 			}
 			if s.cfg.DataCredentials().ContainsOutputCredential(in.Body.Payload) {

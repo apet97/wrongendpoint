@@ -58,7 +58,7 @@ func workflowDestinationRevision(ctx context.Context, q DBTX, ws, dest string) (
 	return revision, err
 }
 
-func (s *Store) SaveWorkflow(ctx context.Context, ws, id string, prior int64, definition api.WorkflowDefinition) (*api.Workflow, error) {
+func (s *Store) SaveWorkflow(ctx context.Context, ws, id string, prior int64, definition api.WorkflowDefinition, actor WorkflowActor) (*api.Workflow, error) {
 	q := s.DB(ctx)
 	if err := featureLock(ctx, q, ws); err != nil {
 		return nil, err
@@ -71,6 +71,18 @@ func (s *Store) SaveWorkflow(ctx context.Context, ws, id string, prior int64, de
 				return nil, err
 			}
 			definition.Steps[i].DestinationRev = revision
+		case "connector":
+			b, err := s.connectorBindingForDispatch(ctx, ws, step.Connector.BindingID)
+			if err != nil {
+				return nil, err
+			}
+			if err := workflowConnectorAuthority(ctx, q, ws, actor, b); err != nil {
+				return nil, err
+			}
+		case "publish":
+			if err := requirePublisherTopic(ctx, q, ws, *step.Publication); err != nil {
+				return nil, err
+			}
 		case "subflow":
 			if _, err := s.Workflow(ctx, ws, step.WorkflowID, step.Revision); err != nil {
 				return nil, err
@@ -159,7 +171,7 @@ func (s *Store) WorkflowRun(ctx context.Context, ws, id string, reviewer Workflo
 	if err != nil {
 		return nil, err
 	}
-	steps, err := queryAll[api.WorkflowStepRun](ctx, q, `SELECT step_id,iteration,status,ready_at,delivery_id,child_id,approval_expires_at,
+	steps, err := queryAll[api.WorkflowStepRun](ctx, q, `SELECT step_id,iteration,status,ready_at,delivery_id,child_id,publication_id,approval_expires_at,
 		$3::boolean AND status='blocked' AS approval_available,
 		$4::boolean AND coalesce(approval_expires_at>clock_timestamp(),false) AS approval_revocable
 		FROM workflow_steps WHERE workspace_id=$1 AND run_id=$2 ORDER BY step_id,iteration`, ws, id, approve, revoke)

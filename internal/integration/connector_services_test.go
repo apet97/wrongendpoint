@@ -20,7 +20,9 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
-func TestS3Action(t *testing.T) {
+func TestS3Action(t *testing.T) { s3Action(t, false) }
+
+func s3Action(t *testing.T, workflow bool) {
 	f := connectorTest(t)
 	const access = "FIXTUREACCESS"
 	const secret = "fixture-storage-secret"
@@ -59,7 +61,7 @@ func TestS3Action(t *testing.T) {
 	key := "approved/exact.bin"
 	value := []byte{0, 0xff, 0xab, 'W', 'E', '\r', '\n'}
 	input := api.ConnectorInput{ObjectKey: &key, DataBase64: textValue(base64.StdEncoding.EncodeToString(value))}
-	f.assertReceipt(b, f.invoke(b, "put", input), "acknowledged")
+	f.acknowledge(b, "put", input, workflow)
 	out, err := curl("GET", bucket+"/"+key)
 	if err != nil || !bytes.Equal(out, value) {
 		t.Fatalf("S3 independent readback differs: %x (%v)", out, err)
@@ -146,7 +148,9 @@ func receiveMail(conn net.Conn, loseAck bool, afterData func(net.Conn)) (m relay
 	return
 }
 
-func TestSMTPAction(t *testing.T) {
+func TestSMTPAction(t *testing.T) { smtpAction(t, false) }
+
+func smtpAction(t *testing.T, workflow bool) {
 	f := connectorTest(t)
 	ln := testfixture.Listen(t)
 	var sends atomic.Int32
@@ -166,7 +170,7 @@ func TestSMTPAction(t *testing.T) {
 	f.c.Post("/connectors", f.proof(b)).Want(201)
 	in := api.ConnectorInput{Payload: textValue("fixture body\r\n.\r\nlast line"), Subject: textValue("Fixture subject")}
 	f.deniedInOtherWorkspace(b, in)
-	f.assertReceipt(b, f.invoke(b, "ok", in), "acknowledged")
+	f.acknowledge(b, "ok", in, workflow)
 	f.assertReceipt(b, f.invoke(b, "lost", in), "held")
 	f.invoke(b, "lost", in).Want(200)
 	for range 2 {
@@ -230,18 +234,28 @@ func TestSMTPActionAcknowledgementDeadline(t *testing.T) {
 	}
 }
 
-func TestSlackAction(t *testing.T) {
-	chatAction(t, "slack", `{"mrkdwn":false,"text":"fixture message"}`, 200)
+func TestSlackAction(t *testing.T) { slackAction(t, false) }
+
+func slackAction(t *testing.T, workflow bool) {
+	chatAction(t, "slack", `{"mrkdwn":false,"text":"fixture message"}`, 200, workflow)
 }
-func TestPumbleAction(t *testing.T) { chatAction(t, "pumble", `{"text":"fixture message"}`, 200) }
-func TestTeamsAction(t *testing.T) {
-	chatAction(t, "teams", `{"attachments":[{"content":{"body":[{"text":"fixture message","type":"TextBlock","wrap":true}],"type":"AdaptiveCard","version":"1.2"},"contentType":"application/vnd.microsoft.card.adaptive"}],"type":"message"}`, 202)
+func TestPumbleAction(t *testing.T) { pumbleAction(t, false) }
+
+func pumbleAction(t *testing.T, workflow bool) {
+	chatAction(t, "pumble", `{"text":"fixture message"}`, 200, workflow)
 }
-func TestDiscordAction(t *testing.T) {
-	chatAction(t, "discord", `{"allowed_mentions":{"parse":[]},"content":"fixture message"}`, 204)
+func TestTeamsAction(t *testing.T) { teamsAction(t, false) }
+
+func teamsAction(t *testing.T, workflow bool) {
+	chatAction(t, "teams", `{"attachments":[{"content":{"body":[{"text":"fixture message","type":"TextBlock","wrap":true}],"type":"AdaptiveCard","version":"1.2"},"contentType":"application/vnd.microsoft.card.adaptive"}],"type":"message"}`, 202, workflow)
+}
+func TestDiscordAction(t *testing.T) { discordAction(t, false) }
+
+func discordAction(t *testing.T, workflow bool) {
+	chatAction(t, "discord", `{"allowed_mentions":{"parse":[]},"content":"fixture message"}`, 204, workflow)
 }
 
-func chatAction(t *testing.T, service, want string, status int) {
+func chatAction(t *testing.T, service, want string, status int, workflow bool) {
 	t.Helper()
 	f := connectorTest(t)
 	const hidden = "fixture-credential-in-callback"
@@ -281,9 +295,15 @@ func chatAction(t *testing.T, service, want string, status int) {
 	row := f.c.Post("/connectors", f.proof(b)).Want(201)
 	in := api.ConnectorInput{Payload: textValue("fixture message")}
 	f.deniedInOtherWorkspace(b, in)
-	r := f.invoke(b, "chat-post", in)
-	f.assertReceipt(b, r, "acknowledged")
-	for _, raw := range [][]byte{r.Raw, row.Raw, f.c.Get(invocations(b)).Want(200).Raw} {
+	var invocation []byte
+	if workflow {
+		f.acknowledge(b, "chat-post", in, true)
+	} else {
+		r := f.invoke(b, "chat-post", in)
+		f.assertReceipt(b, r, "acknowledged")
+		invocation = r.Raw
+	}
+	for _, raw := range [][]byte{invocation, row.Raw, f.c.Get(invocations(b)).Want(200).Raw} {
 		if bytes.Contains(raw, []byte(hidden)) {
 			t.Fatal("callback credential leaked")
 		}

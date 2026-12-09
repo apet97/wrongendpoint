@@ -126,7 +126,39 @@ func (s *Server) registerWorkflows() {
 		if err := workflow.Validate(b); err != nil {
 			return nil, errInvalid("steps", err.Error())
 		}
-		row, err := s.store.SaveWorkflow(ctx, p.WorkspaceID, id, revision, b)
+		for _, step := range b.Steps {
+			if step.Mapping != nil {
+				profile, err := s.bindMapping(ctx, *step.Mapping)
+				if err != nil {
+					return nil, err
+				}
+				if (step.Connector != nil || step.Publication != nil) && profile.Definition.OutputFormat != "json" {
+					return nil, errInvalid("mapping", "Connector and publication mappings must output JSON.")
+				}
+			}
+			if action := step.Connector; action != nil {
+				d, ok := s.connectorDriver(action.Action)
+				if !ok || action.Version != d.Version {
+					return nil, errInvalid("connector", "Select a supported action version.")
+				}
+				if !connectorMayInvoke(p, d) {
+					return nil, errForbidden("This action requires connector invocation authority.")
+				}
+				b, err := s.connectorReadBinding(ctx, action.BindingID)
+				if err != nil {
+					return nil, err
+				}
+				if b.Action != action.Action || b.Version != action.Version || b.RevokedAt != nil {
+					return nil, errInvalid("connector", "Select an active binding for this action version.")
+				}
+			}
+			if step.Publication != nil {
+				if err := workflowGrant(p, "publishing:read", "publishing:send"); err != nil {
+					return nil, err
+				}
+			}
+		}
+		row, err := s.store.SaveWorkflow(ctx, p.WorkspaceID, id, revision, b, workflowActor(p))
 		if err != nil {
 			return nil, s.featureError(err, "workflow revision")
 		}

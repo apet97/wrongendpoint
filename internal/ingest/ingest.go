@@ -522,6 +522,12 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 			var gateway *store.GatewayAdmission
 			if r.Gateway.Active() {
 				key, keyOK := store.GatewayKey(ctx, r.Gateway.Key, input)
+				if ref := r.Gateway.GroupMapping; ref != nil {
+					pinned := schema.PinnedInputs{Clock: &ev.ReceivedAt, ID: ev.ID}
+					mapped, err := s.store.EvaluateMapping(ctx, ev.WorkspaceID, *ref, input.Body, input.Vars(), pinned, false)
+					key, keyOK = store.GatewayKeyDigest(mapped.GroupingKey)
+					keyOK = keyOK && err == nil
+				}
 				dedup, dedupOK := store.GatewayKey(ctx, r.Gateway.DedupKey, input)
 				gateway = &store.GatewayAdmission{
 					Policy: r.Gateway, Revision: r.Revision, Key: key, DedupKey: dedup, InvalidKey: !keyOK || !dedupOK,

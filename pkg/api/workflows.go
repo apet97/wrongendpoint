@@ -2,17 +2,31 @@ package api
 
 import "time"
 
+type WorkflowConnectorAction struct {
+	Action    string `json:"action" minLength:"1" maxLength:"64"`
+	Version   int    `json:"version" minimum:"1"`
+	BindingID string `json:"binding_id" format:"uuid"`
+}
+
+type WorkflowPublishAction struct {
+	PublisherID string `json:"publisher_id" format:"uuid"`
+	Topic       string `json:"topic" minLength:"1" maxLength:"80"`
+}
+
 type WorkflowStep struct {
-	ID             string   `json:"id" minLength:"1" maxLength:"40"`
-	Kind           string   `json:"kind" enum:"branch,delay,approval,http,subflow,join"`
-	After          []string `json:"after,omitempty" maxItems:"16"`
-	When           string   `json:"when,omitempty" maxLength:"4096" doc:"Strict CEL Boolean expression evaluated against the pinned input."`
-	Seconds        int      `json:"seconds,omitempty" minimum:"0" maximum:"3600"`
-	Repeat         int      `json:"repeat,omitempty" minimum:"0" maximum:"8" doc:"Repeat an HTTP or delay step a bounded number of times. Defaults to one."`
-	DestinationID  string   `json:"destination_id,omitempty" format:"uuid"`
-	DestinationRev int64    `json:"destination_revision,omitempty" readOnly:"true"`
-	WorkflowID     string   `json:"workflow_id,omitempty" format:"uuid"`
-	Revision       int64    `json:"revision,omitempty" minimum:"1"`
+	Connector      *WorkflowConnectorAction `json:"connector,omitempty"`
+	Publication    *WorkflowPublishAction   `json:"publication,omitempty"`
+	Mapping        *MappingReference        `json:"mapping,omitempty" doc:"Map the pinned workflow input before dispatch."`
+	ID             string                   `json:"id" minLength:"1" maxLength:"40"`
+	Kind           string                   `json:"kind" enum:"branch,delay,approval,http,connector,publish,subflow,join"`
+	After          []string                 `json:"after,omitempty" maxItems:"16"`
+	When           string                   `json:"when,omitempty" maxLength:"4096" doc:"Strict CEL Boolean expression evaluated against the pinned input."`
+	Seconds        int                      `json:"seconds,omitempty" minimum:"0" maximum:"3600"`
+	Repeat         int                      `json:"repeat,omitempty" minimum:"0" maximum:"8" doc:"Repeat an HTTP or delay step a bounded number of times. Defaults to one."`
+	DestinationID  string                   `json:"destination_id,omitempty" format:"uuid"`
+	DestinationRev int64                    `json:"destination_revision,omitempty" readOnly:"true"`
+	WorkflowID     string                   `json:"workflow_id,omitempty" format:"uuid"`
+	Revision       int64                    `json:"revision,omitempty" minimum:"1"`
 }
 
 type WorkflowDefinition struct {
@@ -46,12 +60,13 @@ type WorkflowRun struct {
 }
 
 type WorkflowStepRun struct {
+	PublicationID     *string    `json:"publication_id,omitempty" format:"uuid"`
 	ApprovalAvailable bool       `json:"approval_available,omitempty" doc:"The current caller can independently approve this step."`
 	ApprovalRevocable bool       `json:"approval_revocable,omitempty" doc:"The current caller can independently revoke this approval while the workflow lineage is active."`
 	ApprovalExpiresAt *time.Time `json:"approval_expires_at,omitempty"`
 	StepID            string     `json:"step_id"`
 	Iteration         int        `json:"iteration"`
-	Status            string     `json:"status" enum:"pending,waiting,blocked,running,succeeded,skipped,failed,cancelled,held,evidence_unavailable,destination_unavailable"`
+	Status            string     `json:"status" enum:"pending,waiting,blocked,running,succeeded,skipped,failed,cancelled,held,evidence_unavailable,destination_unavailable,action_denied"`
 	ReadyAt           *time.Time `json:"ready_at,omitempty"`
 	DeliveryID        *string    `json:"delivery_id,omitempty" format:"uuid"`
 	ChildID           *string    `json:"child_id,omitempty" format:"uuid"`

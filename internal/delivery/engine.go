@@ -64,8 +64,9 @@ type Engine struct {
 	lastScan     atomic.Int64
 	wg           sync.WaitGroup
 
-	OnAttempt         func(workspaceID, deliveryID, status string)
-	CrashBeforeRecord func(*store.ClaimedDelivery) bool
+	WorkflowConnectors *WorkflowConnectors
+	OnAttempt          func(workspaceID, deliveryID, status string)
+	CrashBeforeRecord  func(*store.ClaimedDelivery) bool
 }
 
 func NewEngine(cfg Config, st *store.Store, client *outbound.Client, log *slog.Logger) *Engine {
@@ -169,7 +170,7 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 	if free <= 0 || ctx.Err() != nil {
 		return
 	}
-	dests, err := e.store.DueDestinations(ctx, 500)
+	dests, err := e.store.DueDestinations(ctx, 500, e.WorkflowConnectors != nil)
 	if err != nil {
 		if ctx.Err() == nil {
 			e.log.Error("list due destinations", "error", err)
@@ -187,6 +188,13 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 		if free <= 0 || ctx.Err() != nil {
 			break
 		}
+		if dest == store.ConnectorQueue {
+			if e.reserveWorkflowConnector(ctx, attemptCtx) {
+				free--
+				claimedAny = true
+			}
+			continue
+		}
 		claimed, err := e.store.ClaimForDestination(ctx, dest, e.cfg.WorkerID, min(free, perDest), e.cfg.LeaseMargin)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -198,29 +206,34 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 			c := &claimed[i]
 			free--
 			claimedAny = true
-			e.inFlight.Add(1)
-			e.preparing.Add(1)
-			metrics.DeliveryInFlight.Inc()
-			e.wg.Add(1)
-			go func() {
-				defer func() {
-					e.inFlight.Add(-1)
-					metrics.DeliveryInFlight.Dec()
-					e.wg.Done()
-					e.Wake()
-				}()
-				prepared := sync.OnceFunc(func() {
-					e.preparing.Add(-1)
-					e.Wake()
-				})
-				defer prepared()
-				e.execute(attemptCtx, c, prepared)
-			}()
+			e.launch(func(prepared func()) { e.execute(attemptCtx, c, prepared) })
 		}
 	}
+
 	if claimedAny && free > 0 {
 		e.Wake()
 	}
+}
+
+func (e *Engine) launch(run func(func())) {
+	e.inFlight.Add(1)
+	e.preparing.Add(1)
+	metrics.DeliveryInFlight.Inc()
+	e.wg.Add(1)
+	go func() {
+		defer func() {
+			e.inFlight.Add(-1)
+			metrics.DeliveryInFlight.Dec()
+			e.wg.Done()
+			e.Wake()
+		}()
+		prepared := sync.OnceFunc(func() {
+			e.preparing.Add(-1)
+			e.Wake()
+		})
+		defer prepared()
+		run(prepared)
+	}()
 }
 
 type Decision struct {
