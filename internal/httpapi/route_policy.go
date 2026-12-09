@@ -38,7 +38,7 @@ func (p RoutePolicy) valid() bool {
 	switch p.Action {
 	case "api", "guide", "metrics", "spa":
 		return p == appPolicy(p.Action)
-	case "capture", "mock", "demo-sink":
+	case "capture", "mock", "demo-sink", "heartbeat", "status-page":
 		return p == publicPolicy(p.Action)
 	}
 	return p == proxyPolicy || p == probePolicy || p == closedPolicy || p == returnPolicy

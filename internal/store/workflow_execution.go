@@ -42,7 +42,7 @@ func (s *Store) PollAutomation(ctx context.Context, log *slog.Logger) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			for _, poll := range []func(context.Context) error{s.FlushGateway, s.ExpirePendingAutomation, s.ConsumeWorkflowCaptures, s.ConsumeWorkflowSchedules, s.AdvanceWorkflows} {
+			for _, poll := range []func(context.Context) error{s.FlushGateway, s.ExpirePendingAutomation, s.ConsumeWorkflowCaptures, s.ConsumeWorkflowSchedules, s.AdvanceWorkflows, s.PollMonitoring, s.ExpireSequences} {
 				if err := poll(ctx); err != nil && ctx.Err() == nil {
 					log.Warn("automation progression deferred", "error", err)
 				}
@@ -452,11 +452,16 @@ func (s *Store) workflowRootAuthority(ctx context.Context, q DBTX, ws string, ro
 	case "capture":
 		return workflowCaptureCurrent(ctx, q, ws, root.ID)
 	case "schedule":
-		var enabled bool
+		var enabled, monitored bool
 		err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_schedules s JOIN workflow_runs r
 			ON (s.workspace_id,s.id)=(r.workspace_id,r.schedule_id)
-			WHERE (r.workspace_id,r.id)=($1,$2) AND s.enabled FOR SHARE OF s)`, ws, root.ID).Scan(&enabled)
-		return enabled, err
+			WHERE (r.workspace_id,r.id)=($1,$2) AND s.enabled FOR SHARE OF s),
+			EXISTS(SELECT FROM monitors m JOIN workflow_runs r ON (r.workspace_id,r.schedule_id)=(m.workspace_id,m.schedule_id)
+			WHERE (r.workspace_id,r.id)=($1,$2))`, ws, root.ID).Scan(&enabled, &monitored)
+		if err != nil || !enabled || !monitored {
+			return enabled, err
+		}
+		return workflowActorCurrent(ctx, q, ws, root.actor(), true, "workspace:admin", "workflows:run", "destinations:write")
 	}
 	return true, nil
 }

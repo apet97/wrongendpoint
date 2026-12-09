@@ -1,0 +1,281 @@
+package integration
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/testutil"
+	"github.com/apet97/wrongendpoint/pkg/api"
+)
+
+func monitorPath(id string) string { return "/monitors/" + id }
+
+func createHeartbeat(t *testing.T, f *fixture) api.MonitorCreated {
+	t.Helper()
+	var value api.MonitorCreated
+	f.c.Post("/monitors", api.MonitorInput{Name: "Private heartbeat", Kind: "heartbeat", HeartbeatSeconds: 60, IncidentWindowSeconds: 180}).Want(201).JSON(&value)
+	return value
+}
+
+func createSynthetic(t *testing.T, f *fixture, name string, dests []string, misfire string, first time.Time, tlsWarning int) api.MonitorCreated {
+	t.Helper()
+	steps := make([]api.WorkflowStep, len(dests))
+	for i, dest := range dests {
+		steps[i] = api.WorkflowStep{ID: string(rune('a' + i)), Kind: "http", DestinationID: dest}
+		if i > 0 {
+			steps[i].After = []string{steps[i-1].ID}
+		}
+	}
+	var wf api.Workflow
+	f.c.Post("/workflows", api.WorkflowDefinition{Name: name, Steps: steps}).Want(201).JSON(&wf)
+	var value api.MonitorCreated
+	f.c.Post("/monitors", api.MonitorInput{Name: name, Kind: "synthetic", TLSWarningDays: tlsWarning, IncidentWindowSeconds: 180,
+		Schedule: &api.WorkflowScheduleInput{Name: name, WorkflowID: wf.ID, Revision: wf.Revision, FirstAt: first, Every: 60, Misfire: misfire}}).Want(201).JSON(&value)
+	return value
+}
+
+func observations(t *testing.T, f *fixture, id string) []api.MonitorObservation {
+	t.Helper()
+	var value api.Page[api.MonitorObservation]
+	f.c.Get(monitorPath(id) + "/observations").Want(200).JSON(&value)
+	return value.Items
+}
+
+func TestSyntheticOccurrenceWorkersAndMisfire(t *testing.T) {
+	f := automationAPI(t)
+	var sent atomic.Int32
+	_, dest := verifiedPublishingDestination(t, f, "Synthetic receiver", func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	start := time.Now().Add(-97 * time.Second)
+	check := createSynthetic(t, f, "Journey", []string{dest, dest}, "once", start, 0)
+	skipped := createSynthetic(t, f, "Skip stale slot", []string{dest}, "skip", start, 0)
+	automationWorker(t, f, delivery.Config{})
+	automationWorker(t, f, delivery.Config{})
+	testutil.Eventually(t, 9*time.Second, "one persisted journey observation", func() bool {
+		return len(observations(t, f, check.ID)) == 1
+	})
+	obs := observations(t, f, check.ID)[0]
+	if obs.Status != "up" || obs.WorkflowRunID == nil || obs.ObservedAt.Sub(start.Add(time.Minute)).Abs() > time.Millisecond {
+		t.Fatalf("unexpected observation: %+v", obs)
+	}
+	if sent.Load() != 2 || countRows(f, "SELECT count(*) FROM workflow_runs WHERE schedule_id=$1", check.ScheduleID) != 1 ||
+		countRows(f, "SELECT count(*) FROM workflow_runs WHERE schedule_id=$1", skipped.ScheduleID) != 0 {
+		t.Fatal("workers duplicated an occurrence or caught up a skipped interval")
+	}
+	if countRows(f, "SELECT count(*) FROM workflow_schedules WHERE id=$1 AND next_at>now()", skipped.ScheduleID) != 1 {
+		t.Fatal("skip policy did not advance the schedule")
+	}
+}
+
+func TestSyntheticTLSExpiredCertificate(t *testing.T) {
+	f := automationAPI(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	cert := &x509.Certificate{SerialNumber: big.NewInt(17), NotBefore: expired.Add(-time.Hour), NotAfter: expired,
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	sink := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(204)
+	}))
+	sink.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	sink.StartTLS()
+	t.Cleanup(sink.Close)
+	dest := f.destination("Expired certificate receiver", sink.URL, nil)
+	// Enroll the fixture binding before starting the expired receiver check.
+	sqlExec(f, "UPDATE destinations SET verified_at=statement_timestamp(),verification_method='challenge',proof_revision=dispatch_version+1 WHERE id=$1", dest)
+	check := createSynthetic(t, f, "TLS lifetime", []string{dest}, "once", time.Now(), 14)
+	automationWorker(t, f, delivery.Config{})
+	testutil.Eventually(t, 9*time.Second, "persisted TLS observation", func() bool { return len(observations(t, f, check.ID)) == 1 })
+	o := observations(t, f, check.ID)[0]
+	if o.Status != "down" || o.Reason != "tls_expired" || o.CertificateExpiresAt == nil || !o.CertificateExpiresAt.Equal(expired) || requests.Load() != 0 {
+		t.Fatalf("expired peer was not classified before HTTP: %+v, requests=%d", o, requests.Load())
+	}
+}
+
+func capabilityRequest(t *testing.T, method, raw, host string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, raw, nil)
+	if err != nil {
+		t.Fatal("invalid capability URL")
+	}
+	req.Host = host
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Cookie", "we_session=private-platform-cookie")
+	req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 48))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal("capability request failed")
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Set-Cookie") != "" {
+		t.Fatal("invalid capability response caching or credentials")
+	}
+	return resp.StatusCode, string(body)
+}
+
+func dueHeartbeat(f *fixture, id string) {
+	sqlExec(f, "UPDATE monitors SET heartbeat_due=clock_timestamp()-interval '20 milliseconds' WHERE id=$1", id)
+	if err := f.env.App.Store.PollMonitoring(f.t.Context()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestHeartbeatOverdueRenewalAndRotation(t *testing.T) {
+	f := automationAPI(t)
+	m := createHeartbeat(t, f)
+	if m.HeartbeatURL == "" {
+		t.Fatal("missing one-time capability")
+	}
+	token := m.HeartbeatURL[strings.LastIndexByte(m.HeartbeatURL, '/')+1:]
+	if countRows(f, "SELECT count(*) FROM monitors WHERE heartbeat_digest=$1 OR length(heartbeat_digest)<>64", token) != 0 {
+		t.Fatal("capability was not hashed")
+	}
+	dueHeartbeat(f, m.ID)
+	if got := observations(t, f, m.ID); len(got) != 1 || got[0].Reason != "heartbeat_overdue" {
+		t.Fatalf("missing overdue observation: %+v", got)
+	}
+	if code, _ := capabilityRequest(t, http.MethodPost, m.HeartbeatURL, ""); code != 204 {
+		t.Fatalf("heartbeat: %d", code)
+	}
+	if got := observations(t, f, m.ID); len(got) != 2 || got[0].Reason != "heartbeat_received" {
+		t.Fatalf("missing recovery observation: %+v", got)
+	}
+	next := f.c.Post(monitorPath(m.ID)+"/rotate-heartbeat", nil).Want(200).Str("url")
+	if code, _ := capabilityRequest(t, http.MethodPost, m.HeartbeatURL, ""); code != 404 {
+		t.Fatalf("revoked heartbeat: %d", code)
+	}
+	if code, _ := capabilityRequest(t, http.MethodPost, next, ""); code != 204 {
+		t.Fatalf("rotated heartbeat: %d", code)
+	}
+}
+
+func TestMaintenanceStatusPublicProjection(t *testing.T) {
+	for _, split := range []bool{false, true} {
+		t.Run(map[bool]string{false: "shared", true: "split"}[split], func(t *testing.T) {
+			f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) {
+				c.Role = "api"
+				if split {
+					c.IngestBaseURL = &url.URL{Scheme: "http", Host: "ingest.example.test"}
+				}
+			}})
+			m := createHeartbeat(t, f)
+			var alerted atomic.Int32
+			_, alertDestination := verifiedPublishingDestination(t, f, "Private alert receiver", func(w http.ResponseWriter, _ *http.Request) {
+				alerted.Add(1)
+				w.WriteHeader(204)
+			})
+			f.c.Post("/alert-rules", api.AlertInput{Kind: "monitor_incident", MonitorID: &m.ID, Name: "Maintenance alert",
+				DestinationID: alertDestination, Format: "generic", CooldownSeconds: 1, Enabled: true}).Want(201)
+			now := time.Now()
+			f.c.Post(monitorPath(m.ID)+"/maintenance", api.MaintenanceInput{StartsAt: now, EndsAt: now.Add(time.Hour)}).Want(201)
+			time.Sleep(30 * time.Millisecond)
+			dueHeartbeat(f, m.ID)
+			if o := observations(t, f, m.ID)[0]; !o.Maintenance || o.Status != "down" {
+				t.Fatalf("maintenance observation: %+v", o)
+			}
+			alerts := delivery.Alerts{Store: f.env.App.Store, Client: f.env.App.Outbound, Log: slog.Default()}
+			if err := alerts.Evaluate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if countRows(f, "SELECT count(*) FROM incidents") != 0 || countRows(f, "SELECT count(*) FROM alert_firings") != 0 || alerted.Load() != 0 {
+				t.Fatal("maintenance admitted an incident notification")
+			}
+			uri := f.c.Post(monitorPath(m.ID)+"/status-page", map[string]string{"public_name": "Checkout"}).Want(200).Str("url")
+			u, err := url.Parse(uri)
+			if err != nil {
+				t.Fatal("invalid published status URL")
+			}
+			code, body := capabilityRequest(t, http.MethodGet, f.env.BaseURL+u.Path, u.Host)
+			if code != 200 {
+				t.Fatalf("status page returned %d", code)
+			}
+			var projection api.StatusProjection
+			if err := json.Unmarshal([]byte(body), &projection); err != nil {
+				t.Fatal(err)
+			}
+			if projection.Name != "Checkout" || projection.State != "maintenance" || len(projection.History) != 1 ||
+				projection.History[0].Down != 0 || projection.History[0].Maintenance != 1 ||
+				bytes.Contains([]byte(body), []byte(m.ID)) || strings.Contains(body, m.Name) || strings.Contains(body, "cookie") {
+				t.Fatalf("unexpected public fields: %s", body)
+			}
+			if split {
+				if code, _ := capabilityRequest(t, http.MethodGet, f.env.BaseURL+u.Path, ""); code != 404 {
+					t.Fatalf("app origin served ingest-only status capability: %d", code)
+				}
+			}
+			f.c.Post(monitorPath(m.ID)+"/status-page/unpublish", nil).Want(204)
+			if code, _ := capabilityRequest(t, http.MethodGet, f.env.BaseURL+u.Path, u.Host); code != 404 {
+				t.Fatal("unpublished page remained accessible")
+			}
+		})
+	}
+}
+
+func TestIncidentTimelineDeduplicatesAlertsAndRetainsHistory(t *testing.T) {
+	f := automationAPI(t)
+	m := createHeartbeat(t, f)
+	alert, data := automationSink(t, f, nil)
+	f.c.Post("/alert-rules", api.AlertInput{Kind: "monitor_incident", MonitorID: &m.ID, Name: "Notify on incident",
+		DestinationID: alert, Format: "generic", CooldownSeconds: 1, Enabled: true}).Want(201)
+	dueHeartbeat(f, m.ID)
+	for range 2 {
+		if code, _ := capabilityRequest(t, http.MethodPost, m.HeartbeatURL, ""); code != 204 {
+			t.Fatal("heartbeat recovery failed")
+		}
+		dueHeartbeat(f, m.ID)
+	}
+	incidents := f.c.Get("/incidents?monitor_id=" + m.ID).Want(200).Items()
+	if len(incidents) != 1 || incidents[0]["failures"] != float64(3) {
+		t.Fatalf("failures were not grouped: %+v", incidents)
+	}
+	id := incidents[0]["id"].(string)
+	worker := automationWorker(t, f, delivery.Config{})
+	msg := mustReceive(t, data)
+	if !bytes.Contains(msg.Body, []byte(id)) {
+		t.Fatal("alert did not retain the incident correlation")
+	}
+	if err := worker.App.Alerts.Evaluate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.c.Patch("/incidents/"+id, map[string]bool{"resolved": true}).Want(200)
+	f.c.Patch("/incidents/"+id, map[string]bool{"resolved": false}).Want(200)
+	rows := f.c.Get("/incidents/" + id + "/timeline").Want(200).Items()
+	if len(rows) != 5 || rows[0]["kind"] != "reopened" || rows[1]["kind"] != "resolved" || rows[4]["kind"] != "opened" {
+		t.Fatalf("timeline history: %+v", rows)
+	}
+	if countRows(f, "SELECT count(*) FROM alert_firings WHERE incident_id=$1", id) != 1 {
+		t.Fatal("repeated observations produced duplicate alerts")
+	}
+	other := f.c.Post("/workspaces", map[string]string{"name": "Other workspace"}).Want(201).Str("id")
+	c := *f.c
+	c.Workspace = other
+	c.Get("/incidents/" + id + "/timeline").Want(404)
+}

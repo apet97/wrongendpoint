@@ -157,8 +157,8 @@ func (s *Server) registerApprovals() {
 			if json.Unmarshal([]byte(b.RequestBody), &replay) != nil {
 				return nil, errInvalid("request_body", "Provide the reviewed replay request.")
 			}
-			if len(replay.EventIDs) > 0 && (replay.Target == "routes" || (replay.Target == "" && replay.DestinationID == "")) && b.ReplaySet == "" {
-				return nil, errInvalid("replay_set", "Supply the set digest from the routed replay preview.")
+			if (replay.Sequence != nil || len(replay.EventIDs) > 0 && (replay.Target == "routes" || (replay.Target == "" && replay.DestinationID == ""))) && b.ReplaySet == "" {
+				return nil, errInvalid("replay_set", "Supply the set digest from the replay preview.")
 			}
 		}
 		var clientBinding *string

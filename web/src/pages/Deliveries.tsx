@@ -1,9 +1,9 @@
 import { RotateCw, Send, X } from 'lucide-react';
 import { useState } from 'react';
-import { atLeast, useGet, type Delivery } from '../api';
+import { atLeast, call, useGet, useInvalidate, type Delivery } from '../api';
 import { DeliveryDetail } from '../components/DeliveryDetail';
 import { ReplayDialog, type ReplayRequest } from '../components/ReplayDialog';
-import { DeliveryBadge, Empty, ErrorState, HttpStatus, Loading, Tabs } from '../components/ui';
+import { DeliveryBadge, Empty, ErrorState, HttpStatus, Loading, Tabs, confirm, toast, toastError } from '../components/ui';
 import { ago } from '../lib/format';
 import { Link, navigate, useLocation, useParams } from '../router';
 import { useWorkspace } from '../session';
@@ -36,6 +36,20 @@ export default function Deliveries() {
   const detailPath = (id?: string) => `/app/deliveries${id ? `/${id}` : ''}${query.size ? `?${query}` : ''}`;
   const open = (id?: string) => navigate(detailPath(id));
   const items = q.data?.items ?? [];
+  const selected = items.filter(item => checked.has(item.id)).map(item => item.id);
+  const [recovering, setRecovering] = useState(false);
+  const invalidate = useInvalidate();
+  const recover = async () => {
+    if (!await confirm({ title: 'Recover selected deliveries?', label: 'Recover deliveries',
+      body: 'Recovery requeues the selected IDs as one operation. Each delivery must have an available source and no prior attempt.' })) return;
+    setRecovering(true);
+    try {
+      const recovered = await call('post', '/deliveries/recover', { body: { delivery_ids: selected } });
+      toast(`Requeued ${recovered?.length ?? 0} deliveries.`);
+      setChecked(new Set());
+      invalidate('/deliveries', '/metrics/queue');
+    } catch (error) { toastError(error); } finally { setRecovering(false); }
+  };
   const toggle = (id: string) =>
     setChecked((prev) => {
       const next = new Set(prev);
@@ -89,10 +103,12 @@ export default function Deliveries() {
             </button>
           )}
           <span className="grow" />
-          {checked.size > 0 && canWrite && (
+          {selected.length > 0 && canWrite && (
             <>
-              <span className="num muted">{checked.size} selected</span>
-              <button className="btn sm" onClick={() => setReplay({ deliveryIds: [...checked] })}>
+              <span className="num muted">{selected.length} selected</span>
+              {(status === 'dead' || status === 'cancelled') &&
+                <button className="btn sm" disabled={recovering} onClick={() => void recover()}>Recover unsent</button>}
+              <button className="btn sm" onClick={() => setReplay({ deliveryIds: selected })}>
                 <Send /> Replay selected
               </button>
             </>
@@ -129,7 +145,7 @@ export default function Deliveries() {
                     <tr key={d.id} className="clickable" aria-selected={d.id === delivery} onClick={() => open(d.id)}>
                       {canWrite && (
                         <td className="tight" onClick={(e) => e.stopPropagation()}>
-                          <input type="checkbox" disabled={d.status === 'held'} aria-label={`Select delivery to ${d.destination_name}`} checked={checked.has(d.id)} onChange={() => toggle(d.id)} style={{ accentColor: 'var(--ink)' }} />
+                          <input type="checkbox" disabled={d.status === 'held' || d.is_sequence} aria-label={`Select delivery to ${d.destination_name}`} checked={checked.has(d.id)} onChange={() => toggle(d.id)} style={{ accentColor: 'var(--ink)' }} />
                         </td>
                       )}
                       <td className="tight">

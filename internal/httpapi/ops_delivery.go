@@ -38,6 +38,7 @@ const (
 var replayLimiter = netutil.NewKeyedLimiter(0.5, 20, 100_000)
 
 type replayPlan struct {
+	sequence   *store.SequencePlan
 	kind       string
 	target     string
 	destID     string
@@ -51,8 +52,14 @@ type replayPlan struct {
 func (p *replayPlan) setDigest() string {
 	h := sha256.New()
 	enc := json.NewEncoder(h)
+	if p.sequence != nil {
+		_ = enc.Encode(p.sequence)
+	}
 	for _, d := range p.deliveries {
 		_ = enc.Encode([5]any{d.EventID, d.RouteID, d.DestinationID, d.DestinationVersion, d.SourceDeliveryID})
+		if p.sequence != nil {
+			_ = enc.Encode([2]any{d.SequenceOffset, d.ReplayProjection})
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -95,6 +102,9 @@ func toOverride(m *api.ReplayModifications) (*store.RequestOverride, []byte, err
 }
 
 func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) (*replayPlan, error) {
+	if in.Sequence != nil {
+		return s.planSequence(ctx, ws, in)
+	}
 	if (len(in.EventIDs) == 0) == (len(in.DeliveryIDs) == 0) {
 		return nil, errInvalid("", "Provide either event_ids or delivery_ids.")
 	}
@@ -312,6 +322,9 @@ func (s *Server) planReplay(ctx context.Context, ws string, in api.ReplayInput) 
 			eventIDs := map[string]bool{}
 			var evIDs, destIDs []string
 			for _, sn := range snaps {
+				if sn.IsSequence {
+					return nil, errConflict("sequence_approval_required", "Select the source captures and obtain approval for a new sequence.")
+				}
 				if !eventIDs[sn.EventID] {
 					eventIDs[sn.EventID] = true
 					evIDs = append(evIDs, sn.EventID)
@@ -610,6 +623,9 @@ func (s *Server) registerDeliveries() {
 				return nil, errNotFound("The delivery")
 			}
 			sn := snaps[0]
+			if sn.IsSequence {
+				return nil, errConflict("evidence_unavailable", "Sequence history retains only the approved projection and transmission identity.")
+			}
 			if !mustPrincipal(ctx).HasScope("destinations:read") {
 				return nil, errForbidden("Rendering the destination requires destinations:read.")
 			}
@@ -695,6 +711,7 @@ func (s *Server) registerDeliveries() {
 			return out(*d), nil
 		}, describe("Stops further attempts. An ordered partition stays blocked until an already claimed attempt settles. A possibly accepted send stays held for review."))
 
+	s.registerSequenceReplay()
 	const rtag = "Replays"
 	rwrite := perm(api.RoleMember, "replays:write")
 
@@ -703,7 +720,7 @@ func (s *Server) registerDeliveries() {
 	}
 	preview := func(plan *replayPlan) api.ReplayPreview {
 		return api.ReplayPreview{ReplaySet: plan.setDigest(), EventCount: plan.eventCount, DeliveryCount: len(plan.deliveries),
-			RequiresConfirmation: len(plan.deliveries) > replayConfirmThreshold, Items: plan.items, ItemsTruncated: plan.truncated}
+			RequiresConfirmation: plan.sequence != nil || len(plan.deliveries) > replayConfirmThreshold, Items: plan.items, ItemsTruncated: plan.truncated}
 	}
 	reg(s, http.MethodPost, "/replays/preview", "preview-replay", rtag, "Preview the effect of a replay", rwrite,
 		func(ctx context.Context, in *replayIn) (*Out[api.ReplayPreview], error) {
@@ -744,7 +761,10 @@ func (s *Server) registerDeliveries() {
 			}
 			reviewedSet := plan.setDigest()
 			start, named := ctx.Value(replayStartKey{}).(store.StartIdentity)
-			if _, bound := approvalBudget(ctx); !bound && (p.ApprovalRequired || len(plan.deliveries) > replayConfirmThreshold) {
+			if plan.sequence != nil && !named {
+				return nil, errInvalid("Idempotency-Key", "An Idempotency-Key is required for sequence replay.")
+			}
+			if _, bound := approvalBudget(ctx); !bound && (p.ApprovalRequired || plan.sequence != nil || len(plan.deliveries) > replayConfirmThreshold) {
 				if named {
 					if err := s.store.Atomic(ctx, func(c context.Context) error { return s.store.WaitForReplayApproval(c, start) }); err != nil {
 						return nil, s.mapStoreErr(err, "replay approval")
@@ -753,6 +773,9 @@ func (s *Server) registerDeliveries() {
 				if p.ApprovalRequired {
 					return nil, newError(http.StatusForbidden, "approval_required", "A matching independent approval is required.")
 				}
+				if plan.sequence != nil {
+					return nil, errConflict("confirmation_required", "Obtain a single-use approval for the reviewed sequence from another administrator.")
+				}
 				return nil, newError(http.StatusConflict, "confirmation_required", "This replay creates "+strconv.Itoa(len(plan.deliveries))+" deliveries. Obtain a single-use approval from another administrator.")
 			}
 			var r *api.Replay
@@ -760,9 +783,12 @@ func (s *Server) registerDeliveries() {
 				budget, bound := approvalBudget(ctx)
 				if bound {
 					approval := ctx.Value(approvalKey{}).(*approvalUse)
-					if (plan.target == "routes" || approval.replaySet != "") && approval.replaySet != reviewedSet {
+					if (plan.sequence != nil || plan.target == "routes" || approval.replaySet != "") && approval.replaySet != reviewedSet {
 						return errForbidden("The resolved replay set differs from the reviewed preview.")
 					}
+				}
+				if plan.sequence != nil && bound {
+					plan.sequence.ApprovalUntil = ctx.Value(approvalKey{}).(*approvalUse).expiresAt
 				}
 				if bound && len(plan.deliveries) > budget {
 					return errForbidden("The replay exceeds the approval budget.")
@@ -785,15 +811,18 @@ func (s *Server) registerDeliveries() {
 						return errConflict("idempotency_in_progress", "Another request acquired this Idempotency-Key. Retry to recover its result.")
 					}
 				}
-				r, err = s.store.CreateReplay(ctx, p.WorkspaceID, store.NewReplay{Kind: plan.kind, Target: plan.target, DestinationID: plan.destID,
+				r, err = s.store.CreateReplay(ctx, p.WorkspaceID, store.NewReplay{Sequence: plan.sequence, Kind: plan.kind, Target: plan.target, DestinationID: plan.destID,
 					Modifications: in.Body.Modifications, Note: strings.TrimSpace(in.Body.Note), EventCount: plan.eventCount,
 					ActorType: string(p.Kind), ActorID: p.ActorID(), ActorLabel: p.Label()}, plan.deliveries)
 				if err != nil {
+					if plan.sequence != nil {
+						return s.sequenceError(err)
+					}
 					return s.mapStoreErr(err, "replay")
 				}
 				afterEdit(ctx, func(context.Context) { s.notifier.JobsQueued() })
 				if err := s.audit(ctx, "replay.create", "replay", r.ID, map[string]any{"kind": plan.kind, "target": plan.target,
-					"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified, "release_original": in.Body.ReleaseOriginal, "destination_id": plan.destID, "set_digest": reviewedSet}); err != nil {
+					"events": plan.eventCount, "deliveries": len(plan.deliveries), "modified": r.Modified, "sequence": r.IsSequence, "release_original": in.Body.ReleaseOriginal, "destination_id": plan.destID, "set_digest": reviewedSet}); err != nil {
 					return err
 				}
 				if named {

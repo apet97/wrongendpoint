@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,7 +36,7 @@ func summaryDiagnostic(message string) string {
 }
 
 const deliveryCols = `dl.id, dl.event_id, dl.destination_id, ds.name AS destination_name, dl.route_id, dl.replay_id, dl.source_delivery_id,
-	dl.trigger, CASE WHEN h.delivery_id IS NOT NULL THEN 'held' ELSE dl.status END AS status, dl.attempt_count, dl.max_attempts, dl.next_attempt_at, dl.deadline_at, CASE WHEN a.transmission_protected IS FALSE AND a.transmission_reserved_at IS NOT NULL THEN dl.last_status_code END AS last_status_code,
+	dl.trigger, (dl.sequence_replay_item IS NOT NULL) AS is_sequence, CASE WHEN h.delivery_id IS NOT NULL THEN 'held' ELSE dl.status END AS status, dl.attempt_count, dl.max_attempts, dl.next_attempt_at, dl.deadline_at, CASE WHEN a.transmission_protected IS FALSE AND a.transmission_reserved_at IS NOT NULL THEN dl.last_status_code END AS last_status_code,
     CASE WHEN dl.last_status_code IS NOT NULL AND (a.transmission_protected IS DISTINCT FROM FALSE OR a.transmission_reserved_at IS NULL)
         THEN CASE WHEN dl.last_error<>'' THEN '••••••••' ELSE '' END ELSE dl.last_error END AS last_error,
 	dl.last_error_kind, dl.manual_retries,dl.release_original, (dl.gateway_partition IS NOT NULL) AS gateway_ordered, dl.ordered_cancel_requested AS cancel_requested, (dl.request_override IS NOT NULL) AS modified, dl.created_at, dl.updated_at, dl.completed_at`
@@ -144,6 +146,7 @@ func (s *Store) ReceiverEvidence(ctx context.Context, ws, deliveryID, attemptID 
 }
 
 type DeliverySnapshot struct {
+	IsSequence       bool
 	ReplayProjection *api.Redaction
 	ID               string
 	EventID          string
@@ -156,7 +159,8 @@ type DeliverySnapshot struct {
 }
 
 func (s *Store) DeliverySnapshots(ctx context.Context, ws string, deliveryIDs []string) ([]DeliverySnapshot, error) {
-	return queryAll[DeliverySnapshot](ctx, s.DB(ctx), `SELECT id, event_id, destination_id, route_id, status, transform, request_override, body_override,replay_projection
+	return queryAll[DeliverySnapshot](ctx, s.DB(ctx), `SELECT id, event_id, destination_id, route_id, status, transform, request_override, body_override,replay_projection,
+		(sequence_replay_item IS NOT NULL) AS is_sequence
 		FROM deliveries WHERE workspace_id = $1 AND event_id IS NOT NULL AND id = ANY($2::uuid[]) ORDER BY id`, ws, deliveryIDs)
 }
 
@@ -204,6 +208,7 @@ func (s *Store) RetryReviewedDelivery(ctx context.Context, ws, id string, versio
 			WHERE ds.id = dl.destination_id AND dl.workspace_id = $1 AND dl.id = $2 AND ($3::bigint=0 OR ds.dispatch_version=$3)
 			AND NOT dl.capture_start_expired AND dl.gateway_partition IS NULL
 			AND (dl.destination_version IS NULL OR dl.destination_version=ds.dispatch_version)
+			AND dl.sequence_replay_item IS NULL
 			AND (dl.trigger<>'replay' OR dl.replay_projection IS NOT NULL OR ($4 AND dl.release_original AND dl.destination_version=ds.dispatch_version))`, ws, id, version, allowOriginal)
 		if err == nil && tag.RowsAffected() == 0 {
 			return ErrRetryRequiresReplay
@@ -219,7 +224,7 @@ const supersedeAttempts = `UPDATE delivery_attempts a SET status = 'lost', finis
 func (s *Store) CancelDelivery(ctx context.Context, ws, id string) error {
 	return s.Tx(ctx, func(tx pgx.Tx) error {
 		var orderedRunning bool
-		err := tx.QueryRow(ctx, `SELECT gateway_partition IS NOT NULL AND status='running' FROM deliveries
+		err := tx.QueryRow(ctx, `SELECT (gateway_partition IS NOT NULL OR sequence_replay_item IS NOT NULL) AND status='running' FROM deliveries
 			WHERE workspace_id=$1 AND id=$2 AND event_id IS NOT NULL AND status IN ('pending','running')
 			AND NOT ordered_cancel_requested FOR NO KEY UPDATE`, ws, id).Scan(&orderedRunning)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -253,7 +258,7 @@ func (s *Store) CancelPendingForDestination(ctx context.Context, ws, destination
             completed_at=CASE WHEN NOT prior.sent THEN now() END,
             updated_at=now(),last_error=$3,last_error_kind=CASE WHEN prior.sent THEN 'ambiguous' ELSE 'cancelled' END
             FROM (SELECT x.id, (x.trigger IN ('effect','synchronous','publish','gateway','workflow') OR
-                (x.gateway_partition IS NOT NULL AND x.status='running')) AND EXISTS(
+                ((x.gateway_partition IS NOT NULL OR x.sequence_replay_item IS NOT NULL) AND x.status='running')) AND EXISTS(
                 SELECT FROM delivery_attempts a WHERE a.delivery_id=x.id AND a.transmission_reserved_at IS NOT NULL
                     AND (x.gateway_partition IS NULL OR x.trigger='gateway' OR a.attempt=x.attempt_count)) AS sent
                 FROM deliveries x WHERE x.workspace_id=$1 AND x.destination_id=$2 AND x.status IN ('pending','running')
@@ -279,6 +284,8 @@ func (s *Store) CancelPendingForDestination(ctx context.Context, ws, destination
 const claimLockClass = 0x5745
 
 type ClaimedDelivery struct {
+	Sequence bool
+
 	GatewayOrdered        bool
 	CancelledAtSettlement bool `db:"-"`
 	GatewayManaged        bool
@@ -455,6 +462,13 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
               AND (($7::uuid IS NULL AND (event_id IS NOT NULL OR trigger='publish' OR (trigger IN ('gateway','workflow') AND body_override IS NOT NULL) OR (trigger='effect' AND effect_retry_until IS NULL
                   AND (attempt_count>0 OR created_at<=now()-interval '2 seconds')))) OR ($7 IS NOT NULL AND id=$7 AND trigger IN ('effect','synchronous')))
               AND NOT EXISTS (SELECT 1 FROM delivery_upgrade_holds h WHERE h.delivery_id=deliveries.id)
+            AND (sequence_replay_item IS NULL OR NOT EXISTS (SELECT FROM sequence_replay_items item JOIN sequence_replay_items before
+				ON (before.workspace_id,before.replay_id)=(item.workspace_id,item.replay_id) AND before.position<item.position
+				LEFT JOIN deliveries prior ON (prior.workspace_id,prior.id)=(before.workspace_id,before.delivery_id)
+				WHERE (item.workspace_id,item.delivery_id)=(deliveries.workspace_id,deliveries.id)
+				  AND (coalesce(before.archived_status,prior.status) IN ('pending','running','held')
+				    OR (before.position=item.position-1 AND
+				      coalesce(before.settled_at,prior.completed_at)+(item.due_at-before.due_at)>now()))))
             AND (gateway_partition IS NULL OR NOT EXISTS (SELECT 1 FROM deliveries prior
                 WHERE prior.destination_id=deliveries.destination_id AND prior.gateway_route_id=deliveries.gateway_route_id
                   AND prior.gateway_partition=deliveries.gateway_partition AND prior.gateway_seq<deliveries.gateway_seq
@@ -472,6 +486,7 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
             lease_owner=$2,lease_expires_at=statement_timestamp()+$3::interval,updated_at=now()
         FROM candidates c WHERE d.id=c.id AND c.allowed
         RETURNING d.id,d.workspace_id,coalesce(d.event_id::text,'') AS event_id,d.trigger,d.attempt_count,d.max_attempts,d.deadline_at,
+            (d.sequence_replay_item IS NOT NULL) AS sequence,
             d.created_at,d.lease_expires_at,d.transform,d.request_override,d.body_override,coalesce(d.automation_content_type,'') AS automation_content_type,d.replay_projection, d.release_original AS original_replay,
             (d.effect_retry_until IS NOT NULL) AS ambiguous_retry,coalesce(d.synchronous_action,'') AS synchronous_action,coalesce(d.effect_profile_id::text,'') AS effect_profile_id,coalesce(d.effect_revision,0) AS effect_revision,
             coalesce(d.effect_generation::text,'') AS effect_generation,
@@ -635,7 +650,7 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 			return err
 		}
 		charge := workspaceTransmissionCharge + ` RETURNING 1`
-		if approval != nil || c.Trigger == "synchronous" {
+		if approval != nil || c.Trigger == "synchronous" || c.Sequence {
 			// Recheck time-sensitive approval and session authority after waits
 			// on the workspace budget as well as on resource-specific locks.
 			if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID, connectorBytes); err != nil {
@@ -722,24 +737,25 @@ func (s *Store) ProtectedDispatch(rawURL string, headers [][2]string) bool {
 }
 
 type AttemptOutcome struct {
-	PublisherDispatched bool
-	FilteredRequest     bool
-	ProtectedRequest    bool
-	Status              string
-	NextStatus          string
-	NextAttemptAt       time.Time
-	Duration            time.Duration
-	RequestMethod       string
-	RequestURL          string
-	RequestHeaders      []api.Header
-	RequestBodySize     int
-	ResponseStatus      *int
-	ResponseHeaders     []api.Header
-	ResponseBody        []byte
-	Truncated           bool
-	RemoteAddr          string
-	ErrorKind           string
-	ErrorMessage        string
+	CertificateExpiresAt *time.Time
+	PublisherDispatched  bool
+	FilteredRequest      bool
+	ProtectedRequest     bool
+	Status               string
+	NextStatus           string
+	NextAttemptAt        time.Time
+	Duration             time.Duration
+	RequestMethod        string
+	RequestURL           string
+	RequestHeaders       []api.Header
+	RequestBodySize      int
+	ResponseStatus       *int
+	ResponseHeaders      []api.Header
+	ResponseBody         []byte
+	Truncated            bool
+	RemoteAddr           string
+	ErrorKind            string
+	ErrorMessage         string
 }
 
 // A protected request may contain derived values in ordinary fields. Keep
@@ -804,7 +820,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 			AND destination_id IS NOT DISTINCT FROM $3::uuid AND event_id IS NOT DISTINCT FROM $4::uuid
 			AND connector_id IS NOT DISTINCT FROM $5::uuid
 			AND (NOT $6 OR (status='running' AND lease_owner=$7 AND attempt_count=$8)) FOR NO KEY UPDATE`,
-			c.ID, c.WorkspaceID, nullable(c.destinationID()), nullable(c.EventID), nullable(c.ConnectorID), c.Trigger == "publish" || c.Trigger == "tunnel" || c.Automation() || c.GatewayOrdered, workerID, c.Attempt).Scan(&cancelled)
+			c.ID, c.WorkspaceID, nullable(c.destinationID()), nullable(c.EventID), nullable(c.ConnectorID), c.Trigger == "publish" || c.Trigger == "tunnel" || c.Automation() || c.GatewayOrdered || c.Sequence, workerID, c.Attempt).Scan(&cancelled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -819,12 +835,12 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status = $2, finished_at = now(), duration_ms = $3, request_method = $4,
 			request_url = $5, request_headers = CASE WHEN $16::text IS NULL THEN $6::jsonb
 				ELSE jsonb_set($6::jsonb,'{0,projection}',to_jsonb($16::text)) END, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,
-			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15,protected_response_status=$21,publisher_write_until=NULL,publisher_key_ids=NULL
+			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15,protected_response_status=$21,publisher_write_until=NULL,publisher_key_ids=NULL,certificate_expires_at=$22
 			WHERE id=$1 AND status IN ('running', 'lost') AND workspace_id=$17 AND delivery_id=$18
 			  AND attempt=$19 AND worker_id=$20`,
 			c.AttemptID, o.Status, int(o.Duration.Milliseconds()), o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize,
 			o.ResponseStatus, o.ResponseHeaders, o.ResponseBody, o.Truncated, o.RemoteAddr, o.ErrorKind, o.ErrorMessage, willRetry, projection,
-			c.WorkspaceID, c.ID, c.Attempt, workerID, protectedStatus)
+			c.WorkspaceID, c.ID, c.Attempt, workerID, protectedStatus, o.CertificateExpiresAt)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
@@ -841,7 +857,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 			return err
 		}
 		applied = tag.RowsAffected() == 1
-		if !applied && o.Status == "succeeded" && c.EventID != "" {
+		if !applied && o.Status == "succeeded" && c.EventID != "" && !c.Sequence {
 			if _, err := tx.Exec(ctx, `UPDATE deliveries SET status = 'succeeded', lease_owner = NULL, lease_expires_at = NULL,
 				last_status_code = $2, settled_attempt_id=$3, last_error = '', last_error_kind = '', completed_at = now(), updated_at = now()
 				WHERE id = $1 AND status IN ('pending', 'running')`, c.ID, o.ResponseStatus, c.AttemptID); err != nil {
@@ -890,7 +906,8 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 	return queryAll[ReapedDelivery](ctx, s.Pool, `WITH fence AS MATERIALIZED (
 			SELECT set_config('wrongendpoint.automation_settle','1',true)
 		), expired AS (
-			SELECT dl.id, ds.retry_policy, (dl.trigger IN ('effect','synchronous','publish','tunnel','gateway','workflow') OR dl.gateway_partition IS NOT NULL) AND (EXISTS (
+			SELECT dl.id, ds.retry_policy, (dl.trigger IN ('effect','synchronous','publish','tunnel','gateway','workflow') OR dl.gateway_partition IS NOT NULL
+					OR dl.sequence_replay_item IS NOT NULL) AND (EXISTS (
                 SELECT FROM delivery_attempts a WHERE a.delivery_id=dl.id AND a.attempt=dl.attempt_count
                     AND a.transmission_reserved_at IS NOT NULL) OR (dl.effect_retry_until IS NOT NULL AND
 				(dl.effect_retry_until<=clock_timestamp() OR dl.deadline_at<=clock_timestamp() OR dl.attempt_count>=dl.max_attempts))) AS hold
@@ -900,7 +917,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 			ORDER BY dl.lease_expires_at LIMIT $1 FOR NO KEY UPDATE OF dl SKIP LOCKED),
 		upd AS (
 			UPDATE deliveries dl SET
-				status = CASE WHEN expired.hold THEN 'held' WHEN dl.ordered_cancel_requested THEN 'cancelled' WHEN dl.attempt_count >= dl.max_attempts THEN 'dead' ELSE 'pending' END,
+				status = CASE WHEN expired.hold THEN 'held' WHEN dl.ordered_cancel_requested THEN 'cancelled' WHEN dl.attempt_count >= dl.max_attempts AND dl.sequence_replay_item IS NULL THEN 'dead' ELSE 'pending' END,
 				effect_retry_until=CASE WHEN NOT expired.hold THEN dl.effect_retry_until END,
 				lease_owner = NULL, lease_expires_at = NULL,
 				next_attempt_at = now() + make_interval(secs => least(
@@ -908,7 +925,8 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 					coalesce((expired.retry_policy->>'initial_backoff_ms')::float8, 5000)
 						* power(coalesce((expired.retry_policy->>'multiplier')::float8, 2), least(dl.attempt_count - 1, 30))) / 1000.0),
 				last_error = 'the worker stopped before recording the outcome of the attempt', last_error_kind = 'lost',
-				completed_at = CASE WHEN NOT expired.hold AND (dl.ordered_cancel_requested OR dl.attempt_count >= dl.max_attempts) THEN now() END, updated_at = now()
+				completed_at = CASE WHEN NOT expired.hold AND (dl.ordered_cancel_requested OR (dl.attempt_count >= dl.max_attempts
+					AND dl.sequence_replay_item IS NULL)) THEN now() END, updated_at = now()
 			FROM expired WHERE dl.id = expired.id
 			RETURNING dl.id, dl.workspace_id, dl.attempt_count, dl.status, dl.trigger, expired.hold, dl.connector_id IS NOT NULL AS connector),
 		att AS (
@@ -937,4 +955,80 @@ func (s *Store) QueueDepth(ctx context.Context) (*QueueDepth, error) {
 		(SELECT count(*) FROM deliveries WHERE status = 'running') AS running,
 		(SELECT count(*) FROM deliveries WHERE status = 'dead') AS dead,
 		coalesce((SELECT extract(epoch FROM now() - min(next_attempt_at)) FROM deliveries WHERE status = 'pending' AND next_attempt_at <= now()), 0)::float8 AS oldest_due_seconds`)
+}
+
+// BulkRecoverDeliveries is called inside an audited mutation transaction.
+func (s *Store) BulkRecoverDeliveries(ctx context.Context, ws string, requested []string) ([]api.Delivery, error) {
+	if len(requested) == 0 || len(requested) > 50 {
+		return nil, ErrNotRetryable
+	}
+	ordered := make([]string, 0, len(requested))
+	seen := make(map[string]bool, len(requested))
+	for _, text := range requested {
+		id := strings.ToLower(text)
+		if !ids.Valid(id) || seen[id] {
+			return nil, ErrNotRetryable
+		}
+		seen[id] = true
+		ordered = append(ordered, id)
+	}
+	slices.Sort(ordered)
+	q := s.DB(ctx)
+	if err := featureLock(ctx, q, ws); err != nil {
+		return nil, err
+	}
+	// Match the lock order of dispatch and destination archival.
+	type binding struct {
+		ID              string
+		DispatchVersion int64
+	}
+	bindings, err := queryAll[binding](ctx, q, `SELECT dst.id,dst.dispatch_version FROM destinations dst WHERE dst.workspace_id=$1
+		AND dst.archived_at IS NULL AND dst.verification_method NOT IN ('operator_test','local_enrollment')
+		AND destination_proven(dst.verified_at,dst.verification_method,dst.proof_revision,dst.dispatch_version,dst.operator_proof_expires_at)
+		AND EXISTS(SELECT FROM deliveries d WHERE (d.workspace_id,d.destination_id)=(dst.workspace_id,dst.id) AND d.id=ANY($2::uuid[]))
+		ORDER BY dst.id FOR SHARE OF dst`, ws, ordered)
+	if err != nil {
+		return nil, err
+	}
+	revisions := make(map[string]int64, len(bindings))
+	for _, dst := range bindings {
+		revisions[dst.ID] = dst.DispatchVersion
+	}
+	// Lock every source before any delivery to serialize with bulk deletion.
+	if _, err := q.Exec(ctx, `SELECT ev.id FROM events ev WHERE ev.workspace_id=$1 AND EXISTS(SELECT FROM deliveries d
+		WHERE d.workspace_id=$1 AND d.id=ANY($2::uuid[]) AND d.event_id=ev.id) ORDER BY ev.id FOR KEY SHARE OF ev`, ws, ordered); err != nil {
+		return nil, err
+	}
+	result := make([]api.Delivery, 0, len(ordered))
+	for _, id := range ordered {
+		var dest string
+		var allowed bool
+		err := q.QueryRow(ctx, `SELECT d.destination_id,d.status IN ('dead','cancelled') AND d.trigger IN ('route','replay')
+			AND NOT d.release_original AND d.sequence_replay_item IS NULL
+			AND NOT EXISTS(SELECT FROM delivery_attempts a WHERE (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id))
+			AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id))
+			FROM deliveries d WHERE workspace_id=$1 AND id=$2 AND event_id IS NOT NULL FOR NO KEY UPDATE OF d`, ws, id).Scan(&dest, &allowed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, ErrNotRetryable
+		}
+		revision, ok := revisions[dest]
+		if !ok {
+			return nil, ErrDestinationBinding
+		}
+		if err := s.RetryReviewedDelivery(ctx, ws, id, revision, false); err != nil {
+			return nil, err
+		}
+		row, err := s.GetDelivery(ctx, ws, id)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, *row)
+	}
+	return result, nil
 }

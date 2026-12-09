@@ -20,12 +20,13 @@ One server binary. One PostgreSQL database. Apache-2.0.
 | **Signatures** | GitHub, Stripe, Shopify, Standard Webhooks, generic HMAC, [Slack, Twilio, Paddle, Square, Discord and SendGrid](docs/signature-providers.md). Key rotation. Timestamp tolerance. An explanation when verification fails |
 | **Routing** | Filters and transformations in CEL. Several destinations. Dry run on a captured event. Destination credentials and health |
 | **Delivery** | At-least-once delivery. Backoff with jitter. Dead letters. Leases and crash recovery. Concurrency and rate limits. Pause and cancel |
-| **Replay** | Original or edited. Bulk with independent approval. Preview. Provenance |
+| **Replay** | Original or edited requests. Preview, independently approved sequences, environment targets and per-item receipts |
 | **Mocks** | Path parameters, conditions, response sequences, latency, faults, templates, OpenAPI import, request verification |
 | **Testing** | Sample payloads, signing, JSON Schema validation, saved tests, JUnit output for CI |
 | **Access** | Workspaces, four roles, invitations, scoped API tokens, audit log, single-user mode |
 | **Interfaces** | Web application, REST API with OpenAPI 3.1, CLI, TypeScript SDK, Go client, MCP server |
 | **Operations** | Prometheus metrics, health endpoints, dashboard, quotas, export |
+| **Monitoring** | Scheduled synthetic workflows, TLS expiry, heartbeats, public status pages, maintenance and incidents |
 
 ## Screenshots
 
@@ -189,6 +190,7 @@ checks it, with the measured results and the known gaps.
 | [docs/architecture.md](docs/architecture.md) | Design, data flow, delivery engine, tradeoffs |
 | [docs/threat-model.md](docs/threat-model.md) | Threats, controls, residual risks, limitations |
 | [docs/operations.md](docs/operations.md) | Install, TLS, backup, restore, upgrade, monitoring |
+| [Monitoring and replay](docs/monitoring-replay.md) | Synthetic checks, alert grouping, status pages and recorded sequences |
 | [docs/configuration.md](docs/configuration.md) | Every `WE_*` variable |
 | [docs/cli.md](docs/cli.md) | Command-line client |
 | [docs/mcp.md](docs/mcp.md) | MCP server and client configuration |

@@ -71,6 +71,9 @@ func (a *Alerts) send(ctx context.Context, n store.AlertNotice) string {
 	if n.SubjectDestinationID != nil {
 		data["subject_destination_id"] = *n.SubjectDestinationID
 	}
+	if n.IncidentID != nil {
+		data["incident_id"] = *n.IncidentID
+	}
 	if n.Format == "slack" {
 		data = map[string]any{"text": fmt.Sprintf("WrongEndpoint alert: %s (observed %d, threshold %d); rule %s", n.Kind, n.Observed, n.Threshold, n.RuleID)}
 	}

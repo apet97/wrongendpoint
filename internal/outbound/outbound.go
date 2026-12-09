@@ -422,18 +422,19 @@ type Request struct {
 }
 
 type Response struct {
-	CloseCode        int
-	Frames           []Frame
-	Termination      string
-	Trailers         [][2]string
-	Status           int
-	Headers          [][2]string
-	Body             []byte
-	Truncated        bool
-	OmittedFields    int
-	ConnectionFields map[string]bool
-	RemoteAddr       string
-	Duration         time.Duration
+	CertificateExpiresAt *time.Time
+	CloseCode            int
+	Frames               []Frame
+	Termination          string
+	Trailers             [][2]string
+	Status               int
+	Headers              [][2]string
+	Body                 []byte
+	Truncated            bool
+	OmittedFields        int
+	ConnectionFields     map[string]bool
+	RemoteAddr           string
+	Duration             time.Duration
 }
 
 const (
@@ -448,8 +449,9 @@ const (
 )
 
 type Error struct {
-	Kind string
-	Err  error
+	ExpiredCertificateAt *time.Time
+	Kind                 string
+	Err                  error
 }
 
 func (e *Error) Error() string { return e.Kind + ": " + e.Err.Error() }
@@ -473,7 +475,16 @@ func classify(ctx context.Context, err error) *Error {
 	var tlsErr *tls.CertificateVerificationError
 	var recordErr tls.RecordHeaderError
 	if errors.As(err, &tlsErr) || errors.As(err, &recordErr) || strings.Contains(err.Error(), "tls: ") {
-		return &Error{Kind: KindTLS, Err: errors.New(trimURLError(err))}
+		e := &Error{Kind: KindTLS, Err: errors.New(trimURLError(err))}
+		// The peer's leaf lifetime is diagnostic only when verification fails.
+		// The failed handshake still prevents the HTTP request from being written.
+		if tlsErr != nil && len(tlsErr.UnverifiedCertificates) > 0 {
+			expiry := tlsErr.UnverifiedCertificates[0].NotAfter
+			if expiry.Before(time.Now()) {
+				e.ExpiredCertificateAt = &expiry
+			}
+		}
+		return e
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
@@ -589,6 +600,10 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	defer resp.Body.Close()
 
 	out := &Response{Status: resp.StatusCode, RemoteAddr: remote}
+	if resp.TLS != nil && len(resp.TLS.VerifiedChains) > 0 {
+		expires := resp.TLS.VerifiedChains[0][0].NotAfter
+		out.CertificateExpiresAt = &expires
+	}
 	if req.CapturePartial {
 		out.ConnectionFields = ConnectionFields(resp.Header)
 	}

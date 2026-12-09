@@ -108,6 +108,9 @@ components:
         id:
           format: uuid
           type: string
+        incident_id:
+          format: uuid
+          type: string
         kind:
           type: string
         observed:
@@ -168,6 +171,11 @@ components:
             - destination_failing
             - dead_letters_over
             - queue_oldest_due_over
+            - monitor_incident
+          type: string
+        monitor_id:
+          description: Required for monitor_incident.
+          format: uuid
           type: string
         name:
           maxLength: 100
@@ -222,6 +230,11 @@ components:
             - destination_failing
             - dead_letters_over
             - queue_oldest_due_over
+            - monitor_incident
+          type: string
+        monitor_id:
+          description: Required for monitor_incident.
+          format: uuid
           type: string
         name:
           maxLength: 100
@@ -572,6 +585,29 @@ components:
         - action
         - source_id
         - name
+      type: object
+    BulkRecoveryBody:
+      additionalProperties: false
+      properties:
+        delivery_ids:
+          items:
+            type: string
+          maxItems: 50
+          minItems: 1
+          type:
+            - array
+            - "null"
+          uniqueItems: true
+      required:
+        - delivery_ids
+      type: object
+    Capability:
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+      required:
+        - url
       type: object
     CapabilityIssue:
       additionalProperties: false
@@ -1427,6 +1463,8 @@ components:
         id:
           format: uuid
           type: string
+        is_sequence:
+          type: boolean
         last_error:
           type: string
         last_error_kind:
@@ -1533,6 +1571,8 @@ components:
         id:
           format: uuid
           type: string
+        is_sequence:
+          type: boolean
         last_error:
           type: string
         last_error_kind:
@@ -3410,6 +3450,73 @@ components:
         - requests
         - losses
       type: object
+    Incident:
+      additionalProperties: false
+      properties:
+        failures:
+          format: int64
+          type: integer
+        group_until:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        last_seen_at:
+          format: date-time
+          type: string
+        monitor_id:
+          format: uuid
+          type: string
+        opened_at:
+          format: date-time
+          type: string
+        resolved_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - monitor_id
+        - opened_at
+        - group_until
+        - last_seen_at
+        - failures
+      type: object
+    IncidentEntry:
+      additionalProperties: false
+      properties:
+        actor_id:
+          format: uuid
+          type: string
+        at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        kind:
+          enum:
+            - opened
+            - failure
+            - resolved
+            - reopened
+          type: string
+        observation_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - at
+        - kind
+      type: object
+    IncidentStateBody:
+      additionalProperties: false
+      properties:
+        resolved:
+          type: boolean
+      required:
+        - resolved
+      type: object
     InferRequest:
       additionalProperties: false
       properties:
@@ -3668,6 +3775,36 @@ components:
       required:
         - email
         - password
+      type: object
+    Maintenance:
+      additionalProperties: false
+      properties:
+        ends_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        starts_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - starts_at
+        - ends_at
+      type: object
+    MaintenanceInput:
+      additionalProperties: false
+      properties:
+        ends_at:
+          format: date-time
+          type: string
+        starts_at:
+          format: date-time
+          type: string
+      required:
+        - starts_at
+        - ends_at
       type: object
     MappingDefinition:
       additionalProperties: false
@@ -4356,6 +4493,164 @@ components:
         - incomplete
         - event_ids
       type: object
+    Monitor:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        heartbeat_due:
+          format: date-time
+          type: string
+        heartbeat_seconds:
+          format: int64
+          type: integer
+        id:
+          format: uuid
+          type: string
+        incident_window_seconds:
+          format: int64
+          type: integer
+        kind:
+          enum:
+            - synthetic
+            - heartbeat
+          type: string
+        name:
+          type: string
+        schedule_id:
+          format: uuid
+          type: string
+        status_published:
+          type: boolean
+        tls_warning_days:
+          format: int64
+          type: integer
+      required:
+        - id
+        - name
+        - kind
+        - tls_warning_days
+        - incident_window_seconds
+        - enabled
+        - status_published
+      type: object
+    MonitorCreated:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        heartbeat_due:
+          format: date-time
+          type: string
+        heartbeat_seconds:
+          format: int64
+          type: integer
+        heartbeat_url:
+          type: string
+        id:
+          format: uuid
+          type: string
+        incident_window_seconds:
+          format: int64
+          type: integer
+        kind:
+          enum:
+            - synthetic
+            - heartbeat
+          type: string
+        name:
+          type: string
+        schedule_id:
+          format: uuid
+          type: string
+        status_published:
+          type: boolean
+        tls_warning_days:
+          format: int64
+          type: integer
+      required:
+        - id
+        - name
+        - kind
+        - tls_warning_days
+        - incident_window_seconds
+        - enabled
+        - status_published
+      type: object
+    MonitorInput:
+      additionalProperties: false
+      properties:
+        heartbeat_seconds:
+          format: int64
+          maximum: 2592000
+          minimum: 10
+          type: integer
+        incident_window_seconds:
+          format: int64
+          maximum: 86400
+          minimum: 60
+          type: integer
+        kind:
+          enum:
+            - synthetic
+            - heartbeat
+          type: string
+        name:
+          maxLength: 100
+          minLength: 1
+          type: string
+        schedule:
+          $ref: "#/components/schemas/WorkflowScheduleInput"
+        tls_warning_days:
+          format: int64
+          maximum: 90
+          minimum: 0
+          type: integer
+      required:
+        - name
+        - kind
+        - incident_window_seconds
+      type: object
+    MonitorObservation:
+      additionalProperties: false
+      properties:
+        certificate_expires_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        maintenance:
+          type: boolean
+        observed_at:
+          format: date-time
+          type: string
+        reason:
+          type: string
+        status:
+          enum:
+            - up
+            - down
+            - unknown
+          type: string
+        workflow_run_id:
+          format: uuid
+          type: string
+      required:
+        - id
+        - observed_at
+        - status
+        - reason
+        - maintenance
+      type: object
+    MonitorStateBody:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+      required:
+        - enabled
+      type: object
     NamedInput:
       additionalProperties: false
       properties:
@@ -4707,6 +5002,42 @@ components:
         - items
         - has_more
       type: object
+    PageIncident:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/Incident"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageIncidentEntry:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/IncidentEntry"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PageInstallationAuditEntry:
       additionalProperties: false
       properties:
@@ -4733,6 +5064,42 @@ components:
         items:
           items:
             $ref: "#/components/schemas/Mock"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageMonitor:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/Monitor"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageMonitorObservation:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/MonitorObservation"
           type:
             - array
             - "null"
@@ -5600,6 +5967,16 @@ components:
         - topic
         - payload
       type: object
+    PublishStatusBody:
+      additionalProperties: false
+      properties:
+        public_name:
+          maxLength: 100
+          minLength: 1
+          type: string
+      required:
+        - public_name
+      type: object
     Publisher:
       additionalProperties: false
       properties:
@@ -5873,6 +6250,8 @@ components:
         id:
           format: uuid
           type: string
+        is_sequence:
+          type: boolean
         kind:
           enum:
             - events
@@ -5891,6 +6270,7 @@ components:
             - original
           type: string
       required:
+        - is_sequence
         - id
         - kind
         - target
@@ -5936,6 +6316,9 @@ components:
         release_original:
           description: Send the original capture to one explicit destination. Requires events:reveal and replays:release-original. The preview stays masked and the release is audited.
           type: boolean
+        sequence:
+          $ref: "#/components/schemas/ReplaySequence"
+          description: Replay accepted captured requests in recorded order to one independently approved destination.
         target:
           description: "For event_ids. routes: evaluate the endpoint's current routes. destination: send to destination_id."
           enum:
@@ -5987,6 +6370,10 @@ components:
           type: string
         event_id:
           type: string
+        offset_ms:
+          description: Milliseconds after the sequence begins.
+          format: int64
+          type: integer
         request:
           $ref: "#/components/schemas/RequestPreview"
           description: Rendered request; included for the first items only.
@@ -6028,6 +6415,22 @@ components:
         - requires_confirmation
         - items
         - items_truncated
+      type: object
+    ReplaySequence:
+      additionalProperties: false
+      properties:
+        destination_key:
+          description: A saved environment variable whose value is the destination ID. Capture content cannot select a variable or URL.
+          pattern: ^[a-zA-Z_][a-zA-Z0-9_]{0,63}$
+          type: string
+        environment_id:
+          format: uuid
+          type: string
+        start_delay_seconds:
+          format: int64
+          maximum: 60
+          minimum: 0
+          type: integer
       type: object
     RequestPreview:
       additionalProperties: false
@@ -6697,6 +7100,60 @@ components:
         - accepted
         - route_count
       type: object
+    SequenceReplayItem:
+      additionalProperties: false
+      properties:
+        delivery_id:
+          format: uuid
+          type: string
+        destination_id:
+          format: uuid
+          type: string
+        destination_revision:
+          format: int64
+          type: integer
+        due_at:
+          format: date-time
+          type: string
+        environment_id:
+          format: uuid
+          type: string
+        environment_revision:
+          format: int64
+          type: integer
+        event_id:
+          format: uuid
+          type: string
+        position:
+          format: int64
+          type: integer
+        settled_at:
+          format: date-time
+          type: string
+        status:
+          enum:
+            - pending
+            - running
+            - succeeded
+            - dead
+            - cancelled
+            - held
+            - evidence_unavailable
+            - confirmed_received
+            - confirmed_not_received
+          type: string
+        transmission_id:
+          format: uuid
+          type: string
+      required:
+        - position
+        - delivery_id
+        - event_id
+        - destination_id
+        - destination_revision
+        - due_at
+        - status
+      type: object
     Session:
       additionalProperties: false
       properties:
@@ -6726,6 +7183,22 @@ components:
         - last_seen_at
         - expires_at
         - current
+      type: object
+    SettleSequenceBody:
+      additionalProperties: false
+      properties:
+        disposition:
+          enum:
+            - confirmed_received
+            - confirmed_not_received
+            - evidence_unavailable
+          type: string
+        transmission_id:
+          format: uuid
+          type: string
+      required:
+        - transmission_id
+        - disposition
       type: object
     SetupRequest:
       additionalProperties: false
@@ -10339,6 +10812,8 @@ paths:
                         id:
                           format: uuid
                           type: string
+                        is_sequence:
+                          type: boolean
                         last_error:
                           type: string
                         last_error_kind:
@@ -10413,6 +10888,44 @@ paths:
         - Deliveries
       x-required-role: viewer
       x-required-scope: deliveries:read
+  /deliveries/recover:
+    post:
+      description: |-
+        Atomically requeues the same delivery IDs. Each item must have an available source and receiver binding and no prior attempt.
+
+        Requires workspace role `member` or higher. API tokens need the `deliveries:write` scope.
+      operationId: bulk-recover-deliveries
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkRecoveryBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/Delivery"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Recover selected dead letters without prior attempts
+      tags:
+        - Deliveries
+      x-required-role: member
+      x-required-scope: deliveries:write
   /deliveries/{id}:
     get:
       description: |-
@@ -13671,6 +14184,150 @@ paths:
         - HTTP Client
       x-required-role: admin
       x-required-scope: receiver-results:reveal
+  /incidents:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+      operationId: list-incidents
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - explode: false
+          in: query
+          name: monitor_id
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageIncident"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List grouped monitor failures
+      tags:
+        - Incidents
+      x-required-role: viewer
+      x-required-scope: workspace:read
+  /incidents/{id}:
+    patch:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: set-incident-state
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IncidentStateBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Incident"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Resolve or reopen an incident
+      tags:
+        - Incidents
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /incidents/{id}/timeline:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+      operationId: list-incident-timeline
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageIncidentEntry"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List the incident's observations and state changes
+      tags:
+        - Incidents
+      x-required-role: viewer
+      x-required-scope: workspace:read
   /instance:
     get:
       operationId: get-instance
@@ -14947,6 +15604,391 @@ paths:
         - Mocks
       x-required-role: viewer
       x-required-scope: mocks:read
+  /monitors:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+      operationId: list-monitors
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageMonitor"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List synthetic checks and heartbeats
+      tags:
+        - Monitoring
+      x-required-role: viewer
+      x-required-scope: workspace:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: create-monitor
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitorInput"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MonitorCreated"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Create a heartbeat or schedule a pinned synthetic check
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /monitors/{id}:
+    patch:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: set-monitor-state
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonitorStateBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Monitor"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Pause or resume a monitor
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /monitors/{id}/maintenance:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+      operationId: list-maintenance-windows
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/Maintenance"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List active and scheduled maintenance windows
+      tags:
+        - Monitoring
+      x-required-role: viewer
+      x-required-scope: workspace:read
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: create-maintenance-window
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MaintenanceInput"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Maintenance"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Schedule up to 30 days of maintenance
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /monitors/{id}/maintenance/{window_id}/end:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: end-maintenance-window
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: window_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: End active maintenance or remove a future window
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /monitors/{id}/observations:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+      operationId: list-monitor-observations
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageMonitorObservation"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: List check and heartbeat observations
+      tags:
+        - Monitoring
+      x-required-role: viewer
+      x-required-scope: workspace:read
+  /monitors/{id}/rotate-heartbeat:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: rotate-heartbeat
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Capability"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Rotate the heartbeat URL and revoke its previous capability
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /monitors/{id}/status-page:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: publish-status-page
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishStatusBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Capability"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Publish approved availability and rotate the status page URL
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
+  /monitors/{id}/status-page/unpublish:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+      operationId: unpublish-status-page
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Revoke the public status page
+      tags:
+        - Monitoring
+      x-required-role: admin
+      x-required-scope: workspace:admin
   /portable-reviews/{kind}/{id}:
     delete:
       description: Requires workspace role `admin` or higher. API tokens need the `portable:review` scope.
@@ -17567,6 +18609,90 @@ paths:
         - Replays
       x-required-role: viewer
       x-required-scope: deliveries:read
+  /replays/{id}/sequence:
+    get:
+      description: Requires workspace role `viewer` or higher. API tokens need the `deliveries:read` scope.
+      operationId: list-replay-sequence
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/SequenceReplayItem"
+                type:
+                  - array
+                  - "null"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Read the ordered replay receipts
+      tags:
+        - Replays
+      x-required-role: viewer
+      x-required-scope: deliveries:read
+  /replays/{id}/sequence/{delivery_id}/settle:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
+      operationId: settle-replay-sequence-item
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: delivery_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettleSequenceBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SequenceReplayItem"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Settle a held replay item using independent receiver evidence
+      tags:
+        - Replays
+      x-required-role: admin
+      x-required-scope: effects:reconcile
   /routes:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.

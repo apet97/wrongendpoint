@@ -74,6 +74,16 @@ func (e *Engine) writeAutomation(ctx context.Context, c *store.ClaimedDelivery, 
 		return o, wireErr
 	}
 	o = receiverOutcome(response, wireErr, true)
+	if c.Trigger == "workflow" {
+		var tlsError *outbound.Error
+		switch {
+		case wireErr == nil:
+			o.CertificateExpiresAt = response.CertificateExpiresAt
+		case errors.As(wireErr, &tlsError) && tlsError.ExpiredCertificateAt != nil:
+			o.NextStatus, o.ErrorKind = "dead", "tls_expired"
+			o.CertificateExpiresAt = tlsError.ExpiredCertificateAt
+		}
+	}
 	o.PublisherDispatched = true
 	if c.ReceiverDedup && wireErr == nil && (response.Status == 429 || response.Status == 503) {
 		now := time.Now()

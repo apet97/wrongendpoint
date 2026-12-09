@@ -64,7 +64,7 @@ describe('product navigation', () => {
       Develop: ['Inbox', 'HTTP Client', 'Proxy', 'Mocks', 'API reference', 'Tunnels'],
       Automate: ['Routes', 'Destinations', 'Mappings', 'Publishing', 'Gateway', 'Workflows', 'Schedules'],
       Verify: ['Tests', 'Replays'],
-      Operate: ['Operations', 'Deliveries'],
+      Operate: ['Monitoring', 'Incidents', 'Operations', 'Deliveries'],
       Manage: ['Settings'],
     };
     for (const section of sections) {

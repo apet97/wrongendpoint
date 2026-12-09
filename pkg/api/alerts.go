@@ -3,8 +3,9 @@ package api
 import "time"
 
 type AlertInput struct {
+	MonitorID            *string `json:"monitor_id,omitempty" format:"uuid" doc:"Required for monitor_incident."`
 	Name                 string  `json:"name" minLength:"1" maxLength:"100"`
-	Kind                 string  `json:"kind" enum:"destination_failing,dead_letters_over,queue_oldest_due_over"`
+	Kind                 string  `json:"kind" enum:"destination_failing,dead_letters_over,queue_oldest_due_over,monitor_incident"`
 	Threshold            int     `json:"threshold" minimum:"0" maximum:"2147483647" doc:"Consecutive destination failures (at least), workspace dead letters (over), or oldest due seconds (over)."`
 	SubjectDestinationID *string `json:"subject_destination_id,omitempty" format:"uuid" doc:"Required only for destination_failing."`
 	DestinationID        string  `json:"destination_id" format:"uuid" doc:"Existing destination to notify."`
@@ -19,6 +20,7 @@ type AlertRule struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 type AlertFiring struct {
+	IncidentID           *string            `json:"incident_id,omitempty" format:"uuid"`
 	ReceiverOperation    *ReceiverOperation `json:"receiver_operation,omitempty"`
 	SubjectDestinationID *string            `json:"subject_destination_id,omitempty" format:"uuid"`
 	ID                   string             `json:"id" format:"uuid"`

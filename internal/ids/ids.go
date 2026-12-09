@@ -53,7 +53,9 @@ func ContainsControlCredential(text string) bool {
 		containsIssuedToken(text, "we_portal_", 32) ||
 		containsIssuedToken(text, "we_enroll_", 32) ||
 		containsIssuedToken(text, "we_connect_", 32) ||
-		containsIssuedToken(text, "we_agent_", 32)
+		containsIssuedToken(text, "we_agent_", 32) ||
+		containsIssuedToken(text, "we_heartbeat_", 32) ||
+		containsIssuedToken(text, "we_status_", 32)
 }
 
 func containsIssuedToken(text, prefix string, bytes int) bool {
