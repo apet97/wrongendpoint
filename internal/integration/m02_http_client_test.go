@@ -452,6 +452,101 @@ func TestClientSharedAuthProfileApprovalBindings(t *testing.T) {
 	}
 }
 
+func TestClientSharedAuthProfileApprovalEditRace(t *testing.T) {
+	for _, editFirst := range []bool{false, true} {
+		name := "run_wins"
+		if editFirst {
+			name = "edit_wins"
+		}
+		t.Run(name, func(t *testing.T) {
+			var dispatched atomic.Int32
+			f, col, dest, _ := clientFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != "reviewed" {
+					t.Error("receiver did not get the reviewed request body")
+				}
+				dispatched.Add(1)
+				w.WriteHeader(204)
+			})
+			admin := invite(t, f.env, f.c, "request-edit-approver@example.org", "admin")
+			definition := api.ClientRequestInput{Name: "Reviewed request", DestinationID: dest, Protocol: "rest", Method: "POST", Body: "reviewed"}
+			id := saveClientRequest(f, col, definition)
+			path := "/http-client/requests/" + id
+			token := f.c.Post("/tokens", map[string]any{"name": "Approved runner", "approval_required": true,
+				"scopes": []string{"http-client:run", "http-client:read", "destinations:read"}}).Want(201)
+			review := admin.Get("/agent-approvals/revision?client_request_id=" + id + "&client_request_revision=1").Want(200).Map()
+			nonce := admin.Post("/agent-approvals", map[string]any{
+				"actor_kind": "token", "actor_id": token.Str("id"), "operation": "run-client-request",
+				"path": path + "/run", "request_body": `{"revision":1}`, "budget": 1, "revision": review["revision"],
+				"client_binding": review["client_binding"],
+			}).Want(200).Str("nonce")
+			client := f.c.WithToken(token.Str("secret"))
+			client.Headers = map[string]string{"Idempotency-Key": ids.New(), "X-WrongEndpoint-Approval": nonce}
+			gate, err := f.env.App.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Rollback(context.WithoutCancel(t.Context()))
+			if _, err := gate.Exec(t.Context(), "LOCK TABLE audit_log IN SHARE MODE"); err != nil {
+				t.Fatal(err)
+			}
+			editDone, runDone := make(chan *testutil.Resp, 1), make(chan *testutil.Resp, 1)
+			definition.Body = "edited"
+			edit := func() {
+				go func() {
+					editDone <- f.c.Do("PUT", path, struct {
+						api.ClientRequestInput
+						Revision int64 `json:"revision"`
+					}{definition, 1})
+				}()
+			}
+			run := func() { go func() { runDone <- client.Post(path+"/run", api.ClientRunInput{Revision: 1}) }() }
+			first, second := run, edit
+			if editFirst {
+				first, second = edit, run
+			}
+			first()
+			// The audit gate pauses the winner while it holds its row locks.
+			// Check the actual wait graph before releasing either request.
+			var firstPID int
+			testutil.Eventually(t, 5*time.Second, "first request blocked on its audit", func() bool {
+				firstPID = countRows(f, `SELECT coalesce(max(pid),0) FROM pg_stat_activity WHERE datname=current_database()
+					AND $1::int=ANY(pg_blocking_pids(pid)) AND query LIKE 'INSERT INTO audit_log%'`, gate.Conn().PgConn().PID())
+				return firstPID != 0
+			})
+			second()
+			testutil.Eventually(t, 5*time.Second, "second request blocked behind the first", func() bool {
+				return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+					AND $1::int=ANY(pg_blocking_pids(pid))`, firstPID) == 1
+			})
+			if err := gate.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case resp := <-editDone:
+				if resp.Want(200).Map()["revision"] != float64(2) {
+					t.Fatal("edit did not commit the next revision")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("saved request edit remained blocked")
+			}
+			status, sends := 200, int32(1)
+			if editFirst {
+				status, sends = 409, 0
+			}
+			select {
+			case resp := <-runDone:
+				resp.Want(status)
+			case <-time.After(5 * time.Second):
+				t.Fatal("approved run remained blocked")
+			}
+			if dispatched.Load() != sends {
+				t.Fatalf("receiver saw %d sends, want %d", dispatched.Load(), sends)
+			}
+		})
+	}
+}
+
 func TestClientCollectionProtectedChainReceiverAndCompleteness(t *testing.T) {
 	var secondPeerHits atomic.Int32
 	var partial atomic.Bool

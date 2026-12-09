@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/ast"
@@ -27,11 +28,11 @@ func celInstructionPolicy(env *cel.Env, checked *cel.Ast, profile CELProfile) in
 	return func(step interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
 		if call, ok := step.(interpreter.InterpretableCall); ok {
 			switch call.Function() {
-			case "format", "replace", "join", "flatten":
-				if profile != LegacyRouteCEL {
+			case "split", "format", "replace", "join", "flatten":
+				if call.Function() != "split" && profile != LegacyRouteCEL {
 					return nil, fmt.Errorf("%s exceeds the supported allocation model", call.Function())
 				}
-				bounded, err := guardLegacyCall(env, call)
+				bounded, err := guardExpandingCall(env, call)
 				if err != nil {
 					return nil, err
 				}
@@ -47,7 +48,7 @@ func celInstructionPolicy(env *cel.Env, checked *cel.Ast, profile CELProfile) in
 
 // Run the original CEL overload once, after checking the evaluated operands.
 // Keeping the original binding preserves argument validation and formatting.
-func guardLegacyCall(env *cel.Env, call interpreter.InterpretableCall) (interpreter.InterpretableV2, error) {
+func guardExpandingCall(env *cel.Env, call interpreter.InterpretableCall) (interpreter.InterpretableV2, error) {
 	name, id := call.Function(), call.OverloadID()
 	if id == "" {
 		id = name
@@ -61,7 +62,7 @@ func guardLegacyCall(env *cel.Env, call interpreter.InterpretableCall) (interpre
 			continue
 		}
 		return interpreter.NewCall(call.ID(), name, call.OverloadID(), call.Args(), func(args ...ref.Val) ref.Val {
-			if !boundedLegacyOperands(name, args) {
+			if !boundedExpandingOperands(name, args) {
 				return types.NewErr("%s exceeds the CEL expansion limit", name)
 			}
 			switch {
@@ -79,8 +80,10 @@ func guardLegacyCall(env *cel.Env, call interpreter.InterpretableCall) (interpre
 	return nil, fmt.Errorf("%s exceeds the supported allocation model", name)
 }
 
-func boundedLegacyOperands(name string, args []ref.Val) bool {
+func boundedExpandingOperands(name string, args []ref.Val) bool {
 	switch name {
+	case "split":
+		return boundedSplit(args)
 	case "replace":
 		text, textOK := args[0].(types.String)
 		old, oldOK := args[1].(types.String)
@@ -151,6 +154,35 @@ func boundedLegacyOperands(name string, args []ref.Val) bool {
 		}
 		budget := legacyExpansion{bytes: MaxTransformedBody, nodes: maxOutputNodes}
 		return budget.walk(args[0], 0, min(levels, maxJSONDepth)+1, false)
+	}
+	return false
+}
+
+func boundedSplit(args []ref.Val) bool {
+	text, textOK := args[0].(types.String)
+	separator, sepOK := args[1].(types.String)
+	if !textOK || !sepOK {
+		return true // Let CEL report the invalid argument type.
+	}
+	limit := -1
+	if len(args) == 3 {
+		n, ok := args[2].(types.Int)
+		if !ok {
+			return true
+		}
+		limit = int(n) // Match the pinned CEL extension's SplitN call.
+	}
+	// Bound the native slice to at most maxOutputNodes slots (3.2 MB
+	// on 64-bit systems). In SplitN, a positive limit can reserve far
+	// more slots than the returned length when separators are scarce.
+	if limit >= 0 && limit <= maxOutputNodes || len(text) < maxOutputNodes {
+		return true
+	}
+	if separator == "" {
+		return utf8.RuneCountInString(string(text)) <= maxOutputNodes
+	}
+	if limit < 0 {
+		return strings.Count(string(text), string(separator)) < maxOutputNodes
 	}
 	return false
 }

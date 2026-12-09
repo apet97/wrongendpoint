@@ -39,7 +39,7 @@ const (
 )
 
 // This revision identifies the fixed declarations, extensions, functions and parser limits.
-const celEnvironmentVersion = 3
+const celEnvironmentVersion = 4
 
 var environments = sync.OnceValues(func() (map[CELProfile]*cel.Env, error) {
 	str := cel.MapType(cel.StringType, cel.StringType)

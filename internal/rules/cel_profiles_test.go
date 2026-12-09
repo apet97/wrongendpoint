@@ -3,6 +3,7 @@ package rules
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -134,7 +135,58 @@ func TestCELProfileLegacyBoundedExpansion(t *testing.T) {
 	}
 	// Measure the flatten preflight directly so the CEL input memory
 	// tracker cannot reject the shared container before the call is reached.
-	if boundedLegacyOperands("flatten", []ref.Val{types.DefaultTypeAdapter.NativeToValue(nested), types.Int(10)}) {
+	if boundedExpandingOperands("flatten", []ref.Val{types.DefaultTypeAdapter.NativeToValue(nested), types.Int(10)}) {
 		t.Fatal("flatten preflight accepted oversized expansion")
+	}
+}
+
+func TestCELProfileSplitAllocation(t *testing.T) {
+	raw := strings.Repeat("|", 3<<20)
+	// CEL's cost observer can allocate a rune slice while measuring the
+	// input under -race. Allow that accounting and interpreter overhead
+	// while excluding the 48 MiB native split backing array.
+	allocationCeiling := uint64(4*len(raw) + (2 << 20))
+	for _, profile := range []CELProfile{StrictCEL, DynamicMockCEL, LegacyRouteCEL} {
+		t.Run(string(profile), func(t *testing.T) {
+			for source, want := range map[string]int64{
+				"size('a|b|c'.split('|'))":                    3,
+				"size(raw.split('|', 2))":                     2,
+				"size(raw.split('|', 0))":                     0,
+				"size('x'.split('|', 4000000))":               1,
+				"size('é🙂'.split(''))":                        2,
+				"size('é🙂'.split('', 1))":                     1,
+				"size(body.text.split(body.sep, body.limit))": 2,
+			} {
+				e, err := CompileExpressionProfile(source, false, profile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := e.Eval(t.Context(), map[string]any{
+					"raw": raw, "body": map[string]any{"text": "a|b|c", "sep": "|", "limit": 2},
+				})
+				if err != nil || got != want {
+					t.Fatalf("%s = %v, %v, want %d", source, got, err, want)
+				}
+			}
+			for _, source := range []string{
+				"size(raw.split('|'))", "size(raw.split(''))",
+				"size(raw.split('|', -1))", "size(raw.split('absent', 4000000))",
+			} {
+				e, err := CompileExpressionProfile(source, false, profile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				_, err = e.Eval(t.Context(), map[string]any{"raw": raw})
+				runtime.ReadMemStats(&after)
+				if allocated := after.TotalAlloc - before.TotalAlloc; allocated > allocationCeiling {
+					t.Errorf("%s allocated %d bytes before rejection", source, allocated)
+				}
+				if err == nil || !strings.Contains(err.Error(), "expansion limit") {
+					t.Errorf("%s did not report the split expansion limit: %v", source, err)
+				}
+			}
+		})
 	}
 }

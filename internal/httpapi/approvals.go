@@ -223,7 +223,9 @@ func (s *Server) consumeApproval(ctx context.Context) error {
 	p := mustPrincipal(ctx)
 	db := s.store.DB(ctx)
 	var rev int64
-	if err := db.QueryRow(ctx, `SELECT approval_revision FROM workspaces WHERE id=$1 FOR UPDATE`, p.WorkspaceID).Scan(&rev); err != nil {
+	// Serialize with revision changes while allowing foreign-key key-share
+	// locks from synchronous starts and audit records.
+	if err := db.QueryRow(ctx, `SELECT approval_revision FROM workspaces WHERE id=$1 FOR NO KEY UPDATE`, p.WorkspaceID).Scan(&rev); err != nil {
 		return err
 	}
 	err := db.QueryRow(ctx, `DELETE FROM action_approvals a USING memberships m,users u

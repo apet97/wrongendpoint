@@ -178,10 +178,8 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 	}
 	req := outbound.Request{Method: r.Method, URL: d.URL}
 	start.Prepare = func(txCtx context.Context, runID string) (context.Context, error) {
-		if err := s.consumeApproval(txCtx); err != nil {
-			return txCtx, err
-		}
-		txCtx = approvedDispatchContext(txCtx)
+		// Saved-request edits lock the request before the trigger advances
+		// the workspace approval revision. Follow the same order here.
 		current, err := s.store.ClientRequest(txCtx, ws, id, true)
 		if err != nil {
 			return txCtx, err
@@ -189,6 +187,10 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 		if current.Revision != input.Revision {
 			return txCtx, store.ErrConflict
 		}
+		if err := s.consumeApproval(txCtx); err != nil {
+			return txCtx, err
+		}
+		txCtx = approvedDispatchContext(txCtx)
 		if err := s.store.CheckClientDestination(txCtx, ws, d); err != nil {
 			return txCtx, err
 		}
