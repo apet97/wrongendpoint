@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -290,6 +291,20 @@ func TestMappingXMLRoundTripPinnedRevision(t *testing.T) {
 	second := preview(first.Str("output"))
 	if second.Str("output") != expected || second.Str("grouping_key") != "item" {
 		t.Fatalf("XML output or grouping key changed on re-import: %s", second.Raw)
+	}
+
+	var attrs strings.Builder
+	for i := range 128 {
+		fmt.Fprintf(&attrs, ` a%d="value"`, i)
+	}
+	first = preview(`<p:doc xmlns:p="urn:doc">before<item` + attrs.String() + `>value</item></p:doc>`)
+	want := `<doc xmlns="urn:doc">before<item xmlns=""` + attrs.String() + `>value</item></doc>`
+	if first.Str("output") != want || first.Str("grouping_key") != "item" {
+		t.Fatal("XML preview changed the attributes, namespace reset, or grouping key")
+	}
+	second = preview(first.Str("output"))
+	if second.Str("output") != want || second.Str("grouping_key") != "item" {
+		t.Fatal("XML preview changed on re-import at the attribute limit")
 	}
 }
 

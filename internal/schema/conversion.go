@@ -18,6 +18,11 @@ const ConversionBytes = 256 << 10
 const conversionNodes = 32768
 const conversionDepth = 48
 
+const xmlAttributesPerElement = 128
+
+// The encoder can declare one prefix per attribute and set or reset the default namespace.
+const xmlNamespaceDeclarationsPerElement = xmlAttributesPerElement + 1
+
 func DecodeFormat(format string, data []byte) (any, error) {
 	if len(data) > ConversionBytes || !utf8.Valid(data) {
 		return nil, errors.New("input exceeds the conversion limit or contains invalid UTF-8")
@@ -207,15 +212,24 @@ func decodeXML(data []byte) (any, error) {
 				return nil, errors.New("XML processing instructions are forbidden")
 			}
 		case xml.StartElement:
-			if len(stack) >= conversionDepth || len(token.Attr) > 128 {
-				return nil, errors.New("XML exceeds the nesting or attribute limit")
+			if len(stack) >= conversionDepth {
+				return nil, errors.New("XML exceeds the nesting limit")
 			}
 			flushText()
 			element := &xmlElement{Name: token.Name.Local, Namespace: token.Name.Space}
+			declarations := 0
 			for _, a := range token.Attr {
-				if a.Name.Space != "xmlns" && !(a.Name.Space == "" && a.Name.Local == "xmlns") {
-					element.Attributes = append(element.Attributes, a)
+				if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
+					declarations++
+					if declarations > xmlNamespaceDeclarationsPerElement {
+						return nil, errors.New("XML exceeds the namespace declaration limit")
+					}
+					continue
 				}
+				if len(element.Attributes) >= xmlAttributesPerElement {
+					return nil, errors.New("XML exceeds the attribute limit")
+				}
+				element.Attributes = append(element.Attributes, a)
 			}
 			if len(stack) > 0 {
 				parent := stack[len(stack)-1]
@@ -242,7 +256,7 @@ func decodeXML(data []byte) (any, error) {
 
 func encodeXML(e *xml.Encoder, node xmlElement, parentNamespace string, depth int) error {
 	name := xml.Name{Local: node.Name, Space: node.Namespace}
-	if depth > conversionDepth || !xmlName(node.Name) || len(node.Attributes) > 128 {
+	if depth > conversionDepth || !xmlName(node.Name) || len(node.Attributes) > xmlAttributesPerElement {
 		return errors.New("invalid or oversized XML element")
 	}
 	for _, attr := range node.Attributes {

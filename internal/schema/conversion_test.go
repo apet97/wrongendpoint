@@ -2,6 +2,7 @@ package schema
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -72,6 +73,61 @@ func TestConversionXMLPreservesMixedContent(t *testing.T) {
 	again, err := DecodeFormat("xml", []byte(wire))
 	if err != nil || !reflect.DeepEqual(value, again) {
 		t.Fatalf("round trip changed mixed content or namespaces: %s (%v)", wire, err)
+	}
+}
+
+func TestConversionXMLRoundTripsAtAttributeLimit(t *testing.T) {
+	var attrs strings.Builder
+	for i := range 128 {
+		fmt.Fprintf(&attrs, ` a%d="value"`, i)
+	}
+	input := `<p:parent xmlns:p="urn:parent"><child` + attrs.String() + `/></p:parent>`
+	value, err := DecodeFormat("xml", []byte(input))
+	if err != nil {
+		t.Fatalf("decode source: %v", err)
+	}
+	wire, err := EncodeFormat("xml", value)
+	if err != nil {
+		t.Fatalf("encode source: %v", err)
+	}
+	if !strings.Contains(wire, `<child xmlns="" `) {
+		t.Fatal("encoded child did not reset the default namespace")
+	}
+	again, err := DecodeFormat("xml", []byte(wire))
+	if err != nil {
+		t.Fatalf("decode encoded XML: %v", err)
+	}
+	if !reflect.DeepEqual(value, again) {
+		t.Fatal("round trip changed the namespace or attributes")
+	}
+}
+
+func TestConversionXMLAttributeAndNamespaceBudgets(t *testing.T) {
+	var start strings.Builder
+	start.WriteString(`<item xmlns="urn:item"`)
+	for i := range 128 {
+		fmt.Fprintf(&start, ` xmlns:p%d="urn:attr%d" p%d:a="value"`, i, i, i)
+	}
+	value, err := DecodeFormat("xml", []byte(start.String()+`/>`))
+	if err != nil {
+		t.Fatalf("decode with both budgets filled: %v", err)
+	}
+	wire, err := EncodeFormat("xml", value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := DecodeFormat("xml", []byte(wire))
+	if err != nil || !reflect.DeepEqual(value, again) {
+		t.Fatalf("round trip changed namespaced attributes (%v)", err)
+	}
+	for _, tc := range []struct{ extra, wantError string }{
+		{` extra="value"`, "XML exceeds the attribute limit"},
+		{` xmlns:extra="urn:extra"`, "XML exceeds the namespace declaration limit"},
+	} {
+		_, err := DecodeFormat("xml", []byte(start.String()+tc.extra+`/>`))
+		if err == nil || err.Error() != tc.wantError {
+			t.Errorf("decode with %s returned %v, want %q", tc.extra, err, tc.wantError)
+		}
 	}
 }
 
