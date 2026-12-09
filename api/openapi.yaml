@@ -532,6 +532,13 @@ components:
             - mirror
             - return
           type: string
+        allowed_headers:
+          items:
+            type: string
+          maxItems: 32
+          type:
+            - array
+            - "null"
         local_url:
           maxLength: 2048
           type: string
@@ -1771,6 +1778,8 @@ components:
             timeout: Retry with backoff after checking the operation status.
             transform_failed: Correct the transformation and preview it again.
             transmission_active: Wait until the current transmission window closes.
+            tunnel_lease_expired: Reconnect the same tunnel generation.
+            tunnel_session_active: Use explicit takeover to replace the active session.
             unauthorized: Sign in or supply a valid bearer token.
             unavailable: Retry later with backoff.
             unsupported_media_type: Send a documented Content-Type.
@@ -1844,6 +1853,8 @@ components:
             - timeout
             - transform_failed
             - transmission_active
+            - tunnel_lease_expired
+            - tunnel_session_active
             - unauthorized
             - unavailable
             - unsupported_media_type
@@ -3351,6 +3362,78 @@ components:
         - items
         - has_more
       type: object
+    PageNamedTunnel:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/NamedTunnel"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PagePublication:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/Publication"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PagePublisher:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/Publisher"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PagePublisherCustomer:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/PublisherCustomer"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PageReceiverOperation:
       additionalProperties: false
       properties:
@@ -3405,6 +3488,24 @@ components:
         - items
         - has_more
       type: object
+    PageString:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     PageTestCase:
       additionalProperties: false
       properties:
@@ -3431,6 +3532,42 @@ components:
         items:
           items:
             $ref: "#/components/schemas/TestRun"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageTunnelBinding:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/TunnelBinding"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as the cursor query parameter to fetch the next page. Absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
+    PageTunnelJob:
+      additionalProperties: false
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: "#/components/schemas/TunnelJob"
           type:
             - array
             - "null"
@@ -4768,6 +4905,8 @@ components:
           type:
             - array
             - "null"
+        next_cursor:
+          type: string
         subscriptions:
           items:
             $ref: "#/components/schemas/PublisherSubscription"
@@ -5247,6 +5386,12 @@ components:
       properties:
         action:
           type: string
+        allowed_headers:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         id:
           type: string
         local_url:
@@ -5282,6 +5427,13 @@ components:
           type:
             - array
             - "null"
+        expected_generation:
+          format: int64
+          minimum: 1
+          type: integer
+        takeover:
+          description: Explicitly replace a live agent session.
+          type: boolean
       required:
         - bindings
       type: object
@@ -5294,6 +5446,13 @@ components:
             - mirror
             - return
           type: string
+        allowed_headers:
+          items:
+            type: string
+          maxItems: 32
+          type:
+            - array
+            - "null"
         id:
           format: uuid
           type: string
@@ -5350,6 +5509,12 @@ components:
           type: string
         return_envelope:
           type: string
+        return_peers:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
       required:
         - job_id
         - attempt_id
@@ -11016,16 +11181,32 @@ paths:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `publishing:read` scope.
       operationId: list-publishers
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  $ref: "#/components/schemas/Publisher"
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PagePublisher"
           description: OK
         default:
           content:
@@ -11084,16 +11265,31 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  $ref: "#/components/schemas/PublisherCustomer"
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PagePublisherCustomer"
           description: OK
         default:
           content:
@@ -11167,6 +11363,25 @@ paths:
           schema:
             format: uuid
             type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
@@ -11188,6 +11403,48 @@ paths:
         - Publishing
       x-required-role: viewer
       x-required-scope: publishing:read
+  /publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/abandon:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+      operationId: abandon-publisher-hold
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: customer_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: path
+          name: delivery_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Close a held publication delivery with unknown outcome
+      tags:
+        - Publishing
+      x-required-role: admin
+      x-required-scope: publishing:admin
   /publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/retry:
     post:
       description: Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
@@ -11364,16 +11621,31 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  $ref: "#/components/schemas/Publication"
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PagePublication"
           description: OK
         default:
           content:
@@ -11615,16 +11887,29 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Topic returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Topic returned as next_cursor by the previous page.
+            maxLength: 80
+            type: string
+        - explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  type: string
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PageString"
           description: OK
         default:
           content:
@@ -12261,6 +12546,25 @@ paths:
           schema:
             description: Subscriber followed by the issued portal credential.
             type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
@@ -13161,16 +13465,32 @@ paths:
     get:
       description: Requires workspace role `viewer` or higher. API tokens need the `tunnels:read` scope.
       operationId: list-named-tunnels
+      parameters:
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  $ref: "#/components/schemas/NamedTunnel"
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PageNamedTunnel"
           description: OK
         default:
           content:
@@ -13229,16 +13549,31 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  $ref: "#/components/schemas/TunnelBinding"
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PageTunnelBinding"
           description: OK
         default:
           content:
@@ -13564,16 +13899,31 @@ paths:
             description: Resource identifier.
             format: uuid
             type: string
+        - description: Cursor returned as next_cursor by the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: Cursor returned as next_cursor by the previous page.
+            format: uuid
+            type: string
+        - description: Maximum number of items.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of items.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
             application/json:
               schema:
-                items:
-                  $ref: "#/components/schemas/TunnelJob"
-                type:
-                  - array
-                  - "null"
+                $ref: "#/components/schemas/PageTunnelJob"
           description: OK
         default:
           content:
@@ -13621,6 +13971,42 @@ paths:
         - bearerAuth: []
         - sessionCookie: []
       summary: Cancel a local job before its transmission is reserved
+      tags:
+        - Named tunnels
+      x-required-role: admin
+      x-required-scope: tunnels:admin
+  /tunnels/{id}/jobs/{job_id}/abandon:
+    post:
+      description: Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+      operationId: abandon-tunnel-hold
+      parameters:
+        - description: Resource identifier.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Resource identifier.
+            format: uuid
+            type: string
+        - in: path
+          name: job_id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      summary: Close a held tunnel job with unknown outcome
       tags:
         - Named tunnels
       x-required-role: admin

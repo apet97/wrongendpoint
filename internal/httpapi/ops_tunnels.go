@@ -24,6 +24,11 @@ type TunnelJobPath struct {
 	JobID string `path:"job_id" format:"uuid"`
 }
 
+type tunnelPageIn struct {
+	IDIn
+	PageIn
+}
+
 func (s *Server) registerTunnels() {
 	const tag = "Named tunnels"
 	const path = "/tunnels/{id}"
@@ -31,8 +36,8 @@ func (s *Server) registerTunnels() {
 	admin := perm(api.RoleAdmin, "tunnels:admin")
 	read := perm(api.RoleViewer, "tunnels:read")
 	reg(s, http.MethodGet, "/tunnels", "list-named-tunnels", tag, "List named tunnels and their leases", read,
-		func(ctx context.Context, _ *struct{}) (*Out[[]api.NamedTunnel], error) {
-			rows, err := s.store.NamedTunnels(ctx, mustPrincipal(ctx).WorkspaceID)
+		func(ctx context.Context, in *PageIn) (*Out[api.Page[api.NamedTunnel]], error) {
+			rows, err := s.store.NamedTunnels(ctx, mustPrincipal(ctx).WorkspaceID, in.params())
 			return out(rows), s.featureError(err, "tunnels")
 		})
 	type createIn struct{ Body NamedInput }
@@ -76,18 +81,19 @@ func (s *Server) registerTunnels() {
 			return nil, s.audit(ctx, "tunnel.revoke", "tunnel", in.ID, nil)
 		}, status(http.StatusNoContent))
 	reg(s, http.MethodGet, path+"/bindings", "list-tunnel-bindings", tag, "List approved local service bindings", read,
-		func(ctx context.Context, in *IDIn) (*Out[[]api.TunnelBinding], error) {
-			rows, err := s.store.TunnelBindings(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+		func(ctx context.Context, in *tunnelPageIn) (*Out[api.Page[api.TunnelBinding]], error) {
+			rows, err := s.store.TunnelBindings(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.params())
 			return out(rows), s.featureError(err, "tunnel bindings")
 		})
 	type bindingIn struct {
 		IDIn
 		Body struct {
 			NamedInput
-			LocalURL string `json:"local_url" maxLength:"2048"`
-			Method   string `json:"method" enum:"GET,HEAD,POST,PUT,PATCH,DELETE"`
-			Action   string `json:"action" enum:"execute,mirror,return"`
-			SourceID string `json:"source_id" format:"uuid"`
+			LocalURL       string   `json:"local_url" maxLength:"2048"`
+			Method         string   `json:"method" enum:"GET,HEAD,POST,PUT,PATCH,DELETE"`
+			Action         string   `json:"action" enum:"execute,mirror,return"`
+			SourceID       string   `json:"source_id" format:"uuid"`
+			AllowedHeaders []string `json:"allowed_headers,omitempty" maxItems:"32"`
 		}
 	}
 	regAtomic(s, http.MethodPost, path+"/bindings", "create-tunnel-binding", tag, "Approve a fixed local service for a saved test or capture endpoint", admin,
@@ -119,6 +125,10 @@ func (s *Server) registerTunnels() {
 			} else if _, err := outbound.AgentServicePolicy(b.LocalURL); err != nil {
 				return nil, errInvalid("local_url", "Use an exact numeric loopback URL with a port and path.")
 			}
+			headers, err := outbound.AgentConsentHeaders(b.AllowedHeaders)
+			if err != nil || (b.Action == "return" && len(headers) > 0) {
+				return nil, errInvalid("allowed_headers", "Choose only application headers for a local service. Returns use content type only.")
+			}
 			var sourceRevision *time.Time
 			switch b.Action {
 			case "execute":
@@ -142,7 +152,7 @@ func (s *Server) registerTunnels() {
 				}
 			}
 			row, err := s.store.CreateTunnelBinding(ctx, p.WorkspaceID, in.ID, api.TunnelBinding{
-				Name: name, LocalURL: b.LocalURL, Method: b.Method, Action: b.Action, SourceID: b.SourceID, SourceRevision: sourceRevision})
+				Name: name, LocalURL: b.LocalURL, Method: b.Method, Action: b.Action, SourceID: b.SourceID, SourceRevision: sourceRevision, AllowedHeaders: headers})
 			if err != nil {
 				return nil, s.featureError(err, "tunnel binding")
 			}
@@ -160,8 +170,8 @@ func (s *Server) registerTunnels() {
 			return nil, s.audit(ctx, "tunnel.binding_revoke", "tunnel_binding", in.BindingID, nil)
 		}, status(http.StatusNoContent))
 	reg(s, http.MethodGet, path+"/jobs", "list-tunnel-jobs", tag, "List local execution and mirror receipts", read,
-		func(ctx context.Context, in *IDIn) (*Out[[]api.TunnelJob], error) {
-			rows, err := s.store.TunnelJobs(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+		func(ctx context.Context, in *tunnelPageIn) (*Out[api.Page[api.TunnelJob]], error) {
+			rows, err := s.store.TunnelJobs(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.params())
 			return out(rows), s.featureError(err, "tunnel jobs")
 		})
 	type jobIn struct {
@@ -194,6 +204,22 @@ func (s *Server) registerTunnels() {
 			}
 			return nil, s.audit(ctx, "tunnel.job_cancel", "tunnel_job", in.JobID, nil)
 		}, status(http.StatusNoContent))
+	regAtomic(s, http.MethodPost, path+"/jobs/{job_id}/abandon", "abandon-tunnel-hold", tag, "Close a held tunnel job with unknown outcome", admin,
+		func(ctx context.Context, in *TunnelJobPath) (*struct{}, error) {
+			p := mustPrincipal(ctx)
+			if err := featureMutation(p); err != nil {
+				return nil, err
+			}
+			if !p.HasScope("effects:reconcile") {
+				return nil, errForbidden("Closing a held effect requires effects:reconcile.")
+			}
+			attempt, err := s.store.AbandonTunnelHold(ctx, p.WorkspaceID, in.ID, in.JobID)
+			if err != nil {
+				return nil, s.featureError(err, "held tunnel job")
+			}
+			return nil, s.audit(ctx, "tunnel.hold_abandon", "tunnel_job", in.JobID, map[string]any{"attempt_id": attempt, "outcome": "unknown"})
+		}, status(http.StatusNoContent))
+
 	s.registerTunnelAgent()
 }
 
@@ -235,7 +261,7 @@ func (s *Server) registerTunnelAgent() {
 			if err != nil {
 				return nil, err
 			}
-			a, lease, err := s.store.ConnectTunnel(ctx, in.ID, token, in.Body.Bindings)
+			a, lease, err := s.store.ConnectTunnel(ctx, in.ID, token, in.Body.Bindings, in.Body.ExpectedGeneration, in.Body.Takeover)
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, newError(http.StatusUnauthorized, "invalid_capability", "Check the enrollment credential and service bindings.")
 			}
@@ -258,7 +284,7 @@ func (s *Server) registerTunnelAgent() {
 			if err != nil {
 				return nil, err
 			}
-			d, err := s.store.PollTunnel(ctx, a)
+			d, err := s.store.PollTunnel(ctx, a, s.cfg.SelfReturnPeers)
 			if err != nil {
 				return nil, s.featureError(err, "tunnel dispatch")
 			}

@@ -121,6 +121,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /publishers/{id}/customers (list-publisher-customers): List publishing customers
 - POST /publishers/{id}/customers (create-publisher-customer): Create a publishing customer
 - GET /publishers/{id}/customers/{customer_id} (get-publisher-customer): Read customer subscriptions and delivery analytics
+- POST /publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/abandon (abandon-publisher-hold): Close a held publication delivery with unknown outcome
 - POST /publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/retry (retry-publisher-delivery): Retry a settled delivery with a customer deduplication contract
 - DELETE /publishers/{id}/customers/{customer_id}/portal (revoke-subscriber-portal): Revoke a customer portal credential
 - POST /publishers/{id}/customers/{customer_id}/portal (issue-subscriber-portal): Issue or replace a customer portal credential
@@ -178,6 +179,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /tunnels/{id}/enrollment (issue-tunnel-enrollment): Issue or replace a named tunnel enrollment credential
 - GET /tunnels/{id}/jobs (list-tunnel-jobs): List local execution and mirror receipts
 - DELETE /tunnels/{id}/jobs/{job_id} (cancel-tunnel-job): Cancel a local job before its transmission is reserved
+- POST /tunnels/{id}/jobs/{job_id}/abandon (abandon-tunnel-hold): Close a held tunnel job with unknown outcome
 - DELETE /workspace (delete-workspace): Delete the workspace and all of its data
 - GET /workspace (get-workspace): Get the current workspace
 - PATCH /workspace (update-workspace): Update workspace settings

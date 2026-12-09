@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/outbound"
@@ -11,30 +12,20 @@ import (
 )
 
 func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDelivery) error {
-	var req outbound.Request
-	var wire *store.PublisherWire
 	reserve, cancel := context.WithDeadline(ctx, c.SendBy)
 	err := e.store.Atomic(reserve, func(ctx context.Context) error {
 		ok, err := e.store.ReserveRenderedDeliveryTransmission(ctx, c, e.cfg.WorkerID, true, c.Dest.URL, http.MethodPost)
-		if err != nil {
-			return err
-		}
-		if !ok {
+		if err == nil && !ok {
 			return store.ErrDestinationBinding
 		}
-		// Budget reservation may wait. Read current keys, authority and body
-		// after that wait, while the transaction can still abort the charge.
-		wire, err = e.store.PublisherWire(ctx, c)
 		if err != nil {
 			return err
 		}
-		headers, err := PublisherSignature(wire.Body, c.ID, wire.Secrets, time.Now())
+		wire, err := e.store.PublisherWire(ctx, c)
 		if err != nil {
 			return err
 		}
-		req = outbound.Request{URL: c.Dest.URL, Method: http.MethodPost, Headers: headers, Body: wire.Body,
-			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: 1}
-		return nil
+		return e.store.ArmPublisherWrite(ctx, c, wire.KeyIDs)
 	})
 	cancel()
 	o := store.AttemptOutcome{Status: "failed", NextStatus: "cancelled", ErrorKind: "config", ProtectedRequest: true}
@@ -45,28 +36,17 @@ func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDeliver
 	case err != nil:
 		return err
 	default:
+		if e.cfg.AfterPublicationReservation != nil {
+			e.cfg.AfterPublicationReservation(ctx, c)
+		}
 		if time.Now().Before(c.SendBy) {
-			wireCtx, stop := context.WithDeadline(ctx, c.SendBy.Add(req.Timeout))
-			resp, sendErr := e.client.Do(wireCtx, req)
-			stop()
-			o = receiverOutcome(resp, sendErr, true)
-			if sendErr == nil && wire.Deduplicates && (resp.Status == 429 || resp.Status == 503) && c.Attempt < c.MaxAttempts {
-				now := time.Now()
-				delay := time.Second
-				for _, h := range resp.Headers {
-					if http.CanonicalHeaderKey(h[0]) == "Retry-After" {
-						requested, _ := RetryAfter(h[1], now)
-						delay = max(delay, requested)
-						break
-					}
-				}
-				next := now.Add(delay)
-				if next.Before(c.DeadlineAt) {
-					o.NextStatus, o.NextAttemptAt = "pending", next
-				}
+			o, err = e.writePublication(ctx, c)
+			if err != nil {
+				return err
 			}
 		}
 	}
+
 	settle, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	applied, err := e.store.CompleteAttempt(settle, c, e.cfg.WorkerID, o)
@@ -74,4 +54,77 @@ func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDeliver
 		return ErrEffectSettlement
 	}
 	return nil
+}
+
+// The reservation is durable before any I/O. Re-read live authority after that
+// commit and retain its row locks through the HTTP/1 request write. A mutation
+// that wins first changes the validation snapshot. A mutation that loses can
+// acknowledge only after the guarded request has crossed the write boundary.
+func (e *Engine) writePublication(ctx context.Context, c *store.ClaimedDelivery) (store.AttemptOutcome, error) {
+	o := store.AttemptOutcome{Status: "failed", NextStatus: "cancelled", ErrorKind: "config", ProtectedRequest: true}
+	wireCtx, stop := context.WithDeadline(ctx, c.LeaseExpiresAt)
+	defer stop()
+	type result struct {
+		response *outbound.Response
+		err      error
+	}
+	var done chan result
+	var dedup bool
+	err := e.store.Atomic(wireCtx, func(ctx context.Context) error {
+		wire, err := e.store.PublisherWire(ctx, c)
+		if err != nil {
+			return err
+		}
+		if err := e.store.GuardPublisherAttempt(ctx, c, e.cfg.WorkerID, wire.KeyIDs); err != nil {
+			return err
+		}
+		if !time.Now().Before(c.SendBy) {
+			return store.ErrDestinationBinding
+		}
+		headers, err := PublisherSignature(wire.Body, c.ID, wire.Secrets, time.Now())
+		if err != nil {
+			return err
+		}
+		dedup = wire.Deduplicates
+		written := make(chan struct{})
+		release := sync.OnceFunc(func() { close(written) })
+		done = make(chan result, 1)
+		req := outbound.Request{URL: c.Dest.URL, Method: http.MethodPost, Headers: headers, Body: wire.Body,
+			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: 1, WriteFinished: release}
+		go func() {
+			defer release()
+			r, err := e.client.Do(wireCtx, req)
+			done <- result{r, err}
+		}()
+		<-written // The transport and transaction share the bounded wire deadline.
+		return e.store.FinishPublisherWrite(ctx, c)
+	})
+	if done == nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrExecutionApproval) || errors.Is(err, store.ErrDestinationBinding) {
+			return o, nil
+		}
+		return o, err
+	}
+	if err != nil {
+		stop()
+	}
+	r := <-done
+	o = receiverOutcome(r.response, r.err, true)
+	o.PublisherDispatched = true
+	if r.err == nil && dedup && (r.response.Status == 429 || r.response.Status == 503) && c.Attempt < c.MaxAttempts {
+		now := time.Now()
+		delay := time.Second
+		for _, h := range r.response.Headers {
+			if http.CanonicalHeaderKey(h[0]) == "Retry-After" {
+				requested, _ := RetryAfter(h[1], now)
+				delay = max(delay, requested)
+				break
+			}
+		}
+		next := now.Add(delay)
+		if next.Before(c.DeadlineAt) {
+			o.NextStatus, o.NextAttemptAt = "pending", next
+		}
+	}
+	return o, nil
 }

@@ -594,3 +594,13 @@ func (c *Client) Stream(ctx context.Context, endpointID string, types string, co
 	}
 	return ctx.Err()
 }
+
+// withCapability isolates a data-plane credential from redirects and the
+// caller's ambient account session while retaining the configured transport.
+func (c *Client) withCapability(scheme, token string) Client {
+	scoped, transportClient := *c, *c.HTTP
+	transportClient.Jar = nil
+	transportClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	scoped.HTTP, scoped.Token, scoped.authorizationScheme = &transportClient, token, scheme
+	return scoped
+}

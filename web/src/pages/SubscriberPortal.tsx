@@ -7,9 +7,20 @@ import { ErrorState, Field } from '../components/ui';
 type Analytics = components['schemas']['SubscriberAnalytics'];
 
 export default function SubscriberPortal() {
-  const [session, setSession] = useState<{ client: HttpClient; analytics: Analytics }>();
+  const [session, setSession] = useState<{ client: HttpClient; analytics: Analytics; cursor?: string }>();
   const [error, setError] = useState<unknown>();
   const [updating, setUpdating] = useState<string>();
+  async function showDeliveries(cursor?: string) {
+    if (!session) return;
+    const { client } = session;
+    setUpdating('page');
+    setError(undefined);
+    try {
+      const analytics = await client.call('get', '/subscriber-portal', { query: { cursor } });
+      setSession(prior => prior?.client === client ? { client, analytics, cursor } : prior);
+    } catch (e) { setError(e); }
+    finally { setUpdating(undefined); }
+  }
   return <main className="feature-content subscriber-page">
     <h1>Subscriber portal</h1>
     {session ? <>
@@ -26,15 +37,21 @@ export default function SubscriberPortal() {
               setError(undefined);
               try {
                 await client.call('put', '/subscriber-portal/subscriptions/{subscription_id}', { path: { subscription_id: sub.id }, body: { enabled: !sub.enabled } });
-                const analytics = await client.call('get', '/subscriber-portal');
-                setSession(prior => prior?.client === client ? { client, analytics } : prior);
+                const analytics = await client.call('get', '/subscriber-portal', { query: { cursor: session.cursor } });
+                setSession(prior => prior?.client === client ? { ...prior, analytics } : prior);
               } catch (e) { setError(e); }
               finally { setUpdating(undefined); }
             }}>{sub.enabled ? 'Pause' : 'Enable'}</button>}
           </li>)}
         </ul> : <p className="muted">No subscriptions.</p>}
       </FeaturePanel>
-      <FeaturePanel title="Delivery analytics"><SubscriberDeliveries analytics={session.analytics} /></FeaturePanel>
+      <FeaturePanel title="Delivery analytics">
+        <SubscriberDeliveries analytics={session.analytics} />
+        <div className="feature-actions">
+          {session.cursor && <button className="btn sm" disabled={Boolean(updating)} onClick={() => void showDeliveries()}>Latest deliveries</button>}
+          {session.analytics.next_cursor && <button className="btn sm" disabled={Boolean(updating)} onClick={() => void showDeliveries(session.analytics.next_cursor)}>Older deliveries</button>}
+        </div>
+      </FeaturePanel>
     </> : <FeaturePanel title="Customer access">
       <FeatureForm submit="Open portal" onSubmit={async data => {
         const client = new HttpClient({ subscriberToken: formValue(data, 'credential').trim() });

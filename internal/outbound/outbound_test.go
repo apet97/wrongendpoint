@@ -429,3 +429,38 @@ func TestEnvironmentProxyIsIgnored(t *testing.T) {
 		t.Fatalf("request must go direct: %v", err)
 	}
 }
+
+func TestAgentReturnPolicyRejectsPeerBeforeHTTP(t *testing.T) {
+	var requests atomic.Int32
+	sink := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(204)
+	}))
+	defer sink.Close()
+	target := strings.Replace(sink.URL, "127.0.0.1", "localhost", 1) + "/internal/return/00000000-0000-4000-8000-000000000001"
+	if _, err := AgentReturnPolicy(target, nil); !IsBlocked(err) {
+		t.Fatalf("missing peer policy: %v", err)
+	}
+	r := Request{Method: http.MethodPost, URL: target, ReturnEnvelope: "grant"}
+	for _, tt := range []struct {
+		cidr    string
+		allowed bool
+	}{{"203.0.113.0/24", false}, {"127.0.0.1/32", true}} {
+		p, err := AgentReturnPolicy(target, []string{tt.cidr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewClient(p, "agent")
+		c.transport.TLSClientConfig.RootCAs = sink.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+		// The bundled httptest certificate has example.com as its DNS SAN.
+		c.transport.TLSClientConfig.ServerName = "example.com"
+		_, err = c.Do(t.Context(), r)
+		c.Close()
+		if tt.allowed && (err != nil || requests.Load() != 1) {
+			t.Fatalf("allowed peer failed: %v", err)
+		}
+		if !tt.allowed && (!IsBlocked(err) || requests.Load() != 0) {
+			t.Fatalf("denied peer reached transport: %v", err)
+		}
+	}
+}

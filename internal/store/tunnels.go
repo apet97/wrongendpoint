@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"mime"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var ErrTunnelSessionActive = errors.New("a named tunnel session is already active")
+var ErrTunnelExpired = errors.New("the current named tunnel lease expired")
 var ErrTunnelLease = errors.New("the named tunnel session is no longer current")
 var ErrTunnelDispatchActive = errors.New("the session has a transmission in flight")
 
@@ -29,9 +33,11 @@ func (c *ClaimedDelivery) destinationID() string {
 	return c.Dest.ID
 }
 
-func (s *Store) NamedTunnels(ctx context.Context, ws string) ([]api.NamedTunnel, error) {
-	return queryAll[api.NamedTunnel](ctx, s.DB(ctx), `SELECT id,name,generation,expires_at,revoked_at FROM named_tunnels
-		WHERE workspace_id=$1 ORDER BY name LIMIT 200`, ws)
+func (s *Store) NamedTunnels(ctx context.Context, ws string, p PageParams) (api.Page[api.NamedTunnel], error) {
+
+	limit := p.limit()
+	rows, err := queryAll[api.NamedTunnel](ctx, s.DB(ctx), `SELECT id,name,generation,expires_at,revoked_at FROM named_tunnels WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), limit+1)
+	return page(rows, limit, func(row api.NamedTunnel) string { return row.ID }), err
 }
 
 func (s *Store) CreateNamedTunnel(ctx context.Context, ws, name string) (*api.NamedTunnel, error) {
@@ -85,16 +91,17 @@ func (s *Store) requireNamedTunnel(ctx context.Context, ws, id string) error {
 	return err
 }
 
-func (s *Store) TunnelBindings(ctx context.Context, ws, tunnel string) ([]api.TunnelBinding, error) {
+func (s *Store) TunnelBindings(ctx context.Context, ws, tunnel string, p PageParams) (api.Page[api.TunnelBinding], error) {
 	if err := s.requireNamedTunnel(ctx, ws, tunnel); err != nil {
-		return nil, err
+		return api.Page[api.TunnelBinding]{}, err
 	}
-	return queryAll[api.TunnelBinding](ctx, s.DB(ctx), `SELECT id,name,local_url,method,action,source_id,source_revision,revoked_at
-		FROM tunnel_bindings WHERE workspace_id=$1 AND tunnel_id=$2 ORDER BY name LIMIT 200`, ws, tunnel)
+	limit := p.limit()
+	rows, err := queryAll[api.TunnelBinding](ctx, s.DB(ctx), `SELECT id,name,local_url,method,action,source_id,source_revision,revoked_at,allowed_headers FROM tunnel_bindings WHERE workspace_id=$1 AND tunnel_id=$2 AND ($3::uuid IS NULL OR id<$3) ORDER BY id DESC LIMIT $4`, ws, tunnel, nullable(p.Cursor), limit+1)
+	return page(rows, limit, func(row api.TunnelBinding) string { return row.ID }), err
 }
 
 func (s *Store) TunnelBinding(ctx context.Context, ws, tunnel, id string) (*api.TunnelBinding, error) {
-	return queryOne[api.TunnelBinding](ctx, s.DB(ctx), `SELECT id,name,local_url,method,action,source_id,source_revision,revoked_at
+	return queryOne[api.TunnelBinding](ctx, s.DB(ctx), `SELECT id,name,local_url,method,action,source_id,source_revision,revoked_at,allowed_headers
 		FROM tunnel_bindings WHERE workspace_id=$1 AND tunnel_id=$2 AND id=$3 AND revoked_at IS NULL FOR SHARE`, ws, tunnel, id)
 }
 
@@ -102,10 +109,10 @@ func (s *Store) CreateTunnelBinding(ctx context.Context, ws, tunnel string, b ap
 	if err := s.lockTunnelChange(ctx, ws, tunnel); err != nil {
 		return nil, err
 	}
-	return queryOne[api.TunnelBinding](ctx, s.DB(ctx), `INSERT INTO tunnel_bindings(workspace_id,tunnel_id,id,name,local_url,method,action,source_id,source_revision)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+	return queryOne[api.TunnelBinding](ctx, s.DB(ctx), `INSERT INTO tunnel_bindings(workspace_id,tunnel_id,id,name,local_url,method,action,source_id,source_revision,allowed_headers)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
 		WHERE (SELECT count(*) FROM tunnel_bindings WHERE workspace_id=$1 AND tunnel_id=$2 AND revoked_at IS NULL)<16
-		RETURNING id,name,local_url,method,action,source_id,source_revision,revoked_at`, ws, tunnel, ids.New(), b.Name, b.LocalURL, b.Method, b.Action, b.SourceID, b.SourceRevision)
+		RETURNING id,name,local_url,method,action,source_id,source_revision,revoked_at,allowed_headers`, ws, tunnel, ids.New(), b.Name, b.LocalURL, b.Method, b.Action, b.SourceID, b.SourceRevision, b.AllowedHeaders)
 }
 
 func (s *Store) RevokeTunnelBinding(ctx context.Context, ws, tunnel, id string) error {
@@ -122,24 +129,33 @@ func (s *Store) RevokeTunnelBinding(ctx context.Context, ws, tunnel, id string) 
 }
 
 type TunnelAuthority struct {
+	Current         bool `db:"current_lease"`
 	WorkspaceID, ID string
 	Generation      int64
 	DispatchUntil   *time.Time
 	Ready           bool
 }
 
-func (s *Store) ConnectTunnel(ctx context.Context, id, token string, manifest []api.TunnelConsent) (*TunnelAuthority, api.TunnelLease, error) {
+func (s *Store) ConnectTunnel(ctx context.Context, id, token string, manifest []api.TunnelConsent, expected int64, takeover bool) (*TunnelAuthority, api.TunnelLease, error) {
 	q := s.DB(ctx)
 	if err := s.checkExecution(ctx, q); err != nil {
 		return nil, api.TunnelLease{}, err
 	}
-	a, err := queryOne[TunnelAuthority](ctx, q, `SELECT workspace_id,id,generation,dispatch_until,
+	a, err := queryOne[TunnelAuthority](ctx, q, `SELECT workspace_id,id,generation,dispatch_until,coalesce(expires_at>clock_timestamp(),false) AS current_lease,
 		NOT coalesce(dispatch_until>clock_timestamp(),false) AS ready FROM named_tunnels
 		WHERE id=$1 AND enrollment_hash=$2 AND enrollment_expires>clock_timestamp() AND revoked_at IS NULL
         AND enrollment_generation=(SELECT coalesce(generation,bootstrap_generation) FROM execution_cutover) FOR UPDATE`, id, featureDigest(token))
 	if err != nil {
 		return nil, api.TunnelLease{}, err
 	}
+	if expected != 0 && expected != a.Generation {
+		return nil, api.TunnelLease{}, ErrTunnelLease
+	}
+
+	if expected == 0 && a.Current && !takeover {
+		return nil, api.TunnelLease{}, ErrTunnelSessionActive
+	}
+
 	if !a.Ready {
 		return nil, api.TunnelLease{}, ErrTunnelDispatchActive
 	}
@@ -150,7 +166,8 @@ func (s *Store) ConnectTunnel(ctx context.Context, id, token string, manifest []
 		if err != nil {
 			return nil, api.TunnelLease{}, err
 		}
-		if seen[c.ID] || c.LocalURL != b.LocalURL || c.Method != b.Method || c.Action != b.Action || c.SourceID != b.SourceID {
+		headers, err := outbound.AgentConsentHeaders(c.AllowedHeaders)
+		if err != nil || !slices.Equal(headers, b.AllowedHeaders) || seen[c.ID] || c.LocalURL != b.LocalURL || c.Method != b.Method || c.Action != b.Action || c.SourceID != b.SourceID {
 			return nil, api.TunnelLease{}, ErrDestinationBinding
 		}
 		seen[c.ID] = true
@@ -173,12 +190,15 @@ func (s *Store) ActiveTunnel(ctx context.Context, id, token string, generation i
 	if err := s.checkExecution(ctx, q); err != nil {
 		return nil, err
 	}
-	a, err := queryOne[TunnelAuthority](ctx, q, `SELECT t.workspace_id,t.id,t.generation,t.dispatch_until,
+	a, err := queryOne[TunnelAuthority](ctx, q, `SELECT t.workspace_id,t.id,t.generation,t.dispatch_until,t.expires_at>clock_timestamp() AS current_lease,
 		NOT coalesce(t.dispatch_until>clock_timestamp(),false) AS ready FROM named_tunnels t CROSS JOIN execution_cutover e
-		WHERE t.id=$1 AND t.session_hash=$2 AND t.generation=$3 AND t.expires_at>clock_timestamp() AND t.revoked_at IS NULL
+		WHERE t.id=$1 AND t.session_hash=$2 AND t.generation=$3 AND t.revoked_at IS NULL
 		AND t.execution_generation=coalesce(e.generation,e.bootstrap_generation) FOR UPDATE OF t`, id, featureDigest(token), generation)
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrTunnelLease
+	}
+	if err == nil && !a.Current {
+		return nil, ErrTunnelExpired
 	}
 	return a, err
 }
@@ -191,12 +211,13 @@ const tunnelJobFrom = ` FROM deliveries d LEFT JOIN LATERAL (
 	ORDER BY a.attempt DESC LIMIT 1
 ) a ON true`
 
-func (s *Store) TunnelJobs(ctx context.Context, ws, tunnel string) ([]api.TunnelJob, error) {
+func (s *Store) TunnelJobs(ctx context.Context, ws, tunnel string, p PageParams) (api.Page[api.TunnelJob], error) {
 	if err := s.requireNamedTunnel(ctx, ws, tunnel); err != nil {
-		return nil, err
+		return api.Page[api.TunnelJob]{}, err
 	}
-	return queryAll[api.TunnelJob](ctx, s.DB(ctx), `SELECT `+tunnelJobFields+tunnelJobFrom+`
-		WHERE d.workspace_id=$1 AND d.tunnel_id=$2 AND d.trigger='tunnel' ORDER BY d.id DESC LIMIT 100`, ws, tunnel)
+	limit := p.limit()
+	rows, err := queryAll[api.TunnelJob](ctx, s.DB(ctx), `SELECT `+tunnelJobFields+tunnelJobFrom+` WHERE d.workspace_id=$1 AND d.tunnel_id=$2 AND d.trigger='tunnel' AND ($3::uuid IS NULL OR d.id<$3) ORDER BY d.id DESC LIMIT $4`, ws, tunnel, nullable(p.Cursor), limit+1)
+	return page(rows, limit, func(row api.TunnelJob) string { return row.ID }), err
 }
 
 func (s *Store) BeginTunnelJob(ctx context.Context, ws, tunnel, binding, action, event, key string, actor ExecutionActor) (*api.TunnelJob, bool, error) {
@@ -250,7 +271,7 @@ func (s *Store) BeginTunnelJob(ctx context.Context, ws, tunnel, binding, action,
 		return nil, false, err
 	}
 	var outstanding int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND trigger='tunnel' AND completed_at IS NULL`, ws).Scan(&outstanding); err != nil {
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND trigger='tunnel' AND (status IN ('pending','running') OR (status='held' AND updated_at>clock_timestamp()-interval '24 hours'))`, ws).Scan(&outstanding); err != nil {
 		return nil, false, err
 	}
 	if outstanding >= 1000 {
@@ -310,7 +331,7 @@ func (s *Store) CancelTunnelJob(ctx context.Context, ws, tunnel, id string) erro
 }
 
 func (s *Store) tunnelRequest(ctx context.Context, ws string, b *api.TunnelBinding, event string, version *time.Time) (*api.TunnelDispatch, error) {
-	out := &api.TunnelDispatch{Binding: api.TunnelConsent{ID: b.ID, LocalURL: b.LocalURL, Method: b.Method, Action: b.Action, SourceID: b.SourceID}}
+	out := &api.TunnelDispatch{Binding: api.TunnelConsent{ID: b.ID, LocalURL: b.LocalURL, Method: b.Method, Action: b.Action, SourceID: b.SourceID, AllowedHeaders: b.AllowedHeaders}}
 	var headers []api.Header
 	var body []byte
 	if b.Action == "execute" {
@@ -375,7 +396,7 @@ func (s *Store) tunnelRequest(ctx context.Context, ws string, b *api.TunnelBindi
 	// headers without forwarding platform credentials or changing the target.
 	totalHeaderBytes := 0
 	for _, h := range s.dataCredentials.WithHeaderCookies(headers).PublicHeaders(headers) {
-		if !outbound.AgentHeaderAllowed(h.Name, h.Value) || h.Sensitive {
+		if !outbound.AgentHeaderAllowed(h.Name, h.Value, b.AllowedHeaders) || h.Sensitive {
 			continue
 		}
 		if strings.EqualFold(h.Name, "Content-Type") {
@@ -400,7 +421,7 @@ func (s *Store) tunnelRequest(ctx context.Context, ws string, b *api.TunnelBindi
 	return out, nil
 }
 
-func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority) (*api.TunnelDispatch, error) {
+func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority, returnPeers []netip.Prefix) (*api.TunnelDispatch, error) {
 	q := s.DB(ctx)
 	tx := q.(pgx.Tx)
 	var expires time.Time
@@ -461,16 +482,29 @@ func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority) (*api.Tunnel
 		}
 		return nil, s.CancelTunnelJob(ctx, a.WorkspaceID, a.ID, id)
 	}
-	if err := chargeWorkspaceTransmission(ctx, tx, a.WorkspaceID); err != nil {
-		return nil, err
-	}
-	if event != "" {
-		if err := chargeExecutionRoot(ctx, tx, &ClaimedDelivery{WorkspaceID: a.WorkspaceID, EventID: event}); err != nil {
-			if errors.Is(err, ErrRootBudget) {
-				return nil, ErrFeatureBudget
-			}
-			return nil, err
+	if b.Action == "return" {
+		peers, err := tunnelReturnPeers(b.LocalURL, returnPeers)
+		if err != nil || s.selfReturnEndpoint(b.LocalURL) == "" {
+			return nil, s.CancelTunnelJob(ctx, a.WorkspaceID, a.ID, id)
 		}
+		dispatch.ReturnPeers = peers
+	}
+	// Roll back both charges together on denial. A spent root is terminal;
+	// workspace throttling remains retryable and leaves the job pending.
+	err = s.Tx(ctx, func(charge pgx.Tx) error {
+		if event != "" {
+			if err := chargeExecutionRoot(ctx, charge, &ClaimedDelivery{WorkspaceID: a.WorkspaceID, EventID: event}); err != nil {
+				return err
+			}
+		}
+		return chargeWorkspaceTransmission(ctx, charge, a.WorkspaceID)
+	})
+	if errors.Is(err, ErrRootBudget) {
+		return nil, affected(q.Exec(ctx, `UPDATE deliveries SET status='cancelled',completed_at=clock_timestamp(),updated_at=clock_timestamp(),last_error_kind='budget'
+			WHERE workspace_id=$1 AND id=$2 AND status='pending'`, a.WorkspaceID, id))
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err := liveExecutionActor(ctx, q, a.WorkspaceID, actor, scope, sourceScope); err != nil {
 		return nil, err
@@ -552,4 +586,38 @@ func (s *Store) ReportTunnel(ctx context.Context, a *TunnelAuthority, id string,
 		return ErrTunnelLease
 	}
 	return affected(q.Exec(ctx, `UPDATE named_tunnels SET dispatch_until=NULL WHERE workspace_id=$1 AND id=$2`, a.WorkspaceID, a.ID))
+}
+
+// A numeric origin with no override is itself the approved peer. DNS
+// origins are usable only with an explicit operator peer policy.
+func tunnelReturnPeers(raw string, configured []netip.Prefix) ([]string, error) {
+	u, err := outbound.AgentReturnTarget(raw)
+	if err != nil {
+		return nil, err
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err == nil && len(configured) == 0 {
+		ip = ip.Unmap()
+		configured = []netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}
+	}
+	out := make([]string, 0, len(configured))
+	for _, p := range configured {
+		out = append(out, p.String())
+	}
+	_, err = outbound.AgentReturnPolicy(raw, out)
+	return out, err
+}
+
+func (s *Store) AbandonTunnelHold(ctx context.Context, ws, tunnel, id string) (string, error) {
+	var attempt string
+	err := s.DB(ctx).QueryRow(ctx, `UPDATE deliveries x SET status='cancelled',completed_at=clock_timestamp(),
+		updated_at=clock_timestamp(),last_error_kind='abandoned',last_error='outcome remains unknown'
+		WHERE x.workspace_id=$1 AND x.tunnel_id=$2 AND x.id=$3 AND x.trigger='tunnel'
+		AND x.status='held' AND NOT EXISTS(SELECT FROM delivery_attempts a WHERE a.delivery_id=x.id AND a.lease_expires_at>clock_timestamp())
+		RETURNING coalesce((SELECT id::text FROM delivery_attempts a WHERE a.delivery_id=x.id
+			AND a.transmission_reserved_at IS NOT NULL ORDER BY attempt DESC LIMIT 1),'')`, ws, tunnel, id).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return attempt, mapErr(err)
 }

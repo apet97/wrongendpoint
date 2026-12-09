@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/delivery"
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/apet97/wrongendpoint/pkg/client"
@@ -314,4 +317,203 @@ func TestSubscriberPortalCustomerIsolation(t *testing.T) {
 	c.Get("/publishers").Want(401)
 	f.c.Delete(portal).Want(204)
 	c.Get("/subscriber-portal").Want(401)
+}
+
+func TestPublisherManualRetryAndBreakerProbe(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	app, customer := publisherFixture(t, f)
+	var calls atomic.Int32
+	wire := make(chan received, 8)
+	_, dest := verifiedPublishingDestination(t, f, "manual retry receiver", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		wire <- received{Header: r.Header.Clone(), Body: body}
+		switch calls.Add(1) {
+		case 1, 2:
+			w.WriteHeader(409)
+		default:
+			w.WriteHeader(204)
+		}
+	})
+	destPath := "/destinations/" + dest
+	f.c.Patch(destPath, map[string]any{"circuit_breaker": map[string]int{"consecutive_failures": 1, "cooldown_seconds": 30}}).Want(200)
+	f.c.Post(destPath+"/verify", nil).Want(200)
+	issue := subscribe(f, app, customer, dest, "invoice.paid", true)
+	publicationRequest(f, f.c, app, "manual-retry", "invoice.paid", `{"number":3}`).Want(201)
+	publisherStatus(f, "dead", 1)
+	if countRows(f, `SELECT count(*) FROM destination_breakers WHERE destination_id=$1 AND open_until>clock_timestamp()`, dest) != 1 {
+		t.Fatal("publication failures did not open the breaker")
+	}
+	first := <-wire
+	path := app + "/customers/" + customer + "/deliveries/" + first.Header.Get("webhook-id") + "/retry"
+	sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT reject_manual_retry CHECK (action<>'publisher.delivery_retry') NOT VALID`)
+	f.c.Post(path, nil).Want(503)
+	publisherStatus(f, "dead", 1)
+	sqlExec(f, `ALTER TABLE audit_log DROP CONSTRAINT reject_manual_retry`)
+	f.c.Post(path, nil).Want(204)
+	publisherStatus(f, "pending", 1)
+	sqlExec(f, `UPDATE destination_breakers SET open_until=clock_timestamp()-interval '1 second' WHERE destination_id=$1`, dest)
+	publisherStatus(f, "dead", 1)
+	if countRows(f, `SELECT count(*) FROM destination_breakers WHERE destination_id=$1 AND open_until>clock_timestamp() AND probe_id IS NULL`, dest) != 1 {
+		t.Fatal("failed half-open publish probe did not reopen the breaker")
+	}
+	second := <-wire
+	f.c.Post(path, nil).Want(204)
+	sqlExec(f, `UPDATE destination_breakers SET open_until=clock_timestamp()-interval '1 second' WHERE destination_id=$1`, dest)
+	publisherStatus(f, "succeeded", 1)
+	third := <-wire
+	for _, r := range []received{second, third} {
+		if !bytes.Equal(r.Body, first.Body) || r.Header.Get("webhook-id") != first.Header.Get("webhook-id") || !verifyPublisherMAC(t, r, issue.Key.Secret) {
+			t.Fatal("manual retry changed payload, signed bytes or stable identity")
+		}
+	}
+	if countRows(f, `SELECT count(*) FROM audit_log WHERE action='publisher.delivery_retry'`) != 2 ||
+		countRows(f, `SELECT count(*) FROM destination_breakers WHERE destination_id=$1 AND open_until IS NULL AND probe_id IS NULL`, dest) != 1 {
+		t.Fatal("successful half-open probe did not close the breaker or retry was not audited")
+	}
+}
+
+func TestPublisherWriteWindowFencesEditsBeforeWire(t *testing.T) {
+	reserved := make(chan struct{})
+	sendNow := make(chan struct{})
+	release := sync.OnceFunc(func() { close(sendNow) })
+	defer release()
+	f := newFixture(t, testutil.Options{Engine: delivery.Config{LeaseMargin: 10 * time.Second, AfterPublicationReservation: func(ctx context.Context, _ *store.ClaimedDelivery) {
+		close(reserved)
+		select {
+		case <-sendNow:
+		case <-ctx.Done():
+		}
+	}}})
+	app, customer := publisherFixture(t, f)
+	hits := make(chan received, 1)
+	sink, dest := verifiedPublishingDestination(t, f, "fenced receiver", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		hits <- received{Header: r.Header.Clone(), Body: body}
+		w.WriteHeader(204)
+	})
+	sub := subscribe(f, app, customer, dest, "invoice.paid", false)
+	path := app + "/subscriptions/" + sub.Subscription.ID
+	f.c.Post(path+"/keys", map[string]int{"overlap_seconds": 60}).Want(201)
+	publicationRequest(f, f.c, app, "write-fence", "invoice.paid", "{}").Want(201)
+	select {
+	case <-reserved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dispatch did not reach its committed reservation")
+	}
+	f.c.Delete(path).Want(409)
+	f.c.Delete(path + "/keys/" + sub.Key.ID).Want(409)
+	f.c.Patch("/destinations/"+dest, map[string]string{"url": sink.URL + "/changed"}).Want(409)
+	if len(hits) != 0 {
+		t.Fatal("wire reached the receiver while reservation was paused")
+	}
+	release()
+	publisherStatus(f, "succeeded", 1)
+	if !verifyPublisherMAC(t, <-hits, sub.Key.Secret) {
+		t.Fatal("the allowed reservation lost its key")
+	}
+	f.c.Delete(path + "/keys/" + sub.Key.ID).Want(204)
+	f.c.Patch("/destinations/"+dest, map[string]string{"url": sink.URL + "/changed"}).Want(200)
+	f.c.Delete(path).Want(204)
+}
+
+func TestPublisherAbandonHoldPreservesAuditAndUnblocksDestination(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	app, customer := publisherFixture(t, f)
+	var hits atomic.Int32
+	_, dest := verifiedPublishingDestination(t, f, "ambiguous receiver", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		hits.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	})
+	subscribe(f, app, customer, dest, "invoice.paid", true)
+	publicationRequest(f, f.c, app, "ambiguous", "invoice.paid", "{}").Want(201)
+	publisherStatus(f, "held", 1)
+	var id string
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM deliveries WHERE trigger='publish'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	path := app + "/customers/" + customer + "/deliveries/" + id
+	f.c.Post(path+"/retry", nil).Want(404)
+	// A held reservation retains its original wire window even though its
+	// response is unknown. Advance the fixture lease after the observed send.
+	sqlExec(f, `UPDATE delivery_attempts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE delivery_id=$1`, id)
+	f.c.Delete("/destinations/" + dest).Want(409)
+	f.c.Post(path+"/abandon", nil).Want(204)
+	publisherStatus(f, "cancelled", 1)
+	f.c.Post(path+"/retry", nil).Want(404)
+	f.c.Delete("/destinations/" + dest).Want(204)
+	if hits.Load() != 1 || countRows(f, `SELECT count(*) FROM audit_log WHERE action='publisher.hold_abandon' AND detail->>'attempt_id'<>''
+		AND detail->>'outcome'='unknown'`) != 1 {
+		t.Fatal("resolution resent or lost independent audit evidence")
+	}
+}
+
+func TestPublisherResourcePaginationAndRevokedCapacity(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	app, customer := publisherFixture(t, f)
+	appID := strings.TrimPrefix(app, "/publishers/")
+	sqlExec(f, `INSERT INTO publishers(workspace_id,id,name)
+		SELECT $1,gen_random_uuid(),'publisher-'||i FROM generate_series(1,201) i`, f.c.Workspace)
+	sqlExec(f, `INSERT INTO publisher_customers(workspace_id,publisher_id,id,name)
+		SELECT $1,$2,gen_random_uuid(),'customer-'||i FROM generate_series(1,201) i`, f.c.Workspace, appID)
+	sqlExec(f, `INSERT INTO publisher_topics(workspace_id,publisher_id,topic)
+		SELECT $1,$2,'topic-'||lpad(i::text,3,'0') FROM generate_series(1,201) i`, f.c.Workspace, appID)
+	for _, tt := range []struct {
+		path string
+		tail int
+	}{
+		{"/publishers", 2}, {app + "/customers", 2}, {app + "/topics", 3},
+	} {
+		head := f.c.Get(tt.path + "?limit=200").Want(200)
+		if len(head.Map()["items"].([]any)) != 200 || !head.Map()["has_more"].(bool) {
+			t.Fatalf("first page incomplete for %s", tt.path)
+		}
+		tail := f.c.Get(tt.path + "?limit=200&cursor=" + head.Str("next_cursor")).Want(200)
+		if len(tail.Map()["items"].([]any)) != tt.tail || tail.Map()["has_more"].(bool) {
+			t.Fatalf("last page incomplete for %s", tt.path)
+		}
+	}
+	_, dest := verifiedPublishingDestination(t, f, "pagination receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	first := subscribe(f, app, customer, dest, "invoice.paid", false)
+	sqlExec(f, `INSERT INTO publisher_subscriptions(workspace_id,publisher_id,customer_id,id,destination_id,destination_revision,topic,deduplicates)
+		SELECT $1,$2,$3,gen_random_uuid(),$4,d.dispatch_version,t.topic,false FROM publisher_topics t,destinations d
+		WHERE t.workspace_id=$1 AND t.publisher_id=$2 AND t.topic LIKE 'topic-%' AND d.id=$4 ORDER BY t.topic LIMIT 199`, f.c.Workspace, appID, customer, dest)
+	newPath := app + "/customers/" + customer + "/subscriptions"
+	f.c.Post(newPath, map[string]any{"topic": "invoice.failed", "destination_id": dest, "deduplicates": false}).Want(404)
+	f.c.Delete(app + "/subscriptions/" + first.Subscription.ID).Want(204)
+	subscribe(f, app, customer, dest, "invoice.failed", false)
+	if countRows(f, `SELECT count(*) FROM publisher_subscriptions WHERE publisher_id=$1`, appID) != 201 ||
+		countRows(f, `SELECT count(*) FROM publisher_subscriptions WHERE publisher_id=$1 AND revoked_at IS NULL`, appID) != 200 {
+		t.Fatal("replacement consumed historical subscription capacity")
+	}
+}
+
+func TestPublisherOldHoldRetainsIdentityOutsideActiveCapacity(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	app, customer := publisherFixture(t, f)
+	appID := strings.TrimPrefix(app, "/publishers/")
+	_, dest := verifiedPublishingDestination(t, f, "capacity receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	sub := subscribe(f, app, customer, dest, "invoice.paid", false)
+	old := publicationRequest(f, f.c, app, "old-hold", "invoice.paid", "{}").Want(201).Str("id")
+	sqlExec(f, `UPDATE deliveries SET status='held',updated_at=clock_timestamp()-interval '25 hours' WHERE publication_id=$1`, old)
+	sqlExec(f, `WITH seed AS (
+		INSERT INTO publications (workspace_id,publisher_id,id,actor_kind,actor_id,session_id,generation,start_hash,request_hash,topic,created_at)
+		SELECT p.workspace_id,p.publisher_id,gen_random_uuid(),p.actor_kind,p.actor_id,p.session_id,p.generation,
+			'held-'||i,'fixture','invoice.paid',clock_timestamp()-interval '25 hours'
+		FROM publications p,generate_series(1,3999) i WHERE p.workspace_id=$1 AND p.id=$2 RETURNING id
+	)
+	INSERT INTO deliveries(id,workspace_id,destination_id,destination_version,trigger,status,max_attempts,next_attempt_at,deadline_at,
+		publisher_id,publication_id,subscription_id,updated_at)
+	SELECT gen_random_uuid(),$1,d.id,d.dispatch_version,'publish','held',1,clock_timestamp(),clock_timestamp()-interval '1 hour',$3,seed.id,$4,
+		clock_timestamp()-interval '25 hours' FROM seed,destinations d WHERE d.id=$5`, f.c.Workspace, old, appID, sub.Subscription.ID, dest)
+	r := publicationRequest(f, f.c, app, "old-hold", "invoice.paid", "{}").Want(201)
+	fresh := publicationRequest(f, f.c, app, "fresh-after-holds", "invoice.paid", "{}").Want(201)
+	if r.Str("id") != old || fresh.Str("id") == old || countRows(f, `SELECT count(*) FROM deliveries WHERE trigger='publish' AND status='held'`) != 4000 {
+		t.Fatal("aging a hold removed evidence, released its identity, or prevented new work")
+	}
 }

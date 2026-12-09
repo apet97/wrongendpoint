@@ -11,6 +11,7 @@ type NamedTunnel struct {
 }
 
 type TunnelBinding struct {
+	AllowedHeaders []string   `json:"allowed_headers,omitempty"`
 	ID             string     `json:"id"`
 	Name           string     `json:"name"`
 	LocalURL       string     `json:"local_url"`
@@ -22,15 +23,18 @@ type TunnelBinding struct {
 }
 
 type TunnelConsent struct {
-	ID       string `json:"id" format:"uuid"`
-	LocalURL string `json:"local_url" maxLength:"2048"`
-	Method   string `json:"method" enum:"GET,HEAD,POST,PUT,PATCH,DELETE"`
-	Action   string `json:"action" enum:"execute,mirror,return"`
-	SourceID string `json:"source_id" format:"uuid"`
+	AllowedHeaders []string `json:"allowed_headers,omitempty" maxItems:"32"`
+	ID             string   `json:"id" format:"uuid"`
+	LocalURL       string   `json:"local_url" maxLength:"2048"`
+	Method         string   `json:"method" enum:"GET,HEAD,POST,PUT,PATCH,DELETE"`
+	Action         string   `json:"action" enum:"execute,mirror,return"`
+	SourceID       string   `json:"source_id" format:"uuid"`
 }
 
 type TunnelConnect struct {
-	Bindings []TunnelConsent `json:"bindings" minItems:"1" maxItems:"16"`
+	Takeover           bool            `json:"takeover,omitempty" doc:"Explicitly replace a live agent session."`
+	ExpectedGeneration int64           `json:"expected_generation,omitempty" minimum:"1"`
+	Bindings           []TunnelConsent `json:"bindings" minItems:"1" maxItems:"16"`
 }
 
 type TunnelLease struct {
@@ -49,6 +53,7 @@ type TunnelJob struct {
 }
 
 type TunnelDispatch struct {
+	ReturnPeers    []string      `json:"return_peers,omitempty"`
 	JobID          string        `json:"job_id"`
 	AttemptID      string        `json:"attempt_id"`
 	Generation     int64         `json:"generation"`

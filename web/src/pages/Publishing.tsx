@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { api, atLeast, useGet, useInvalidate } from '../api';
+import { api, atLeast, useGet, useFeaturePages, useInvalidate } from '../api';
 import { ErrorState, Field, Loading, toast, toastError } from '../components/ui';
-import { FeatureForm, FeaturePanel, formValue, IssuedSecret } from '../components/FeatureForms';
+import { FeatureForm, FeaturePanel, formValue, IssuedSecret, MoreFeatureResults } from '../components/FeatureForms';
 import { SubscriberDeliveries } from '../components/SubscriberDeliveries';
 import { navigate, useParams } from '../router';
 import { useSession } from '../session';
@@ -38,8 +38,9 @@ function SigningKeys({ id, sub }: { id: string; sub: string }) {
 
 function Customer({ id, customerID, topics, admin }: { id: string; customerID: string; topics: string[]; admin: boolean }) {
   const path = { id, customer_id: customerID };
-  const analytics = useGet('/publishers/{id}/customers/{customer_id}', { path }, { refetchInterval: 5000 });
-  const destinations = useGet('/destinations', undefined, { enabled: admin });
+  const [cursor, setCursor] = useState<string>();
+  const analytics = useGet('/publishers/{id}/customers/{customer_id}', { path, query: { cursor } }, { refetchInterval: 5000 });
+  const destinations = useFeaturePages('/destinations', '', (cursor, signal) => api.call('get', '/destinations', { query: { cursor }, signal }), { enabled: admin });
   const invalidate = useInvalidate();
   const [issued, setIssued] = useState<{ title: string; text: string }>();
   const [keys, setKeys] = useState<string>();
@@ -66,7 +67,7 @@ function Customer({ id, customerID, topics, admin }: { id: string; customerID: s
       {data.subscriptions?.length ? <ul className="feature-list">
         {data.subscriptions.map(s => <li key={s.id}>
           <div><strong>{s.topic}</strong><div>{s.revoked_at ? 'Revoked' : s.enabled ? 'Enabled' : 'Paused'}</div>
-            <code>{destinations.data?.items?.find(d => d.id === s.destination_id)?.name ?? s.destination_id}</code></div>
+            <code>{destinations.data?.find(d => d.id === s.destination_id)?.name ?? s.destination_id}</code></div>
           {admin && !s.revoked_at && <div className="feature-actions">
             <button className="btn sm" aria-expanded={keys === s.id} onClick={() => setKeys(keys === s.id ? undefined : s.id)}>Signing keys</button>
             <button className="btn sm" onClick={async () => {
@@ -91,21 +92,33 @@ function Customer({ id, customerID, topics, admin }: { id: string; customerID: s
         <TopicField topics={topics} />
         <Field label="Verified destination">{field => <select id={field} name="destination" required>
           <option value="">Choose a destination</option>
-          {destinations.data?.items?.filter(d => d.verified && ['challenge', 'well_known'].includes(d.verification_method)).map(d =>
+          {destinations.data?.filter(d => d.verified && ['challenge', 'well_known'].includes(d.verification_method)).map(d =>
             <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>}</Field>
+        <MoreFeatureResults query={destinations} label="More destinations" />
         {destinations.error && <ErrorState error={destinations.error} />}
         <label className="feature-actions"><input type="checkbox" name="dedup" /> Customer deduplicates using the webhook ID</label>
       </FeatureForm>}
     </FeaturePanel>
     <FeaturePanel title="Customer delivery analytics">
-      <SubscriberDeliveries analytics={data} actions={d => admin && d.status === 'dead' && data.subscriptions?.some(s => s.id === d.subscription_id && s.enabled && s.deduplicates) &&
+      <SubscriberDeliveries analytics={data} actions={d => admin && (d.status === 'held' ?
+        <button className="btn sm" onClick={async () => {
+          if (!window.confirm('Close this hold with the outcome recorded as unknown?')) return;
+          try {
+            await api.call('post', '/publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/abandon', { path: { ...path, delivery_id: d.id } });
+            invalidate('/publishers');
+          } catch (e) { toastError(e); }
+        }}>Close hold</button> : d.status === 'dead' && data.subscriptions?.some(s => s.id === d.subscription_id && s.enabled && s.deduplicates) &&
         <button className="btn sm" onClick={async () => {
           try {
             await api.call('post', '/publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/retry', { path: { ...path, delivery_id: d.id } });
             invalidate('/publishers');
           } catch (e) { toastError(e); }
-        }}>Retry</button>} />
+        }}>Retry</button>)} />
+      <div className="feature-actions">
+        {cursor && <button className="btn sm" onClick={() => setCursor(undefined)}>Latest deliveries</button>}
+        {data.next_cursor && <button className="btn sm" onClick={() => setCursor(data.next_cursor)}>Older deliveries</button>}
+      </div>
     </FeaturePanel>
     {issued && <IssuedSecret {...issued} onClose={() => setIssued(undefined)} />}
   </>;
@@ -119,9 +132,9 @@ function TopicField({ topics }: { topics: string[] }) {
 
 function PublisherDetails({ id, admin, member }: { id: string; admin: boolean; member: boolean }) {
   const path = { id };
-  const topicsQuery = useGet('/publishers/{id}/topics', { path });
-  const customers = useGet('/publishers/{id}/customers', { path });
-  const publications = useGet('/publishers/{id}/publications', { path }, { refetchInterval: 5000 });
+  const topicsQuery = useFeaturePages('/publishers/{id}/topics', id, (cursor, signal) => api.call('get', '/publishers/{id}/topics', { path, query: { cursor }, signal }));
+  const customers = useFeaturePages('/publishers/{id}/customers', id, (cursor, signal) => api.call('get', '/publishers/{id}/customers', { path, query: { cursor }, signal }));
+  const publications = useFeaturePages('/publishers/{id}/publications', id, (cursor, signal) => api.call('get', '/publishers/{id}/publications', { path, query: { cursor }, signal }), { refetchInterval: 5000 });
   const [customer, setCustomer] = useState('');
   const invalidate = useInvalidate();
   const topics = topicsQuery.data ?? [];
@@ -130,6 +143,7 @@ function PublisherDetails({ id, admin, member }: { id: string; admin: boolean; m
   return <>
     <FeaturePanel title="Event catalog">
       {topics.length ? <ul>{topics.map(topic => <li key={topic}><code>{topic}</code></li>)}</ul> : <p className="muted">No topics registered.</p>}
+      <MoreFeatureResults query={topicsQuery} label="More topics" />
       {admin && <FeatureForm submit="Add topic" onSubmit={async form => {
         await api.call('post', '/publishers/{id}/topics', { path, body: { topic: formValue(form, 'topic').trim() } });
         invalidate('/publishers');
@@ -140,6 +154,7 @@ function PublisherDetails({ id, admin, member }: { id: string; admin: boolean; m
         <option value="">Choose a customer</option>
         {customers.data?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
       </select>}</Field> : <p className="muted">No customers added.</p>}
+      <MoreFeatureResults query={customers} label="More customers" />
       {admin && <FeatureForm submit="Add customer" onSubmit={async form => {
         const created = await api.call('post', '/publishers/{id}/customers', { path, body: { name: formValue(form, 'name') } });
         invalidate('/publishers');
@@ -161,6 +176,7 @@ function PublisherDetails({ id, admin, member }: { id: string; admin: boolean; m
       {publications.data?.length ? <ul className="feature-list">
         {publications.data.map(p => <li key={p.id}><div><strong>{p.topic}</strong><div>{p.delivery_count} deliveries</div><code>{p.id}</code></div></li>)}
       </ul> : <p className="muted">No publications yet.</p>}
+      <MoreFeatureResults query={publications} label="More publications" />
     </FeaturePanel>
   </>;
 }
@@ -170,7 +186,7 @@ export default function Publishing() {
   const { workspace } = useSession();
   const admin = atLeast(workspace, 'admin') && !workspace?.is_demo;
   const invalidate = useInvalidate();
-  const apps = useGet('/publishers');
+  const apps = useFeaturePages('/publishers', '', (cursor, signal) => api.call('get', '/publishers', { query: { cursor }, signal }));
   const selected = apps.data?.find(app => app.id === id) ?? (!id ? apps.data?.[0] : undefined);
   return <div className="feature-page">
     <div className="page-head"><h1>Publishing</h1></div>
@@ -181,13 +197,14 @@ export default function Publishing() {
             {!selected && <option value="">Choose an application</option>}
             {apps.data?.map(app => <option key={app.id} value={app.id}>{app.name}</option>)}
           </select>}</Field> : <p className="muted">No publishing applications.</p>}
+          <MoreFeatureResults query={apps} label="More applications" />
           {admin && <FeatureForm submit="Create application" onSubmit={async data => {
             const created = await api.call('post', '/publishers', { body: { name: formValue(data, 'name') } });
             invalidate('/publishers');
             navigate('/app/publishing/' + created.id);
           }}><Field label="Application name">{field => <input id={field} name="name" required maxLength={100} />}</Field></FeatureForm>}
         </FeaturePanel>
-        {selected && <PublisherDetails key={workspace?.id + selected.id} id={selected.id} admin={admin} member={atLeast(workspace, 'member') && !workspace?.is_demo} />}
+        {(id || selected?.id) && <PublisherDetails key={workspace?.id + (id || selected!.id)} id={id || selected!.id} admin={admin} member={atLeast(workspace, 'member') && !workspace?.is_demo} />}
       </>}
     </div>
   </div>;

@@ -331,7 +331,7 @@ func (f *forwarder) forward(ctx context.Context, ev *api.EventDetail, body []byt
 
 func (a *app) listenCmd() *cobra.Command {
 	var forwardTo, bindings string
-	var namedTunnel bool
+	var namedTunnel, takeover bool
 	var forwardPath, allowPrivate, printBody bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -365,10 +365,10 @@ The agent connects out and only runs bindings reviewed in --bindings.`,
 				if forwardTo != "" || forwardPath || allowPrivate || printBody || cmd.Flags().Changed("timeout") {
 					return &exitError{ExitUsage, "named tunnels use only their consented bindings"}
 				}
-				return a.listenTunnel(cmd.Context(), args[0], bindings)
+				return a.listenTunnel(cmd.Context(), args[0], bindings, takeover)
 			}
-			if bindings != "" {
-				return &exitError{ExitUsage, "--bindings requires --tunnel"}
+			if bindings != "" || takeover {
+				return &exitError{ExitUsage, "--bindings and --takeover require --tunnel"}
 			}
 			c, err := a.client()
 			if err != nil {
@@ -536,6 +536,7 @@ The agent connects out and only runs bindings reviewed in --bindings.`,
 	}
 	f := cmd.Flags()
 	f.BoolVar(&namedTunnel, "tunnel", false, "connect a named tunnel using its enrollment credential")
+	f.BoolVar(&takeover, "takeover", false, "explicitly replace an active named tunnel session")
 	f.StringVar(&bindings, "bindings", "", "JSON file of locally consented service bindings for --tunnel")
 	f.StringVar(&forwardTo, "forward-to", "", "local URL that receives every event, for example http://localhost:3000/webhooks")
 	f.BoolVar(&forwardPath, "forward-path", false, "append the path the event was received on to the target URL")

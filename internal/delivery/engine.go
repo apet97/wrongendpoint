@@ -18,13 +18,14 @@ import (
 )
 
 type Config struct {
-	WorkerID        string
-	Concurrency     int
-	PollInterval    time.Duration
-	ReapInterval    time.Duration
-	LeaseMargin     time.Duration
-	ShutdownGrace   time.Duration
-	ResponseCapture int
+	WorkerID                    string
+	Concurrency                 int
+	PollInterval                time.Duration
+	ReapInterval                time.Duration
+	LeaseMargin                 time.Duration
+	ShutdownGrace               time.Duration
+	ResponseCapture             int
+	AfterPublicationReservation func(context.Context, *store.ClaimedDelivery)
 }
 
 func (c *Config) defaults() {

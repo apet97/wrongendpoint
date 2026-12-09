@@ -19,6 +19,10 @@ Connect(a) ==
     /\ holder' = a /\ generation' = generation + 1 /\ lease' = now + 3
     /\ UNCHANGED <<revoked, now, grant, sent, returned, bad>>
 
+Reconnect(a, g) ==
+    /\ holder = a /\ generation = g /\ now >= lease
+    /\ Connect(a)
+
 Renew(a, g) ==
     /\ Current(a, g) /\ lease' = now + 3
     /\ UNCHANGED <<holder, generation, revoked, now, grant, sent, returned, bad>>
@@ -57,7 +61,7 @@ Tick ==
     /\ UNCHANGED <<holder, generation, revoked, lease, grant, sent, returned, bad>>
 
 Next == Revoke \/ Tick \/ Transmit \/ \E a \in Agents:
-    Connect(a) \/ \E g \in 0..4: Renew(a,g) \/ Reserve(a,g) \/ Settle(a,g) \/ ConsumeReturn(a,g)
+    Connect(a) \/ \E g \in 0..4: Reconnect(a,g) \/ Renew(a,g) \/ Reserve(a,g) \/ Settle(a,g) \/ ConsumeReturn(a,g)
 
 Spec == Init /\ [][Next]_vars
 FencedTransmission == ~bad

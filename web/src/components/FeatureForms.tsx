@@ -50,3 +50,12 @@ export function IssuedSecret({ title, text, onClose }: { title: string; text: st
     <CodeBlock code={text} />
   </Dialog>;
 }
+
+export function MoreFeatureResults({ query, label }: {
+  query: { hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage: () => Promise<unknown> };
+  label: string;
+}) {
+  return query.hasNextPage ? <button type="button" className="btn sm" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+    {query.isFetchingNextPage ? 'Loading…' : label}
+  </button> : null;
+}

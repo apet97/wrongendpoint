@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
@@ -18,7 +19,7 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
-func (a *app) listenTunnel(ctx context.Context, id, manifest string) error {
+func (a *app) listenTunnel(ctx context.Context, id, manifest string, takeover bool) error {
 	if !ids.Valid(id) || manifest == "" {
 		return &exitError{ExitUsage, "provide a tunnel ID and --bindings <consent.json>"}
 	}
@@ -60,13 +61,17 @@ func (a *app) listenTunnel(ctx context.Context, id, manifest string) error {
 		manifestBindings = append(manifestBindings, b)
 	}
 	var lease api.TunnelLease
+	var expected int64
 	for ctx.Err() == nil {
 		if lease.Token == "" {
 			var err error
-			lease, err = c.ConnectTunnel(ctx, id, credential, manifestBindings)
+			lease, err = c.OpenTunnel(ctx, id, credential, manifestBindings, expected, takeover && expected == 0)
 			if err != nil {
 				var apiErr *client.Error
 				if errors.As(err, &apiErr) && apiErr.Status < 500 && apiErr.Status != 429 && apiErr.Code != "transmission_active" {
+					if apiErr.Code == "tunnel_session_active" {
+						return &exitError{ExitAuth, "an agent is already connected. Use --takeover to replace it"}
+					}
 					return &exitError{ExitAuth, "named tunnel enrollment was denied"}
 				}
 				if !waitTunnel(ctx) {
@@ -81,7 +86,10 @@ func (a *app) listenTunnel(ctx context.Context, id, manifest string) error {
 		if err != nil {
 			var apiErr *client.Error
 			if errors.As(err, &apiErr) && apiErr.Status == 401 {
-				lease = api.TunnelLease{}
+				if apiErr.Code != "tunnel_lease_expired" {
+					return &exitError{ExitAuth, "named tunnel session was replaced or revoked"}
+				}
+				expected, lease = lease.Generation, api.TunnelLease{}
 			}
 			if !waitTunnel(ctx) {
 				break
@@ -136,12 +144,17 @@ func readTunnelConsent(file string, server *url.URL) (map[string]api.TunnelConse
 			return nil, &exitError{ExitUsage, "the manifest contains an invalid or duplicate binding"}
 		}
 		if b.Action == "return" {
-			if _, err := outbound.AgentReturnPolicy(b.LocalURL); err != nil {
+			if _, err := outbound.AgentReturnTarget(b.LocalURL); err != nil {
 				return nil, &exitError{ExitUsage, "use the exact designated return URL"}
 			}
 		} else if _, err := outbound.AgentServicePolicy(b.LocalURL); err != nil || outbound.OriginOf(server.String()) == outbound.OriginOf(b.LocalURL) {
 			return nil, &exitError{ExitUsage, "bind each service to an exact loopback URL outside the installation origin"}
 		}
+		names, err := outbound.AgentConsentHeaders(b.AllowedHeaders)
+		if err != nil || (b.Action == "return" && len(names) > 0) {
+			return nil, &exitError{ExitUsage, "the manifest has invalid application header consent"}
+		}
+		b.AllowedHeaders = names
 		services[b.ID] = b
 	}
 	return services, nil
@@ -159,12 +172,12 @@ func dispatchTunnel(ctx context.Context, d api.TunnelDispatch, generation int64,
 	r := api.TunnelResult{AttemptID: d.AttemptID, Generation: generation, Outcome: "denied"}
 	consent, ok := services[d.Binding.ID]
 	deadline := started.Add(5 * time.Second)
-	if !ok || consent != d.Binding || d.Generation != generation || len(d.Body) > 64<<10 || !time.Now().Before(deadline) || ctx.Err() != nil {
+	if !ok || !equalTunnelConsent(consent, d.Binding) || d.Generation != generation || len(d.Body) > 64<<10 || !time.Now().Before(deadline) || ctx.Err() != nil {
 		return r
 	}
 	policy, err := outbound.AgentServicePolicy(consent.LocalURL)
 	if consent.Action == "return" && len(d.ReturnEnvelope) == 52 {
-		policy, err = outbound.AgentReturnPolicy(consent.LocalURL)
+		policy, err = outbound.AgentReturnPolicy(consent.LocalURL, d.ReturnPeers)
 	} else if d.ReturnEnvelope != "" {
 		return r
 	}
@@ -177,14 +190,14 @@ func dispatchTunnel(ctx context.Context, d api.TunnelDispatch, generation int64,
 	totalHeaderBytes := 0
 	for _, h := range d.Headers {
 		totalHeaderBytes += len(h.Name) + len(h.Value)
-		if h.Sensitive || !outbound.AgentHeaderAllowed(h.Name, h.Value) || len(d.Headers) > 100 || totalHeaderBytes > 16<<10 {
+		if h.Sensitive || !outbound.AgentHeaderAllowed(h.Name, h.Value, consent.AllowedHeaders) || len(d.Headers) > 100 || totalHeaderBytes > 16<<10 {
 			return r
 		}
 		headers = append(headers, [2]string{h.Name, h.Value})
 	}
 
 	if d.ContentType != "" {
-		if len(d.ContentType) > 1024 || !outbound.AgentHeaderAllowed("Content-Type", d.ContentType) {
+		if len(d.ContentType) > 1024 || !outbound.AgentHeaderAllowed("Content-Type", d.ContentType, nil) {
 			return r
 		}
 		headers = append(headers, [2]string{"Content-Type", d.ContentType})
@@ -211,4 +224,9 @@ func dispatchTunnel(ctx context.Context, d api.TunnelDispatch, generation int64,
 		r.Outcome = "succeeded"
 	}
 	return r
+}
+
+func equalTunnelConsent(a, b api.TunnelConsent) bool {
+	return a.ID == b.ID && a.LocalURL == b.LocalURL && a.Method == b.Method && a.Action == b.Action &&
+		a.SourceID == b.SourceID && slices.Equal(a.AllowedHeaders, b.AllowedHeaders)
 }

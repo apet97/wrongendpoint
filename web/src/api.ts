@@ -1,4 +1,4 @@
-import { QueryClient, replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { WrongEndpoint, WrongEndpointError, type CallInit, type HttpMethod, type PathsWith, type Workspace } from '@wrongendpoint/sdk';
 
 export * from '@wrongendpoint/sdk';
@@ -38,6 +38,22 @@ export function useGet<P extends PathsWith<'get'>>(path: P, init?: CallInit<P, '
     queryFn: ({ signal }) => api.call('get', path, { ...init, signal } as CallInit<P, 'get'>),
     ...options,
   });
+}
+
+export function useFeaturePages<T>(
+  path: string,
+  resource: string,
+  load: (cursor: string | undefined, signal: AbortSignal) => Promise<{ items?: T[] | null; next_cursor?: string }>,
+  options?: { refetchInterval?: number; enabled?: boolean },
+) {
+  const query = useInfiniteQuery({
+    queryKey: [api.workspaceId ?? '', path, 'pages', resource],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => load(pageParam, signal),
+    getNextPageParam: last => last.next_cursor || undefined,
+    ...options,
+  });
+  return { ...query, data: query.data?.pages.flatMap(page => page.items ?? []) };
 }
 
 export function useInvalidate() {

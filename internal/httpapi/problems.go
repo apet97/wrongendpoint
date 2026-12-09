@@ -10,6 +10,8 @@ import (
 
 var problemHints = map[string]string{
 	"invalid_capability":               "Supply a current enrollment, tunnel session or subscriber credential.",
+	"tunnel_session_active":            "Use explicit takeover to replace the active session.",
+	"tunnel_lease_expired":             "Reconnect the same tunnel generation.",
 	"stale_tunnel_lease":               "Reconnect the named tunnel using its enrollment credential.",
 	"transmission_active":              "Wait until the current transmission window closes.",
 	"execution_capacity":               "Wait for capacity or request a smaller operation.",

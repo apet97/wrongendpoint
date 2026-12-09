@@ -31,7 +31,7 @@ func TestAgentBindingRejectsBridgeAndStaleGrant(t *testing.T) {
 		http.Redirect(w, r, secondary.URL+"/unbound", http.StatusTemporaryRedirect)
 	}))
 	defer local.Close()
-	b := api.TunnelConsent{ID: ids.New(), LocalURL: local.URL + "/bound", Method: "POST", SourceID: ids.New(), Action: "mirror"}
+	b := api.TunnelConsent{ID: ids.New(), LocalURL: local.URL + "/bound", Method: "POST", SourceID: ids.New(), Action: "mirror", AllowedHeaders: []string{"X-Approved"}}
 	consents := map[string]api.TunnelConsent{b.ID: b}
 	req := api.TunnelDispatch{JobID: ids.New(), AttemptID: ids.New(), Binding: b, Generation: 9, Body: []byte("approved"), Headers: []api.Header{{Name: "X-Approved", Value: "a"}, {Name: "X-Approved", Value: "b"}}}
 	for _, change := range []func(*api.TunnelDispatch){
@@ -40,6 +40,13 @@ func TestAgentBindingRejectsBridgeAndStaleGrant(t *testing.T) {
 		func(d *api.TunnelDispatch) { d.Binding.Method = "DELETE" },
 		func(d *api.TunnelDispatch) { d.Binding.SourceID = ids.New() },
 		func(d *api.TunnelDispatch) { d.ReturnEnvelope = ids.Token(32) },
+		func(d *api.TunnelDispatch) {
+			d.Headers = append(d.Headers, api.Header{Name: "Forwarded", Value: "for=127.0.0.1"})
+		},
+		func(d *api.TunnelDispatch) {
+			d.Headers = append(d.Headers, api.Header{Name: "X-HTTP-Method-Override", Value: "DELETE"})
+		},
+		func(d *api.TunnelDispatch) { d.Binding.AllowedHeaders = []string{"X-Other"} },
 	} {
 		attempt := req
 		change(&attempt)

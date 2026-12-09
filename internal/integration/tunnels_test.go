@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,12 +25,15 @@ import (
 	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
-func tunnelBinding(f *fixture, tunnel, name, action, source, target string) api.TunnelConsent {
+func tunnelBinding(f *fixture, tunnel, name, action, source, target string, headers ...string) api.TunnelConsent {
 	f.t.Helper()
-	row := f.c.Post("/tunnels/"+tunnel+"/bindings", map[string]string{
-		"name": name, "action": action, "source_id": source, "local_url": target, "method": "POST",
+	if headers == nil {
+		headers = []string{}
+	}
+	row := f.c.Post("/tunnels/"+tunnel+"/bindings", map[string]any{
+		"name": name, "action": action, "source_id": source, "local_url": target, "method": "POST", "allowed_headers": headers,
 	}).Want(201)
-	return api.TunnelConsent{ID: row.Str("id"), SourceID: source, LocalURL: target, Method: "POST", Action: action}
+	return api.TunnelConsent{ID: row.Str("id"), SourceID: source, LocalURL: target, Method: "POST", Action: action, AllowedHeaders: headers}
 }
 
 func tunnelStart(c *testutil.Client, tunnel string, b api.TunnelConsent, key, event string) *testutil.Resp {
@@ -135,8 +140,8 @@ func TestAgentBindingSavedExecutionMirrorAndExport(t *testing.T) {
 		"assertions": []map[string]string{{"type": "status", "value": "200"}},
 	}).Want(201).Str("id")
 	execute := tunnelBinding(f, id, "Saved service", "execute", tc, savedURL)
-	mirror := tunnelBinding(f, id, "Mirror service", "mirror", ep, two.URL+"/mirror")
-	_, event := send(t, hook, `{"password":"canary","ok":true}`, map[string]string{"Authorization": "Bearer canary", "Content-Type": "application/json"})
+	mirror := tunnelBinding(f, id, "Mirror service", "mirror", ep, two.URL+"/mirror", "X-Approved")
+	_, event := send(t, hook, `{"password":"canary","ok":true}`, map[string]string{"Authorization": "Bearer canary", "Content-Type": "application/json", "X-Approved": "retained", "X-Unapproved": "lost", "Forwarded": "for=198.51.100.24", "X-Forwarded-User": "admin", "X-HTTP-Method-Override": "DELETE"})
 	denied := f.c.Post("/tokens", map[string]any{"name": "Despite action", "scopes": []string{"tunnels:mirror"}}).Want(201).Str("secret")
 	tunnelStart(f.c.WithToken(denied), id, mirror, "missing-scope", event).Want(403)
 
@@ -168,10 +173,10 @@ func TestAgentBindingSavedExecutionMirrorAndExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("WRONGENDPOINT_TUNNEL_ENROLLMENT", enroll)
-	run := func(ctx context.Context) chan int {
+	run := func(ctx context.Context, extra ...string) chan int {
 		done := make(chan int, 1)
 		go func() {
-			done <- cli.Run(ctx, []string{"--url", f.env.BaseURL, "listen", "--tunnel", id, "--bindings", path}, strings.NewReader(""), io.Discard, io.Discard)
+			done <- cli.Run(ctx, append([]string{"--url", f.env.BaseURL, "listen", "--tunnel", id, "--bindings", path}, extra...), strings.NewReader(""), io.Discard, io.Discard)
 		}()
 		return done
 	}
@@ -191,13 +196,15 @@ func TestAgentBindingSavedExecutionMirrorAndExport(t *testing.T) {
 	if r := one.Requests()[0]; r.Path != "/saved" || string(r.Body) != `{"case":"updated"}` {
 		t.Fatal("saved test bytes or target changed")
 	}
-	if r := two.Requests()[0]; r.Path != "/mirror" || bytes.Contains(r.Body, []byte("canary")) || r.Header.Get("Authorization") != "" {
+	if r := two.Requests()[0]; r.Path != "/mirror" || bytes.Contains(r.Body, []byte("canary")) || r.Header.Get("Authorization") != "" || r.Header.Get("X-Approved") != "retained" ||
+		r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-User") != "" || r.Header.Get("X-HTTP-Method-Override") != "" ||
+		r.Header.Get("X-Unapproved") != "" || r.Method != http.MethodPost {
 		t.Fatal("projection leaked protected input or changed the mirror target")
 	}
 	before := countRows(f, `SELECT generation FROM named_tunnels WHERE id=$1`, id)
 	ctx2, cancel2 := context.WithCancel(t.Context())
 	defer cancel2()
-	done = run(ctx2)
+	done = run(ctx2, "--takeover")
 	testutil.Eventually(t, 5*time.Second, "CLI reconnect advances generation", func() bool {
 		return countRows(f, `SELECT generation FROM named_tunnels WHERE id=$1`, id) > before
 	})
@@ -262,10 +269,159 @@ func TestTunnelSelfReturnSingleUseBoundLineage(t *testing.T) {
 	if countRows(f, `SELECT count(*) FROM events WHERE execution_root_id=$1 AND execution_parent_id=$1 AND route_count=0`, event) != 1 {
 		t.Fatal("return lost its lineage or created an eligible route")
 	}
-	tunnelStart(f.c, id, b, "second-send", event).Want(201)
-	_, err = agent.PollTunnel(t.Context(), id, lease)
-	tunnelAgentError(t, err, 429)
+	exhausted := tunnelStart(f.c, id, b, "second-send", event).Want(201).Str("id")
+	_, another := send(t, hook, `{"different_root":true}`, map[string]string{"Content-Type": "application/json"})
+	eligible := tunnelStart(f.c, id, b, "another-root", another).Want(201).Str("id")
+	denial, err := agent.PollTunnel(t.Context(), id, lease)
+	if err != nil || denial.Dispatch != nil || countRows(f, `SELECT count(*) FROM deliveries WHERE id=$1 AND status='cancelled' AND last_error_kind='budget'`, exhausted) != 1 {
+		t.Fatalf("spent root was not settled without a grant: %v", err)
+	}
 	if sink.Count() != 0 || countRows(f, `SELECT count(*) FROM delivery_attempts WHERE transmission_reserved_at IS NOT NULL`) != 1 {
-		t.Fatal("repeat exceeded the lineage budget")
+		t.Fatal("denied root used a physical reservation")
+	}
+	next, err := agent.PollTunnel(t.Context(), id, lease)
+	if err != nil || next.Dispatch == nil || next.Dispatch.JobID != eligible {
+		t.Fatalf("spent root blocked the next job: %v", err)
+	}
+}
+
+func TestNamedTunnelCLIProcess(t *testing.T) {
+	if os.Getenv("WE_TEST_NAMED_TUNNEL_CLI") != "1" {
+		t.Skip("subprocess entry point")
+	}
+	for i, arg := range os.Args {
+		if arg == "--" {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			os.Exit(cli.Run(ctx, os.Args[i+1:], os.Stdin, os.Stdout, os.Stderr))
+		}
+	}
+	t.Fatal("missing CLI subprocess arguments")
+}
+
+func TestNamedTunnelDisplacedCLIStaysStopped(t *testing.T) {
+	f, id, enroll := setupTunnel(t, testutil.Options{})
+	ep, hook := f.endpoint(nil)
+	sink := newSink(t)
+	b := tunnelBinding(f, id, "CLI service", "mirror", ep, sink.URL+"/mirror")
+	manifest, _ := json.Marshal([]api.TunnelConsent{b})
+	path := filepath.Join(t.TempDir(), "consent.json")
+	if err := os.WriteFile(path, manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	start := func(extra ...string) (*exec.Cmd, <-chan error) {
+		args := append([]string{"-test.run=^TestNamedTunnelCLIProcess$", "--", "--url", f.env.BaseURL, "listen", "--tunnel", id, "--bindings", path}, extra...)
+		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+		cmd.Env = append(os.Environ(), "WE_TEST_NAMED_TUNNEL_CLI=1", "WRONGENDPOINT_TUNNEL_ENROLLMENT="+enroll)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		return cmd, done
+	}
+	wait := func(done <-chan error) error {
+		t.Helper()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(6 * time.Second):
+			t.Fatal("CLI process did not exit")
+			return nil
+		}
+	}
+	_, first := start()
+	testutil.Eventually(t, 5*time.Second, "first CLI session", func() bool { return countRows(f, `SELECT generation FROM named_tunnels WHERE id=$1`, id) == 2 })
+	_, ordinary := start()
+	if err := wait(ordinary); err == nil {
+		t.Fatal("ordinary startup displaced an active agent")
+	}
+	replacement, second := start("--takeover")
+	testutil.Eventually(t, 5*time.Second, "replacement CLI session", func() bool { return countRows(f, `SELECT generation FROM named_tunnels WHERE id=$1`, id) == 3 })
+	if err := wait(first); err == nil {
+		t.Fatal("displacement was not reported")
+	}
+	_, event := send(t, hook, "{}", nil)
+	tunnelStart(f.c, id, b, "replacement-send", event).Want(201)
+	testutil.Eventually(t, 5*time.Second, "replacement remains current", func() bool {
+		return sink.Count() == 1 && countRows(f, `SELECT count(*) FROM deliveries WHERE trigger='tunnel' AND status='succeeded'`) == 1
+	})
+	if countRows(f, `SELECT generation FROM named_tunnels WHERE id=$1`, id) != 3 {
+		t.Fatal("stale CLI attempted takeover")
+	}
+	// Lease expiry with the same generation is recoverable.
+	sqlExec(f, `UPDATE named_tunnels SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, id)
+	testutil.Eventually(t, 5*time.Second, "current CLI renews an expired generation", func() bool { return countRows(f, `SELECT generation FROM named_tunnels WHERE id=$1`, id) == 4 })
+	if err := replacement.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(second); err != nil {
+		t.Fatal("current CLI failed")
+	}
+}
+
+func TestTunnelMirrorHoldCanCloseWithoutResend(t *testing.T) {
+	f, id, enroll := setupTunnel(t, testutil.Options{})
+	ep, hook := f.endpoint(nil)
+	sink := newSink(t)
+	b := tunnelBinding(f, id, "Mirror service", "mirror", ep, sink.URL+"/mirror")
+	_, event := send(t, hook, "{}", nil)
+	job := tunnelStart(f.c, id, b, "hold", event).Want(201).Str("id")
+	agent := client.New(f.env.BaseURL, "")
+	lease, err := agent.ConnectTunnel(t.Context(), id, enroll, []api.TunnelConsent{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll, err := agent.PollTunnel(t.Context(), id, lease)
+	if err != nil || poll.Dispatch == nil {
+		t.Fatalf("missing dispatch: %v", err)
+	}
+	// Reap the lost grant. Expiry is controlled by the DB in production.
+	sqlExec(f, `UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, job)
+	sqlExec(f, `UPDATE delivery_attempts SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE delivery_id=$1`, job)
+	testutil.Eventually(t, 4*time.Second, "lost grant is held", func() bool {
+		return countRows(f, `SELECT count(*) FROM deliveries WHERE id=$1 AND status='held'`, job) == 1
+	})
+	closePath := "/tunnels/" + id + "/jobs/" + job + "/abandon"
+	sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT reject_tunnel_close CHECK (action<>'tunnel.hold_abandon') NOT VALID`)
+	f.c.Post(closePath, nil).Want(503)
+	if countRows(f, `SELECT count(*) FROM deliveries WHERE id=$1 AND status='held'`, job) != 1 {
+		t.Fatal("audit failure settled the held grant")
+	}
+	sqlExec(f, `ALTER TABLE audit_log DROP CONSTRAINT reject_tunnel_close`)
+	f.c.Post(closePath, nil).Want(204)
+	r := tunnelStart(f.c, id, b, "hold", event).Want(201)
+	if r.Str("id") != job || r.Str("status") != "cancelled" || countRows(f, `SELECT count(*) FROM delivery_attempts WHERE delivery_id=$1`, job) != 1 {
+		t.Fatal("closing the hold rearmed the transmission or released the start identity")
+	}
+}
+
+func TestNamedTunnelPaginationExportsAllDeclarations(t *testing.T) {
+	f, id, enroll := setupTunnel(t, testutil.Options{})
+	ep, _ := f.endpoint(nil)
+	sqlExec(f, `INSERT INTO named_tunnels(workspace_id,id,name)
+		SELECT $1,gen_random_uuid(),'extra-'||i FROM generate_series(1,201) i`, f.c.Workspace)
+	sqlExec(f, `INSERT INTO tunnel_bindings(workspace_id,tunnel_id,id,name,local_url,method,action,source_id,revoked_at)
+		SELECT $1,$2,gen_random_uuid(),'revoked-'||i,'http://127.0.0.1:12345/resource','POST','mirror',$3,clock_timestamp()
+		FROM generate_series(1,201) i`, f.c.Workspace, id, ep)
+	for _, tt := range []struct {
+		path string
+		tail int
+	}{{"/tunnels", 2}, {"/tunnels/" + id + "/bindings", 1}} {
+		r := f.c.Get(tt.path + "?limit=200").Want(200)
+		if len(r.Map()["items"].([]any)) != 200 || !r.Map()["has_more"].(bool) {
+			t.Fatalf("first page incomplete for %s", tt.path)
+		}
+		r = f.c.Get(tt.path + "?limit=200&cursor=" + r.Str("next_cursor")).Want(200)
+		if len(r.Map()["items"].([]any)) != tt.tail || r.Map()["has_more"].(bool) {
+			t.Fatalf("last page incomplete for %s", tt.path)
+		}
+	}
+	raw := f.c.Get("/export?type=configuration").Want(200).Raw
+	if bytes.Count(raw, []byte(`"kind":"named_tunnel"`)) != 202 || bytes.Count(raw, []byte(`"kind":"tunnel_binding"`)) != 201 ||
+		!bytes.Contains(raw, []byte(`"complete":true`)) || bytes.Contains(raw, []byte(enroll)) {
+		t.Fatal("export truncated paginated resources or included enrollment credentials")
 	}
 }

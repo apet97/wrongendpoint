@@ -1935,6 +1935,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/abandon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a held publication delivery with unknown outcome
+         * @description Requires workspace role `admin` or higher. API tokens need the `publishing:admin` scope.
+         */
+        post: operations["abandon-publisher-hold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/retry": {
         parameters: {
             query?: never;
@@ -2838,6 +2858,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tunnels/{id}/jobs/{job_id}/abandon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a held tunnel job with unknown outcome
+         * @description Requires workspace role `admin` or higher. API tokens need the `tunnels:admin` scope.
+         */
+        post: operations["abandon-tunnel-hold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspace": {
         parameters: {
             query?: never;
@@ -3268,6 +3308,7 @@ export interface components {
         BindingRequest: {
             /** @enum {string} */
             action: "execute" | "mirror" | "return";
+            allowed_headers?: string[] | null;
             local_url: string;
             /** @enum {string} */
             method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -3873,6 +3914,8 @@ export interface components {
              *     timeout: Retry with backoff after checking the operation status.
              *     transform_failed: Correct the transformation and preview it again.
              *     transmission_active: Wait until the current transmission window closes.
+             *     tunnel_lease_expired: Reconnect the same tunnel generation.
+             *     tunnel_session_active: Use explicit takeover to replace the active session.
              *     unauthorized: Sign in or supply a valid bearer token.
              *     unavailable: Retry later with backoff.
              *     unsupported_media_type: Send a documented Content-Type.
@@ -3883,7 +3926,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "tunnel_lease_expired" | "tunnel_session_active" | "unauthorized" | "unavailable" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -4512,6 +4555,30 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageNamedTunnel: {
+            has_more: boolean;
+            items: components["schemas"]["NamedTunnel"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PagePublication: {
+            has_more: boolean;
+            items: components["schemas"]["Publication"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PagePublisher: {
+            has_more: boolean;
+            items: components["schemas"]["Publisher"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PagePublisherCustomer: {
+            has_more: boolean;
+            items: components["schemas"]["PublisherCustomer"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageReceiverOperation: {
             has_more: boolean;
             items: components["schemas"]["ReceiverOperation"][] | null;
@@ -4530,6 +4597,12 @@ export interface components {
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
+        PageString: {
+            has_more: boolean;
+            items: string[] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
         PageTestCase: {
             has_more: boolean;
             items: components["schemas"]["TestCase"][] | null;
@@ -4539,6 +4612,18 @@ export interface components {
         PageTestRun: {
             has_more: boolean;
             items: components["schemas"]["TestRun"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageTunnelBinding: {
+            has_more: boolean;
+            items: components["schemas"]["TunnelBinding"][] | null;
+            /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
+            next_cursor?: string;
+        };
+        PageTunnelJob: {
+            has_more: boolean;
+            items: components["schemas"]["TunnelJob"][] | null;
             /** @description Pass as the cursor query parameter to fetch the next page. Absent on the last page. */
             next_cursor?: string;
         };
@@ -5116,6 +5201,7 @@ export interface components {
             };
             customer: components["schemas"]["PublisherCustomer"];
             deliveries: components["schemas"]["PublisherDelivery"][] | null;
+            next_cursor?: string;
             subscriptions: components["schemas"]["PublisherSubscription"][] | null;
         };
         SubscriptionIssue: {
@@ -5299,6 +5385,7 @@ export interface components {
         };
         TunnelBinding: {
             action: string;
+            allowed_headers?: string[] | null;
             id: string;
             local_url: string;
             method: string;
@@ -5311,10 +5398,15 @@ export interface components {
         };
         TunnelConnect: {
             bindings: components["schemas"]["TunnelConsent"][] | null;
+            /** Format: int64 */
+            expected_generation?: number;
+            /** @description Explicitly replace a live agent session. */
+            takeover?: boolean;
         };
         TunnelConsent: {
             /** @enum {string} */
             action: "execute" | "mirror" | "return";
+            allowed_headers?: string[] | null;
             /** Format: uuid */
             id: string;
             local_url: string;
@@ -5334,6 +5426,7 @@ export interface components {
             headers?: components["schemas"]["Header"][] | null;
             job_id: string;
             return_envelope?: string;
+            return_peers?: string[] | null;
         };
         TunnelJob: {
             attempt_id?: string;
@@ -9855,7 +9948,12 @@ export interface operations {
     };
     "list-publishers": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -9868,7 +9966,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Publisher"][] | null;
+                    "application/json": components["schemas"]["PagePublisher"];
                 };
             };
             /** @description Error */
@@ -9917,7 +10015,12 @@ export interface operations {
     };
     "list-publisher-customers": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */
@@ -9933,7 +10036,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PublisherCustomer"][] | null;
+                    "application/json": components["schemas"]["PagePublisherCustomer"];
                 };
             };
             /** @description Error */
@@ -9985,7 +10088,12 @@ export interface operations {
     };
     "get-publisher-customer": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */
@@ -10004,6 +10112,38 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SubscriberAnalytics"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "abandon-publisher-hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                customer_id: string;
+                delivery_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -10151,7 +10291,12 @@ export interface operations {
     };
     "list-publications": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */
@@ -10167,7 +10312,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Publication"][] | null;
+                    "application/json": components["schemas"]["PagePublication"];
                 };
             };
             /** @description Error */
@@ -10354,7 +10499,11 @@ export interface operations {
     };
     "list-publisher-topics": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Topic returned as next_cursor by the previous page. */
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */
@@ -10370,7 +10519,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": string[] | null;
+                    "application/json": components["schemas"]["PageString"];
                 };
             };
             /** @description Error */
@@ -10912,7 +11061,12 @@ export interface operations {
     };
     "get-subscriber-portal": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: {
                 /** @description Subscriber followed by the issued portal credential. */
                 Authorization?: string;
@@ -11662,7 +11816,12 @@ export interface operations {
     };
     "list-named-tunnels": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11675,7 +11834,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NamedTunnel"][] | null;
+                    "application/json": components["schemas"]["PageNamedTunnel"];
                 };
             };
             /** @description Error */
@@ -11724,7 +11883,12 @@ export interface operations {
     };
     "list-tunnel-bindings": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */
@@ -11740,7 +11904,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TunnelBinding"][] | null;
+                    "application/json": components["schemas"]["PageTunnelBinding"];
                 };
             };
             /** @description Error */
@@ -12002,7 +12166,12 @@ export interface operations {
     };
     "list-tunnel-jobs": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor returned as next_cursor by the previous page. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Resource identifier. */
@@ -12018,7 +12187,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TunnelJob"][] | null;
+                    "application/json": components["schemas"]["PageTunnelJob"];
                 };
             };
             /** @description Error */
@@ -12033,6 +12202,37 @@ export interface operations {
         };
     };
     "cancel-tunnel-job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "abandon-tunnel-hold": {
         parameters: {
             query?: never;
             header?: never;

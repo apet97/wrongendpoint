@@ -54,15 +54,29 @@ func (s *Server) featureError(err error, resource string) error {
 	switch {
 	case errors.Is(err, store.ErrFeatureBudget), errors.Is(err, store.ErrTransmissionBudget):
 		return newError(http.StatusTooManyRequests, "execution_capacity", "The workspace has exhausted the capacity for this operation.")
+	case errors.Is(err, store.ErrTunnelSessionActive):
+		return errConflict("tunnel_session_active", "Use explicit takeover to replace the active session.")
+	case errors.Is(err, store.ErrTunnelExpired):
+		return newError(http.StatusUnauthorized, "tunnel_lease_expired", "Reconnect the expired generation.")
 	case errors.Is(err, store.ErrTunnelLease):
-		return newError(http.StatusUnauthorized, "stale_tunnel_lease", "Reconnect the named tunnel to obtain a current session.")
-	case errors.Is(err, store.ErrTunnelDispatchActive):
+		return newError(http.StatusUnauthorized, "stale_tunnel_lease", "The session was replaced or revoked. Start a new agent explicitly to take over.")
+	case errors.Is(err, store.ErrTunnelDispatchActive), errors.Is(err, store.ErrPublisherWriteActive):
 		return errConflict("transmission_active", "Wait for the in-flight transmission window to close.")
 	case errors.Is(err, store.ErrExecutionApproval):
 		return errForbidden("The initiating authority is no longer valid.")
 	default:
 		return s.mapStoreErr(err, resource)
 	}
+}
+
+type publisherPageIn struct {
+	IDIn
+	PageIn
+}
+type publisherTopicPageIn struct {
+	IDIn
+	Cursor string `query:"cursor" maxLength:"80" doc:"Topic returned as next_cursor by the previous page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
 }
 
 func (s *Server) registerPublishing() {
@@ -75,8 +89,8 @@ func (s *Server) registerPublishing() {
 	send := perm(api.RoleMember, "publishing:send")
 
 	reg(s, http.MethodGet, "/publishers", "list-publishers", tag, "List publishing applications", read,
-		func(ctx context.Context, _ *struct{}) (*Out[[]api.Publisher], error) {
-			rows, err := s.store.Publishers(ctx, mustPrincipal(ctx).WorkspaceID)
+		func(ctx context.Context, in *PageIn) (*Out[api.Page[api.Publisher]], error) {
+			rows, err := s.store.Publishers(ctx, mustPrincipal(ctx).WorkspaceID, in.params())
 			return out(rows), s.featureError(err, "publishers")
 		})
 	type createIn struct{ Body NamedInput }
@@ -98,8 +112,8 @@ func (s *Server) registerPublishing() {
 		}, status(http.StatusCreated))
 
 	reg(s, http.MethodGet, app+"/topics", "list-publisher-topics", tag, "List catalog topics", read,
-		func(ctx context.Context, in *IDIn) (*Out[[]string], error) {
-			rows, err := s.store.PublisherTopics(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+		func(ctx context.Context, in *publisherTopicPageIn) (*Out[api.Page[string]], error) {
+			rows, err := s.store.PublisherTopics(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, store.PageParams{Cursor: in.Cursor, Limit: in.Limit})
 			return out(rows), s.featureError(err, "publisher")
 		})
 	type topicIn struct {
@@ -124,8 +138,8 @@ func (s *Server) registerPublishing() {
 		}, status(http.StatusNoContent))
 
 	reg(s, http.MethodGet, app+"/customers", "list-publisher-customers", tag, "List publishing customers", read,
-		func(ctx context.Context, in *IDIn) (*Out[[]api.PublisherCustomer], error) {
-			rows, err := s.store.PublisherCustomers(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+		func(ctx context.Context, in *publisherPageIn) (*Out[api.Page[api.PublisherCustomer]], error) {
+			rows, err := s.store.PublisherCustomers(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.params())
 			return out(rows), s.featureError(err, "publisher")
 		})
 	type createCustomerIn struct {
@@ -150,8 +164,11 @@ func (s *Server) registerPublishing() {
 		}, status(http.StatusCreated))
 
 	reg(s, http.MethodGet, customer, "get-publisher-customer", tag, "Read customer subscriptions and delivery analytics", read,
-		func(ctx context.Context, in *CustomerPath) (*Out[api.SubscriberAnalytics], error) {
-			row, err := s.store.SubscriberAnalytics(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.CustomerID, false)
+		func(ctx context.Context, in *struct {
+			CustomerPath
+			PageIn
+		}) (*Out[api.SubscriberAnalytics], error) {
+			row, err := s.store.SubscriberAnalytics(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.CustomerID, false, in.params())
 			if err != nil {
 				return nil, s.featureError(err, "customer")
 			}
@@ -269,8 +286,8 @@ func (s *Server) registerPublishing() {
 		}, status(http.StatusNoContent))
 
 	reg(s, http.MethodGet, app+"/publications", "list-publications", tag, "List recent publication receipts", read,
-		func(ctx context.Context, in *IDIn) (*Out[[]api.Publication], error) {
-			rows, err := s.store.Publications(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+		func(ctx context.Context, in *publisherPageIn) (*Out[api.Page[api.Publication]], error) {
+			rows, err := s.store.Publications(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.params())
 			return out(rows), s.featureError(err, "publisher")
 		})
 	type publishIn struct {
@@ -323,6 +340,22 @@ func (s *Server) registerPublishing() {
 			}
 			return nil, s.audit(ctx, "publisher.delivery_retry", "publisher_delivery", in.DeliveryID, nil)
 		}, status(http.StatusNoContent))
+	regAtomic(s, http.MethodPost, customer+"/deliveries/{delivery_id}/abandon", "abandon-publisher-hold", tag, "Close a held publication delivery with unknown outcome", admin,
+		func(ctx context.Context, in *subscriberRetryIn) (*struct{}, error) {
+			p := mustPrincipal(ctx)
+			if err := featureMutation(p); err != nil {
+				return nil, err
+			}
+			if !p.HasScope("effects:reconcile") {
+				return nil, errForbidden("Closing a held effect requires effects:reconcile.")
+			}
+			attempt, err := s.store.AbandonPublisherHold(ctx, p.WorkspaceID, in.ID, in.CustomerID, in.DeliveryID)
+			if err != nil {
+				return nil, s.featureError(err, "held publication delivery")
+			}
+			return nil, s.audit(ctx, "publisher.hold_abandon", "publisher_delivery", in.DeliveryID, map[string]any{"attempt_id": attempt, "outcome": "unknown"})
+		}, status(http.StatusNoContent))
+
 	s.registerSubscriberPortal()
 }
 
@@ -346,12 +379,15 @@ func (s *Server) registerSubscriberPortal() {
 	const tag = "Subscriber portal"
 	security := auth.Permission{Capability: "subscriberCapability"}
 	regAtomic(s, http.MethodGet, "/subscriber-portal", "get-subscriber-portal", tag, "Read subscriptions and analytics for the authenticated customer", security,
-		func(ctx context.Context, in *SubscriberHeader) (*Out[api.SubscriberAnalytics], error) {
-			a, err := s.subscriber(ctx, *in)
+		func(ctx context.Context, in *struct {
+			SubscriberHeader
+			PageIn
+		}) (*Out[api.SubscriberAnalytics], error) {
+			a, err := s.subscriber(ctx, in.SubscriberHeader)
 			if err != nil {
 				return nil, err
 			}
-			row, err := s.store.SubscriberAnalytics(ctx, a.WorkspaceID, a.PublisherID, a.ID, true)
+			row, err := s.store.SubscriberAnalytics(ctx, a.WorkspaceID, a.PublisherID, a.ID, true, in.params())
 			if err != nil {
 				return nil, s.featureError(err, "subscriber portal")
 			}

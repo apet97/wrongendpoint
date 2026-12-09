@@ -78,6 +78,7 @@ var handlerAudits = []string{
 	"create-publisher-customer publisher.customer_create", "issue-subscriber-portal publisher.portal_issue",
 	"revoke-subscriber-portal publisher.portal_revoke", "create-publisher-subscription publisher.subscription_create",
 	"revoke-publisher-subscription publisher.subscription_revoke", "rotate-publisher-key publisher.key_rotate", "retire-publisher-key publisher.key_retire",
+	"abandon-publisher-hold publisher.hold_abandon", "abandon-tunnel-hold tunnel.hold_abandon",
 	"publish-webhook publisher.publish", "retry-publisher-delivery publisher.delivery_retry",
 	"update-subscriber-subscription publisher.subscription_state",
 	"create-named-tunnel tunnel.create", "issue-tunnel-enrollment tunnel.enrollment_issue",
@@ -112,7 +113,7 @@ var otherBinaryFields = []string{
 }
 
 var transportSites = []string{
-	"internal/delivery.executePublication outbound.Request", "internal/delivery.executePublication outbound.Client.Do",
+	"internal/delivery.writePublication outbound.Request", "internal/delivery.writePublication outbound.Client.Do",
 	"internal/cli.dispatchTunnel outbound.Request", "internal/cli.dispatchTunnel outbound.Client.Do",
 	"internal/delivery.ExecuteProfileEffect outbound.Request",
 	"internal/delivery.ExecuteProfileEffect outbound.Client.Do",

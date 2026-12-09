@@ -446,7 +446,7 @@ func (s *Store) claimForDestination(ctx context.Context, destinationID, workerID
 				VALUES ($1, $2, $3, $4, 'running', $5, (SELECT lease_expires_at FROM deliveries WHERE id=$3))`,
 				claimed[i].AttemptID, claimed[i].WorkspaceID, claimed[i].ID, claimed[i].Attempt, workerID)
 		}
-		if dest.gate != nil && dest.gate.OpenUntil != nil && claimed[0].EventID != "" {
+		if dest.gate != nil && dest.gate.OpenUntil != nil && (claimed[0].EventID != "" || claimed[0].Trigger == "publish") {
 			b.Queue(`update destination_breakers set probe_id=$2,probe_until=now()+$3::interval where destination_id=$1`, destinationID, claimed[0].AttemptID, lease.String())
 		}
 		if dest.RateLimitPerSec > 0 {
@@ -614,23 +614,24 @@ func (s *Store) ProtectedDispatch(rawURL string, headers [][2]string) bool {
 }
 
 type AttemptOutcome struct {
-	FilteredRequest  bool
-	ProtectedRequest bool
-	Status           string
-	NextStatus       string
-	NextAttemptAt    time.Time
-	Duration         time.Duration
-	RequestMethod    string
-	RequestURL       string
-	RequestHeaders   []api.Header
-	RequestBodySize  int
-	ResponseStatus   *int
-	ResponseHeaders  []api.Header
-	ResponseBody     []byte
-	Truncated        bool
-	RemoteAddr       string
-	ErrorKind        string
-	ErrorMessage     string
+	PublisherDispatched bool
+	FilteredRequest     bool
+	ProtectedRequest    bool
+	Status              string
+	NextStatus          string
+	NextAttemptAt       time.Time
+	Duration            time.Duration
+	RequestMethod       string
+	RequestURL          string
+	RequestHeaders      []api.Header
+	RequestBodySize     int
+	ResponseStatus      *int
+	ResponseHeaders     []api.Header
+	ResponseBody        []byte
+	Truncated           bool
+	RemoteAddr          string
+	ErrorKind           string
+	ErrorMessage        string
 }
 
 // A protected request may contain derived values in ordinary fields. Keep
@@ -687,7 +688,9 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		}
 		var live int
 		err := tx.QueryRow(ctx, `SELECT 1 FROM deliveries WHERE id=$1 AND workspace_id=$2
-			AND destination_id IS NOT DISTINCT FROM $3::uuid AND event_id IS NOT DISTINCT FROM $4::uuid FOR NO KEY UPDATE`, c.ID, c.WorkspaceID, nullable(c.destinationID()), nullable(c.EventID)).Scan(&live)
+			AND destination_id IS NOT DISTINCT FROM $3::uuid AND event_id IS NOT DISTINCT FROM $4::uuid
+			AND (NOT $5 OR (status='running' AND lease_owner=$6 AND attempt_count=$7)) FOR NO KEY UPDATE`,
+			c.ID, c.WorkspaceID, nullable(c.destinationID()), nullable(c.EventID), c.Trigger == "publish" || c.Trigger == "tunnel", workerID, c.Attempt).Scan(&live)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -698,7 +701,7 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts SET status = $2, finished_at = now(), duration_ms = $3, request_method = $4,
 			request_url = $5, request_headers = CASE WHEN $16::text IS NULL THEN $6::jsonb
 				ELSE jsonb_set($6::jsonb,'{0,projection}',to_jsonb($16::text)) END, request_body_size = $7, response_status = $8, response_headers = $9, response_body = $10,
-			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15,protected_response_status=$21
+			response_truncated = $11, remote_addr = $12, error_kind = $13, error_message = $14, will_retry = $15,protected_response_status=$21,publisher_write_until=NULL,publisher_key_ids=NULL
 			WHERE id=$1 AND status IN ('running', 'lost') AND workspace_id=$17 AND delivery_id=$18
 			  AND attempt=$19 AND worker_id=$20`,
 			c.AttemptID, o.Status, int(o.Duration.Milliseconds()), o.RequestMethod, o.RequestURL, o.RequestHeaders, o.RequestBodySize,
@@ -733,7 +736,14 @@ func (s *Store) CompleteAttempt(ctx context.Context, c *ClaimedDelivery, workerI
 		if applied && c.Trigger == "synchronous" {
 			return settleSynchronousOwner(ctx, tx, c, o)
 		}
-		if c.EventID == "" {
+		if c.Trigger == "publish" && !o.PublisherDispatched {
+			if c.Dest.gate == nil {
+				return nil
+			}
+			_, err := tx.Exec(ctx, `UPDATE destination_breakers SET probe_id=NULL,probe_until=NULL WHERE destination_id=$1 AND probe_id=$2`, c.Dest.ID, c.AttemptID)
+			return err
+		}
+		if c.EventID == "" && c.Trigger != "publish" {
 			return nil
 		}
 		if applied {

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { api, atLeast, useGet, useInvalidate } from '../api';
+import { api, atLeast, useFeaturePages, useInvalidate } from '../api';
 import { CodeBlock, ErrorState, Field, Loading, toast, toastError } from '../components/ui';
-import { FeatureForm, FeaturePanel, formValue, IssuedSecret } from '../components/FeatureForms';
+import { FeatureForm, FeaturePanel, formValue, IssuedSecret, MoreFeatureResults } from '../components/FeatureForms';
 import { navigate, useParams } from '../router';
 import { useSession } from '../session';
 
@@ -9,24 +9,25 @@ type Action = 'execute' | 'mirror' | 'return';
 const methodNames = ['POST', 'GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'] as const;
 
 function TunnelDetails({ id, admin, member }: { id: string; admin: boolean; member: boolean }) {
-  const bindings = useGet('/tunnels/{id}/bindings', { path: { id } });
-  const jobs = useGet('/tunnels/{id}/jobs', { path: { id } }, { refetchInterval: 3000 });
+  const bindings = useFeaturePages('/tunnels/{id}/bindings', id, (cursor, signal) => api.call('get', '/tunnels/{id}/bindings', { path: { id }, query: { cursor }, signal }));
+  const jobs = useFeaturePages('/tunnels/{id}/jobs', id, (cursor, signal) => api.call('get', '/tunnels/{id}/jobs', { path: { id }, query: { cursor }, signal }), { refetchInterval: 3000 });
   const [enrollment, setEnrollment] = useState<string>();
   const [action, setAction] = useState<Action>('execute');
   const [bindingID, setBindingID] = useState('');
   const invalidate = useInvalidate();
   const active = (bindings.data ?? []).filter(binding => !binding.revoked_at);
   const binding = active.find(item => item.id === bindingID);
-  const consent = active.map(({ id, local_url, method, action, source_id }) => ({ id, local_url, method, action, source_id }));
-  const cases = useGet('/test-cases', undefined, { enabled: admin && action === 'execute' });
-  const endpoints = useGet('/endpoints', undefined, { enabled: admin && action !== 'execute' });
+  const consent = active.map(({ id, local_url, method, action, source_id, allowed_headers }) => ({ id, local_url, method, action, source_id, allowed_headers }));
+  const cases = useFeaturePages('/test-cases', '', (cursor, signal) => api.call('get', '/test-cases', { query: { cursor }, signal }), { enabled: admin && action === 'execute' });
+  const endpoints = useFeaturePages('/endpoints', '', (cursor, signal) => api.call('get', '/endpoints', { query: { cursor }, signal }), { enabled: admin && action !== 'execute' });
   const error = bindings.error ?? jobs.error;
   if (error) return <ErrorState error={error} />;
   return <>
     <FeaturePanel title="Agent enrollment">
       <p>Review and save the bindings as <code>consent.json</code> on the agent machine. Set <code>WRONGENDPOINT_TUNNEL_ENROLLMENT</code> to the issued credential.</p>
       <CodeBlock code={`wrongendpoint listen --tunnel ${id} --bindings consent.json`} />
-      {consent.length > 0 && <details><summary>Agent consent manifest</summary><CodeBlock code={JSON.stringify(consent, null, 2)} /></details>}
+      {bindings.hasNextPage && <MoreFeatureResults query={bindings} label="More bindings" />}
+      {!bindings.hasNextPage && consent.length > 0 && <details><summary>Agent consent manifest</summary><CodeBlock code={JSON.stringify(consent, null, 2)} /></details>}
       {admin && <div className="feature-actions">
         <button className="btn" onClick={async () => {
           try {
@@ -61,7 +62,8 @@ function TunnelDetails({ id, admin, member }: { id: string; admin: boolean; memb
         await api.call('post', '/tunnels/{id}/bindings', {
           path: { id },
           body: { name: formValue(data, 'name'), local_url: formValue(data, 'url'),
-            method: formValue(data, 'method') as typeof methodNames[number], action, source_id: formValue(data, 'source') },
+            method: formValue(data, 'method') as typeof methodNames[number], action, source_id: formValue(data, 'source'),
+            allowed_headers: action === 'return' ? undefined : formValue(data, 'headers').split(',').map(name => name.trim()).filter(Boolean) },
         });
         invalidate('/tunnels');
         toast('Service binding approved');
@@ -73,9 +75,13 @@ function TunnelDetails({ id, admin, member }: { id: string; admin: boolean; memb
         <Field label={action === 'execute' ? 'Saved URL test' : 'Capture endpoint'}>{field =>
           <select id={field} name="source" required key={action}>
             <option value="">Choose a source</option>
-            {(action === 'execute' ? cases.data?.items?.filter(c => c.target.type === 'url') : endpoints.data?.items)?.map(item =>
+            {(action === 'execute' ? cases.data?.filter(c => c.target.type === 'url') : endpoints.data)?.map(item =>
               <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>}</Field>
+        <MoreFeatureResults query={action === 'execute' ? cases : endpoints} label="More sources" />
+        {action !== 'return' && <Field label="Allowed application headers" hint="Separate header names with commas. Content-Type is included.">
+          {field => <input id={field} name="headers" placeholder="X-Event-Type" />}
+        </Field>}
         <Field label={action === 'return' ? 'Designated return URL' : 'Exact loopback URL'}>{field => <input id={field} type="url" name="url" required />}</Field>
         <Field label="HTTP method">{field => <select id={field} name="method">{methodNames.map(m => <option key={m}>{m}</option>)}</select>}</Field>
       </FeatureForm>}
@@ -108,9 +114,17 @@ function TunnelDetails({ id, admin, member }: { id: string; admin: boolean; memb
               invalidate('/tunnels');
             } catch (e) { toastError(e); }
           }}>Cancel</button>}
+          {admin && j.status === 'held' && <button className="btn sm" onClick={async () => {
+            if (!window.confirm('Close this hold with the outcome recorded as unknown?')) return;
+            try {
+              await api.call('post', '/tunnels/{id}/jobs/{job_id}/abandon', { path: { id, job_id: j.id } });
+              invalidate('/tunnels');
+            } catch (e) { toastError(e); }
+          }}>Close hold</button>}
         </li>)}
       </ul>}
     </FeaturePanel>
+    <MoreFeatureResults query={jobs} label="More receipts" />
     {enrollment && <IssuedSecret title="Tunnel enrollment credential" text={enrollment} onClose={() => setEnrollment(undefined)} />}
   </>;
 }
@@ -119,7 +133,7 @@ export default function Tunnels() {
   const { id } = useParams('/app/tunnels/:id?');
   const { workspace } = useSession();
   const admin = atLeast(workspace, 'admin') && !workspace?.is_demo;
-  const list = useGet('/tunnels', undefined, { refetchInterval: 4000 });
+  const list = useFeaturePages('/tunnels', '', (cursor, signal) => api.call('get', '/tunnels', { query: { cursor }, signal }), { refetchInterval: 4000 });
   const invalidate = useInvalidate();
   const selected = list.data?.find(t => t.id === id) ?? (!id ? list.data?.[0] : undefined);
   return <div className="feature-page">
@@ -132,13 +146,14 @@ export default function Tunnels() {
             {list.data?.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>}</Field> : <p className="muted">No tunnels created.</p>}
           {selected && <p>{selected.revoked_at ? 'Revoked' : selected.expires_at && Date.parse(selected.expires_at) > Date.now() ? 'Connected' : 'Offline'}</p>}
+          <MoreFeatureResults query={list} label="More tunnels" />
           {admin && <FeatureForm submit="Create tunnel" onSubmit={async data => {
             const tunnel = await api.call('post', '/tunnels', { body: { name: formValue(data, 'name') } });
             invalidate('/tunnels');
             navigate('/app/tunnels/' + tunnel.id);
           }}><Field label="Tunnel name">{field => <input id={field} name="name" maxLength={100} required />}</Field></FeatureForm>}
         </FeaturePanel>
-        {selected && <TunnelDetails key={workspace?.id + selected.id} id={selected.id} admin={admin} member={atLeast(workspace, 'member') && !workspace?.is_demo} />}
+        {(id || selected?.id) && <TunnelDetails key={workspace?.id + (id || selected!.id)} id={id || selected!.id} admin={admin} member={atLeast(workspace, 'member') && !workspace?.is_demo} />}
       </>}
     </div>
   </div>;

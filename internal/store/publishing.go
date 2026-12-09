@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var ErrPublisherWriteActive = errors.New("a reserved publication can still write")
+
 var ErrFeatureBudget = errors.New("operation exceeds the available workspace capacity")
 
 type ExecutionActor struct {
@@ -59,8 +61,11 @@ func liveExecutionActor(ctx context.Context, q DBTX, ws string, a ExecutionActor
 func publisherKeyContext(ws, id string) string { return "publisher-key:" + ws + ":" + id }
 func publicationContext(ws, id string) string  { return "publication:" + ws + ":" + id }
 
-func (s *Store) Publishers(ctx context.Context, ws string) ([]api.Publisher, error) {
-	return queryAll[api.Publisher](ctx, s.DB(ctx), "SELECT id,name FROM publishers WHERE workspace_id=$1 ORDER BY name LIMIT 200", ws)
+func (s *Store) Publishers(ctx context.Context, ws string, p PageParams) (api.Page[api.Publisher], error) {
+
+	limit := p.limit()
+	rows, err := queryAll[api.Publisher](ctx, s.DB(ctx), `SELECT id,name FROM publishers WHERE workspace_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT $3`, ws, nullable(p.Cursor), limit+1)
+	return page(rows, limit, func(row api.Publisher) string { return row.ID }), err
 }
 
 func (s *Store) CreatePublisher(ctx context.Context, ws, name string) (*api.Publisher, error) {
@@ -76,15 +81,18 @@ func (s *Store) requirePublisher(ctx context.Context, ws, app string) error {
 	return err
 }
 
-func (s *Store) PublisherTopics(ctx context.Context, ws, app string) ([]string, error) {
+func (s *Store) PublisherTopics(ctx context.Context, ws, app string, p PageParams) (api.Page[string], error) {
 	if err := s.requirePublisher(ctx, ws, app); err != nil {
-		return nil, err
+		return api.Page[string]{}, err
 	}
-	rows, err := s.DB(ctx).Query(ctx, "SELECT topic FROM publisher_topics WHERE workspace_id=$1 AND publisher_id=$2 ORDER BY topic LIMIT 200", ws, app)
+	limit := p.limit()
+	rows, err := s.DB(ctx).Query(ctx, `SELECT topic FROM publisher_topics WHERE workspace_id=$1 AND publisher_id=$2
+		AND topic>$3 ORDER BY topic LIMIT $4`, ws, app, p.Cursor, limit+1)
 	if err != nil {
-		return nil, err
+		return api.Page[string]{}, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	topics, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return page(topics, limit, func(topic string) string { return topic }), err
 }
 
 func (s *Store) AddPublisherTopic(ctx context.Context, ws, app, topic string) error {
@@ -92,11 +100,13 @@ func (s *Store) AddPublisherTopic(ctx context.Context, ws, app, topic string) er
 		SELECT workspace_id,id,$3 FROM publishers WHERE workspace_id=$1 AND id=$2`, ws, app, topic))
 }
 
-func (s *Store) PublisherCustomers(ctx context.Context, ws, app string) ([]api.PublisherCustomer, error) {
+func (s *Store) PublisherCustomers(ctx context.Context, ws, app string, p PageParams) (api.Page[api.PublisherCustomer], error) {
 	if err := s.requirePublisher(ctx, ws, app); err != nil {
-		return nil, err
+		return api.Page[api.PublisherCustomer]{}, err
 	}
-	return queryAll[api.PublisherCustomer](ctx, s.DB(ctx), "SELECT id,name FROM publisher_customers WHERE workspace_id=$1 AND publisher_id=$2 ORDER BY name LIMIT 200", ws, app)
+	limit := p.limit()
+	rows, err := queryAll[api.PublisherCustomer](ctx, s.DB(ctx), `SELECT id,name FROM publisher_customers WHERE workspace_id=$1 AND publisher_id=$2 AND ($3::uuid IS NULL OR id<$3) ORDER BY id DESC LIMIT $4`, ws, app, nullable(p.Cursor), limit+1)
+	return page(rows, limit, func(row api.PublisherCustomer) string { return row.ID }), err
 }
 
 func (s *Store) CreatePublisherCustomer(ctx context.Context, ws, app, name string) (*api.PublisherCustomer, error) {
@@ -143,7 +153,7 @@ func (s *Store) CreatePublisherSubscription(ctx context.Context, ws, app, custom
 		JOIN publisher_customers c ON c.workspace_id=d.workspace_id AND c.publisher_id=$2 AND c.id=$3
 		JOIN publisher_topics t ON t.workspace_id=c.workspace_id AND t.publisher_id=c.publisher_id AND t.topic=$6
 		WHERE d.workspace_id=$1 AND d.id=$5 AND d.dispatch_version=$8 AND `+publisherProof+`
-		  AND (SELECT count(*) FROM publisher_subscriptions WHERE workspace_id=$1 AND publisher_id=$2)<200 FOR SHARE OF d
+		  AND (SELECT count(*) FROM publisher_subscriptions WHERE workspace_id=$1 AND publisher_id=$2 AND revoked_at IS NULL)<200 FOR SHARE OF d
 		RETURNING id,customer_id,destination_id,topic,enabled,deduplicates,revoked_at`,
 		ws, app, customer, ids.New(), destination, topic, dedup, revision)
 	if err != nil {
@@ -178,7 +188,7 @@ func (s *Store) RotatePublisherKey(ctx context.Context, ws, app, sub string, ove
 	}
 	if _, err := q.Exec(ctx, `UPDATE publisher_signing_keys SET active_until=clock_timestamp()+make_interval(secs=>$4)
 		WHERE workspace_id=$1 AND publisher_id=$2 AND subscription_id=$3 AND active_until IS NULL`, ws, app, sub, overlap); err != nil {
-		return api.SigningKeyIssue{}, err
+		return api.SigningKeyIssue{}, mapErr(err)
 	}
 	id := ids.New()
 	raw := make([]byte, 32)
@@ -204,23 +214,33 @@ func (s *Store) SetSubscriptionEnabled(ctx context.Context, ws, app, customer, s
 		WHERE workspace_id=$1 AND publisher_id=$2 AND customer_id=$3 AND id=$4 AND revoked_at IS NULL`, ws, app, customer, sub, enabled))
 }
 
-func (s *Store) SubscriberAnalytics(ctx context.Context, ws, app, customer string, portal bool) (*api.SubscriberAnalytics, error) {
+func (s *Store) SubscriberAnalytics(ctx context.Context, ws, app, customer string, portal bool, params PageParams) (*api.SubscriberAnalytics, error) {
 	q := s.DB(ctx)
 	account, err := queryOne[api.PublisherCustomer](ctx, q, `SELECT id,name FROM publisher_customers
 		WHERE workspace_id=$1 AND publisher_id=$2 AND id=$3`, ws, app, customer)
 	if err != nil {
 		return nil, err
 	}
-	subs, err := queryAll[api.PublisherSubscription](ctx, q, `SELECT id,customer_id,topic,
-		CASE WHEN $4 THEN '' ELSE destination_id::text END AS destination_id,enabled,deduplicates,revoked_at FROM publisher_subscriptions
-		WHERE workspace_id=$1 AND publisher_id=$2 AND customer_id=$3 ORDER BY id DESC`, ws, app, customer, portal)
-	if err != nil {
-		return nil, err
-	}
 	const history = ` FROM deliveries d JOIN publisher_subscriptions s
 		ON (s.workspace_id,s.publisher_id,s.id)=(d.workspace_id,d.publisher_id,d.subscription_id)
 		WHERE d.workspace_id=$1 AND d.publisher_id=$2 AND s.customer_id=$3 AND d.trigger='publish'`
-	deliveries, err := queryAll[api.PublisherDelivery](ctx, q, `SELECT d.id,d.publication_id,d.subscription_id,d.status,d.attempt_count,d.created_at`+history+` ORDER BY d.id DESC LIMIT 100`, ws, app, customer)
+	limit := params.limit()
+	deliveries, err := queryAll[api.PublisherDelivery](ctx, q, `SELECT d.id,d.publication_id,d.subscription_id,d.status,d.attempt_count,d.created_at`+
+		history+` AND ($4::uuid IS NULL OR d.id<$4) ORDER BY d.id DESC LIMIT $5`, ws, app, customer, nullable(params.Cursor), limit+1)
+	if err != nil {
+		return nil, err
+	}
+	historyPage := page(deliveries, limit, func(d api.PublisherDelivery) string { return d.ID })
+	related := make([]string, 0, len(historyPage.Items))
+	for _, d := range historyPage.Items {
+		related = append(related, d.SubscriptionID)
+	}
+	// Active subscriptions are bounded by the fan-out limit. Supply revoked
+	// subscription metadata only for the displayed delivery page.
+	subs, err := queryAll[api.PublisherSubscription](ctx, q, `SELECT id,customer_id,topic,
+		CASE WHEN $4 THEN '' ELSE destination_id::text END AS destination_id,enabled,deduplicates,revoked_at
+		FROM publisher_subscriptions WHERE workspace_id=$1 AND publisher_id=$2 AND customer_id=$3
+		AND (revoked_at IS NULL OR id=ANY($5::uuid[])) ORDER BY id DESC`, ws, app, customer, portal, related)
 	if err != nil {
 		return nil, err
 	}
@@ -232,15 +252,16 @@ func (s *Store) SubscriberAnalytics(ctx context.Context, ws, app, customer strin
 	var status string
 	var count int
 	_, err = pgx.ForEachRow(rows, []any{&status, &count}, func() error { counts[status] = count; return nil })
-	return &api.SubscriberAnalytics{Customer: *account, Subscriptions: subs, Deliveries: deliveries, Counts: counts}, err
+	return &api.SubscriberAnalytics{Customer: *account, Subscriptions: subs, Deliveries: historyPage.Items, NextCursor: historyPage.NextCursor, Counts: counts}, err
 }
 
-func (s *Store) Publications(ctx context.Context, ws, app string) ([]api.Publication, error) {
+func (s *Store) Publications(ctx context.Context, ws, app string, p PageParams) (api.Page[api.Publication], error) {
 	if err := s.requirePublisher(ctx, ws, app); err != nil {
-		return nil, err
+		return api.Page[api.Publication]{}, err
 	}
-	return queryAll[api.Publication](ctx, s.DB(ctx), `SELECT id,topic,delivery_count,created_at FROM publications
-		WHERE workspace_id=$1 AND publisher_id=$2 ORDER BY id DESC LIMIT 100`, ws, app)
+	limit := p.limit()
+	rows, err := queryAll[api.Publication](ctx, s.DB(ctx), `SELECT id,topic,delivery_count,created_at FROM publications WHERE workspace_id=$1 AND publisher_id=$2 AND ($3::uuid IS NULL OR id<$3) ORDER BY id DESC LIMIT $4`, ws, app, nullable(p.Cursor), limit+1)
+	return page(rows, limit, func(row api.Publication) string { return row.ID }), err
 }
 
 func (s *Store) Publish(ctx context.Context, ws, app string, actor ExecutionActor, key, topic, payload string) (*api.Publication, bool, error) {
@@ -306,7 +327,7 @@ func (s *Store) Publish(ctx context.Context, ws, app string, actor ExecutionActo
 		return nil, false, err
 	}
 	var outstanding int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND trigger='publish' AND completed_at IS NULL`, ws).Scan(&outstanding); err != nil {
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND trigger='publish' AND (status IN ('pending','running') OR (status='held' AND updated_at>clock_timestamp()-interval '24 hours'))`, ws).Scan(&outstanding); err != nil {
 		return nil, false, err
 	}
 	if outstanding+len(targets) > 4000 {
@@ -334,6 +355,7 @@ type PublisherWire struct {
 	Body         []byte
 	Secrets      []string
 	Deduplicates bool
+	KeyIDs       []string
 }
 
 // PublisherWire locks the exact subscription version and active signing keys.
@@ -383,19 +405,90 @@ func (s *Store) PublisherWire(ctx context.Context, c *ClaimedDelivery) (*Publish
 			return nil, err
 		}
 		w.Secrets = append(w.Secrets, string(raw))
+		w.KeyIDs = append(w.KeyIDs, k.ID)
 	}
 	w.Body, err = s.Box.Open(ct, publicationContext(c.WorkspaceID, pub))
 	return &w, err
 }
 
+// ArmPublisherWrite records the exact key set under the corresponding
+// subscription and destination locks in the reservation transaction.
+func (s *Store) ArmPublisherWrite(ctx context.Context, c *ClaimedDelivery, ids []string) error {
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE delivery_attempts SET publisher_write_until=lease_expires_at,publisher_key_ids=$4
+		WHERE workspace_id=$1 AND delivery_id=$2 AND id=$3 AND transmission_reserved_at IS NOT NULL`, c.WorkspaceID, c.ID, c.AttemptID, ids))
+}
+
+func (s *Store) FinishPublisherWrite(ctx context.Context, c *ClaimedDelivery) error {
+	return affected(s.DB(ctx).Exec(ctx, `UPDATE delivery_attempts SET publisher_write_until=NULL,publisher_key_ids=NULL
+		WHERE workspace_id=$1 AND delivery_id=$2 AND id=$3`, c.WorkspaceID, c.ID, c.AttemptID))
+}
+
+// GuardPublisherAttempt keeps the exact charged attempt live through its write.
+func (s *Store) GuardPublisherAttempt(ctx context.Context, c *ClaimedDelivery, worker string, keys []string) error {
+	q := s.DB(ctx)
+	if err := s.checkExecution(ctx, q); err != nil {
+		return err
+	}
+	var reserved int
+	err := q.QueryRow(ctx, `SELECT 1 FROM deliveries x JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id)=(x.workspace_id,x.id)
+		WHERE x.workspace_id=$1 AND x.id=$2 AND x.status='running' AND x.lease_owner=$3 AND x.attempt_count=$4
+		AND a.id=$5 AND a.worker_id=$3 AND a.transmission_revision=$6 AND a.status='running'
+		AND a.publisher_write_until>clock_timestamp() AND a.publisher_key_ids @> $7::uuid[]
+        AND x.lease_expires_at>clock_timestamp() AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE h.delivery_id=x.id)
+		FOR SHARE OF x,a`, c.WorkspaceID, c.ID, worker, c.Attempt, c.AttemptID, c.Dest.DispatchVersion, keys).Scan(&reserved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrDestinationBinding
+	}
+	return err
+}
+
 func (s *Store) RetryPublisherDelivery(ctx context.Context, ws, app, customer, id string) error {
-	return affected(s.DB(ctx).Exec(ctx, `UPDATE deliveries x SET status='pending',next_attempt_at=clock_timestamp(),
+	q := s.DB(ctx)
+	if err := s.checkExecution(ctx, q); err != nil {
+		return err
+	}
+	if err := featureLock(ctx, q, ws); err != nil {
+		return err
+	}
+	var outstanding int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND trigger='publish'
+		AND (status IN ('pending','running') OR (status='held' AND updated_at>clock_timestamp()-interval '24 hours'))`, ws).Scan(&outstanding); err != nil {
+		return err
+	}
+	if outstanding >= 4000 {
+		return ErrFeatureBudget
+	}
+	if _, err := q.Exec(ctx, `SELECT set_config('wrongendpoint.reviewed_retry','1',true)`); err != nil {
+		return err
+	}
+	return affected(q.Exec(ctx, `WITH reviewed AS MATERIALIZED (
+		SELECT x.id FROM deliveries x JOIN publisher_subscriptions s ON (s.workspace_id,s.publisher_id,s.id)=(x.workspace_id,x.publisher_id,x.subscription_id)
+		JOIN publications p ON (p.workspace_id,p.publisher_id,p.id)=(x.workspace_id,x.publisher_id,x.publication_id)
+		JOIN destinations d ON (d.workspace_id,d.id)=(x.workspace_id,x.destination_id)
+		WHERE x.workspace_id=$1 AND x.publisher_id=$2 AND x.id=$4 AND s.customer_id=$3 AND x.trigger='publish'
+		AND x.status='dead' AND x.deadline_at>clock_timestamp() AND x.manual_retries<2 AND s.enabled AND s.revoked_at IS NULL AND s.deduplicates
+		AND s.destination_id=d.id AND s.destination_revision=x.destination_version AND x.destination_version=d.dispatch_version
+		AND p.payload_ciphertext IS NOT NULL AND p.created_at>clock_timestamp()-interval '24 hours'
+		AND `+publisherProof+` FOR SHARE OF s,d,p FOR NO KEY UPDATE OF x
+	)
+	UPDATE deliveries x SET status='pending',next_attempt_at=clock_timestamp(),updated_at=clock_timestamp(),
 		completed_at=NULL,manual_retries=manual_retries+1,max_attempts=attempt_count+1
-		FROM publisher_subscriptions s,publications p WHERE x.workspace_id=$1 AND x.publisher_id=$2 AND x.id=$4 AND x.trigger='publish'
+		FROM reviewed WHERE x.id=reviewed.id`, ws, app, customer, id))
+}
+
+func (s *Store) AbandonPublisherHold(ctx context.Context, ws, app, customer, id string) (string, error) {
+	var attempt string
+	err := s.DB(ctx).QueryRow(ctx, `UPDATE deliveries x SET status='cancelled',completed_at=clock_timestamp(),
+		updated_at=clock_timestamp(),last_error_kind='abandoned',last_error='outcome remains unknown'
+		FROM publisher_subscriptions s WHERE x.workspace_id=$1 AND x.publisher_id=$2 AND x.id=$4 AND x.trigger='publish'
 		AND (s.workspace_id,s.publisher_id,s.id,s.customer_id)=(x.workspace_id,x.publisher_id,x.subscription_id,$3)
-		AND (p.workspace_id,p.publisher_id,p.id)=(x.workspace_id,x.publisher_id,x.publication_id)
-		AND s.enabled AND s.revoked_at IS NULL AND s.deduplicates AND x.status='dead' AND x.deadline_at>clock_timestamp() AND x.manual_retries<2
-		AND p.payload_ciphertext IS NOT NULL`, ws, app, customer, id))
+		AND x.status='held' AND NOT EXISTS(SELECT FROM delivery_attempts a WHERE a.delivery_id=x.id AND a.lease_expires_at>clock_timestamp())
+		RETURNING coalesce((SELECT id::text FROM delivery_attempts a WHERE a.delivery_id=x.id
+			AND a.transmission_reserved_at IS NOT NULL ORDER BY attempt DESC LIMIT 1),'')`, ws, app, customer, id).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return attempt, mapErr(err)
 }
 
 func (s *Store) PublisherKeys(ctx context.Context, ws, app, sub string) ([]api.PublisherKey, error) {

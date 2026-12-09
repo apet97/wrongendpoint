@@ -42,6 +42,7 @@ type PublisherDelivery struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 type SubscriberAnalytics struct {
+	NextCursor    string                  `json:"next_cursor,omitempty"`
 	Customer      PublisherCustomer       `json:"customer"`
 	Subscriptions []PublisherSubscription `json:"subscriptions"`
 	Deliveries    []PublisherDelivery     `json:"deliveries"`

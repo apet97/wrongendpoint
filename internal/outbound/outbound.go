@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"path"
@@ -36,7 +37,7 @@ type Policy struct {
 	SelfReturnEndpoint func(rawURL string) string
 	SelfReturnHost     func(host, scheme string) bool
 	SelfReturnPeers    []netip.Prefix
-	returnPublicPeer   bool
+	requireReturnPeers bool
 }
 
 const HeaderSelfReturn = "X-Wrongendpoint-Return-Envelope"
@@ -307,7 +308,7 @@ func (p *Policy) control(ctx context.Context, network, address string, _ syscall
 	if host, ok := ctx.Value(returnPeerKey{}).(string); ok {
 		ip := ap.Addr().Unmap().WithZone("")
 		literal, err := netip.ParseAddr(host)
-		if (err == nil && ip != literal.Unmap().WithZone("")) || (err != nil && !p.returnPublicPeer && !contains(p.SelfReturnPeers, ip)) {
+		if (err == nil && ip != literal.Unmap().WithZone("")) || ((err != nil || p.requireReturnPeers) && !contains(p.SelfReturnPeers, ip)) {
 			return &BlockedError{Reason: "the resolved peer is outside the local enrollment"}
 		}
 	}
@@ -403,6 +404,7 @@ type Request struct {
 	Timeout          time.Duration
 	MaxResponseBytes int
 	ReturnEnvelope   string
+	WriteFinished    func()
 }
 
 type Response struct {
@@ -522,6 +524,9 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	hreq.Header.Set("Accept-Encoding", "identity")
 
 	start := time.Now()
+	if req.WriteFinished != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { req.WriteFinished() }})
+	}
 	hreq = hreq.WithContext(withConnTrace(ctx, &remote))
 	resp, err := c.roundTrip(hreq)
 	if err != nil {
@@ -604,44 +609,88 @@ func AgentServicePolicy(raw string) (Policy, error) {
 	return p, nil
 }
 
-// AgentReturnPolicy permits the explicitly consented installation return
-// resource. TLS peer identity is required away from numeric loopback.
-func AgentReturnPolicy(raw string) (Policy, error) {
+// AgentReturnTarget validates the resource recorded in the local manifest.
+func AgentReturnTarget(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.RawPath != "" || strings.Contains(raw, "#") {
-		return Policy{}, &BlockedError{Reason: "invalid designated return URL"}
+		return nil, &BlockedError{Reason: "invalid designated return URL"}
 	}
 	ep, ok := strings.CutPrefix(u.Path, config.SelfReturnPath)
-	if !ok || !ids.Valid(ep) {
-		return Policy{}, &BlockedError{Reason: "invalid designated return endpoint"}
-	}
-	p := Policy{Origin: raw, RequireHTTPS: true}
 	ip, _ := netip.ParseAddr(u.Hostname())
-	if ip.IsLoopback() {
-		p.Mode, p.RequireHTTPS = "local", false
+	if !ok || !ids.Valid(ep) || u.Hostname() == "" || (u.Scheme != "https" && !(u.Scheme == "http" && ip.IsLoopback())) {
+		return nil, &BlockedError{Reason: "invalid designated return endpoint"}
 	}
-	if _, err := p.CheckURL(raw); err != nil {
+	return u, nil
+}
+
+// AgentReturnPolicy combines the locally consented resource, the operator's
+// grant-specific CIDRs and the standard dial and TLS checks.
+func AgentReturnPolicy(raw string, peers []string) (Policy, error) {
+	u, err := AgentReturnTarget(raw)
+	if err != nil {
 		return Policy{}, err
 	}
+	if len(peers) == 0 || len(peers) > 128 {
+		return Policy{}, &BlockedError{Reason: "missing or oversized return peer policy"}
+	}
+	p := Policy{Origin: raw, RequireHTTPS: u.Scheme == "https", requireReturnPeers: true, DenyCIDRs: metadataPrefixes}
+	for _, text := range peers {
+		prefix, err := netip.ParsePrefix(text)
+		if err != nil || prefix.Bits() == 0 {
+			return Policy{}, &BlockedError{Reason: "invalid return peer policy"}
+		}
+		p.SelfReturnPeers = append(p.SelfReturnPeers, prefix.Masked())
+	}
+	p.AllowCIDRs = p.SelfReturnPeers
 	p.SelfReturnEndpoint = func(candidate string) string {
 		if candidate == raw {
-			return ep
+			return strings.TrimPrefix(u.Path, config.SelfReturnPath)
 		}
 		return ""
 	}
 	p.SelfReturnHost = func(host, scheme string) bool { return strings.EqualFold(host, u.Host) && scheme == u.Scheme }
-	// The normal public egress policy guards DNS results for HTTPS hosts.
-	// A numeric address is additionally checked against the dialed peer.
-	p.returnPublicPeer = true
-	return p, nil
+	_, err = p.CheckURL(raw)
+	return p, err
 }
 
-// AgentHeaderAllowed admits end-to-end projected fields only. Agents repeat
-// this check before dispatching a grant received over their control channel.
-func AgentHeaderAllowed(name, value string) bool {
+func agentApplicationHeader(name string) bool {
 	canon := http.CanonicalHeaderKey(name)
-	return rules.ValidHeaderName(name) && rules.ValidHeaderValue(value) && !IsHopHeader(canon) &&
-		!strings.HasPrefix(canon, "X-Wrongendpoint-") && canon != "Accept-Encoding" && canon != "Cookie" &&
-		canon != "Authorization" && !redact.IsSensitiveHeader(canon) && value != redact.Mask &&
-		!ids.ContainsControlCredential(value)
+	if !rules.ValidHeaderName(name) || IsHopHeader(canon) || redact.IsSensitiveHeader(canon) {
+		return false
+	}
+	for _, prefix := range []string{"X-Wrongendpoint-", "X-Forwarded-", "X-Original-", "X-Rewrite-", "X-Real-", "X-Remote-", "X-Authenticated-", "X-Auth-", "X-Proxy-", "Proxy-", "X-Envoy-", "Cf-", "X-Forward-", "X-Amzn-", "True-Client-"} {
+		if strings.HasPrefix(canon, prefix) {
+			return false
+		}
+	}
+	switch canon {
+	case "Forwarded", "Via", "Authorization", "Cookie", "Cookie2", "Host", "Content-Length", "Accept-Encoding", "User-Agent", "Referer", "Origin",
+		"Remote-User", "X-Http-Method-Override", "X-Http-Method", "X-Method-Override", "X-Original-Method", "X-Host", "X-Url-Scheme", "X-Cluster-Client-Ip", "X-Client-Ip", "X-Client-Cert", "X-User", "X-User-Id", "X-Request-Uri", "X-Accel-Redirect", "X-Forwarded":
+		return false
+	}
+	return true
+}
+
+// AgentConsentHeaders gives the server and local manifest the same canonical
+// representation. Reserved transport and trust headers cannot be consented.
+func AgentConsentHeaders(names []string) ([]string, error) {
+	if len(names) > 32 {
+		return nil, &BlockedError{Reason: "too many consented application headers"}
+	}
+	result := make([]string, 0, len(names))
+	for _, name := range names {
+		name = http.CanonicalHeaderKey(strings.TrimSpace(name))
+		if !agentApplicationHeader(name) || name == "Content-Type" {
+			return nil, &BlockedError{Reason: "this header cannot be consented"}
+		}
+		result = append(result, name)
+	}
+	slices.Sort(result)
+	return slices.Compact(result), nil
+}
+
+func AgentHeaderAllowed(name, value string, consent []string) bool {
+	canon := http.CanonicalHeaderKey(name)
+	return agentApplicationHeader(canon) && (canon == "Content-Type" || slices.Contains(consent, canon)) &&
+		rules.ValidHeaderValue(value) && value != redact.Mask && !ids.ContainsControlCredential(value)
 }
