@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -9,9 +10,86 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
+
+func TestDirectedReservationIsolatesRootBudgetWait(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	ep, url := f.endpoint(nil)
+	dest := f.destination("independent roots", newSink(t).URL, nil)
+	f.route(ep, []string{dest}, nil)
+	_, blockedEvent := send(t, url, "blocked root", nil)
+	_, otherEvent := send(t, url, "unrelated root", nil)
+	st := f.env.App.Store
+	const worker = "independent-roots"
+	ctx := t.Context()
+	claims, err := st.ClaimForDestination(ctx, dest, worker, 2, time.Minute)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("claim: %v, %d", err, len(claims))
+	}
+	blocked, other := 0, 1
+	if claims[blocked].EventID != blockedEvent {
+		blocked, other = other, blocked
+	}
+	if claims[blocked].EventID != blockedEvent || claims[other].EventID != otherEvent {
+		t.Fatal("claims did not match the two independent captures")
+	}
+	gate, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.WithoutCancel(ctx))
+	if _, err := gate.Exec(ctx, `INSERT INTO execution_roots(workspace_id,root_event_id,transmissions,allowance)
+		VALUES ($1,$2,1,64)`, f.c.Workspace, blockedEvent); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(ctx context.Context, i int) error {
+		ok, err := st.ReserveDeliveryTransmission(ctx, &claims[i], worker, false)
+		if err == nil && !ok {
+			return errors.New("valid reservation was denied")
+		}
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- reserve(ctx, blocked) }()
+	testutil.Eventually(t, 5*time.Second, "first reservation waiting on its root", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND $1::int=ANY(pg_blocking_pids(pid)) AND query LIKE 'INSERT INTO execution_roots%'`, gate.Conn().PgConn().PID()) == 1
+	})
+	otherCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := reserve(otherCtx, other); err != nil {
+		t.Fatalf("an unrelated root could not reserve during the wait: %v", err)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, `SELECT count(transmission_reserved_at) FROM delivery_attempts`) != 2 ||
+		countRows(f, `SELECT coalesce(sum(transmissions),0)::int FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace) != 2 {
+		t.Fatal("each reservation must commit exactly one workspace charge and attempt marker")
+	}
+	// Pin the charged window across a wall-clock minute rollover.
+	sqlExec(f, `UPDATE workspaces SET outbound_per_minute=2 WHERE id=$1`, f.c.Workspace)
+	sqlExec(f, `UPDATE workspace_transmission_budget SET minute=minute+interval '1 minute' WHERE workspace_id=$1`, f.c.Workspace)
+	_, deniedEvent := send(t, url, "over budget", nil)
+	denied, err := st.ClaimForDestination(ctx, dest, worker, 1, time.Minute)
+	if err != nil || len(denied) != 1 || denied[0].EventID != deniedEvent {
+		t.Fatalf("over-budget claim: %v, %d", err, len(denied))
+	}
+	if ok, err := st.ReserveDeliveryTransmission(ctx, &denied[0], worker, false); ok || !errors.Is(err, store.ErrTransmissionBudget) {
+		t.Fatalf("over-budget reservation: %t, %v", ok, err)
+	}
+	if countRows(f, `SELECT count(*) FROM execution_roots WHERE root_event_id=$1`, deniedEvent) != 0 ||
+		countRows(f, `SELECT count(transmission_reserved_at) FROM delivery_attempts WHERE id=$1`, denied[0].AttemptID) != 0 ||
+		countRows(f, `SELECT transmissions FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace) != 2 {
+		t.Fatal("workspace denial left a committed root charge or attempt marker")
+	}
+}
 
 func TestLegacyEffectPhysicalSend(t *testing.T) {
 	f := newFixture(t, testutil.Options{})

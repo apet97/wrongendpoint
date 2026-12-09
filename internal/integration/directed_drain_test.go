@@ -28,6 +28,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	pgfixture "github.com/apet97/wrongendpoint/internal/testutil/fixture"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Honor reserved ports when supplied. Ordinary integration runs get a
@@ -487,6 +488,7 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	}
 	t.Logf("directed_history_after_workers_stopped %s", data)
 	if end == nil || !receiverOK || *end != (directedCounts{Succeeded: backlog}) || cutoff != *end || elapsed > directedDrainDeadline {
+		diagnoseDirectedAttempts(t, pool)
 		t.Fatal("directed drain missed its deadline or receiver invariants")
 	}
 
@@ -521,4 +523,27 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	if rows.Err() != nil || len(seen) != 0 {
 		t.Fatal("unreconciled directed drain history")
 	}
+}
+
+// Report aggregate attempt evidence after workers stop. A retry can reach
+// the receiver for the first time after an earlier claim expired or its
+// transmission failed. Keep these cases separate without exposing payloads.
+func diagnoseDirectedAttempts(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var counts [5]int64
+	err := pool.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE status='lost' AND transmission_reserved_at IS NULL),
+		count(*) FILTER (WHERE status='lost' AND transmission_reserved_at IS NOT NULL),
+		count(*) FILTER (WHERE status='failed' AND transmission_reserved_at IS NULL),
+		count(*) FILTER (WHERE status='failed' AND transmission_reserved_at IS NOT NULL),
+		count(*) FILTER (WHERE status='succeeded' AND attempt>1)
+		FROM delivery_attempts`).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4])
+	if err != nil {
+		t.Log("directed attempt counts unavailable")
+		return
+	}
+	t.Logf("directed_attempt_counts lost_unreserved=%d lost_reserved=%d failed_unreserved=%d failed_reserved=%d later_success=%d",
+		counts[0], counts[1], counts[2], counts[3], counts[4])
 }

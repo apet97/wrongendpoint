@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/redact"
@@ -544,13 +545,7 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		if err != nil {
 			return err
 		}
-		if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID); err != nil {
-			return err
-		}
 		if err := chargeExecutionRoot(ctx, tx, c); err != nil {
-			return err
-		}
-		if err := chargeExecutionApproval(ctx, tx, c, approval); err != nil {
 			return err
 		}
 		if self != nil {
@@ -563,20 +558,43 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 				return err
 			}
 		}
-		// Budget locks can outlast the dispatch window. Recheck after all
-		// potential waits so the transaction rolls back every charge together.
+		const stamp = `UPDATE delivery_attempts
+			SET transmission_reserved_at=clock_timestamp(), transmission_revision=$3, transmission_protected=$4
+			WHERE id=$1 AND lease_expires_at>clock_timestamp()+$2::interval`
+		checkStamp := func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() != 1 {
+				return rejected
+			}
+			return nil
+		}
+		stampArgs := []any{c.AttemptID, window, c.Dest.DispatchVersion, protected}
+		// Take the workspace-wide counter after the independent root lock.
+		// Where there is no additional authority to check after the wait,
+		// batch the final writes to shorten the shared counter hold.
+		if c.Trigger != "synchronous" && approval == nil {
+			batch := &pgx.Batch{}
+			batch.Queue(chargeWorkspaceTransmissionSQL, c.WorkspaceID).Exec(checkWorkspaceTransmissionCharge)
+			batch.Queue(stamp, stampArgs...).Exec(checkStamp)
+			return tx.SendBatch(ctx, batch).Close()
+		}
+		if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID); err != nil {
+			return err
+		}
+		if err := chargeExecutionApproval(ctx, tx, c, approval); err != nil {
+			return err
+		}
+		// A synchronous actor's authority or result evidence can expire
+		// during the workspace budget wait.
 		if c.Trigger == "synchronous" {
 			if err := synchronousActorCurrent(ctx, tx, c); err != nil {
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts
-			SET transmission_reserved_at=clock_timestamp(), transmission_revision=$3, transmission_protected=$4
-			WHERE id=$1 AND lease_expires_at>clock_timestamp()+$2::interval`, c.AttemptID, window, c.Dest.DispatchVersion, protected)
-		if err == nil && tag.RowsAffected() != 1 {
-			return rejected
+		tag, err := tx.Exec(ctx, stamp, stampArgs...)
+		if err != nil {
+			return err
 		}
-		return err
+		return checkStamp(tag)
 	})
 	if errors.Is(err, rejected) {
 		return false, nil
