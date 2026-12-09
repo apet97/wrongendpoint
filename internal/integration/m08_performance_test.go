@@ -4,6 +4,8 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -80,6 +82,11 @@ func TestPerformanceProfileRevisionsHonorStages(t *testing.T) {
 		}
 		if len(seen) != 4+steady*2 || bins[0] > 2 || bins[1] < 2 || bins[2] < steady-1 || bins[2] > steady+1 ||
 			bins[3] < steady-1 || bins[3] > steady+1 || bins[2]+bins[3] < 2*steady-1 {
+			for _, sample := range run.Samples {
+				if sample.Outcome != "succeeded" {
+					t.Logf("unfulfilled opportunity: %+v", sample)
+				}
+			}
 			t.Fatalf("fixture arrivals by 1s bin %v, expected ramp then %d/s, run counts %+v", bins, steady, run.Counts)
 		}
 		n := len(seen)
@@ -207,34 +214,48 @@ func TestPerformanceWireBudgetDoesNotRepeatUnsafeSend(t *testing.T) {
 
 func TestPerformancePercentilePopulationAndTailThreshold(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
-	var visits atomic.Int32
-	var slow atomic.Bool
-	d, _ := verifiedFixtureReceiver(t, f, "/percentiles", map[string]any{"timeout_ms": 300, "max_concurrency": 10}, func(w http.ResponseWriter, _ *http.Request) {
-		n := visits.Add(1)
-		switch n {
-		case 2:
-			w.WriteHeader(503)
-			return
-		case 3:
-			w.WriteHeader(422)
-			return
-		case 4:
-			time.Sleep(450 * time.Millisecond)
-			w.WriteHeader(204)
+	var firstCohort, slow atomic.Bool
+	var retryReplies atomic.Int32
+	firstCohort.Store(true)
+	d, _ := verifiedFixtureReceiver(t, f, "/percentiles", map[string]any{"timeout_ms": 300, "max_concurrency": 10}, func(w http.ResponseWriter, r *http.Request) {
+		identity := r.Header.Get("X-Wrongendpoint-Performance-Request-Id")
+		ordinal, err := strconv.Atoi(identity[strings.LastIndexByte(identity, ':')+1:])
+		if err != nil || ordinal < 1 || ordinal > 24 {
+			t.Error("receiver saw an invalid logical sample identity")
+			w.WriteHeader(400)
 			return
 		}
+		if firstCohort.Load() {
+			switch ordinal {
+			case 2:
+				if retryReplies.Add(1) == 1 {
+					w.WriteHeader(503)
+					return
+				}
+			case 3:
+				w.WriteHeader(422)
+				return
+			case 4:
+				time.Sleep(450 * time.Millisecond)
+				w.WriteHeader(204)
+				return
+			}
+		}
 		delay := 12 * time.Millisecond
-		if slow.Load() && n%12 == 0 {
+		if slow.Load() && ordinal%12 == 0 {
 			delay = 180 * time.Millisecond
 		}
 		time.Sleep(delay)
 		w.WriteHeader(204)
 	})
 	grantPerformance(f, d, "GET", 24, 8)
-	in := performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 12, Seconds: 2, Concurrency: 6})
+	// Keep all 24 measured requests, with capacity for the retry and the
+	// slow cohort. The stage timing tests exercise admission at higher rates.
+	in := performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 6, Seconds: 4, Concurrency: 6})
 	in.Retry503, in.P99LimitMs = true, 110
 	profile := profileFrom(f, in)
 	base := settledPerformance(f, startPerformance(f, profile, ids.New()), 6*time.Second)
+	firstCohort.Store(false)
 	// This run contains a deliberate retry with a 150ms backoff, so the
 	// threshold must fail even before the separate shifted-tail cohort.
 	if base.Verdict != "fail" || base.Counts.PhysicalSends != 25 || base.All.Count != 24 || base.Success.Count != 22 {
@@ -353,5 +374,174 @@ func TestPerformancePercentilePopulationEmptyOnUnsettledResult(t *testing.T) {
 	checkPercentileSamples(t, row)
 	if row.Verdict != "incomplete" || row.Counts.Started != 1 || row.Counts.Unknown != 1 || row.Counts.Terminal != 0 || row.All.Count != 0 || visits.Load() != 1 {
 		t.Fatalf("an unavailable result passed or was repeated: %+v", row.Counts)
+	}
+}
+
+func TestPerformanceWireBudgetRetainsTimedOutLoadSlotAcrossRuns(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	var inFlight, peak, visits atomic.Int32
+	d, _ := verifiedFixtureReceiver(t, f, "/retained-load-slot", map[string]any{"timeout_ms": 120, "max_concurrency": 8}, func(w http.ResponseWriter, _ *http.Request) {
+		n := inFlight.Add(1)
+		for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
+		}
+		defer inFlight.Add(-1)
+		visits.Add(1)
+		// Ignore cancellation to observe the receiver's actual concurrency.
+		time.Sleep(2400 * time.Millisecond)
+		w.WriteHeader(204)
+	})
+	grantPerformance(f, d, "POST", 4, 1)
+	profile := profileFrom(f, performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 4, Seconds: 1, Concurrency: 1}))
+	a := settledPerformance(f, startPerformance(f, profile, ids.New()), 5*time.Second)
+	if a.Counts.Started != 1 || a.Samples[0].Outcome != "timeout" || inFlight.Load() != 1 {
+		t.Fatalf("first run did not retain a timed-out receiver: %+v", a.Counts)
+	}
+	b := settledPerformance(f, startPerformance(f, profile, ids.New()), 5*time.Second)
+	if visits.Load() != 1 || peak.Load() != 1 || b.Counts.Permits != 0 || b.Counts.PhysicalSends != 0 {
+		t.Fatalf("second run exceeded grant concurrency: visits %d, peak %d, counts %+v", visits.Load(), peak.Load(), b.Counts)
+	}
+}
+
+func TestPerformanceWireBudgetPacesAfterCompetingProducer(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	occupied, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var visits []time.Time
+	d, _ := verifiedFixtureReceiver(t, f, "/paced-load", map[string]any{"timeout_ms": 1200, "max_concurrency": 1}, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Wrongendpoint-Performance-Request-Id") == "" {
+			close(occupied)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		} else {
+			mu.Lock()
+			visits = append(visits, time.Now())
+			mu.Unlock()
+		}
+		w.WriteHeader(204)
+	})
+	grantPerformance(f, d, "POST", 6, 1)
+	p := profileFrom(f, performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 6, Seconds: 2, Concurrency: 1}))
+	proxy := createProxy(f, api.ProxySettings{DestinationID: d})
+	header := proxyHeaders(proxyToken(f, "proxy:forward"), ids.New())
+	relay := make(chan int, 1)
+	go func() {
+		response, _ := raw(t, "POST", proxy.Str("url"), nil, header)
+		relay <- response.StatusCode
+	}()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	select {
+	case <-occupied:
+	case <-time.After(3 * time.Second):
+		t.Fatal("competing producer never occupied the destination")
+	}
+	id := startPerformance(f, p, ids.New())
+	var pending api.PerformanceRun
+	f.c.Get("/performance/runs/" + id).Want(200).JSON(&pending)
+	// Accumulate at least two due opportunities behind the configured
+	// destination cap without waiting past the 500 ms first-send deadline.
+	time.Sleep(time.Until(pending.StartsAt.Add(350 * time.Millisecond)))
+	close(release)
+	// Forward-only callers receive the proxy receipt, not the raw response.
+	if status := <-relay; status != 202 {
+		t.Fatal(status)
+	}
+	run := settledPerformance(f, id, 5*time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(visits) < 7 || run.Counts.PhysicalSends != len(visits) {
+		t.Fatalf("insufficient independent receiver observations: %d, %+v", len(visits), run.Counts)
+	}
+	// The grant allows two immediate sends and replenishes at 6/s.
+	// Check every receiver window, allowing 30 ms for local arrival jitter.
+	for i, first := range visits {
+		for j := i + 2; j < len(visits); j++ {
+			delta := visits[j].Sub(first)
+			if n, allowance := j-i+1, 2+int((delta+30*time.Millisecond)*6/time.Second); n > allowance {
+				t.Fatalf("dispatch burst after competing traffic: %d arrivals in %s, grant allows %d", n, delta, allowance)
+			}
+		}
+	}
+}
+
+func TestPerformanceProfilePinsTimeoutAcrossDestinationEdit(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	var visits atomic.Int32
+	d, _ := verifiedFixtureReceiver(t, f, "/pinned-timeout", map[string]any{"timeout_ms": 800}, func(w http.ResponseWriter, _ *http.Request) {
+		visits.Add(1)
+		w.WriteHeader(204)
+	})
+	grantPerformance(f, d, "POST", 4, 2)
+	p := profileFrom(f, performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 2, Seconds: 2, Concurrency: 1}))
+	aID := startPerformance(f, p, ids.New())
+	testutil.Eventually(t, 3*time.Second, "first request reaches the receiver", func() bool { return visits.Load() == 1 })
+	f.c.Patch("/destinations/"+d, map[string]int{"timeout_ms": 1300}).Want(200)
+	a := settledPerformance(f, aID, 5*time.Second)
+	if a.Profile.DestinationTimeoutMs != 800 || visits.Load() != 1 || a.Counts.Started != 1 {
+		t.Fatalf("a destination edit changed the active workload: %+v, visits %d", a, visits.Load())
+	}
+	b := settledPerformance(f, startPerformance(f, p, ids.New()), 5*time.Second)
+	if a.Profile.Revision != b.Profile.Revision || a.Profile.DestinationRevision != b.Profile.DestinationRevision ||
+		b.Profile.DestinationTimeoutMs != 1300 || b.Counts.Started != 4 {
+		t.Fatalf("the new run did not resolve the updated timeout: %+v", b)
+	}
+	if got := f.c.Get("/performance/runs/" + b.ID + "/comparison?baseline=" + aID).Want(200).Str("verdict"); got != "different_workloads" {
+		t.Fatal(got)
+	}
+}
+
+func TestPerformancePercentilePopulationExcludesDispatchGateWait(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	arrival := make(chan time.Time, 1)
+	d, _ := verifiedFixtureReceiver(t, f, "/latency-boundary", map[string]any{"timeout_ms": 1000}, func(w http.ResponseWriter, _ *http.Request) {
+		arrival <- time.Now()
+		time.Sleep(25 * time.Millisecond)
+		w.WriteHeader(204)
+	})
+	grantPerformance(f, d, "POST", 2, 1)
+	input := performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 1, Seconds: 1, Concurrency: 1})
+	input.P99LimitMs = 140
+	p := profileFrom(f, input)
+	db := f.env.App.Store.Pool
+	conn, err := db.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	_, err = conn.Exec(t.Context(), `SELECT pg_advisory_lock(990668)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(t.Context(), `SELECT pg_advisory_unlock(990668)`)
+	sqlExec(f, `CREATE FUNCTION fixture_hold_performance_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_advisory_xact_lock(990668); RETURN NEW; END $$`)
+	sqlExec(f, `CREATE TRIGGER fixture_hold_performance_gate BEFORE UPDATE OF dispatches ON performance_samples
+		FOR EACH ROW EXECUTE FUNCTION fixture_hold_performance_gate()`)
+	runID := startPerformance(f, p, ids.New())
+	testutil.Eventually(t, 3*time.Second, "dispatch gate waits on PostgreSQL", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=990668 AND NOT granted`) == 1
+	})
+	time.Sleep(175 * time.Millisecond)
+	releasedAt := time.Now()
+	if _, err := conn.Exec(t.Context(), `SELECT pg_advisory_unlock(990668)`); err != nil {
+		t.Fatal(err)
+	}
+	run := settledPerformance(f, runID, 5*time.Second)
+	row := run.Samples[0]
+	select {
+	case at := <-arrival:
+		if row.StartedAt == nil || row.StartedAt.Before(releasedAt) || at.Sub(*row.StartedAt) < 0 || at.Sub(*row.StartedAt) > 100*time.Millisecond ||
+			row.QueueUs == nil || *row.QueueUs < 175_000 || row.DurationUs == nil || *row.DurationUs < 20_000 || *row.DurationUs >= 140_000 || run.Verdict != "pass" {
+			t.Fatalf("the durable gate wait was measured as receiver time: %+v (verdict %s)", row, run.Verdict)
+		}
+	default:
+		t.Fatalf("the receiver saw no request: %+v", row)
 	}
 }

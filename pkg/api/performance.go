@@ -35,11 +35,12 @@ type PerformanceProfileInput struct {
 
 type PerformanceProfile struct {
 	PerformanceProfileInput
-	ID                  string `json:"id" format:"uuid"`
-	Revision            int64  `json:"revision"`
-	DestinationRevision int64  `json:"destination_revision"`
-	GrantRevision       int64  `json:"grant_revision"`
-	Method              string `json:"method"`
+	ID                   string `json:"id" format:"uuid"`
+	Revision             int64  `json:"revision"`
+	DestinationRevision  int64  `json:"destination_revision"`
+	GrantRevision        int64  `json:"grant_revision"`
+	Method               string `json:"method"`
+	DestinationTimeoutMs int    `json:"destination_timeout_ms,omitempty"`
 }
 
 type PerformanceSample struct {

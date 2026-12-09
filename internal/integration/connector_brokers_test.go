@@ -256,6 +256,15 @@ func amqpAction(t *testing.T, workflow bool) {
 	f.assertReceipt(lost, f.invoke(lost, "ack-lost", in), "held")
 	f.invoke(lost, "ack-lost", in).Want(200)
 	consume()
+	// Reconcile the three reserved attempts and keep them in one controlled
+	// fixture bucket so a wall-clock minute rollover cannot reset the test.
+	if n := countRows(f.fixture, `SELECT count(*) FROM delivery_attempts
+		WHERE workspace_id=$1 AND transmission_reserved_at IS NOT NULL`, f.c.Workspace); n != 3 {
+		t.Fatalf("expected three charged AMQP transmissions, got %d", n)
+	}
+	sqlExec(f.fixture, `UPDATE workspace_transmission_budget
+		SET minute=date_trunc('minute', clock_timestamp())+interval '1 minute', transmissions=3
+		WHERE workspace_id=$1`, f.c.Workspace)
 	sqlExec(f.fixture, `UPDATE workspaces SET outbound_per_minute=3 WHERE id=$1`, f.c.Workspace)
 	f.invoke(lost, "over-budget", in).Want(429)
 	if _, ok, err := ch.Get("inspection", true); err != nil || ok || dials.Load() != 1 {

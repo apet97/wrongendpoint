@@ -2737,6 +2737,7 @@ components:
             idempotency_in_progress: Retry the same request after Retry-After.
             idempotency_key_reused: Use a new key for a different request.
             idempotency_response_unavailable: Inspect the original operation before starting another one.
+            incomplete_recording: Select a complete upstream recording without receiver credentials.
             insufficient_role: Ask an owner for a role that permits this operation.
             insufficient_scope: Use a token with the required scope.
             internal_error: Give the request ID to the operator.
@@ -2776,6 +2777,7 @@ components:
             tunnel_session_active: Use explicit takeover to replace the active session.
             unauthorized: Sign in or supply a valid bearer token.
             unavailable: Retry later with backoff.
+            unrepresentable_recording: Select a recording whose fields can be safely reproduced as a mock.
             unsupported_media_type: Send a documented Content-Type.
             validation_failed: Correct the fields listed in the problem details.
             verification_budget_exhausted: Wait five minutes before requesting another verification probe.
@@ -2814,6 +2816,7 @@ components:
             - idempotency_in_progress
             - idempotency_key_reused
             - idempotency_response_unavailable
+            - incomplete_recording
             - insufficient_role
             - insufficient_scope
             - internal_error
@@ -2853,6 +2856,7 @@ components:
             - tunnel_session_active
             - unauthorized
             - unavailable
+            - unrepresentable_recording
             - unsupported_media_type
             - validation_failed
             - verification_budget_exhausted
@@ -5522,6 +5526,9 @@ components:
           format: uuid
           type: string
         destination_revision:
+          format: int64
+          type: integer
+        destination_timeout_ms:
           format: int64
           type: integer
         environment_id:

@@ -16,6 +16,7 @@ type ReceiverResult struct {
 	SendError      error
 	Operation      *api.ReceiverOperation
 	Dispatched     bool
+	StartedAt      time.Time
 	ObservedAt     time.Time
 	RequestWritten bool
 }
@@ -38,14 +39,22 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, store.ErrDestinationCapacity) || attempt == 4 {
+		var paced *store.PerformancePaced
+		pause := 25 * time.Millisecond
+		switch {
+		case errors.As(err, &paced):
+			pause = paced.Wait
+		case !errors.Is(err, store.ErrDestinationCapacity) || (start.Reserve == nil && attempt == 4):
 			return ReceiverResult{}, err
+		}
+		if !start.DispatchDeadline.IsZero() && !time.Now().Add(pause).Before(start.DispatchDeadline) {
+			return ReceiverResult{}, store.ErrPerformanceStopped
 		}
 		// Admission retries happen before any transmission is reserved.
 		select {
 		case <-ctx.Done():
 			return ReceiverResult{}, ctx.Err()
-		case <-time.After(25 * time.Millisecond):
+		case <-time.After(pause):
 		}
 	}
 	if claim == nil {
@@ -59,24 +68,47 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 	if start.Scope == "performance:load" {
 		req.RequestWritten = func() { written.Store(true) }
 	}
-	started := time.Now()
+	sendBy := claim.SendBy
+	if !start.DispatchDeadline.IsZero() && start.DispatchDeadline.Before(sendBy) {
+		sendBy = start.DispatchDeadline
+	}
+	var started time.Time
 	var gateErr error
 	if start.BeforeSend != nil {
-		gateErr = start.BeforeSend(ctx, operation.ID, started)
+		for {
+			gateErr = start.BeforeSend(ctx, operation.ID)
+			var paced *store.PerformancePaced
+			if !errors.As(gateErr, &paced) {
+				break
+			}
+			if !time.Now().Add(paced.Wait).Before(sendBy) {
+				gateErr = store.ErrPerformanceStopped
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(paced.Wait):
+			}
+			if ctx.Err() != nil {
+				gateErr = ctx.Err()
+				break
+			}
+		}
 	}
 	var resp *outbound.Response
 	var sendErr error
 	if gateErr != nil {
 		sendErr = &outbound.Error{Kind: outbound.KindBlocked, Err: gateErr}
-	} else if !time.Now().Before(claim.SendBy) {
+	} else if !time.Now().Before(sendBy) {
 		sendErr = &outbound.Error{Kind: outbound.KindBlocked, Err: errors.New("the dispatch lease no longer covers the request")}
 	} else {
 		wireCtx, cancel := context.WithDeadline(ctx, claim.SendBy.Add(req.Timeout))
+		started = time.Now()
 		resp, sendErr = client.Do(wireCtx, *req)
 		cancel()
 	}
 	observedAt := time.Now()
-	observation := ReceiverResult{Response: resp, SendError: sendErr, Operation: operation, Dispatched: true, ObservedAt: observedAt, RequestWritten: resp != nil || written.Load()}
+	observation := ReceiverResult{Response: resp, SendError: sendErr, Operation: operation, Dispatched: true, StartedAt: started, ObservedAt: observedAt, RequestWritten: resp != nil || written.Load()}
 	outcome := receiverOutcome(resp, sendErr, protected)
 	if start.ProxyWire != nil || start.Scope == "performance:load" || start.Scope == "contracts:verify" {
 		// The exchange is the only owner of receiver status for proxy sends.
@@ -88,7 +120,9 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 		// shared concurrency charge through the existing attempt lease.
 		outcome.Status = "lost"
 	}
-	outcome.Duration = observedAt.Sub(started)
+	if !started.IsZero() {
+		outcome.Duration = observedAt.Sub(started)
+	}
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	complete := func(ctx context.Context) error {
@@ -111,7 +145,9 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 		err = complete(settle)
 	}
 	if err != nil {
-		return ReceiverResult{Operation: operation}, nil
+		// Invocation and write confirmation are measured locally. The
+		// receiver outcome itself remains unavailable after a failed commit.
+		return ReceiverResult{Operation: operation, StartedAt: started, ObservedAt: observedAt, RequestWritten: observation.RequestWritten}, nil
 	}
 	operation.Status = "settled"
 	if outcome.NextStatus == "held" {

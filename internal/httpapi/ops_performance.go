@@ -346,7 +346,7 @@ func (s *Server) executePerformanceSample(workerCtx context.Context, w store.Per
 	}
 	profile := w.Profile
 	d, err := s.store.GetDestination(ctx, w.WorkspaceID, profile.DestinationID, true)
-	if err != nil || d.DispatchVersion != profile.DestinationRevision {
+	if err != nil || (d.DispatchVersion != profile.DestinationRevision || d.TimeoutMs != profile.DestinationTimeoutMs) {
 		save("refused", time.Time{})
 		return
 	}
@@ -363,18 +363,26 @@ func (s *Server) executePerformanceSample(workerCtx context.Context, w store.Per
 				Key: fmt.Sprintf("performance:%s:%d:%d", w.RunID, w.Ordinal, attempt), RequestHash: []byte(digest([]byte(profile.DestinationID)))},
 			ActorKind: actor.Kind, ActorID: actor.ID, SessionID: actor.Session, Scope: "performance:load",
 		}
-		start.Prepare = func(ctx context.Context, operation string) (context.Context, error) {
-			return ctx, s.store.ReservePerformanceSample(ctx, w, d, attempt, operation)
+		start.DispatchDeadline = w.DispatchBy
+		if attempt == 2 {
+			start.DispatchDeadline = w.DispatchBy.Add(store.PerformanceDispatchWindow)
 		}
-		start.BeforeSend = func(ctx context.Context, operation string, at time.Time) error {
-			if err := s.store.MarkPerformanceDispatch(ctx, w, operation, at); err != nil {
+		start.Prepare = func(ctx context.Context, operation string) (context.Context, error) {
+			return ctx, s.store.ReservePerformanceSample(ctx, w, attempt, operation)
+		}
+		start.Reserve = func(ctx context.Context) error {
+			return s.store.ChargePerformanceReservation(ctx, w)
+		}
+		start.BeforeSend = func(ctx context.Context, operation string) error {
+			if wait := time.Until(w.DueAt); wait > 0 {
+				return &store.PerformancePaced{Wait: wait}
+			}
+			err := s.store.MarkPerformanceDispatch(ctx, w, operation)
+			var paced *store.PerformancePaced
+			if err != nil && !errors.As(err, &paced) {
 				s.log.Debug("performance dispatch denied after reservation", "run_id", w.RunID, "sample", w.Ordinal, "error", err)
-				return err
 			}
-			if first.IsZero() {
-				first = at
-			}
-			return nil
+			return err
 		}
 		req := s.verificationRequest(u, profile.Method, nil)
 		req.MaxResponseBytes = 4096
@@ -384,9 +392,12 @@ func (s *Server) executePerformanceSample(workerCtx context.Context, w store.Per
 		result, err := delivery.SendPreparedDestination(ctx, s.store, s.outbound, start, d.ID, d.DispatchVersion, true, &req,
 			func(txCtx context.Context, result delivery.ReceiverResult) error {
 				reply, wireErr := result.Response, result.SendError
-				if result.RequestWritten {
-					if err := s.store.RecordPerformanceWrite(txCtx, w, result.Operation.ID); err != nil {
+				if !result.StartedAt.IsZero() {
+					if err := s.store.RecordPerformanceInvocation(txCtx, w, result.Operation.ID, result.StartedAt, result.RequestWritten); err != nil {
 						return err
+					}
+					if first.IsZero() {
+						first = result.StartedAt
 					}
 				}
 				settle := func(outcome string) error { return finish(txCtx, outcome, first, result.ObservedAt) }
@@ -417,6 +428,7 @@ func (s *Server) executePerformanceSample(workerCtx context.Context, w store.Per
 				}
 			})
 		if err != nil {
+			s.log.Debug("performance reservation refused", "run_id", w.RunID, "sample", w.Ordinal, "error", err)
 			outcome := "refused"
 			if !first.IsZero() {
 				outcome = "failed"
@@ -430,7 +442,23 @@ func (s *Server) executePerformanceSample(workerCtx context.Context, w store.Per
 		if !result.Dispatched {
 			// A possibly accepted transmission has its own durable receipt.
 			// Recovery can close the sample but cannot authorize a repeat.
-			save("unknown", first)
+			if result.StartedAt.IsZero() {
+				save("unknown", first)
+				return
+			}
+			settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			if first.IsZero() {
+				first = result.StartedAt
+			}
+			if err := s.store.Atomic(settle, func(txCtx context.Context) error {
+				if err := s.store.RecordPerformanceInvocation(txCtx, w, result.Operation.ID, result.StartedAt, result.RequestWritten); err != nil {
+					return err
+				}
+				return finish(txCtx, "unknown", first, result.ObservedAt)
+			}); err != nil {
+				s.log.Warn("settle unknown performance sample", "run_id", w.RunID, "error", err)
+			}
 			return
 		}
 		if !retry {

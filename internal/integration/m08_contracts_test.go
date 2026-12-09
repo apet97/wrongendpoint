@@ -328,3 +328,127 @@ func TestRecordingToMockWithProvenance(t *testing.T) {
 		t.Fatal("lost conversion provenance")
 	}
 }
+
+func TestObservedDriftCaptureResponseRequiresAuditedReveal(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	id := importCustomer(t, f, customerDocument("POST", "/orders", 201, "application/json"))
+	for _, body := range []string{`{"ok":true}`, `{"ok":"private receiver state"}`} {
+		ep, target := f.endpoint(map[string]any{"response_status": 201, "response_body": body,
+			"response_headers": map[string]string{"Content-Type": "application/json"}})
+		bindCustomer(f, id, "capture", ep)
+		send(t, target+"/orders", `{"visible":true}`, nil)
+	}
+	rows := contractHistory(f, id, "capture", 4)
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.Direction == "response" {
+			seen[row.Finding.Outcome] = true
+		}
+	}
+	if !seen["violation"] || !seen["compatible"] {
+		t.Fatal(rows)
+	}
+	use := f.c.WithToken(proxyToken(f, "contracts:read", "events:read"))
+	var protected api.Page[api.ContractObservation]
+	path := "/contracts/" + id + "/observations?source=capture"
+	use.Get(path).Want(200).JSON(&protected)
+	for _, row := range protected.Items {
+		if row.Direction == "response" && (row.Finding.Operation != "" || row.Finding.Outcome != "indeterminate" ||
+			len(row.Finding.Issues) != 1 || row.Finding.Issues[0].Code != "protected") {
+			t.Fatal("response-derived predicates escaped the reveal grant", row)
+		}
+		if row.Direction == "request" && row.Finding.Outcome != "compatible" {
+			t.Fatal("visible request finding was lost", row)
+		}
+	}
+	reveal := f.c.WithToken(proxyToken(f, "contracts:read", "events:read", "events:reveal"))
+	reveal.Get(path).Want(200)
+	if n := countRows(f, `SELECT count(*) FROM audit_log WHERE action='customer_contract.capture_response_findings'`); n == 0 {
+		t.Fatal("reveal was not audited")
+	}
+	sqlExec(f, `ALTER TABLE audit_log ADD CONSTRAINT require_capture_finding_audit CHECK (action<>'customer_contract.capture_response_findings') NOT VALID`)
+	reveal.Get(path).Want(503)
+	use.Get(path).Want(200)
+}
+
+func TestObservationHandoffSkipsInvalidLegacyRevision(t *testing.T) {
+	f := newFixture(t, testutil.Options{HandlerOnly: true})
+	base := `{"openapi":"3.1.0","paths":{"/":{"post":{"responses":{"204":{}}}}}`
+	var numbers strings.Builder
+	for i := range 1200 {
+		if i > 0 {
+			numbers.WriteByte(',')
+		}
+		fmt.Fprintf(&numbers, "%q:%s", fmt.Sprintf("value%d", i), `{"type":"number","maximum":1e250}`)
+	}
+	document := base + `,"components":{"schemas":{"Bounded":{"type":"object","properties":{` + numbers.String() + `}}}}}`
+	ep, target := f.endpoint(map[string]any{"response_status": 204})
+	id := importCustomer(t, f, document)
+	retained := f.c.Get("/contracts/" + id).Want(200).Str("document")
+	if strings.Count(retained, "1e250") != 1200 || len(retained) >= 256<<10 {
+		t.Fatal("numeric semantics or compact representation changed on reload")
+	}
+	bindCustomer(f, id, "capture", ep)
+	_, poisoned := send(t, target, "", nil)
+	// Reproduce a revision retained by the previous JSONB storage format.
+	sqlExec(f, `UPDATE customer_contract_revisions SET document=document::jsonb::text WHERE contract_id=$1`, id)
+	f.c.Post("/contracts/"+id+"/approve", map[string]int{"revision": 1}).Want(422)
+
+	original := f.c.Workspace
+	f.c.Workspace = f.c.Post("/workspaces", map[string]string{"name": "Independent observation queue"}).Want(201).Str("id")
+	other := f.c.Workspace
+	ep, target = f.endpoint(map[string]any{"response_status": 204})
+	good := importCustomer(t, f, base+"}")
+	bindCustomer(f, good, "capture", ep)
+	_, accepted := send(t, target, "", nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go f.env.App.Server.RunContractObservations(ctx)
+	if row := findObservation(t, contractHistory(f, good, "capture", 2), accepted, "response"); row.Finding.Outcome != "compatible" {
+		t.Fatal(other, row)
+	}
+	f.c.Workspace = original
+	for _, row := range contractHistory(f, id, "capture", 2) {
+		if row.EvidenceID != poisoned || row.Finding.Outcome != "indeterminate" || row.Finding.Issues[0].Code != "invalid_revision" {
+			t.Fatal(row)
+		}
+	}
+}
+
+func TestRecordingToMockRefusesCredentialAndIncompleteExports(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	var mode atomic.Int32
+	d, _ := verifiedFixtureReceiver(t, f, "/orders", nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode.Load() {
+		case 0:
+			_, _ = io.WriteString(w, `{"items":[{"api\u004bey":"fixture-private-key"},{"password":"fixture-hidden-password"}]}`)
+		case 1:
+			_, _ = io.WriteString(w, `{"note":"Bea\u0072er this-is-sensitive-fixture-token"}`)
+		case 2:
+			_, _ = io.WriteString(w, `{"large":"`+strings.Repeat("a", 200_000)+`"}`)
+		}
+	})
+	route := createProxy(f, api.ProxySettings{DestinationID: d})
+	bearer := proxyToken(f, "proxy:forward")
+	mock := f.c.Post("/mocks", api.MockInput{Name: "Protected recording"}).Want(201)
+	input := map[string]any{"approved": true, "mock_id": mock.Str("id"), "name": "Refused fixture"}
+	for i, code := range []string{"unrepresentable_recording", "unrepresentable_recording", "incomplete_recording"} {
+		mode.Store(int32(i))
+		resp, _ := raw(t, "POST", route.Str("url"), []byte("{}"), proxyHeaders(bearer, ids.New()))
+		if id := proxyOperation(resp); id == "" {
+			t.Fatalf("missing recording receipt for %d: HTTP %d", i, resp.StatusCode)
+		} else if got := f.c.Post("/proxy/exchanges/"+id+"/mock-rule", input).Want(409).Code(); got != code {
+			t.Fatalf("recording %d: expected %q, got %q", i, code, got)
+		}
+	}
+	use := f.c.WithToken(proxyToken(f, "mocks:read"))
+	var rules []api.MockRule
+	use.Get("/mocks/" + mock.Str("id") + "/rules").Want(200).JSON(&rules)
+	if len(rules) != 0 {
+		t.Fatal("refused conversions created readable rules")
+	}
+	if response, _ := raw(t, "POST", mock.Str("url")+"/orders", nil, nil); response.StatusCode < 400 {
+		t.Fatal("the mock served a refused recording")
+	}
+}

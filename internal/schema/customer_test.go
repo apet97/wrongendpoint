@@ -167,3 +167,98 @@ func TestCustomerOpenAPIBreakingChangeClosedBodyDirection(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestCustomerOpenAPIBreakingChangeRouteAndParameterSelection(t *testing.T) {
+	parse := func(paths string) *CustomerContract {
+		t.Helper()
+		c, err := ParseCustomerContract([]byte(`{"openapi":"3.1.0","paths":{` + paths + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	base := `"/orders/{id}":{"get":{"responses":{"200":{"headers":{"X-Receipt":{"required":true,"schema":{"type":"string"}}}}}}}`
+	literal := `"/orders/special":{"get":{"parameters":[{"in":"header","name":"X-Required","required":true,"schema":{"type":"string"}}],"responses":{"202":{}}}}`
+	a := parse(base)
+	b := parse(base + "," + literal)
+	e := ContractExchange{Method: "GET", Path: "/orders/special", Status: 202}
+	if a.Validate(e, "request").Outcome != "compatible" || b.Validate(e, "request").Outcome != "violation" ||
+		a.Validate(e, "response").Outcome != "violation" || b.Validate(e, "response").Outcome != "compatible" {
+		t.Fatal("wire expectations do not demonstrate both directions")
+	}
+	if got := CompareCustomerContracts(a, b); got.Request != "breaking" || got.Response != "breaking" {
+		t.Fatal(got)
+	}
+	integerPath := strings.Replace(base, `"responses":`, `"parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"integer"}}],"responses":`, 1)
+	if got := CompareCustomerContracts(parse(integerPath), parse(integerPath+","+literal)); got.Request != "compatible" || got.Response != "breaking" {
+		t.Fatal("the prior template rejected this literal as a request", got)
+	}
+	if got := CompareCustomerContracts(a, parse(strings.ReplaceAll(base, "X-Receipt", "x-receipt"))); got.Request != "compatible" || got.Response != "compatible" {
+		t.Fatal(got)
+	}
+	ambiguous := base + `,"/{resource}/special":{"get":{"responses":{"200":{}}}}`
+	if got := CompareCustomerContracts(a, parse(ambiguous)); got.Request != "unknown" || got.Response != "unknown" {
+		t.Fatal(got)
+	}
+	optional := strings.Replace(base, `"responses":`, `"parameters":[{"in":"query","name":"limit","schema":{"type":"integer"}}],"responses":`, 1)
+	if got := CompareCustomerContracts(a, parse(optional)); got.Request != "breaking" || got.Response != "compatible" {
+		t.Fatal(got)
+	}
+	optional = strings.Replace(optional, `"in":"query"`, `"in":"query","style":"deepObject"`, 1)
+	if got := CompareCustomerContracts(a, parse(optional)); got.Request != "unknown" || got.Response != "compatible" {
+		t.Fatal(got)
+	}
+}
+
+func TestCustomerOpenAPIExchangeBoundsViolationLocation(t *testing.T) {
+	name := strings.Repeat("a", 800)
+	raw := `{"openapi":"3.1.0","paths":{"/":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"` + name + `":{"type":"number"}}}}}},"responses":{"200":{}}}}}}`
+	c, err := ParseCustomerContract([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := ContractExchange{Method: "POST", Path: "/", RequestHeaders: http.Header{"Content-Type": {"application/json"}}, RequestBody: []byte(`{"` + name + `":"invalid"}`)}
+	f := c.Validate(e, "request")
+	if f.Outcome != "violation" || len(f.Issues) != 1 || f.Issues[0].Location != "schema" || f.Issues[0].Code != "schema_type" {
+		t.Fatal(f)
+	}
+}
+
+func TestCustomerOpenAPIExchangeBoundsExactNumbers(t *testing.T) {
+	form := `{"openapi":"3.1.0","paths":{"/":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"number","maximum":LIMIT}}}},"responses":{"200":{}}}}}}`
+	for _, number := range []string{"1e-1000000", "1e1000000"} {
+		if _, err := ParseCustomerContract([]byte(strings.ReplaceAll(form, "LIMIT", number))); err == nil {
+			t.Fatal("oversized exact exponent was accepted", number)
+		}
+	}
+	c, err := ParseCustomerContract([]byte(strings.ReplaceAll(form, "LIMIT", "1e250")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := ContractExchange{Method: "POST", Path: "/", RequestHeaders: http.Header{"Content-Type": {"application/json"}}}
+	for body, outcome := range map[string]string{"1e250": "compatible", "1e251": "violation", "1e-1000000": "indeterminate"} {
+		e.RequestBody = []byte(body)
+		if finding := c.Validate(e, "request"); finding.Outcome != outcome {
+			t.Fatal(body, finding)
+		}
+	}
+}
+
+func TestCustomerOpenAPIBreakingChangeComparesExactNumericEnumValues(t *testing.T) {
+	parse := func(number string) *CustomerContract {
+		t.Helper()
+		raw := `{"openapi":"3.1.0","paths":{"/":{"post":{"responses":{"200":{"content":{"application/json":{"schema":{"enum":[{"count":NUMBER}]}}}}}}}}}`
+		c, err := ParseCustomerContract([]byte(strings.ReplaceAll(raw, "NUMBER", number)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	baseline := parse("1.0")
+	if got := CompareCustomerContracts(baseline, parse("1e0")); got.Response != "compatible" {
+		t.Fatal(got)
+	}
+	if got := CompareCustomerContracts(baseline, parse("2")); got.Response != "breaking" {
+		t.Fatal(got)
+	}
+}

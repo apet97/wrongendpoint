@@ -54,6 +54,9 @@ func (s *Server) saveContract(ctx context.Context, id string, revision int64, in
 	if err != nil {
 		return nil, s.mapStoreErr(err, "customer contract")
 	}
+	if _, err := schema.ParseCustomerContract([]byte(row.Document)); err != nil {
+		return nil, errInvalid("document", err.Error())
+	}
 	if err = s.audit(ctx, "customer_contract.save", "customer_contract", row.ID, map[string]any{"revision": row.Revision}); err != nil {
 		return nil, err
 	}
@@ -116,6 +119,9 @@ func (s *Server) registerContracts() {
 			if err != nil {
 				return nil, s.mapStoreErr(err, "customer contract")
 			}
+			if _, err := schema.ParseCustomerContract([]byte(row.Document)); err != nil {
+				return nil, errInvalid("revision", "The retained revision cannot be approved. Import a valid draft.")
+			}
 			return out(row.ContractRevision), nil
 		})
 	type bindingIn struct {
@@ -154,6 +160,27 @@ func (s *Server) registerContracts() {
 			rows, err := s.store.ContractHistory(ctx, p.WorkspaceID, in.ID, in.Source, in.params())
 			if err != nil {
 				return nil, s.mapStoreErr(err, "contract observations")
+			}
+			if in.Source == "capture" {
+				reveal := canReveal(p) && !p.ApprovalRequired
+				protected := 0
+				for i := range rows.Items {
+					observation := &rows.Items[i]
+					if observation.Direction == "response" && observation.Finding.Outcome != "evidence_unavailable" {
+						protected++
+						if !reveal {
+							observation.Finding = contractIncomplete("protected")
+						}
+					}
+				}
+				if reveal && protected > 0 {
+					if err = s.store.LockCaptureFindingDisclosure(ctx, p.WorkspaceID, executionActor(p)); err != nil {
+						return nil, s.mapStoreErr(err, "contract observations")
+					}
+					if err = s.audit(ctx, "customer_contract.capture_response_findings", "customer_contract", in.ID, map[string]any{"items": protected}); err != nil {
+						return nil, err
+					}
+				}
 			}
 			if in.Source == "proxy" && len(rows.Items) > 0 {
 				if p.Allows(perm(api.RoleAdmin, "proxy:raw")) && !p.ApprovalRequired {
@@ -239,7 +266,7 @@ func (s *Server) loadContract(ctx context.Context, ws, id string, revision int64
 	if err != nil {
 		return nil, s.mapStoreErr(err, "customer contract revision")
 	}
-	c, err := schema.ParseCustomerContract(row.Document)
+	c, err := schema.ParseCustomerContract([]byte(row.Document))
 	if err != nil {
 		return nil, s.mapStoreErr(err, "customer contract revision")
 	}
@@ -377,9 +404,13 @@ func (s *Server) RunContractObservations(ctx context.Context) {
 			if err != nil {
 				return err
 			}
-			c, err := s.loadContract(txCtx, work.WorkspaceID, work.ContractID, work.Revision)
+			row, err := s.store.CustomerContract(txCtx, work.WorkspaceID, work.ContractID, work.Revision)
 			if err != nil {
 				return err
+			}
+			c, err := schema.ParseCustomerContract([]byte(row.Document))
+			if err != nil {
+				return s.store.SaveContractFinding(txCtx, work.WorkspaceID, work.ID, contractIncomplete("invalid_revision"))
 			}
 			f := contractIncomplete("incomplete")
 			switch work.Source {

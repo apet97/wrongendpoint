@@ -169,6 +169,7 @@ function RunDetail({ id, baselines, admin }: { id: string; baselines: string[]; 
       <p role="status"><strong>{data.verdict}</strong> · P99 limit {data.profile.p99_limit_ms} ms · {format(data.throughput_per_second)} observed requests/s</p>
       <ul>{(data.profile.stages ?? []).map((s, i) => <li key={i}>{s.kind} · {s.rate} requests/s · {s.seconds} s · concurrency {s.concurrency}</li>)}</ul>
       <dl className="kv">
+        <dt className="k">Receiver timeout</dt><dd className="v">{data.profile.destination_timeout_ms == null ? 'Unavailable' : `${data.profile.destination_timeout_ms} ms`}</dd>
         <dt className="k">Offered</dt><dd className="v">{counts.offered}</dd>
         <dt className="k">Admitted</dt><dd className="v">{counts.admitted}</dd>
         <dt className="k">Started</dt><dd className="v">{counts.started}</dd>

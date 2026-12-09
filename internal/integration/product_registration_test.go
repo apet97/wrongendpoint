@@ -20,7 +20,7 @@ var handlerAudits = []string{
 	"import-customer-contract customer_contract.save", "revise-customer-contract customer_contract.save",
 	"approve-customer-contract customer_contract.approve", "bind-customer-contract customer_contract.bind",
 	"verify-consumer-contract customer_contract.verify", "diagnose-contract-event event.diagnose",
-	"infer-original-event-schema event.diagnose", "list-contract-observations customer_contract.proxy_findings", "convert-proxy-recording proxy_exchange.convert",
+	"infer-original-event-schema event.diagnose", "list-contract-observations customer_contract.proxy_findings", "list-contract-observations customer_contract.capture_response_findings", "convert-proxy-recording proxy_exchange.convert",
 	"save-performance-grant performance.grant", "create-performance-profile performance.profile_save",
 	"revise-performance-profile performance.profile_save", "start-performance-run performance.start",
 	"cancel-performance-run performance.cancel",

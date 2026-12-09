@@ -19,9 +19,12 @@ type SynchronousStart struct {
 	Reveal, UsesMapping                  bool
 	ProxyWire                            *outbound.Request
 	WireBytes                            int
+	DispatchDeadline                     time.Time
 	// Prepare runs inside the start transaction before the claim is reserved.
-	Prepare    func(context.Context, string) (context.Context, error)
-	BeforeSend func(context.Context, string, time.Time) error
+	Prepare func(context.Context, string) (context.Context, error)
+	// Reserve runs after the shared transmission reservation, in the same transaction.
+	Reserve    func(context.Context) error
+	BeforeSend func(context.Context, string) error
 }
 
 const synchronousOperationCols = `d.id, d.synchronous_action AS action, d.synchronous_generation AS generation, d.created_at,
@@ -159,6 +162,11 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 		}
 		if !ok {
 			return ErrDestinationBinding
+		}
+		if start.Reserve != nil {
+			if err := start.Reserve(ctx); err != nil {
+				return err
+			}
 		}
 		if startGeneration != "" {
 			if err := s.LinkEffectStart(ctx, start.StartIdentity, startGeneration, owner); err != nil {

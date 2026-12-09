@@ -2,8 +2,14 @@ package schema
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"math/big"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -31,25 +37,37 @@ func CompareCustomerContracts(old, next *CustomerContract) api.ContractCompatibi
 	if old.unresolved || next.unresolved {
 		return api.ContractCompatibility{Request: unknown, Response: unknown}
 	}
-	index := map[string]contractOperation{}
-	for _, op := range next.operations {
-		index[op.method+" "+op.path] = op
+	pairs, complete := compareRouteSelections(old, next)
+	if !complete {
+		result = api.ContractCompatibility{Request: unknown, Response: unknown}
 	}
-	for _, op := range old.operations {
-		newOp, ok := index[op.method+" "+op.path]
-		if !ok {
-			result.Request = breaking
-			result.Response = breaking
+	for pair, oldPath := range pairs {
+		op, newOp := pair.old, pair.next
+		if newOp == nil {
+			// The new contract no longer selects the old operation (or
+			// selects multiple operations with the same specificity).
+			result.Request = worse(result.Request, pair.unmatched)
+			result.Response = worse(result.Response, pair.unmatched)
 			continue
 		}
-		oldParams, a := old.parameters(&op)
-		newParams, b := next.parameters(&newOp)
-		if !a || !b {
+		if op.fields == nil || newOp.fields == nil {
 			result.Request = worse(result.Request, unknown)
-		} else {
-			result.Request = worse(result.Request, parameterSubset(old, next, oldParams, newParams))
+			result.Response = worse(result.Response, unknown)
+			continue
 		}
-		result.Request = worse(result.Request, bodySubset(old, next, op.fields["requestBody"], newOp.fields["requestBody"]))
+		switch oldPath {
+		case unknown:
+			result.Request = worse(result.Request, unknown)
+		case compatible:
+			oldParams, a := comparisonParameters(old, op)
+			newParams, b := comparisonParameters(next, newOp)
+			if !a || !b {
+				result.Request = worse(result.Request, unknown)
+			} else {
+				result.Request = worse(result.Request, parameterSubset(old, next, oldParams, newParams))
+			}
+			result.Request = worse(result.Request, bodySubset(old, next, op.fields["requestBody"], newOp.fields["requestBody"]))
+		}
 		older, a := op.fields["responses"].(object)
 		newer, b := newOp.fields["responses"].(object)
 		if !a || !b || older["default"] != nil || newer["default"] != nil || !exactStatuses(older) || !exactStatuses(newer) {
@@ -59,7 +77,7 @@ func CompareCustomerContracts(old, next *CustomerContract) api.ContractCompatibi
 		for status, newResponse := range newer {
 			oldResponse, ok := older[status]
 			if !ok {
-				result.Response = breaking
+				result.Response = worse(result.Response, breaking)
 				continue
 			}
 			a, okA := next.resolve(newResponse)
@@ -81,6 +99,173 @@ func CompareCustomerContracts(old, next *CustomerContract) api.ContractCompatibi
 	return result
 }
 
+type contractRoutePair struct {
+	old, next *contractOperation
+	unmatched string
+}
+
+// Route selection depends only on equality with literal segments and whether
+// a segment is empty. Check one representative per equivalence class, with a
+// fixed work budget for contracts whose route patterns form a large product.
+func compareRouteSelections(old, next *CustomerContract) (map[contractRoutePair]string, bool) {
+	const maxWitnesses = 2048
+	type routeGroup struct {
+		method   string
+		segments int
+	}
+	groups := map[routeGroup][]map[string]bool{}
+	for _, contract := range []*CustomerContract{old, next} {
+		for _, op := range contract.operations {
+			key := routeGroup{op.method, len(op.segments)}
+			if _, ok := groups[key]; !ok {
+				groups[key] = make([]map[string]bool, len(op.segments))
+			}
+			for i, part := range op.segments {
+				if isContractParameter(part) {
+					continue
+				}
+				value, err := url.PathUnescape(part)
+				if err != nil {
+					return nil, false
+				}
+				if groups[key][i] == nil {
+					groups[key][i] = map[string]bool{}
+				}
+				groups[key][i][value] = true
+			}
+		}
+	}
+	pairs := map[contractRoutePair]string{}
+	seen := map[string]bool{}
+	witnesses := 0
+	complete := true
+	for i := range old.operations {
+		op := &old.operations[i]
+		options := make([][]string, len(op.segments))
+		for j, part := range op.segments {
+			if !isContractParameter(part) {
+				options[j] = []string{part}
+				continue
+			}
+			literals := groups[routeGroup{op.method, len(op.segments)}][j]
+			other := "_"
+			for literals[other] {
+				other += "_"
+			}
+			options[j] = append(options[j], other)
+			for literal := range literals {
+				if literal != "" {
+					options[j] = append(options[j], url.PathEscape(literal))
+				}
+			}
+			slices.Sort(options[j])
+		}
+		segments := make([]string, len(options))
+		var visit func(int) bool
+		visit = func(index int) bool {
+			if index < len(options) {
+				for _, option := range options[index] {
+					segments[index] = option
+					if !visit(index + 1) {
+						return false
+					}
+				}
+				return true
+			}
+			witnesses++
+			if witnesses > maxWitnesses {
+				return false
+			}
+			path := "/" + strings.Join(segments, "/")
+			key := op.method + " " + path
+			if seen[key] {
+				return true
+			}
+			seen[key] = true
+			from, values := old.match(op.method, path)
+			if from == nil {
+				complete = false
+				return true
+			}
+			to, _ := next.match(op.method, path)
+			pair := contractRoutePair{old: from, next: to}
+			if to == nil {
+				pair.unmatched = breaking
+				for _, candidate := range next.operations {
+					// Distinguish an ambiguous match from a removed route.
+					probe := CustomerContract{operations: []contractOperation{candidate}}
+					if matched, _ := probe.match(op.method, path); matched != nil {
+						pair.unmatched = unknown
+						break
+					}
+				}
+			}
+			if _, compared := pairs[pair]; !compared {
+				accepted := compatible
+				if to != nil {
+					accepted = oldPathAcceptance(old, from, to, values)
+				}
+				pairs[pair] = accepted
+			}
+			return true
+		}
+		if !visit(0) {
+			// An arbitrary subset of cells cannot establish a proof.
+			return nil, false
+		}
+	}
+	return pairs, complete
+}
+
+// A shadowing literal can select a path the old template matched but
+// rejected through a path-parameter constraint. Only check variables fixed
+// by the new route. Representative values for other variables can differ
+// from values that an old request actually supplied.
+func oldPathAcceptance(c *CustomerContract, from, to *contractOperation, values map[string]string) string {
+	var params object
+	f := contractCheck{}
+	for i, segment := range from.segments {
+		if !isContractParameter(segment) || isContractParameter(to.segments[i]) {
+			continue
+		}
+		if params == nil {
+			var ok bool
+			if params, ok = c.parameters(from); !ok {
+				return unknown
+			}
+		}
+		name := segment[1 : len(segment)-1]
+		key := "path/" + name
+		if def, ok := params[key].(object); ok {
+			c.checkParameter(&f, key, "path", def, []string{values[name]})
+		}
+	}
+	if f.unknown {
+		return unknown
+	}
+	if f.violated {
+		return "violation"
+	}
+	return compatible
+}
+
+func comparisonParameters(c *CustomerContract, op *contractOperation) (object, bool) {
+	params, ok := c.parameters(op)
+	if !ok {
+		return nil, false
+	}
+	for i, segment := range op.segments {
+		if isContractParameter(segment) {
+			key := "path/" + segment[1:len(segment)-1]
+			if definition, exists := params[key]; exists {
+				params["path/#"+strconv.Itoa(i)] = definition
+				delete(params, key)
+			}
+		}
+	}
+	return params, true
+}
+
 func exactStatuses(m object) bool {
 	for k := range m {
 		if len(k) != 3 || k[0] < '1' || k[0] > '5' || k[1] < '0' || k[1] > '9' || k[2] < '0' || k[2] > '9' {
@@ -94,11 +279,15 @@ func normalizeResponseHeaders(c *CustomerContract, raw any) (object, bool) {
 	headers, _ := raw.(object)
 	result := object{}
 	for name, value := range headers {
+		key := "header/" + strings.ToLower(name)
+		if key == "header/content-type" {
+			continue
+		}
 		def, ok := c.resolve(value)
-		if !ok {
+		if !ok || result[key] != nil {
 			return nil, false
 		}
-		result["header/"+name] = def
+		result[key] = def
 	}
 	return result, true
 }
@@ -108,13 +297,30 @@ func parameterSubset(a, b *CustomerContract, left, right object) string {
 	for key, d := range right {
 		target := d.(object)
 		source, exists := left[key].(object)
-		if target["required"] == true && (!exists || source["required"] != true) {
+		loc, _, _ := strings.Cut(key, "/")
+		if !supportedParameterStyle(loc, target) || (exists && !supportedParameterStyle(loc, source)) {
+			result = worse(result, unknown)
+			continue
+		}
+		if loc != "path" && target["required"] == true && (!exists || source["required"] != true) {
 			result = breaking
 			continue
 		}
 		if !exists {
-			// Previously undeclared optional parameters have no consumer
-			// obligation. Ignore them when comparing declared parameters.
+			// An undeclared field was accepted with arbitrary wire values.
+			// Prove narrowing using the same validator, or keep it unknown.
+			change := unknown
+			if loc != "path" {
+				for _, sample := range []string{"", "not-a-number", "0", "true", "a"} {
+					f := contractCheck{}
+					b.checkParameter(&f, key, loc, target, []string{sample})
+					if f.violated && !f.unknown {
+						change = breaking
+						break
+					}
+				}
+			}
+			result = worse(result, change)
 			continue
 		}
 		if target["content"] != nil || source["content"] != nil || !reflect.DeepEqual(source["style"], target["style"]) || !reflect.DeepEqual(source["explode"], target["explode"]) {
@@ -299,7 +505,30 @@ func shapeSubset(left, right any) string {
 }
 
 func sameJSON(a, b any) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return string(x) == string(y)
+	switch l := a.(type) {
+	case object:
+		r, ok := b.(object)
+		return ok && maps.EqualFunc(l, r, sameJSON)
+	case []any:
+		r, ok := b.([]any)
+		return ok && slices.EqualFunc(l, r, sameJSON)
+	default:
+		if reflect.DeepEqual(a, b) {
+			return true
+		}
+		left, right := contractRational(a), contractRational(b)
+		return left != nil && right != nil && left.Cmp(right) == 0
+	}
+}
+
+func contractRational(v any) *big.Rat {
+	switch v.(type) {
+	case json.Number, int, int64, uint64, float64:
+		raw := fmt.Sprint(v)
+		if boundedContractNumber(raw) {
+			n, _ := new(big.Rat).SetString(raw)
+			return n
+		}
+	}
+	return nil
 }

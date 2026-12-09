@@ -56,7 +56,7 @@ test('saved ramp and steady performance profiles execute their pinned receiver w
     const runID = new URL(url).pathname.split('/').at(-1);
     const data = await (await api.get(`/api/v1/performance/runs/${runID}`, { headers })).json();
     expect(data.counts).toMatchObject({ offered: offered(rate), started: offered(rate), terminal: offered(rate), physical_sends: offered(rate), unknown: 0 });
-    expect(data.profile.revision).toBe(revision);
+    expect(data.profile).toMatchObject({ revision, destination_timeout_ms: 800 });
     const start = Date.parse(data.starts_at);
     const arrivals: number[] = (await (await api.get(target)).json()) ?? [];
     const bins = [0, 0, 0, 0];
@@ -86,6 +86,7 @@ test('saved ramp and steady performance profiles execute their pinned receiver w
     const result = page.getByRole('region', { name: 'Run results' });
     await expect(result.getByRole('heading', { name: `Run revision ${revision}` })).toBeVisible();
     await expect(result).toContainText(`steady · ${rate} requests/s · 2 s · concurrency 2`);
+    await expect(result.getByText('800 ms', { exact: true })).toBeVisible();
     await expect(result.getByRole('row', { name: /All observed/ })).toContainText(String(offered(rate)));
   }
   await page.getByLabel('Compare with earlier run').selectOption({ index: 1 });

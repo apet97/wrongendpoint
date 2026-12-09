@@ -16,7 +16,7 @@ var ErrContractLimit = errors.New("customer contract limit exceeded")
 
 type CustomerContractRevision struct {
 	api.ContractRevision
-	Document json.RawMessage
+	Document string
 }
 
 func (s *Store) CustomerContracts(ctx context.Context, ws string) ([]api.ContractRevision, error) {
@@ -35,10 +35,9 @@ func (s *Store) CustomerContract(ctx context.Context, ws, id string, revision in
 	// PostgreSQL adds display whitespace to JSONB. Validate and re-export
 	// the same bounded representation that was checked on import.
 	var document bytes.Buffer
-	if err := json.Compact(&document, row.Document); err != nil {
-		return nil, err
+	if json.Compact(&document, []byte(row.Document)) == nil {
+		row.Document = document.String()
 	}
-	row.Document = document.Bytes()
 	return row, nil
 }
 
@@ -82,7 +81,7 @@ func (s *Store) SaveCustomerContract(ctx context.Context, ws, id, name string, b
 			return nil, err
 		}
 	}
-	_, err := db.Exec(ctx, `INSERT INTO customer_contract_revisions(workspace_id,contract_id,revision,name,document) VALUES($1,$2,$3,$4,$5)`, ws, id, revision, name, document)
+	_, err := db.Exec(ctx, `INSERT INTO customer_contract_revisions(workspace_id,contract_id,revision,name,document) VALUES($1,$2,$3,$4,$5)`, ws, id, revision, name, string(document))
 	if err != nil {
 		return nil, err
 	}
@@ -248,4 +247,9 @@ func (s *Store) RecordingRouteTokens(ctx context.Context, ws string) ([]string, 
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// LockCaptureFindingDisclosure checks the live reveal and source grants before audit.
+func (s *Store) LockCaptureFindingDisclosure(ctx context.Context, ws string, actor ExecutionActor) error {
+	return liveExecutionActor(ctx, s.DB(ctx), ws, actor, "contracts:read", "events:read", "events:reveal")
 }

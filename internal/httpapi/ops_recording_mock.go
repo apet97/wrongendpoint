@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -125,7 +128,8 @@ func recordingRule(credentials config.DataCredentials, tokens []string, mockID, 
 				return true
 			}
 		}
-		return false
+		_, _, bearer := redact.Body([]byte(value), api.Redaction{Patterns: []string{"bearer_token"}})
+		return bearer || strings.Contains(lower, "private key-----")
 	}
 	u, err := url.Parse(v.URL)
 	wire := v.Upstream
@@ -139,9 +143,6 @@ func recordingRule(credentials config.DataCredentials, tokens []string, mockID, 
 			return nil, errConflict("unrepresentable_recording", "Receiver credential headers prevent conversion.")
 		}
 	}
-	if _, _, changed := redact.Body(wire.Body, api.Redaction{Patterns: []string{"bearer_token"}}); changed {
-		return nil, errConflict("unrepresentable_recording", "Receiver output contains bearer credentials.")
-	}
 	path := u.Path
 	if path == "" {
 		path = "/"
@@ -152,7 +153,7 @@ func recordingRule(credentials config.DataCredentials, tokens []string, mockID, 
 		if key == "Date" || key == "Content-Length" || key == "Transfer-Encoding" || key == "Connection" {
 			continue
 		}
-		if delivery.IsSensitiveHeader(h.Name) || !ingest.ResponseHeaderAllowed(h.Name) || blocked(h.Name+" "+h.Value) {
+		if delivery.IsSensitiveHeader(h.Name) || recordingCredentialField(h.Name) || !ingest.ResponseHeaderAllowed(h.Name) || blocked(h.Value) {
 			return nil, errConflict("unrepresentable_recording", "The recording contains response fields that cannot be replayed safely.")
 		}
 		if _, duplicate := response.Headers[key]; duplicate {
@@ -160,5 +161,86 @@ func recordingRule(credentials config.DataCredentials, tokens []string, mockID, 
 		}
 		response.Headers[key] = h.Value
 	}
+	if !safeRecordingBody(wire.Body, response.Headers, blocked) {
+		return nil, errConflict("unrepresentable_recording", "Receiver output contains protected or unsupported content.")
+	}
 	return &api.MockRule{MockID: mockID, Name: name, Enabled: false, Method: v.Method, Path: path, Responses: []api.MockResponse{response}}, nil
+}
+
+// Conversion widens the audience to mock readers and callers. Restrict it to
+// empty bodies and inspectable JSON objects or arrays, including JSON served
+// as text/plain. No field is removed from an accepted replay.
+func safeRecordingBody(body []byte, headers map[string]string, blocked func(string) bool) bool {
+	if len(body) == 0 {
+		return true
+	}
+	media := headers["Content-Type"]
+	if media != "" {
+		kind, params, err := mime.ParseMediaType(media)
+		if err != nil || (kind != "application/json" && kind != "text/plain" && !strings.HasSuffix(kind, "+json")) ||
+			(params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
+			return false
+		}
+	}
+	if encoding := headers["Content-Encoding"]; encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return false
+	}
+	data := bytes.TrimSpace(body)
+	if len(data) == 0 || (data[0] != '{' && data[0] != '[') || !json.Valid(data) {
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	budget := 8000
+	var safeValue func(int) bool
+	safeValue = func(depth int) bool {
+		budget--
+		if depth > 32 || budget < 0 {
+			return false
+		}
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		switch v := token.(type) {
+		case string:
+			return !blocked(v)
+		case json.Delim:
+			for decoder.More() {
+				if v == '{' {
+					key, err := decoder.Token()
+					name, ok := key.(string)
+					if err != nil || !ok || recordingCredentialField(name) || blocked(name) {
+						return false
+					}
+				}
+				if !safeValue(depth + 1) {
+					return false
+				}
+			}
+			_, err = decoder.Token()
+			return err == nil
+		default:
+			return true
+		}
+	}
+	return safeValue(0)
+}
+
+func recordingCredentialField(name string) bool {
+	name = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(name))
+	if redact.IsSensitiveQuery(name) || name == "pwd" || name == "auth" || name == "pin" {
+		return true
+	}
+	for _, value := range []string{"passwd", "authorization", "credential", "cookie", "privatekey", "accesskey", "authentication"} {
+		if strings.Contains(name, value) {
+			return true
+		}
+	}
+	return false
 }

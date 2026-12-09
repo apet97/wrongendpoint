@@ -95,6 +95,16 @@ func decodeContract(raw []byte) (any, error) {
 	if len(raw) > maxSchemaBytes {
 		return nil, bad
 	}
+	if json.Valid(raw) {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		budget := 16000
+		value, ok := readContractJSON(d, 0, &budget)
+		if !ok {
+			return nil, bad
+		}
+		return sanitizeContract(value, false), nil
+	}
 	d := yaml.NewDecoder(bytes.NewReader(raw))
 	var root, more yaml.Node
 	if d.Decode(&root) != nil || d.Decode(&more) != io.EOF || len(root.Content) != 1 {
@@ -136,6 +146,9 @@ func decodeContract(raw []byte) (any, error) {
 			}
 			return result, true
 		case yaml.ScalarNode:
+			if (n.Tag == "!!int" || n.Tag == "!!float") && json.Valid([]byte(n.Value)) {
+				return json.Number(n.Value), boundedContractNumber(n.Value)
+			}
 			if n.Tag == "!!timestamp" {
 				return n.Value, true
 			}
@@ -284,11 +297,16 @@ func (c *CustomerContract) match(method, path string) (*contractOperation, map[s
 
 type contractCheck struct {
 	api.ContractFinding
-	unknown bool
+	unknown  bool
+	violated bool
 }
 
 func (f *contractCheck) issue(location, code string) {
-	if len(f.Issues) < 25 && len(location) <= 768 {
+	f.violated = true
+	if len(location) > 768 {
+		location = "schema"
+	}
+	if len(f.Issues) < 25 {
 		f.Issues = append(f.Issues, api.ContractIssue{Location: location, Code: code})
 	}
 }
@@ -320,7 +338,7 @@ func (c *CustomerContract) Validate(e ContractExchange, direction string) api.Co
 	switch {
 	case f.unknown:
 		f.Outcome = "indeterminate"
-	case len(f.Issues) > 0:
+	case f.violated:
 		f.Outcome = "violation"
 	default:
 		f.Outcome = "compatible"
@@ -500,12 +518,16 @@ func (c *CustomerContract) checkResponse(f *contractCheck, op *contractOperation
 	}
 }
 
-func (c *CustomerContract) checkParameter(f *contractCheck, key, loc string, p object, values []string) {
+func supportedParameterStyle(loc string, p object) bool {
 	defaultStyle := "simple"
 	if loc == "query" || loc == "cookie" {
 		defaultStyle = "form"
 	}
-	if p["content"] != nil || (p["style"] != nil && p["style"] != defaultStyle) || p["allowReserved"] == true {
+	return p["content"] == nil && (p["style"] == nil || p["style"] == defaultStyle) && p["allowReserved"] != true
+}
+
+func (c *CustomerContract) checkParameter(f *contractCheck, key, loc string, p object, values []string) {
+	if !supportedParameterStyle(loc, p) {
 		f.unsupported(key)
 		return
 	}
@@ -577,10 +599,24 @@ func scalarType(t any) bool {
 	}
 }
 
+// Bound exact-rational work in the JSON Schema evaluator, including for
+// exponent forms whose on-wire length understates their expanded size.
+func boundedContractNumber(raw string) bool {
+	if len(raw) > 1024 {
+		return false
+	}
+	i := strings.IndexAny(raw, "eE")
+	if i < 0 {
+		return true
+	}
+	exponent, err := strconv.Atoi(raw[i+1:])
+	return err == nil && exponent >= -512 && exponent <= 512
+}
+
 func scalarParameter(raw string, t any) (any, bool) {
 	switch t {
 	case "integer", "number":
-		if len(raw) > 100 || !json.Valid([]byte(raw)) || strings.TrimSpace(raw) != raw {
+		if len(raw) > 100 || !boundedContractNumber(raw) || !json.Valid([]byte(raw)) || strings.TrimSpace(raw) != raw {
 			return nil, false
 		}
 		n := json.Number(raw)
@@ -797,6 +833,9 @@ func readContractJSON(d *json.Decoder, depth int, budget *int) (any, bool) {
 		_, err = d.Token()
 		return x, err == nil
 	default:
+		if n, ok := token.(json.Number); ok {
+			return n, boundedContractNumber(string(n))
+		}
 		return token, true
 	}
 }
