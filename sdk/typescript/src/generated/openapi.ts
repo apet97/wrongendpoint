@@ -610,7 +610,7 @@ export interface paths {
         put?: never;
         /**
          * Settle a held connector invocation with independent evidence
-         * @description Accepts signed applied or no-effect evidence. Settlement never authorizes a transmission.
+         * @description Records signed applied or no-effect evidence even if the binding was revoked. Workflow progression still requires the pinned action, a current binding, and current actor and result authority.
          *
          *     Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
          */

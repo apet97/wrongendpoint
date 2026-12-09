@@ -152,7 +152,7 @@ func (e *Engine) reap(ctx context.Context) {
 				metrics.DeliveriesCompleted.WithLabelValues("dead").Inc()
 			}
 			e.log.Warn("recovered delivery with expired lease", "delivery_id", r.ID, "workspace_id", r.WorkspaceID, "status", r.Status)
-			if e.OnAttempt != nil {
+			if e.OnAttempt != nil && !r.Connector {
 				e.OnAttempt(r.WorkspaceID, r.ID, r.Status)
 			}
 		}

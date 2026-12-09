@@ -110,10 +110,9 @@ func (e *Engine) runWorkflowConnector(ctx context.Context, work *store.WorkflowC
 	}
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	applied, err := e.store.CompleteAttempt(settle, c, e.cfg.WorkerID, o)
-	if applied && e.OnAttempt != nil {
-		e.OnAttempt(c.WorkspaceID, c.ID, o.NextStatus)
-	}
+	// Connector dispositions are available through authorized receipts.
+	// The generic delivery stream has a separate, broader audience.
+	_, err = e.store.CompleteAttempt(settle, c, e.cfg.WorkerID, o)
 	return err
 }
 

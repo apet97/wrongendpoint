@@ -400,3 +400,24 @@ func TestSuiteFixtureRetentionRestoresCapacity(t *testing.T) {
 		t.Fatalf("released capacity did not admit a new matrix: %+v", receipt)
 	}
 }
+
+func TestSuiteFixtureSingleConnectionWorker(t *testing.T) {
+	f := automationAPI(t)
+	mock := f.c.Post("/mocks", map[string]string{"name": "Single connection mock", "profile": "strict"}).Want(201).Str("id")
+	fixture := f.c.Post("/mocks/"+mock+"/fixtures", api.MockFixtureInput{
+		Name: "Pinned", PinnedID: "single-connection", PinnedClock: time.Unix(1735689600, 0).UTC(), Seed: 1,
+	}).Want(201).Str("id")
+	f.c.Post("/mocks/"+mock+"/rules", mockRule("/fixture", `{"ready":true}`)).Want(201)
+	test := saveSuiteCase(f, "Fixture result", "mock", mock, "/fixture", []api.Assertion{{Type: "status", Value: "200"}})
+	suite := f.c.Post("/test-suites", api.TestSuiteDefinition{Name: "One-connection matrix",
+		Cases: []api.SuiteCase{{Name: "fixture", TestCaseID: test, FixtureID: fixture, Assert: "body.ready == true"}},
+	}).Want(201).Str("id")
+
+	testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) {
+		c.Role, c.DBMaxConns = "worker", 1
+	}})
+	run := suiteRun(t, f.c, suite, 1, ids.New())
+	if run.Status != "passed" || len(run.Cases) != 1 || run.Cases[0].Status != "passed" {
+		t.Fatalf("single-connection worker did not complete the strict fixture: %+v", run)
+	}
+}

@@ -260,16 +260,29 @@ func (s *Store) settleWorkflowStep(ctx context.Context, q DBTX, ws string, root 
 	case step.DeliveryID != nil:
 		err = q.QueryRow(ctx, "SELECT status,coalesce(last_error_kind,'') FROM deliveries WHERE workspace_id=$1 AND id=$2", ws, *step.DeliveryID).Scan(&status, &errorKind)
 		if err == nil && spec.Connector != nil && status != "pending" && status != "running" && status != "held" {
+			var bindingID string
+			var version int
 			var protected, authorized, transmitted bool
-			err = q.QueryRow(ctx, `SELECT b.document ? 'secret_id',d.workflow_result_authorized,
+			err = q.QueryRow(ctx, `SELECT d.connector_id,d.destination_version,b.document ? 'secret_id',d.workflow_result_authorized,
 				EXISTS(SELECT FROM delivery_attempts a WHERE a.workspace_id=d.workspace_id AND a.delivery_id=d.id AND a.transmission_reserved_at IS NOT NULL)
 				FROM deliveries d JOIN connector_bindings b ON (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
-				WHERE (d.workspace_id,d.id)=($1,$2)`, ws, *step.DeliveryID).Scan(&protected, &authorized, &transmitted)
+				WHERE (d.workspace_id,d.id)=($1,$2)`, ws, *step.DeliveryID).Scan(&bindingID, &version, &protected, &authorized, &transmitted)
 			if err == nil && protected && transmitted {
 				var granted bool
 				granted, err = workflowActorCurrent(ctx, q, ws, root.actor(), true, "receiver-results:reveal")
 				if !granted || !authorized {
 					status = "evidence_unavailable"
+				}
+			}
+			if err == nil && status == "succeeded" {
+				switch {
+				case !transmitted || bindingID != spec.Connector.BindingID || version != spec.Connector.Version:
+					status = "evidence_unavailable"
+				default:
+					err = s.workflowConnectorProgressAuthority(ctx, q, ws, root.actor(), *spec.Connector)
+					if errors.Is(err, ErrConnectorBinding) || errors.Is(err, ErrExecutionApproval) {
+						status, err = "action_denied", nil
+					}
 				}
 			}
 		}

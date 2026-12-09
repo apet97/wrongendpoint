@@ -188,7 +188,7 @@ func (s *Server) registerConnectors() {
 				return nil, err
 			}
 			return out(*receipt), nil
-		}, maxBody(24<<10), describe("Accepts signed applied or no-effect evidence. Settlement never authorizes a transmission."))
+		}, maxBody(24<<10), describe("Records signed applied or no-effect evidence even if the binding was revoked. Workflow progression still requires the pinned action, a current binding, and current actor and result authority."))
 
 	type runIn struct {
 		IDIn

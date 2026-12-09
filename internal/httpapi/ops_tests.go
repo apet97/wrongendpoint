@@ -459,14 +459,14 @@ func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, 
 	send := api.SendInput{TriggerWorkflow: triggerWorkflow, Method: tc.Request.Method, Path: tc.Request.Path, Query: tc.Request.Query, Headers: tc.Request.Headers,
 		Body: tc.Request.Body, BodyEncoding: tc.Request.BodyEncoding, Signing: signing}
 
-	var authorizeDispatch func() error
+	var authorizeDispatch func(context.Context) error
 	if _, bound := approvalBudget(ctx); bound || ctx.Value(recheckKey) != nil || policy != nil {
-		authorizeDispatch = func() error {
-			if err := s.checkDispatchAuthority(ctx); err != nil {
+		authorizeDispatch = func(dispatchCtx context.Context) error {
+			if err := s.checkDispatchAuthority(dispatchCtx); err != nil {
 				return err
 			}
 			if policy != nil {
-				live, err := s.store.CaptureRunPolicy(ctx, ws, tc)
+				live, err := s.store.CaptureRunPolicy(dispatchCtx, ws, tc)
 				if err != nil {
 					return s.mapStoreErr(err, "The capture policy")
 				}
@@ -587,7 +587,7 @@ func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, 
 		}
 		// All URL, credential and request bytes are now pinned in memory.
 		if authorizeDispatch != nil {
-			if err := authorizeDispatch(); err != nil {
+			if err := authorizeDispatch(ctx); err != nil {
 				return nil, err
 			}
 		}

@@ -883,6 +883,7 @@ type ReapedDelivery struct {
 	ID          string
 	WorkspaceID string
 	Status      string
+	Connector   bool
 }
 
 func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDelivery, error) {
@@ -909,7 +910,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 				last_error = 'the worker stopped before recording the outcome of the attempt', last_error_kind = 'lost',
 				completed_at = CASE WHEN NOT expired.hold AND (dl.ordered_cancel_requested OR dl.attempt_count >= dl.max_attempts) THEN now() END, updated_at = now()
 			FROM expired WHERE dl.id = expired.id
-			RETURNING dl.id, dl.workspace_id, dl.attempt_count, dl.status, dl.trigger, expired.hold),
+			RETURNING dl.id, dl.workspace_id, dl.attempt_count, dl.status, dl.trigger, expired.hold, dl.connector_id IS NOT NULL AS connector),
 		att AS (
 			UPDATE delivery_attempts a SET status = 'lost', finished_at = now(), error_kind = 'lost',
 				lease_expires_at = CASE WHEN upd.trigger='effect' AND NOT upd.hold THEN now() ELSE a.lease_expires_at END,
@@ -918,7 +919,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDeliv
 					ELSE 'the worker stopped before recording the outcome; the destination may have received this request' END,
 				will_retry = (upd.status = 'pending')
 			FROM upd WHERE a.delivery_id = upd.id AND a.attempt = upd.attempt_count AND a.status = 'running')
-		SELECT id, workspace_id, status FROM upd`, limit)
+		SELECT id, workspace_id, status, connector FROM upd`, limit)
 }
 
 type QueueDepth struct {

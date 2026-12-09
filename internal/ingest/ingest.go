@@ -271,11 +271,11 @@ func (s *Service) Capture(ctx context.Context, token string, req *Request) Resul
 
 // CaptureAuthorized loads a fresh configuration before the final approval
 // check. The capture uses that same configuration after authorization.
-func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Request, authorize func() error) (Result, error) {
+func (s *Service) CaptureAuthorized(ctx context.Context, token string, req *Request, authorize func(context.Context) error) (Result, error) {
 	start := time.Now()
 	c, loadErr := s.config(ctx, token, authorize != nil)
 	if authorize != nil {
-		if err := authorize(); err != nil {
+		if err := authorize(ctx); err != nil {
 			return Result{}, err
 		}
 	}

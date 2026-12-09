@@ -50,6 +50,25 @@ func workflowConnectorResultAuthority(ctx context.Context, q DBTX, ws string, ac
 	return err
 }
 
+// A historical acknowledgement can be settled independently of whether the
+// pinned binding still grants the workflow authority to use that result.
+func (s *Store) workflowConnectorProgressAuthority(ctx context.Context, q DBTX, ws string, actor WorkflowActor, action api.WorkflowConnectorAction) error {
+	b, err := s.connectorBindingForDispatch(ctx, ws, action.BindingID)
+	if err != nil {
+		return err
+	}
+	if b.Action != action.Action || b.Version != action.Version {
+		return ErrConnectorBinding
+	}
+	if err := workflowConnectorAuthority(ctx, q, ws, actor, b); err != nil {
+		return err
+	}
+	if b.SecretID != "" {
+		_, err = s.ConnectorCredential(ctx, b)
+	}
+	return err
+}
+
 func (s *Store) startWorkflowAction(ctx context.Context, q DBTX, ws string, root, run *workflowRunRow, spec api.WorkflowStep, now time.Time) error {
 	record := func(status string, delivery *string) error {
 		return putWorkflowStep(ctx, q, ws, run.ID, spec.ID, 1, status, nil, delivery, nil)

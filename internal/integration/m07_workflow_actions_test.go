@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -309,11 +310,12 @@ func TestWorkflowActionOutcome(t *testing.T) {
 func TestWorkflowActionOutcomeReconcilesPublication(t *testing.T) {
 	for _, test := range []struct {
 		name, disposition, want string
-		cancel                  bool
+		cancel, revoke          bool
 	}{
 		{name: "applied", disposition: "applied", want: "succeeded"},
 		{name: "no effect", disposition: "no_effect", want: "cancelled"},
 		{name: "cancelled during hold", disposition: "applied", want: "cancelled", cancel: true},
+		{name: "binding revoked during hold", disposition: "applied", want: "failed", revoke: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			public, signer, err := ed25519.GenerateKey(nil)
@@ -357,18 +359,29 @@ func TestWorkflowActionOutcomeReconcilesPublication(t *testing.T) {
 			if test.cancel {
 				f.c.Post("/workflow-runs/"+run.ID+"/cancel", nil).Want(204)
 			}
+			if test.revoke {
+				f.c.Delete("/connectors/" + b.ID).Want(204)
+			}
 			proof := store.ConnectorSettlement{Purpose: "connector.settlement", WorkspaceID: f.c.Workspace, BindingID: b.ID,
 				InvocationID: receipt.ID, TransmissionID: *receipt.TransmissionID, Generation: receipt.Generation, Action: b.Action,
 				Version: b.Version, Disposition: test.disposition, ExpiresAt: time.Now().Add(time.Minute)}
-			f.c.Post(invocations(b)+"/"+receipt.ID+"/reconcile", signConnectorDocument(t, signer, proof)).Want(200)
+			var settled api.ConnectorReceipt
+			f.c.Post(invocations(b)+"/"+receipt.ID+"/reconcile", signConnectorDocument(t, signer, proof)).Want(200).JSON(&settled)
+			if test.disposition == "applied" && (settled.Status != "acknowledged" || settled.TransmissionID == nil ||
+				*settled.TransmissionID != *receipt.TransmissionID) {
+				t.Fatal("signed evidence did not settle the original invocation")
+			}
 			workflowState(f.fixture, run.ID, test.want)
+			if test.revoke && countRows(f.fixture, `SELECT count(*) FROM workflow_steps WHERE run_id=$1 AND step_id='invoke' AND status='action_denied'`, run.ID) != 1 {
+				t.Fatal("workflow accepted a revoked binding's result for progression")
+			}
 			if test.want == "succeeded" {
 				actual := mustReceive(t, signed)
 				if !verifyPublisherMAC(t, actual, sub.Key.Secret) || !bytes.Contains(actual.Body, []byte(`"payload":"settled"`)) {
 					t.Fatal("signed reconciliation lost the pinned publication")
 				}
 			} else if len(signed) != 0 || countRows(f.fixture, "SELECT count(*) FROM publications") != 0 {
-				t.Fatal("reconciliation started a publication after cancellation or no-effect evidence")
+				t.Fatal("reconciliation started a publication without authority to resume")
 			}
 			if wire.Load() != 1 {
 				t.Fatalf("reconciliation repeated the connector: %d", wire.Load())
@@ -394,6 +407,109 @@ func TestWorkflowPublicationBudget(t *testing.T) {
 	if len(destination) != 0 || countRows(f, "SELECT count(*) FROM publications") != 0 ||
 		countRows(f, "SELECT count(*) FROM workflow_steps WHERE run_id=$1 AND status='action_denied'", run.ID) != 1 {
 		t.Fatal("denied publication left a queued effect, subscriber request or incorrect disposition")
+	}
+}
+
+func TestWorkflowProtectedBranchDeliveryStream(t *testing.T) {
+	for _, outcome := range []string{"settled", "reaped"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := connectorTestWithOptions(t, testutil.Options{Engine: delivery.Config{
+				Concurrency: 1, PollInterval: 50 * time.Millisecond,
+			}})
+			var calls atomic.Int32
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer stream-fixture-credential" {
+					t.Error("connector omitted its enrolled credential")
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+				calls.Add(1)
+				w.WriteHeader(204)
+			}))
+			defer peer.Close()
+			b := f.binding("http.post", peer.URL)
+			f.secret(&b, api.DestinationAuth{Type: "bearer", Token: "stream-fixture-credential"})
+			f.c.Post("/connectors", f.proof(b)).Want(201)
+			ref := mappingProfile(f.fixture, "Stream test input", "body", "")
+			w := createWorkflow(f.fixture, connectorStep(b, ref))
+			crashed := make(chan string, 1)
+			if outcome == "reaped" {
+				f.env.App.Engine.CrashBeforeRecord = func(c *store.ClaimedDelivery) bool {
+					if c.ConnectorID != b.ID {
+						return false
+					}
+					crashed <- c.ID
+					return true
+				}
+			}
+
+			const producer = "stream-fixture-producer"
+			ep, endpointURL := f.endpoint(map[string]any{
+				"verification": map[string]string{"provider": "github"}, "secret": producer, "reject_invalid": true,
+			})
+			f.route(ep, []string{f.destination("Ordinary delivery", newSink(t).URL, nil)}, nil)
+			token := f.c.Post("/tokens", map[string]any{"name": "Use-only subscriber", "scopes": []string{
+				"deliveries:read", "connectors:read", "connectors:invoke", "connectors:http", "auth-profiles:use",
+			}}).Want(201).Str("secret")
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.env.BaseURL+"/api/v1/stream?types=delivery", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("delivery stream returned %d", resp.StatusCode)
+			}
+
+			run := runWorkflow(f.fixture, f.c, w, ids.New(), map[string]any{"payload": outcome})
+			wantRun, wantReceipt := "succeeded", "acknowledged"
+			if outcome == "reaped" {
+				select {
+				case id := <-crashed:
+					sqlExec(f.fixture, "UPDATE deliveries SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", id)
+				case <-ctx.Done():
+					t.Fatal("connector did not reach the settlement boundary")
+				}
+				wantRun, wantReceipt = "held", "held"
+			}
+			workflowState(f.fixture, run.ID, wantRun)
+			receipt := workflowConnectorReceipt(f, b, run.ID)
+			if receipt.Status != wantReceipt || calls.Load() != 1 {
+				t.Fatalf("expected a real %s connector attempt, got %s, receiver calls %d", outcome, receipt.Status, calls.Load())
+			}
+
+			// An ordinary delivery through the same worker is the stream
+			// barrier and proves the limited subscriber still receives updates.
+			const payload = `{"barrier":true}`
+			_, event := send(t, endpointURL, payload, githubSignature(t, producer, []byte(payload)))
+			ordinary := f.waitDeliveries("&event_id="+event, "succeeded", 1, 5*time.Second)[0]["id"]
+			scanner := bufio.NewScanner(resp.Body)
+			for scanner.Scan() {
+				data, ok := strings.CutPrefix(scanner.Text(), "data: ")
+				if !ok {
+					continue
+				}
+				var update struct {
+					ID     string `json:"delivery_id"`
+					Status string `json:"status"`
+				}
+				if err := json.Unmarshal([]byte(data), &update); err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case update.ID == receipt.ID:
+					t.Fatalf("generic stream disclosed the protected %s disposition", outcome)
+				case update.ID == ordinary && update.Status == "succeeded":
+					return
+				}
+			}
+			t.Fatalf("ordinary delivery update missing from stream: %v", scanner.Err())
+		})
 	}
 }
 

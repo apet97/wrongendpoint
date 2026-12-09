@@ -475,10 +475,10 @@ func (s *Server) registerEndpoints() {
 					}
 					generation = gen
 				}
-				var check func() error
+				var check func(context.Context) error
 				if bound || named {
 					req.AfterCommit = func(f func()) { afterEdit(c, func(context.Context) { f() }) }
-					check = func() error { return s.checkDispatchAuthority(c) }
+					check = s.checkDispatchAuthority
 				}
 				res, err := s.ingest.CaptureAuthorized(c, e.Token, req, check)
 				if err != nil {

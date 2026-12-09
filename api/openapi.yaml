@@ -10172,7 +10172,7 @@ paths:
   /connectors/{id}/invocations/{invocation_id}/reconcile:
     post:
       description: |-
-        Accepts signed applied or no-effect evidence. Settlement never authorizes a transmission.
+        Records signed applied or no-effect evidence even if the binding was revoked. Workflow progression still requires the pinned action, a current binding, and current actor and result authority.
 
         Requires workspace role `admin` or higher. API tokens need the `effects:reconcile` scope.
       operationId: reconcile-connector-invocation
