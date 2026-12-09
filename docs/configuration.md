@@ -292,7 +292,9 @@ bodies can travel in the `mocks` section. Review the mock and each rule through
 Portable Reviews. The `portable_credentials` export adds a `configuration_document`
 record for complete supported producers. Use its `data` as the plan document.
 Mock names identify each managed producer in the environment. Its routes are
-owned by symbolic rule names and receive fresh IDs on creation. Live counters,
+owned by symbolic rule names and retain their priority. GET and HEAD rules on
+the same path must have different priorities so HEAD matching is deterministic
+across installations. Live counters,
 tokens, recorded requests, dynamic templates, conditions, scenarios, wildcard
 routes, and transport faults are installation-specific. Credential values,
 approvals, destination URLs, HTTP Client request headers and bodies, mappings,

@@ -6472,6 +6472,11 @@ components:
           type: string
         path:
           type: string
+        priority:
+          format: int64
+          maximum: 1000
+          minimum: -1000
+          type: integer
         status:
           format: int64
           type: integer

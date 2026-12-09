@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/app"
 	"github.com/apet97/wrongendpoint/internal/auth"
 	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/store"
@@ -150,7 +152,7 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	if err != nil {
 		t.Fatal("unable to establish the baseline agent session")
 	}
-	const additionalMemberships = 105
+	const additionalMemberships = 253
 	if _, err := move.Exec(ctx, `WITH inserted AS (
 		INSERT INTO users(id,email,password_hash) SELECT gen_random_uuid(),
 		format('reviewed-%s@example.test',i),'fixture' FROM generate_series(1,$2::integer) i RETURNING id)
@@ -331,9 +333,19 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 		t.Fatal("finalization accepted an incomplete reviewed selection")
 	}
 	fence.Phase = "reconcile-batch"
-	fence.Selection = &db.RecoverySelection{Memberships: reviewedGrants[52:]}
+	fence.Selection = &db.RecoverySelection{Memberships: reviewedGrants[52:53]}
 	if err := step(); err != nil {
 		t.Fatalf("second signed batch: %v", err)
+	}
+	// Each signed batch creates a real audit entry. Put both the final
+	// effect decision and activation beyond the previous 200-record limit.
+	extraGrants := reviewedGrants[53:]
+	for i := range extraGrants {
+		fence.Batch++
+		fence.Selection = &db.RecoverySelection{Memberships: extraGrants[i : i+1]}
+		if err := step(); err != nil {
+			t.Fatalf("stage signed audit batch %d: %v", fence.Batch, err)
+		}
 	}
 	fence.Phase, fence.Selection = "reconcile", nil
 	if err := step(); err != nil {
@@ -542,12 +554,21 @@ func TestRecoveryStartupAndSelectiveCutover(t *testing.T) {
 	reopened := cutoverFixtureConn(t, ctx, roleURL(migrator))
 	defer reopened.Close(context.Background())
 	var fromCLI []db.CutoverAuditEntry
-	if err := json.Unmarshal(operatorCommand("cutover-audit", "-generation", fence.Generation), &fromCLI); err != nil || len(fromCLI) != 7 {
+	if err := json.Unmarshal(operatorCommand("cutover-audit", "-generation", fence.Generation), &fromCLI); err != nil || len(fromCLI) != len(extraGrants)+7 {
 		t.Fatal("operator command could not read the durable cutover audit")
 	}
-	audit, err := db.CutoverAudit(ctx, reopened, fence.Generation)
-	if err != nil || len(audit) != 7 {
-		t.Fatalf("installation audit did not survive tenant deletion and reconnect: %v, %d rows", err, len(audit))
+	last := fromCLI[len(fromCLI)-3:]
+	if last[0].Action == "cutover.reconcile" {
+		last[0], last[1] = last[1], last[0]
+	}
+	if last[0].Action != "cutover.effect.applied" || last[0].TargetID != first.ID ||
+		last[1].Action != "cutover.reconcile" || last[2].Action != "cutover.activate" {
+		t.Fatal("the completed effect, reconciliation and activation were absent from the end of the operator audit")
+	}
+	count := 0
+	err = db.CutoverAudit(ctx, reopened, fence.Generation, func(db.CutoverAuditEntry) error { count++; return nil })
+	if err != nil || count != len(extraGrants)+7 {
+		t.Fatalf("installation audit did not survive tenant deletion and reconnect: %v, %d rows", err, count)
 	}
 }
 
@@ -601,5 +622,163 @@ func TestRecoveryStartupRefusesSameIdentityLogicalRewind(t *testing.T) {
 		if !errors.Is(err, db.ErrCutoverClosed) {
 			t.Fatalf("same-identity rewind retained startup authority: %v", err)
 		}
+	}
+}
+
+func TestRecoveryStartupDataOnlyRewindFencesSurvivingRoles(t *testing.T) {
+	ctx := t.Context()
+	target := testutil.NewDatabase(t)
+	dir := t.TempDir()
+	configure := func(c *testutilConfig) { c.ContinuityDirectory = dir }
+	node := newFixture(t, testutil.Options{DBURL: target, Config: func(c *testutilConfig) {
+		configure(c)
+		c.Role = "api"
+	}})
+	admin := cutoverFixtureConn(t, ctx, target)
+	defer admin.Close(ctx)
+	token := node.c.Post("/tokens", map[string]any{"name": "data-only snapshot", "scopes": []string{"events:read"}}).Want(201)
+	sink := newSink(t)
+	dst := node.destination("paused receiver", sink.URL, nil)
+	ep, hook := node.endpoint(nil)
+	node.route(ep, []string{dst}, nil)
+	_, event := send(t, hook, `{"private":"data-only canary"}`, nil)
+	tokenClient := node.c.WithToken(token.Str("secret"))
+	tokenClient.Get("/events/" + event).Want(200)
+
+	// Save data without recreating any persistent table or index. A data-only
+	// import can replay the marker value as well as the stale grant.
+	const relations = `SELECT pg_postmaster_start_time()::text, current_database(), current_schema(),
+		'api_tokens'::regclass::oid, pg_relation_filenode('api_tokens'::regclass),
+		'deliveries'::regclass::oid, pg_relation_filenode('deliveries'::regclass),
+		'delivery_attempts'::regclass::oid, pg_relation_filenode('delivery_attempts'::regclass)`
+	identity := func() string {
+		t.Helper()
+		var got string
+		if err := admin.QueryRow(ctx, "SELECT row_to_json(identity)::text FROM ("+relations+") AS identity(started,dbname,schema,token_oid,token_file,delivery_oid,delivery_file,attempt_oid,attempt_file)").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	before := identity()
+	tx, err := admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE saved_token AS SELECT id,revoked_at FROM api_tokens WHERE name='data-only snapshot';
+		CREATE TEMP TABLE saved_delivery AS SELECT id,status,attempt_count FROM deliveries;
+		CREATE TEMP TABLE saved_marker AS SELECT marker FROM installation_continuity`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	paused := make(chan store.ClaimedDelivery, 1)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	worker := testutil.Start(t, testutil.Options{
+		DBURL: target, Config: func(c *testutilConfig) { configure(c); c.Role = "worker" },
+		Engine: delivery.Config{AfterDeliveryReservation: func(_ context.Context, claimed *store.ClaimedDelivery) {
+			paused <- *claimed
+			<-resume
+		}},
+	})
+	defer release()
+	var claim store.ClaimedDelivery
+	select {
+	case claim = <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not reach its committed reservation")
+	}
+	pinned, err := worker.App.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinned.Release()
+	node.c.Delete("/tokens/" + token.Str("id")).Want(204)
+	tokenClient.Get("/events/" + event).Want(401)
+	streamCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, node.env.BaseURL+"/api/v1/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-WrongEndpoint-Workspace", node.c.Workspace)
+	stream, err := node.c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	if stream.StatusCode != http.StatusOK {
+		t.Fatalf("stream did not establish: %d", stream.StatusCode)
+	}
+	lines := bufio.NewReader(stream.Body)
+	for range 3 {
+		if _, err := lines.ReadString('\n'); err != nil {
+			t.Fatalf("stream greeting: %v", err)
+		}
+	}
+	err = pgx.BeginFunc(ctx, admin, func(tx pgx.Tx) error {
+		// Restore row values, including the old marker, with replication-mode
+		// trigger semantics. PostgreSQL still owns the marker's new xmin.
+		_, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica;
+			UPDATE api_tokens t SET revoked_at=s.revoked_at FROM saved_token s WHERE t.id=s.id;
+			DELETE FROM delivery_attempts WHERE delivery_id IN (SELECT id FROM saved_delivery);
+			UPDATE deliveries d SET status=s.status,attempt_count=s.attempt_count,lease_owner=NULL,lease_expires_at=NULL
+			FROM saved_delivery s WHERE d.id=s.id`)
+		if err != nil {
+			return err
+		}
+		var marked bool
+		if err := tx.QueryRow(ctx, `SELECT g.marker<>s.marker FROM installation_continuity g CROSS JOIN saved_marker s`).Scan(&marked); err != nil {
+			return err
+		}
+		if !marked {
+			return errors.New("partial data replay did not invalidate the database guard")
+		}
+		_, err = tx.Exec(ctx, `UPDATE installation_continuity SET marker=s.marker FROM saved_marker s`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := identity(); after != before {
+		t.Fatal("data-only rewind unexpectedly changed database or relation identities")
+	}
+	var revived, forgotten bool
+	if err := admin.QueryRow(ctx, `SELECT EXISTS(SELECT FROM api_tokens WHERE name='data-only snapshot' AND revoked_at IS NULL),
+		NOT EXISTS(SELECT FROM delivery_attempts WHERE id=$1)`, claim.AttemptID).Scan(&revived, &forgotten); err != nil || !revived || !forgotten {
+		t.Fatalf("data-only rewind failed to restore the old authority state: %v", err)
+	}
+	if err := node.env.App.Pool.Ping(ctx); !errors.Is(err, db.ErrCutoverClosed) {
+		t.Fatalf("API checkout did not detect data-only rewind: %v", err)
+	}
+	// Check the same guarded transport while the original reservation is
+	// paused and without relying on the attempt context being cancelled.
+	if _, err := worker.App.Outbound.Do(ctx, outbound.Request{URL: sink.URL, Method: http.MethodPost, Timeout: time.Second}); err == nil {
+		t.Fatal("closed worker could still use its ordinary outbound transport")
+	}
+	if _, err := pinned.Exec(ctx, "SELECT 1"); !errors.Is(err, db.ErrCutoverClosed) {
+		t.Fatalf("an already checked-out database connection survived the rewind: %v", err)
+	}
+	pinned.Release()
+	release()
+	if data, err := lines.ReadString('\n'); data != "" || err == nil || streamCtx.Err() != nil {
+		t.Fatal("an established API stream survived the rewind")
+	}
+	worker.Stop()
+	node.env.Stop()
+	if sink.Count() != 0 {
+		t.Fatalf("stale delivery reached the receiver %d times", sink.Count())
+	}
+
+	cfg := testutil.BaseConfig(target)
+	cfg.Role, cfg.ContinuityDirectory = "api", dir
+	restarted, err := app.New(ctx, cfg, app.NewLogger(cfg), app.Options{RequireContinuity: true})
+	if restarted != nil {
+		restarted.Close()
+	}
+	if !errors.Is(err, db.ErrCutoverClosed) {
+		t.Fatalf("previous startup configuration regained authority after data-only rewind: %v", err)
 	}
 }

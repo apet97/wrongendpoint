@@ -170,7 +170,8 @@ applies to a promoted standby. Keep network fencing active while running these s
    their readiness. Reauthorize each receiver, schedule and binding that should
    resume. Use fresh credentials and invitations.
 5. Retrieve installation records with `wrongendpoint-server cutover-audit
-   -generation <UUID>` using the migrator credential.
+   -generation <UUID>` using the migrator credential. The command streams the
+   full generation as one JSON array ordered by timestamp and audit ID.
 
 The signed external authority document lives outside PostgreSQL and its backups.
 Use the same signature envelope as cutover. Set `WE_PRIMARY_AUTHORITY_FILE` to
@@ -195,10 +196,18 @@ For ordinary startup, keep `WE_CONTINUITY_DIRECTORY` on a persistent filesystem
 outside PostgreSQL and its backups. The default Compose service uses a separate
 named volume. A native run defaults to `~/.cache/wrongendpoint/primary-continuity`
 and can override that location. API and worker roles share the installation's
-record. A missing record can initialize only on an empty installation. Replaced
-relations, an unknown postmaster incarnation, and restored data require a fresh
-audited cutover. Keep the serving authority volume with the installation across
-process and container replacement.
+record on a writable filesystem with atomic rename. A missing record can
+initialize only on an empty installation. The witness includes a PostgreSQL
+transaction marker for writes to protected tables from outside serving sessions
+and the catalog identity of the guard triggers. Data-only restores change the
+witness even if the same relations and PostgreSQL process survive. Run restores
+and direct modifications to protected
+tables with runtime roles, ingress and egress fenced. Reserve schema-owner
+credentials for the operator, and leave the application session settings to the
+server. A role that observes a rewind closes the shared record so other roles
+deny sends and close open streams. Upgrading to the data-only witness requires a
+signed cutover with a fresh `primary-identity` after migration. Keep the serving
+authority volume with the installation across process and container replacement.
 
 ## Upgrade
 

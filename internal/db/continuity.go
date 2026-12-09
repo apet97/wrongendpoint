@@ -14,32 +14,40 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type continuityQuery interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+const InstallationContinuityMigration = 75
+
 type primaryContinuity struct {
-	Cluster, Timeline, Database, Schema, Relations string
-	Started                                        time.Time
+	Cluster, Timeline, Database, Schema, Relations, State, Protection string
+	Started                                                           time.Time
 }
 
-// PrimaryContinuity binds serving authority to physical relation incarnations.
-// A logical restore can keep the database and schema names and still replace
-// the relations. Each listed relation owns durable authorization or effects.
+// PrimaryContinuity binds serving authority to the primary, protected relation
+// incarnations and database-assigned rewind evidence. Protection includes the
+// catalog tuple identities so disabling and re-enabling triggers is observable.
 func PrimaryContinuity(ctx context.Context, q continuityQuery) (installation, witness string, err error) {
 	var c primaryContinuity
 	err = q.QueryRow(ctx, `SELECT p.cluster_id,p.timeline,d.oid::text,current_schema(),
 		pg_postmaster_start_time(),(SELECT string_agg(format('%s:%s:%s',r.relname,r.oid,pg_relation_filenode(r.oid)),',' ORDER BY r.relname)
 		FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=current_schema()
-		AND r.relname IN ('execution_cutover','api_tokens','sessions','users','memberships','invitations',
-			'delivery_attempts','deliveries','connector_bindings','named_tunnels','tunnel_jobs','user_mfa','oidc_identities',
-			'performance_grants','workflow_schedules','mfa_recovery_codes','installation_audit'))
-		FROM execution_primary() p CROSS JOIN pg_database d WHERE d.datname=current_database() AND NOT pg_is_in_recovery()`).
-		Scan(&c.Cluster, &c.Timeline, &c.Database, &c.Schema, &c.Started, &c.Relations)
+		AND (r.relname IN ('installation_continuity','installation_audit') OR EXISTS (SELECT FROM pg_trigger t
+			WHERE t.tgrelid=r.oid AND t.tgname='installation_continuity_write'))),
+		g.marker::text||':'||g.xmin::text,
+		coalesce((SELECT string_agg(format('%s:%s:%s:%s:%s:%s',t.oid,t.xmin,t.tgenabled,f.oid,f.xmin,r.relname),',' ORDER BY t.oid)
+		FROM pg_trigger t JOIN pg_proc f ON f.oid=t.tgfoid JOIN pg_class r ON r.oid=t.tgrelid
+		JOIN pg_namespace n ON n.oid=r.relnamespace
+		WHERE n.nspname=current_schema() AND t.tgname='installation_continuity_write'),'')
+		FROM execution_primary() p CROSS JOIN pg_database d CROSS JOIN installation_continuity g
+		WHERE d.datname=current_database() AND NOT pg_is_in_recovery()`).
+		Scan(&c.Cluster, &c.Timeline, &c.Database, &c.Schema, &c.Started, &c.Relations, &c.State, &c.Protection)
 	if err != nil {
-		return "", "", ErrCutoverClosed
+		return "", "", err
 	}
 	c.Started = c.Started.UTC()
 	key := sha256.Sum256([]byte(c.Cluster + "\x00" + c.Database + "\x00" + c.Schema))
@@ -54,33 +62,83 @@ func PrimaryContinuity(ctx context.Context, q continuityQuery) (installation, wi
 // ContinuityLatch applies the locally registered witness to subsequent
 // checkouts from a surviving pool as well as to the next startup.
 type ContinuityLatch struct {
-	witness atomic.Pointer[string]
-	closed  atomic.Bool
+	local  atomic.Pointer[localContinuity]
+	closed atomic.Bool
 }
 
-func (l *ContinuityLatch) Verify(ctx context.Context, q continuityQuery) error {
+type localContinuity struct {
+	witness, path string
+	file          os.FileInfo
+}
+
+func (l *ContinuityLatch) Check() error {
 	if l == nil {
 		return nil
 	}
 	if l.closed.Load() {
 		return ErrCutoverClosed
 	}
-	want := l.witness.Load()
-	if want == nil {
-		return nil
-	}
-	_, got, err := PrimaryContinuity(ctx, q)
-	if err != nil {
-		return err
-	}
-	if got != *want {
-		l.closed.Store(true)
-		return ErrCutoverClosed
+	if local := l.local.Load(); local != nil {
+		info, err := os.Lstat(local.path)
+		if err != nil || !os.SameFile(info, local.file) || !info.ModTime().Equal(local.file.ModTime()) ||
+			info.Size() != local.file.Size() || info.Mode() != local.file.Mode() {
+			l.closed.Store(true)
+			return ErrCutoverClosed
+		}
 	}
 	return nil
 }
 
-// CheckLocalContinuity uses a persistent operator-owned directory outside PG.
+func (l *ContinuityLatch) Verify(ctx context.Context, q continuityQuery) error {
+	if l == nil {
+		return nil
+	}
+	if err := l.Check(); err != nil {
+		return err
+	}
+	local := l.local.Load()
+	if local == nil {
+		return nil
+	}
+	_, got, err := PrimaryContinuity(ctx, q)
+	result := verifyPrimaryContinuity(&l.closed, local.witness, got, err)
+	if errors.Is(result, ErrCutoverClosed) {
+		// Share an observed rewind with split roles before returning the
+		// rejected checkout. Never clear it during ordinary startup.
+		return errors.Join(result, publishContinuityStop(local.path))
+	}
+	if result != nil {
+		return result
+	}
+	return l.Check()
+}
+
+func publishContinuityStop(path string) error {
+	if err := os.Rename(path, path+".closed"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncContinuityDirectory(filepath.Dir(path))
+}
+
+func verifyPrimaryContinuity(closed *atomic.Bool, want, got string, err error) error {
+	var pgErr *pgconn.PgError
+	switch {
+	case err == nil:
+		if got != want {
+			closed.Store(true)
+		}
+	case errors.Is(err, pgx.ErrNoRows):
+		closed.Store(true)
+	case errors.As(err, &pgErr) && (pgErr.Code == "42P01" || pgErr.Code == "42703" || pgErr.Code == "42883"):
+		closed.Store(true)
+	}
+	if closed.Load() {
+		return ErrCutoverClosed
+	}
+	return err
+}
+
+// Establish uses a persistent operator-owned directory outside PG.
 // Only an empty installation may establish its first local record without
 // signed authority. A missing or mismatched record on an existing installation
 // requires operator-directed recovery.
@@ -90,13 +148,8 @@ func (l *ContinuityLatch) Establish(ctx context.Context, q continuityQuery, dir 
 	}
 	id, fingerprint, err := PrimaryContinuity(ctx, q)
 	if err != nil {
-		return err
+		return errors.Join(ErrCutoverClosed, err)
 	}
-	defer func() {
-		if result == nil {
-			l.witness.Store(&fingerprint)
-		}
-	}()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -105,6 +158,20 @@ func (l *ContinuityLatch) Establish(ctx context.Context, q continuityQuery, dir 
 		return ErrCutoverClosed
 	}
 	path := filepath.Join(dir, id+".primary")
+	local := &localContinuity{witness: fingerprint, path: path}
+	if _, err := os.Lstat(path + ".closed"); !errors.Is(err, os.ErrNotExist) {
+		return ErrCutoverClosed
+	}
+	defer func() {
+		if result == nil {
+			if _, err := os.Lstat(path + ".closed"); !errors.Is(err, os.ErrNotExist) {
+				result = ErrCutoverClosed
+				return
+			}
+			l.local.Store(local)
+			result = l.Check()
+		}
+	}()
 	want := []byte(fingerprint + "\n")
 	read := func() error {
 		info, err := os.Lstat(path)
@@ -123,6 +190,7 @@ func (l *ContinuityLatch) Establish(ctx context.Context, q continuityQuery, dir 
 		if err != nil || !bytes.Equal(want, got) {
 			return ErrCutoverClosed
 		}
+		local.file = info
 		return nil
 	}
 	if err := read(); !errors.Is(err, os.ErrNotExist) {
@@ -156,13 +224,17 @@ func (l *ContinuityLatch) Establish(ctx context.Context, q continuityQuery, dir 
 	if err := os.Link(file.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	if err := syncContinuityDirectory(dir); err != nil {
+		return err
+	}
+	return read()
+}
+
+func syncContinuityDirectory(dir string) error {
 	parent, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
-	if err := parent.Sync(); err != nil {
-		return err
-	}
-	return read()
+	return parent.Sync()
 }

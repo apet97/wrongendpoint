@@ -115,7 +115,8 @@ func TestLivePromotionFence(t *testing.T) {
 	apiNode := connectorTestWithOptions(t, testutil.Options{DBURL: roles.url(previous, ""), Config: configure(previousGeneration, "api")})
 	ws := apiNode.c.Workspace
 	owner := apiNode.c.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"].(string)
-	token := apiNode.c.Post("/tokens", map[string]any{"name": "will be revoked", "scopes": []string{"events:read"}}).Want(201).Str("secret")
+	grant := apiNode.c.Post("/tokens", map[string]any{"name": "will be revoked", "scopes": []string{"events:read"}}).Want(201)
+	token := grant.Str("secret")
 	sink := newSink(t)
 	destination := apiNode.destination("independently observed receiver", sink.URL, nil)
 	endpoint, hook := apiNode.endpoint(nil)
@@ -215,7 +216,7 @@ func TestLivePromotionFence(t *testing.T) {
 		}
 		t.Fatalf("worker did not stop after committing an intent (workflow status %s)", status)
 	}
-	cutoverSQL(t, move, "UPDATE api_tokens SET revoked_at=clock_timestamp() WHERE workspace_id=$1", ws)
+	apiNode.c.Delete("/tokens/" + grant.Str("id")).Want(204)
 	oldClient.Get("/events/" + event).Want(401)
 
 	streamCtx, stopStream := context.WithTimeout(ctx, 45*time.Second)
@@ -373,9 +374,10 @@ func TestLivePromotionFence(t *testing.T) {
 	if newWorker.App.Fence.Check() != nil || newAPI.App.Fence.Check() != nil {
 		t.Fatal("candidate did not observe the signed generation")
 	}
-	audit, err := db.CutoverAudit(ctx, recovered, f.Generation)
-	if err != nil || len(audit) != 5 {
-		t.Fatalf("promoted database lacks installation cutover audit: %d, %v", len(audit), err)
+	count := 0
+	err = db.CutoverAudit(ctx, recovered, f.Generation, func(db.CutoverAuditEntry) error { count++; return nil })
+	if err != nil || count != 5 {
+		t.Fatalf("promoted database lacks installation cutover audit: %d, %v", count, err)
 	}
 	t.Logf("physical WAL timeline %s to %s, %d denied ingress probes, one independently observed effect", initialTimeline, f.Timeline, probes.Load())
 }

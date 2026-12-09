@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/netutil"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -49,6 +50,9 @@ func connect(ctx context.Context, url string, maxConns int, runtime bool, fence 
 	if cfg.ConnConfig.RuntimeParams["application_name"] == "" {
 		cfg.ConnConfig.RuntimeParams["application_name"] = "wrongendpoint"
 	}
+	if runtime {
+		cfg.ConnConfig.RuntimeParams["wrongendpoint.runtime"] = "serving"
+	}
 	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
 	}
@@ -81,6 +85,17 @@ func connect(ctx context.Context, url string, maxConns int, runtime bool, fence 
 			return nil, err
 		}
 		if local != nil {
+			dial := cfg.ConnConfig.DialFunc
+			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if err := local.Check(); err != nil {
+					return nil, err
+				}
+				conn, err := dial(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return netutil.GuardConnection(conn, local.Check), nil
+			}
 			cfg.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
 				err := local.Verify(ctx, conn)
 				return err == nil, err
@@ -152,6 +167,16 @@ func ConnectDedicated(ctx context.Context, pool *pgxpool.Pool) (*pgx.Conn, error
 	if cfg.AfterConnect != nil {
 		if err := cfg.AfterConnect(ctx, conn); err != nil {
 			_ = conn.Close(context.WithoutCancel(ctx))
+			return nil, err
+		}
+	}
+	if cfg.PrepareConn != nil {
+		ok, err := cfg.PrepareConn(ctx, conn)
+		if err != nil || !ok {
+			_ = conn.Close(context.WithoutCancel(ctx))
+			if err == nil {
+				err = ErrCutoverClosed
+			}
 			return nil, err
 		}
 	}

@@ -918,7 +918,7 @@ type ReapedDelivery struct {
 }
 
 func (s *Store) ReapExpiredLeases(ctx context.Context, limit int) ([]ReapedDelivery, error) {
-	if s.RuntimeFence != nil {
+	if s.executionGeneration != "" {
 		var reaped []ReapedDelivery
 		err := s.Tx(ctx, func(tx pgx.Tx) error {
 			if err := s.checkExecution(ctx, tx); err != nil {

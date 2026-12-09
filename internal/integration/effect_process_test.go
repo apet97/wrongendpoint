@@ -25,7 +25,7 @@ func TestNonEventEffectProcessLossPreservesAmbiguity(t *testing.T) {
 	if testing.Short() {
 		t.Skip("launches and kills the server binary")
 	}
-	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api"; c.DestinationVerification = "required" }})
+	f := newFixture(t, testutil.Options{DetachedRuntime: true, Config: func(c *testutilConfig) { c.Role = "api"; c.DestinationVerification = "required" }})
 	var code atomic.Value
 	var sends atomic.Int32
 	accepted := make(chan string, 1)
@@ -71,6 +71,7 @@ func TestNonEventEffectProcessLossPreservesAmbiguity(t *testing.T) {
 	proc := exec.CommandContext(t.Context(), bin, "serve", "-listen-fd=3")
 	proc.ExtraFiles = []*os.File{file}
 	proc.Env = append(os.Environ(), "WE_ROLE=api", "WE_DATABASE_URL="+f.env.DBURL, "WE_LISTEN_ADDR="+listener.Addr().String(),
+		"WE_CONTINUITY_DIRECTORY="+f.env.Cfg.ContinuityDirectory,
 		"WE_BASE_URL="+base, "WE_INGEST_BASE_URL="+base, "WE_OUTBOUND_MODE=trusted", "WE_DESTINATION_VERIFICATION=required",
 		"WE_SECRET_KEY=KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=", "WE_LOG_LEVEL=warn")
 	if err := proc.Start(); err != nil {

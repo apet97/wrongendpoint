@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -314,11 +315,27 @@ func cutoverAudit(args []string) error {
 		return errors.New("cannot connect with the migrator credential")
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	rows, err := db.CutoverAudit(ctx, conn, *gen)
-	if err != nil {
+	out := bufio.NewWriter(os.Stdout)
+	encode := json.NewEncoder(out)
+	delimiter := byte('[')
+	if err := db.CutoverAudit(ctx, conn, *gen, func(entry db.CutoverAuditEntry) error {
+		if err := out.WriteByte(delimiter); err != nil {
+			return err
+		}
+		delimiter = ','
+		return encode.Encode(entry)
+	}); err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(rows)
+	if delimiter == '[' {
+		if err := out.WriteByte(delimiter); err != nil {
+			return err
+		}
+	}
+	if _, err := out.WriteString("]\n"); err != nil {
+		return err
+	}
+	return out.Flush()
 }
 
 func signedProofFiles(proofPath, keyPath string) ([]byte, ed25519.PublicKey, error) {

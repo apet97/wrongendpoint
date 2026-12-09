@@ -19,7 +19,7 @@ const MaxDocumentBytes = 64 << 10
 
 var (
 	ErrDocument   = errors.New("provide one version 1 document with unique named references and supported fields")
-	regexpInteger = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
+	regexpInteger = regexp.MustCompile(`^(0|-?(1000|[1-9][0-9]{0,2}))$`)
 	namePattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$`)
 )
 
@@ -201,9 +201,18 @@ func (d Document) CheckLiterals(protected func(string) bool) bool {
 	for _, m := range d.Mocks {
 		for _, r := range m.Rules {
 			if r.ContentType == "application/json" {
-				var data any
-				if json.Unmarshal([]byte(r.Body), &data) != nil || contains(data) {
-					return false
+				// The original body is served verbatim. Inspect each decoded
+				// key and value, including members a map would overwrite.
+				body := json.NewDecoder(strings.NewReader(r.Body))
+				body.UseNumber()
+				for {
+					token, err := body.Token()
+					if err == io.EOF {
+						break
+					}
+					if err != nil || contains(token) {
+						return false
+					}
 				}
 			}
 		}

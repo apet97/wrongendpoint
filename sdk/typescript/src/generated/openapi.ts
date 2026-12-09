@@ -7810,6 +7810,8 @@ export interface components {
             name: string;
             path: string;
             /** Format: int64 */
+            priority?: number;
+            /** Format: int64 */
             status: number;
         };
         PortablePreview: {

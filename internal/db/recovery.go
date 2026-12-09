@@ -309,16 +309,27 @@ type CutoverAuditEntry struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-func CutoverAudit(ctx context.Context, conn *pgx.Conn, generation string) ([]CutoverAuditEntry, error) {
+// CutoverAudit visits the full generation in one ordered PostgreSQL snapshot.
+func CutoverAudit(ctx context.Context, conn *pgx.Conn, generation string, visit func(CutoverAuditEntry) error) error {
 	if _, err := uuid.Parse(generation); err != nil {
-		return nil, errors.New("a cutover generation UUID is required")
+		return errors.New("a cutover generation UUID is required")
 	}
 	rows, err := conn.Query(ctx, `SELECT workspace_id,action,request_id,coalesce(to_jsonb(a)->>'database_actor','') AS database_actor,coalesce(to_jsonb(a)->>'target_id','') AS target_id,created_at
 		FROM installation_audit a WHERE request_id=$1 AND action LIKE 'cutover.%'
 		AND session_user=current_user AND current_user=(SELECT pg_get_userbyid(nspowner)
-		FROM pg_namespace WHERE nspname=current_schema()) ORDER BY created_at,id LIMIT 200`, generation)
+		FROM pg_namespace WHERE nspname=current_schema()) ORDER BY created_at,id`, generation)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[CutoverAuditEntry])
+	defer rows.Close()
+	for rows.Next() {
+		entry, err := pgx.RowToStructByPos[CutoverAuditEntry](rows)
+		if err != nil {
+			return err
+		}
+		if err := visit(entry); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

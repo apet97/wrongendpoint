@@ -72,6 +72,8 @@ type App struct {
 	Outbound  *outbound.Client
 	Listener  net.Listener
 	Telemetry *metrics.Telemetry
+
+	checkAuthority func() error
 }
 
 type Options struct {
@@ -100,6 +102,10 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	a := &App{Config: cfg, Log: log, Pool: pool, Fence: fence}
 	if !opts.SkipMigrate {
 		current, expected, err := db.SchemaVersion(ctx, pool)
+		if err == nil && continuity != nil && current > 0 && current < db.InstallationContinuityMigration {
+			pool.Close()
+			return nil, fmt.Errorf("upgrade installation continuity by signed cutover: %w", db.ErrCutoverClosed)
+		}
 		if err != nil || current != expected {
 			applied, err := db.Migrate(ctx, pool)
 			if err != nil {
@@ -125,6 +131,10 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			pool.Close()
 			return nil, fmt.Errorf("check installation continuity: %w", err)
 		}
+		a.checkAuthority = continuity.Check
+	}
+	if fence != nil {
+		a.checkAuthority = fence.Check
 	}
 	box, err := cfg.EncryptionBox()
 	if err != nil {
@@ -132,7 +142,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		return nil, err
 	}
 	a.Store = store.New(pool, box, cfg)
-	a.Store.RuntimeFence = fence
+	a.Store.CheckAuthority = a.checkAuthority
 	if err := a.Store.LoadCaptureBudget(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("check capture budget: %w", err)
@@ -165,9 +175,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		}
 	}
 	policy := OutboundPolicy(cfg)
-	if fence != nil {
-		policy.CheckAuthority = fence.Check
-	}
+	policy.CheckAuthority = a.checkAuthority
 	a.Outbound = outbound.NewClient(policy, "WrongEndpoint/"+config.Version+" (+"+cfg.BaseURL.String()+")")
 
 	if cfg.TelemetryURL != "" {
@@ -275,8 +283,8 @@ func (a *App) Run(ctx context.Context) error {
 				return fmt.Errorf("listen on %s: %w", a.Config.ListenAddr, err)
 			}
 		}
-		if a.Fence != nil {
-			ln = netutil.GuardListener(ln, a.Fence.Check)
+		if a.checkAuthority != nil {
+			ln = netutil.GuardListener(ln, a.checkAuthority)
 		}
 		srv = &http.Server{
 			Addr:              a.Config.ListenAddr,
@@ -336,7 +344,7 @@ func (a *App) Run(ctx context.Context) error {
 		close(engineDone)
 	}
 
-	if a.Fence != nil {
+	if a.checkAuthority != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -347,7 +355,15 @@ func (a *App) Run(ctx context.Context) error {
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					if a.Fence.Check() != nil {
+					// Even an idle API with open streams or a paused worker
+					// must observe a rewind without a new application request.
+					probe, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+					conn, err := a.Pool.Acquire(probe)
+					if err == nil {
+						conn.Release()
+					}
+					cancel()
+					if a.checkAuthority() != nil {
 						cancelBG()
 						if srv != nil {
 							_ = srv.Close()

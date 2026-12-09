@@ -138,6 +138,9 @@ func (s *Store) CheckConfigurationEnvironment(ctx context.Context, ws, env strin
 }
 
 func (s *Store) PlanConfiguration(ctx context.Context, ws, env string, d configuration.Document, write bool, origin func(string) (string, error)) (*ConfigurationPlan, error) {
+	if !d.Valid() {
+		return nil, configuration.ErrDocument
+	}
 	q := s.DB(ctx)
 	p := &ConfigurationPlan{ws: ws, env: env, document: d, profiles: map[string]AuthProfile{},
 		destinations: map[string]ConfigurationDestination{}, currentProfiles: map[string]*AuthProfile{},

@@ -66,6 +66,8 @@ type Options struct {
 	Engine delivery.Config
 	Quiet  bool
 	Log    *slog.Logger
+	// DetachedRuntime shares continuity with a serve subprocess started by the test.
+	DetachedRuntime bool
 	// HandlerOnly serves the API without application background tasks.
 	HandlerOnly bool
 }
@@ -89,6 +91,9 @@ func Start(t testing.TB, o Options) *Env {
 		o.DBURL = NewDatabase(t)
 	}
 	cfg := BaseConfig(o.DBURL)
+	if o.DetachedRuntime {
+		cfg.ContinuityDirectory = t.TempDir()
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

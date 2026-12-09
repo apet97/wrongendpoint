@@ -28,7 +28,7 @@ func TestConnectorWireRetryAfterProcessLoss(t *testing.T) {
 	if testing.Short() {
 		t.Skip("launches a detached API fixture")
 	}
-	f := connectorTest(t)
+	f := connectorTestWithOptions(t, testutil.Options{DetachedRuntime: true})
 	var sends atomic.Int32
 	accepted := make(chan struct{}, 1)
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +63,7 @@ func TestConnectorWireRetryAfterProcessLoss(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), bin, "serve", "-listen-fd=3")
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Env = append(os.Environ(), "WE_ROLE=api", "WE_DATABASE_URL="+f.env.DBURL, "WE_LISTEN_ADDR="+ln.Addr().String(),
+		"WE_CONTINUITY_DIRECTORY="+f.env.Cfg.ContinuityDirectory,
 		"WE_BASE_URL="+base, "WE_INGEST_BASE_URL="+base, "WE_OUTBOUND_MODE=trusted", "WE_LOG_LEVEL=warn",
 		"WE_DESTINATION_ATTESTATION_KEY="+base64.StdEncoding.EncodeToString(f.key.Public().(ed25519.PublicKey)),
 		"WE_SECRET_KEY=KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=")

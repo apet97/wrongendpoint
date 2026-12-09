@@ -213,6 +213,21 @@ func TestConfigPlanRejectsDecodedInstallationCredential(t *testing.T) {
 		countRows(f, "SELECT count(*) FROM client_requests") != 0 {
 		t.Fatal("decoded installation credential reached a public response or PostgreSQL")
 	}
+	structured, err := json.Marshal(map[string]any{
+		"version": 1,
+		"mocks": []map[string]any{{"name": "Structured", "rules": []map[string]any{{
+			"name": "Duplicate members", "method": "GET", "path": "/", "status": 200, "content_type": "application/json",
+			"body": `{"nested":[{"example":"\u006d10-escaped-installation-canary","example":"safe"}]}`,
+		}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = f.c.Post(path+"/plan", map[string]string{"document": string(structured)}).Want(422)
+	if bytes.Contains(r.Raw, []byte(canary)) || countRows(f, "SELECT count(*) FROM configuration_versions") != 0 ||
+		countRows(f, "SELECT count(*) FROM mock_rules") != 0 {
+		t.Fatal("overwritten JSON member disclosed or persisted a decoded installation credential")
+	}
 }
 
 func TestConfigPlanReviewedMockProducerPromotionRollback(t *testing.T) {
@@ -222,7 +237,22 @@ func TestConfigPlanReviewedMockProducerPromotionRollback(t *testing.T) {
 	m := f.c.Post("/mocks", map[string]any{"name": "Reviewed receiver", "record_requests": false}).Want(201).Str("id")
 	r := f.c.Post("/mocks/"+m+"/rules", map[string]any{"name": "Products", "method": "GET", "path": "/products",
 		"responses": []map[string]any{{"status": 200, "body": "static example", "headers": map[string]string{"Content-Type": "text/plain"}}}}).Want(201).Str("id")
-	for _, path := range []string{"/portable-reviews/mock/" + m, "/portable-reviews/mock_rule/" + r + "?parent_id=" + m} {
+	head := f.c.Post("/mocks/"+m+"/rules", map[string]any{"name": "Head response", "method": "HEAD", "path": "/products", "priority": -8,
+		"responses": []map[string]any{{"status": 204, "headers": map[string]string{"Content-Type": "text/plain"}}}}).Want(201).Str("id")
+	verifyResponse := func(id string, headStatus int) {
+		t.Helper()
+		public := f.c.Get("/mocks/"+id).Want(200).Str("url") + "/products"
+		resp, body := raw(t, "GET", public, nil, nil)
+		if resp.StatusCode != 200 || string(body) != "static example" {
+			t.Fatalf("portable GET returned %d %q", resp.StatusCode, body)
+		}
+		if resp, body := raw(t, "HEAD", public, nil, nil); resp.StatusCode != headStatus || len(body) != 0 {
+			t.Fatalf("portable HEAD returned %d %q, wanted %d", resp.StatusCode, body, headStatus)
+		}
+	}
+	verifyResponse(m, 200)
+	for _, path := range []string{"/portable-reviews/mock/" + m, "/portable-reviews/mock_rule/" + r + "?parent_id=" + m,
+		"/portable-reviews/mock_rule/" + head + "?parent_id=" + m} {
 		preview := f.c.Get(path).Want(200)
 		f.c.Do("PUT", path, map[string]string{"fingerprint": preview.Str("fingerprint")}).Want(204)
 	}
@@ -241,8 +271,24 @@ func TestConfigPlanReviewedMockProducerPromotionRollback(t *testing.T) {
 	}
 	src, dst := configBase(source), configBase(target)
 	configApplyClient(f.c, "apply-reviewed-producer").Post(src+"/apply", reviewedConfig(f.c, src, map[string]any{"document": document})).Want(200)
+	managed := func(environment string) (string, string) {
+		t.Helper()
+		var mockID, ruleID string
+		err := f.env.App.Pool.QueryRow(t.Context(), `SELECT m.id,r.id FROM configuration_versions v
+			JOIN mocks m ON m.id::text=v.bindings->'mocks'->>'Reviewed receiver'
+			JOIN mock_rules r ON r.mock_id=m.id AND r.method='HEAD'
+			WHERE v.environment_id=$1 ORDER BY v.version DESC LIMIT 1`, environment).Scan(&mockID, &ruleID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mockID, ruleID
+	}
+	sourceMock, sourceHead := managed(source)
+	verifyResponse(sourceMock, 200)
 	promote := map[string]any{"source_environment_id": source, "source_version": 1}
 	configApplyClient(f.c, "promote-reviewed-producer").Post(dst+"/apply", reviewedConfig(f.c, dst, promote)).Want(200)
+	promotedMock, promotedHead := managed(target)
+	verifyResponse(promotedMock, 200)
 	verify := func(count int) {
 		t.Helper()
 		if n := countRows(f, `SELECT count(*) FROM mock_rules WHERE name='Products' AND responses->0->>'body'='static example'`); n != count {
@@ -250,10 +296,25 @@ func TestConfigPlanReviewedMockProducerPromotionRollback(t *testing.T) {
 		}
 	}
 	verify(3)
+	f.c.Do("PATCH", "/mocks/"+promotedMock+"/rules/"+promotedHead, map[string]int{"priority": 9}).Want(200)
+	verifyResponse(promotedMock, 204)
+	if changes := f.c.Post(dst+"/plan", map[string]any{"source_version": 1}).Want(200).Map()["changes"].([]any); len(changes) != 1 {
+		t.Fatalf("priority-only drift was missed: %v", changes)
+	}
 	empty := map[string]any{"document": "version: 1"}
 	configApplyClient(f.c, "remove-reviewed-producer").Post(dst+"/apply", reviewedConfig(f.c, dst, empty)).Want(200)
 	verify(2)
 	rollback := map[string]any{"source_version": 1}
 	configApplyClient(f.c, "restore-reviewed-producer").Post(dst+"/apply", reviewedConfig(f.c, dst, rollback)).Want(200)
 	verify(3)
+	rolledBack, _ := managed(target)
+	verifyResponse(rolledBack, 200)
+	f.c.Do("PATCH", "/mocks/"+sourceMock+"/rules/"+sourceHead, map[string]int{"priority": 9}).Want(200)
+	f.c.Post(dst+"/plan", promote).Want(409)
+	tied := strings.Replace(document, `"priority":-8,`, "", 1)
+	f.c.Post(dst+"/plan", map[string]any{"document": tied}).Want(422)
+	// Earlier version-1 documents could persist a priority-less overlap.
+	// Loading one from history must not bypass the same apply validation.
+	sqlExec(f, "UPDATE configuration_versions SET definition=$2::jsonb WHERE environment_id=$1 AND version=1", target, tied)
+	f.c.Post(dst+"/plan", rollback).Want(422)
 }

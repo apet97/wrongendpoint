@@ -124,6 +124,9 @@ func (s *Server) configurationPlan(ctx context.Context, ws, env string, input Co
 }
 
 func (s *Server) mapConfigurationErr(err error) error {
+	if errors.Is(err, configuration.ErrDocument) {
+		return errInvalid("document", configuration.ErrDocument.Error())
+	}
 	if errors.Is(err, store.ErrConfigurationReference) {
 		return errInvalid("document", "An allocated destination or environment credential reference is missing, ambiguous or denied.")
 	}

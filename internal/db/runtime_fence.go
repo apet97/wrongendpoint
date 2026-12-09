@@ -149,12 +149,5 @@ func (f *RuntimeFence) VerifyContinuity(ctx context.Context, q continuityQuery) 
 		return err
 	}
 	_, observed, err := PrimaryContinuity(ctx, q)
-	if err != nil {
-		return err
-	}
-	if observed != f.primary.Continuity {
-		f.closed.Store(true)
-		return ErrCutoverClosed
-	}
-	return nil
+	return verifyPrimaryContinuity(&f.closed, f.primary.Continuity, observed, err)
 }

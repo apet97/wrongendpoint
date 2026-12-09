@@ -28,6 +28,7 @@ type Config struct {
 	ResponseCapture             int
 	AfterPublicationReservation func(context.Context, *store.ClaimedDelivery)
 	AfterAutomationReservation  func(context.Context, *store.ClaimedDelivery)
+	AfterDeliveryReservation    func(context.Context, *store.ClaimedDelivery)
 }
 
 func (c *Config) defaults() {
@@ -431,6 +432,9 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			// The lease may already have been reaped or the destination may
 			// have changed. Let the claim/reaper lifecycle handle either.
 			return
+		}
+		if e.cfg.AfterDeliveryReservation != nil {
+			e.cfg.AfterDeliveryReservation(ctx, c)
 		}
 		wire := outbound.Request{
 			Method: req.Method, URL: req.URL, Headers: send, Body: req.Body,

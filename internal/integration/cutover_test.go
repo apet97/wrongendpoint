@@ -249,7 +249,9 @@ func TestQuiescedMigrationRequiresRevokedBaselineAndIndependentFence(t *testing.
 	}})
 	client := env.Setup()
 	who := client.Get("/auth/me").Want(200).Map()["user"].(map[string]any)["id"]
-	if _, err := move.Exec(ctx, `INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,'owner')`, ws, who); err != nil {
+	// Provision the fixture membership through the serving connection. A
+	// migrator write after signing authority is an out-of-band change.
+	if _, err := env.App.Pool.Exec(ctx, `INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,'owner')`, ws, who); err != nil {
 		t.Fatal(err)
 	}
 	client.Workspace = ws

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
@@ -326,8 +327,18 @@ func TestProtectedBootstrap(t *testing.T) {
 		}
 		request(base, setupPath, body, 409)
 	})
-	// Emulate a legacy installation that only has ordinary accounts.
-	if _, err := conn.Exec(t.Context(), `UPDATE users SET is_instance_admin=false WHERE email='owner@example.com'`); err != nil {
+	// Emulate an installation that acquired ordinary accounts through its
+	// runtime, without simulating a raw restore of security state.
+	continuity := new(db.ContinuityLatch)
+	runtime, err := db.ConnectRuntime(t.Context(), dbURL, 1, nil, continuity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if err := continuity.Establish(t.Context(), runtime, continuityDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.Exec(t.Context(), `UPDATE users SET is_instance_admin=false WHERE email='owner@example.com'`); err != nil {
 		t.Fatal(err)
 	}
 	assertInitRequired("api")

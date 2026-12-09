@@ -387,12 +387,12 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		sw := &statusWriter{ResponseWriter: w, sandbox: true}
-		if s.store != nil && s.store.RuntimeFence != nil {
-			if err := s.store.RuntimeFence.Check(); err != nil {
+		if s.store != nil && s.store.CheckAuthority != nil {
+			if err := s.store.CheckAuthority(); err != nil {
 				http.Error(sw, "primary authority unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			sw.fence = s.store.RuntimeFence.Check
+			sw.fence = s.store.CheckAuthority
 		}
 		omitted := 0
 		defer func() {
