@@ -546,11 +546,17 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 		if err != nil {
 			return err
 		}
-		if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID); err != nil {
-			return err
-		}
 		if err := chargeExecutionRoot(ctx, tx, c); err != nil {
 			return err
+		}
+		charge := workspaceTransmissionCharge + ` RETURNING 1`
+		if approval != nil || c.Trigger == "synchronous" {
+			// Recheck time-sensitive approval and session authority after waits
+			// on the workspace budget as well as on resource-specific locks.
+			if err := chargeWorkspaceTransmission(ctx, tx, c.WorkspaceID); err != nil {
+				return err
+			}
+			charge = `SELECT 1 WHERE $1::uuid IS NOT NULL`
 		}
 		if err := chargeExecutionApproval(ctx, tx, c, approval); err != nil {
 			return err
@@ -565,20 +571,32 @@ func (s *Store) reserveDeliveryTransmission(ctx context.Context, c *ClaimedDeliv
 				return err
 			}
 		}
-		// Budget locks can outlast the dispatch window. Recheck after all
-		// potential waits so the transaction rolls back every charge together.
 		if c.Trigger == "synchronous" {
 			if err := synchronousActorCurrent(ctx, tx, c); err != nil {
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE delivery_attempts
-			SET transmission_reserved_at=clock_timestamp(), transmission_revision=$3, transmission_protected=$4
-			WHERE id=$1 AND lease_expires_at>clock_timestamp()+$2::interval`, c.AttemptID, window, c.Dest.DispatchVersion, protected)
-		if err == nil && tag.RowsAffected() != 1 {
+		// Ordinary deliveries take the workspace-wide lock in the final
+		// statement. Sample DB time after the charge completes so a missed
+		// dispatch window rolls back every charge with the attempt marker.
+		var charged, reserved bool
+		err = tx.QueryRow(ctx, `WITH charged AS (`+charge+`),
+			timed AS MATERIALIZED (SELECT clock_timestamp() AS at FROM charged),
+			reserved AS (UPDATE delivery_attempts a SET transmission_reserved_at=timed.at,
+				transmission_revision=$4, transmission_protected=$5 FROM timed
+				WHERE a.id=$2 AND a.lease_expires_at>timed.at+$3::interval RETURNING 1)
+			SELECT EXISTS(SELECT FROM charged), EXISTS(SELECT FROM reserved)`,
+			c.WorkspaceID, c.AttemptID, window, c.Dest.DispatchVersion, protected).Scan(&charged, &reserved)
+		if err != nil {
+			return err
+		}
+		if !charged {
+			return ErrTransmissionBudget
+		}
+		if !reserved {
 			return rejected
 		}
-		return err
+		return nil
 	})
 	if errors.Is(err, rejected) {
 		return false, nil

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -12,6 +13,115 @@ import (
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
+
+func TestTransmissionRootWaitLeavesWorkspaceBudgetAvailable(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	endpoint, ingress := f.endpoint(nil)
+	destination := f.destination("independent roots", newSink(t).URL, nil)
+	f.route(endpoint, []string{destination}, nil)
+	_, blockedRoot := send(t, ingress, "blocked root", nil)
+	_, otherRoot := send(t, ingress, "independent root", nil)
+	st, ctx := f.env.App.Store, t.Context()
+	const worker = "fixture-worker"
+	claims, err := st.ClaimForDestination(ctx, destination, worker, 2, 30*time.Second)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("claim: %v, %d claims", err, len(claims))
+	}
+	blocked, independent := &claims[0], &claims[1]
+	if blocked.EventID != blockedRoot {
+		blocked, independent = independent, blocked
+	}
+	if blocked.EventID != blockedRoot || independent.EventID != otherRoot {
+		t.Fatal("unexpected claim roots")
+	}
+	sqlExec(f, `INSERT INTO execution_roots(workspace_id,root_event_id,transmissions,allowance) VALUES($1,$2,1,8)`, f.c.Workspace, blockedRoot)
+	gate, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(ctx) //nolint:errcheck
+	if _, err := gate.Exec(ctx, `SELECT 1 FROM execution_roots WHERE workspace_id=$1 AND root_event_id=$2 FOR UPDATE`, f.c.Workspace, blockedRoot); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		ok, err := st.ReserveDeliveryTransmission(ctx, blocked, worker, false)
+		if err == nil && !ok {
+			err = errors.New("the blocked root did not reserve after release")
+		}
+		done <- err
+	}()
+	testutil.Eventually(t, 3*time.Second, "reservation waiting on its root", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND $1::int=ANY(pg_blocking_pids(pid)) AND query ILIKE '%INSERT INTO execution_roots%'`, gate.Conn().PgConn().PID()) == 1
+	})
+	window, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if ok, err := st.ReserveDeliveryTransmission(window, independent, worker, false); err != nil || !ok {
+		t.Fatalf("an unrelated root spent its reservation window waiting: %v, %v", ok, err)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, `SELECT transmissions FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace) != 2 ||
+		countRows(f, `SELECT count(*) FROM delivery_attempts WHERE workspace_id=$1 AND transmission_reserved_at IS NOT NULL`, f.c.Workspace) != 2 {
+		t.Fatal("the two attempts did not reserve and charge exactly once each")
+	}
+}
+
+func TestTransmissionWorkspaceWaitCannotReserveAnExpiredWindow(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	endpoint, ingress := f.endpoint(nil)
+	destination := f.destination("workspace wait", newSink(t).URL, nil)
+	f.route(endpoint, []string{destination}, nil)
+	_, root := send(t, ingress, "wait for budget", nil)
+	st, ctx := f.env.App.Store, t.Context()
+	const worker = "fixture-worker"
+	claims, err := st.ClaimForDestination(ctx, destination, worker, 1, 2*time.Second)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim: %v, %d claims", err, len(claims))
+	}
+	claim := &claims[0]
+	gate, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(ctx) //nolint:errcheck
+	if _, err := gate.Exec(ctx, `INSERT INTO workspace_transmission_budget(workspace_id,minute,transmissions)
+		VALUES($1,date_trunc('minute',clock_timestamp()),1)`, f.c.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		ok, err := st.ReserveDeliveryTransmission(ctx, claim, worker, false)
+		if err == nil && ok {
+			err = errors.New("reserved a transmission after its dispatch window")
+		}
+		done <- err
+	}()
+	testutil.Eventually(t, time.Second, "reservation waiting on the workspace budget", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND $1::int=ANY(pg_blocking_pids(pid)) AND query ILIKE '%INSERT INTO workspace_transmission_budget%'`, gate.Conn().PgConn().PID()) == 1
+	})
+	testutil.Eventually(t, 3*time.Second, "attempt dispatch window elapsed", func() bool {
+		return countRows(f, `SELECT count(*) FROM delivery_attempts WHERE id=$1
+			AND lease_expires_at<=clock_timestamp()+make_interval(secs => $2::real/1000)`, claim.AttemptID, claim.Dest.TimeoutMs) == 1
+	})
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, `SELECT count(*) FROM workspace_transmission_budget WHERE workspace_id=$1`, f.c.Workspace) != 0 ||
+		countRows(f, `SELECT count(*) FROM execution_roots WHERE workspace_id=$1 AND root_event_id=$2`, f.c.Workspace, root) != 0 ||
+		countRows(f, `SELECT count(*) FROM delivery_attempts WHERE id=$1 AND transmission_reserved_at IS NOT NULL`, claim.AttemptID) != 0 {
+		t.Fatal("the expired reservation committed a budget charge or attempt marker")
+	}
+}
 
 func TestLegacyEffectPhysicalSend(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
