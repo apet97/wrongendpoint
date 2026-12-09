@@ -32,6 +32,8 @@ func resourceContext(fn func(string, string) string) func(string, string, string
 }
 
 var rotationOwners = []ciphertextOwner{
+	{table: "publisher_signing_keys", column: "ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(publisherKeyContext)},
+	{table: "publications", column: "payload_ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(publicationContext)},
 	{table: "environment_secrets", column: "ciphertext", identity: "id", workspace: "workspace_id::text", context: resourceContext(environmentSecretContext)},
 	{table: "endpoint_secrets", column: "ciphertext", identity: "id", workspace: "workspace_id::text", resource: "endpoint_id::text",
 		context: func(ws, _, ep string) string { return secretContext(ws, ep) }},

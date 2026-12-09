@@ -26,14 +26,16 @@ func workspaceClaimSlots(ctx context.Context, tx pgx.Tx, ws string) (int, error)
 	return slots, err
 }
 
-func chargeWorkspaceTransmission(ctx context.Context, tx pgx.Tx, ws string, connectorBytes int) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO workspace_transmission_budget AS b(workspace_id,minute,transmissions,connector_bytes)
+const workspaceTransmissionCharge = `INSERT INTO workspace_transmission_budget AS b(workspace_id,minute,transmissions,connector_bytes)
 		VALUES ($1,date_bin('1 minute',clock_timestamp(),TIMESTAMPTZ '2000-01-01 00:00:00Z'),1,$2)
 		ON CONFLICT(workspace_id) DO UPDATE SET minute=greatest(b.minute,EXCLUDED.minute),
 			transmissions=CASE WHEN b.minute<EXCLUDED.minute THEN 1 ELSE b.transmissions+1 END,
 			connector_bytes=CASE WHEN b.minute<EXCLUDED.minute THEN EXCLUDED.connector_bytes ELSE b.connector_bytes+EXCLUDED.connector_bytes END
 		WHERE b.minute<EXCLUDED.minute OR (b.transmissions<(SELECT outbound_per_minute FROM workspaces WHERE id=$1)
-		  AND ($2=0 OR b.connector_bytes+$2<=16777216))`, ws, connectorBytes)
+		  AND ($2=0 OR b.connector_bytes+$2<=16777216))`
+
+func chargeWorkspaceTransmission(ctx context.Context, tx pgx.Tx, ws string, connectorBytes int) error {
+	tag, err := tx.Exec(ctx, workspaceTransmissionCharge, ws, connectorBytes)
 	if err != nil {
 		return err
 	}

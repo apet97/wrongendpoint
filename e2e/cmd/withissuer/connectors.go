@@ -87,9 +87,9 @@ func startConnectorFixture(path string) (*connectorFixture, error) {
 	return f, nil
 }
 
-func (f *connectorFixture) env(e2ePort string) []string {
+func (f *connectorFixture) env(allowedPorts ...string) []string {
 	_, port, _ := net.SplitHostPort(f.listener.Addr().String())
-	return []string{"WE_OUTBOUND_MODE=trusted", "WE_OUTBOUND_ALLOW_PORTS=" + e2ePort + "," + port,
+	return []string{"WE_OUTBOUND_MODE=trusted", "WE_OUTBOUND_ALLOW_PORTS=" + strings.Join(append(allowedPorts, port), ","),
 		"WE_DESTINATION_ATTESTATION_KEY=" + base64.StdEncoding.EncodeToString(f.public)}
 }
 

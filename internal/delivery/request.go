@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apet97/wrongendpoint/internal/redact"
@@ -175,3 +176,20 @@ func Finalize(req *rules.OutRequest, id DeliveryIdentity, auth *api.DestinationA
 }
 
 func IsSensitiveHeader(name string) bool { return redact.IsSensitiveHeader(name) }
+
+// PublisherSignature signs the final stored body once per current or overlap
+// key. The logical delivery ID stays unchanged across physical attempts.
+func PublisherSignature(body []byte, deliveryID string, keys []string, now time.Time) ([][2]string, error) {
+	signatures := make([]string, 0, len(keys))
+	for _, key := range keys {
+		h, err := signature.Sign(signature.Policy{Provider: signature.StandardWebhooks}, key,
+			signature.SignInput{Body: body, MessageID: deliveryID, Timestamp: now})
+		if err != nil {
+			return nil, err
+		}
+		signatures = append(signatures, h["webhook-signature"])
+	}
+	return [][2]string{{"Content-Type", "application/json"}, {"webhook-id", deliveryID},
+		{"webhook-timestamp", strconv.FormatInt(now.Unix(), 10)}, {"webhook-signature", strings.Join(signatures, " ")},
+		{HeaderDeliveryID, deliveryID}}, nil
+}

@@ -50,8 +50,14 @@ func TestOpenAPIDocumentShape(t *testing.T) {
 	if !strings.HasPrefix(doc.OpenAPI, "3.1") {
 		t.Fatalf("the contract must be OpenAPI 3.1, got %s", doc.OpenAPI)
 	}
-	if len(doc.Components.SecuritySchemes) != 2 {
-		t.Fatalf("security schemes: %v", doc.Components.SecuritySchemes)
+	schemes := []string{"bearerAuth", "sessionCookie", "subscriberCapability", "tunnelEnrollment", "tunnelSession"}
+	if len(doc.Components.SecuritySchemes) != len(schemes) {
+		t.Fatalf("unexpected security scheme inventory: %v", doc.Components.SecuritySchemes)
+	}
+	for _, scheme := range schemes {
+		if doc.Components.SecuritySchemes[scheme] == nil {
+			t.Errorf("missing security scheme %s", scheme)
+		}
 	}
 	seen := map[string]bool{}
 	kebab := regexp.MustCompile(`^[a-z]+(-[a-z0-9]+)+$`)
@@ -97,6 +103,11 @@ func TestEveryOperationDeclaresPermission(t *testing.T) {
 	for _, op := range s.Operations() {
 		p := op.Perm
 		switch {
+		case p.Capability != "":
+			prefix := map[string]string{"subscriberCapability": "/subscriber-portal", "tunnelEnrollment": "/tunnel-agent/", "tunnelSession": "/tunnel-agent/"}[p.Capability]
+			if prefix == "" || !strings.HasPrefix(op.Path, prefix) {
+				t.Errorf("%s uses an unexpected capability", op.ID)
+			}
 		case p.Public:
 			if !strings.HasPrefix(op.Path, "/auth/") && !strings.HasPrefix(op.Path, "/invitations/") && op.Path != "/instance" {
 				t.Errorf("%s is public but is not an authentication operation", op.ID)

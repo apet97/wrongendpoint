@@ -429,7 +429,7 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 		res.Status = http.StatusLoopDetected
 		res.Headers = map[string]string{"Content-Type": "application/json"}
 		res.Body = `{"error":{"code":"loop_detected","message":"The request was forwarded through too many WrongEndpoint endpoints."}}`
-	} else if res.Accepted && len(c.routes) > 0 {
+	} else if res.Accepted && len(c.routes) > 0 && (req.Return == nil || !req.Return.Diagnostic) {
 		in := ev.Input()
 		for _, r := range c.routes {
 			if !r.filter.Match(ctx, in, nil) {

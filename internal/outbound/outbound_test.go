@@ -429,3 +429,58 @@ func TestEnvironmentProxyIsIgnored(t *testing.T) {
 		t.Fatalf("request must go direct: %v", err)
 	}
 }
+
+func TestAgentReturnPolicyRejectsPeerBeforeHTTP(t *testing.T) {
+	var requests atomic.Int32
+	sink := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(204)
+	}))
+	defer sink.Close()
+	target := strings.Replace(sink.URL, "127.0.0.1", "localhost", 1) + "/internal/return/00000000-0000-4000-8000-000000000001"
+	if _, err := AgentReturnPolicy(target, nil); !IsBlocked(err) {
+		t.Fatalf("missing peer policy: %v", err)
+	}
+	r := Request{Method: http.MethodPost, URL: target, ReturnEnvelope: "grant"}
+	for _, tt := range []struct {
+		peer    string
+		deny    []string
+		allowed bool
+	}{{"203.0.113.0/24", nil, false}, {"127.0.0.1/32", []string{"127.0.0.1/32"}, false}, {"127.0.0.1/32", nil, true}} {
+		installation := Policy{Mode: "trusted", SelfReturnPeers: mustPrefixes(tt.peer), AllowCIDRs: mustPrefixes("127.0.0.1/32"), DenyCIDRs: mustPrefixes(tt.deny...)}
+		grant, err := installation.ReturnGrant(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := AgentReturnPolicy(target, grant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewClient(p, "agent")
+		c.transport.TLSClientConfig.RootCAs = sink.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+		// The bundled httptest certificate has example.com as its DNS SAN.
+		c.transport.TLSClientConfig.ServerName = "example.com"
+		_, err = c.Do(t.Context(), r)
+		c.Close()
+		if tt.allowed && (err != nil || requests.Load() != 1) {
+			t.Fatalf("allowed peer failed: %v", err)
+		}
+		if !tt.allowed && (!IsBlocked(err) || requests.Load() != 0) {
+			t.Fatalf("denied peer reached transport: %v", err)
+		}
+	}
+}
+
+func TestAgentReturnGrantChecksInstallationURL(t *testing.T) {
+	target := "http://127.0.0.1:7300/internal/return/00000000-0000-4000-8000-000000000001"
+	for _, p := range []Policy{
+		{Mode: "trusted", AllowHosts: []string{"example.org"}},
+		{Mode: "trusted", AllowPorts: []int{443}},
+		{Mode: "trusted", RequireHTTPS: true},
+		{Mode: "trusted", AllowURLPrefixes: []string{"http://127.0.0.1:7300/elsewhere/"}},
+	} {
+		if _, err := p.ReturnGrant(target); !IsBlocked(err) {
+			t.Fatalf("installation URL policy did not block the return grant: %v", err)
+		}
+	}
+}

@@ -28,6 +28,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	pgfixture "github.com/apet97/wrongendpoint/internal/testutil/fixture"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Honor reserved ports when supplied. Ordinary integration runs get a
@@ -487,6 +488,7 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	}
 	t.Logf("directed_history_after_workers_stopped %s", data)
 	if end == nil || !receiverOK || *end != (directedCounts{Succeeded: backlog}) || cutoff != *end || elapsed > directedDrainDeadline {
+		logDirectedAttempts(t, pool, seed)
 		t.Fatal("directed drain missed its deadline or receiver invariants")
 	}
 
@@ -520,5 +522,29 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 	}
 	if rows.Err() != nil || len(seen) != 0 {
 		t.Fatal("unreconciled directed drain history")
+	}
+}
+
+func logDirectedAttempts(t *testing.T, pool *pgxpool.Pool, seed uint64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	rows, err := pool.Query(ctx, `SELECT a.status,coalesce(a.error_kind,''),a.transmission_reserved_at IS NOT NULL,count(*)
+		FROM delivery_attempts a JOIN deliveries d ON d.id=a.delivery_id JOIN events e ON e.id=d.event_id
+		WHERE a.attempt=1 AND (d.attempt_count>1 OR a.status<>'succeeded')
+		AND convert_from(e.body,'UTF8')::jsonb->>'seed'=$1 GROUP BY 1,2,3`, strconv.FormatUint(seed, 10))
+	if err != nil {
+		t.Log("directed first-attempt diagnostics unavailable")
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status, kind string
+		var reserved bool
+		var count int
+		if rows.Scan(&status, &kind, &reserved, &count) != nil {
+			break
+		}
+		t.Logf("directed first attempt status=%s error_kind=%s reserved=%t count=%d", status, kind, reserved, count)
 	}
 }

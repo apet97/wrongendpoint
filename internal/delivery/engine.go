@@ -18,13 +18,14 @@ import (
 )
 
 type Config struct {
-	WorkerID        string
-	Concurrency     int
-	PollInterval    time.Duration
-	ReapInterval    time.Duration
-	LeaseMargin     time.Duration
-	ShutdownGrace   time.Duration
-	ResponseCapture int
+	WorkerID                    string
+	Concurrency                 int
+	PollInterval                time.Duration
+	ReapInterval                time.Duration
+	LeaseMargin                 time.Duration
+	ShutdownGrace               time.Duration
+	ResponseCapture             int
+	AfterPublicationReservation func(context.Context, *store.ClaimedDelivery)
 }
 
 func (c *Config) defaults() {
@@ -54,10 +55,12 @@ type Engine struct {
 	client *outbound.Client
 	log    *slog.Logger
 
-	wake     chan struct{}
-	inFlight atomic.Int64
-	lastScan atomic.Int64
-	wg       sync.WaitGroup
+	wake         chan struct{}
+	inFlight     atomic.Int64
+	preparing    atomic.Int64
+	maxPreparing int
+	lastScan     atomic.Int64
+	wg           sync.WaitGroup
 
 	OnAttempt         func(workspaceID, deliveryID, status string)
 	CrashBeforeRecord func(*store.ClaimedDelivery) bool
@@ -65,7 +68,10 @@ type Engine struct {
 
 func NewEngine(cfg Config, st *store.Store, client *outbound.Client, log *slog.Logger) *Engine {
 	cfg.defaults()
-	return &Engine{cfg: cfg, store: st, client: client, log: log.With("component", "delivery", "worker_id", cfg.WorkerID), wake: make(chan struct{}, 1)}
+	// Bound work leased ahead of the database preparation stage and leave
+	// pool capacity for settlement, claims and the reaper.
+	return &Engine{cfg: cfg, store: st, client: client, log: log.With("component", "delivery", "worker_id", cfg.WorkerID),
+		wake: make(chan struct{}, 1), maxPreparing: max(1, int(st.Pool.Stat().MaxConns())/2)}
 }
 
 func (e *Engine) Wake() {
@@ -157,7 +163,7 @@ func (e *Engine) reap(ctx context.Context) {
 }
 
 func (e *Engine) poll(ctx, attemptCtx context.Context) {
-	free := e.cfg.Concurrency - e.InFlight()
+	free := min(e.cfg.Concurrency-e.InFlight(), e.maxPreparing-int(e.preparing.Load()))
 	if free <= 0 || ctx.Err() != nil {
 		return
 	}
@@ -191,6 +197,7 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 			free--
 			claimedAny = true
 			e.inFlight.Add(1)
+			e.preparing.Add(1)
 			metrics.DeliveryInFlight.Inc()
 			e.wg.Add(1)
 			go func() {
@@ -200,7 +207,12 @@ func (e *Engine) poll(ctx, attemptCtx context.Context) {
 					e.wg.Done()
 					e.Wake()
 				}()
-				e.execute(attemptCtx, c)
+				prepared := sync.OnceFunc(func() {
+					e.preparing.Add(-1)
+					e.Wake()
+				})
+				defer prepared()
+				e.execute(attemptCtx, c, prepared)
 			}()
 		}
 	}
@@ -251,10 +263,16 @@ func Decide(p api.RetryPolicy, attempt, maxAttempts int, deadline, now time.Time
 	return Decision{NextStatus: "pending", NextAt: next}
 }
 
-func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
+func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared func()) {
 	log := e.log.With("delivery_id", c.ID, "workspace_id", c.WorkspaceID, "destination_id", c.Dest.ID, "attempt", c.Attempt)
+	if c.Trigger == "publish" {
+		if err := e.executePublication(ctx, c, prepared); err != nil {
+			log.Warn("publication delivery deferred", "error", err)
+		}
+		return
+	}
 	if c.Trigger == "effect" {
-		if _, err := ExecuteProfileEffect(ctx, e.store, e.client, c, e.cfg.WorkerID); err != nil {
+		if _, err := executeProfileEffect(ctx, e.store, e.client, c, e.cfg.WorkerID, prepared); err != nil {
 			log.Warn("profile effect execution deferred", "error", err)
 		}
 		return
@@ -368,6 +386,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery) {
 			// have changed. Let the claim/reaper lifecycle handle either.
 			return
 		}
+		prepared()
 		requestCtx, cancel := context.WithDeadline(ctx, c.SendBy.Add(time.Duration(c.Dest.TimeoutMs)*time.Millisecond))
 		resp, err := e.client.Do(requestCtx, outbound.Request{
 			Method: req.Method, URL: req.URL, Headers: send, Body: req.Body,

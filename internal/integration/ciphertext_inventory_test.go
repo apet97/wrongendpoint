@@ -2,6 +2,7 @@ package integration
 
 import (
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -46,12 +47,18 @@ func observedCiphertextBindings(t *testing.T, f *fixture, binaryFields []string)
 	ref := f.c.Post("/environment-secrets", map[string]any{
 		"environment_id": env, "name": "Inventory key", "auth": map[string]string{"type": "bearer", "token": "fixture-profile-token"},
 	}).Want(201).Str("id")
+	app, customer := publisherFixture(t, f)
+	_, destination := verifiedPublishingDestination(t, f, "inventory signing receiver", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	issue := subscribe(f, app, customer, destination, "invoice.paid", false)
+	publication := publicationRequest(f, f.c, app, "inventory-publish", "invoice.paid", "{}").Want(201).Str("id")
 	eventAAD := "event/v1/" + ws + "/" + event + "/"
 	probes := []struct {
 		writer string
 		box    *secrets.Box
 		aad    string
 	}{
+		{"internal/store.RotatePublisherKey", st.Box, "publisher-key:" + ws + ":" + issue.Key.ID},
+		{"internal/store.Publish", st.Box, "publication:" + ws + ":" + publication},
 		{"internal/store.sealEnvironmentCredential", st.Box, "environment_secret:" + ws + ":" + ref},
 		{"internal/store.AddEndpointSecret", st.Box, "endpoint_secret:" + ws + ":" + ep},
 		{"internal/store.sealAuth", st.Box, "destination_auth:" + ws + ":" + dest},

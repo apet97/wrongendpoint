@@ -9,6 +9,7 @@ import { resolveDestination } from './navigation';
 import { SessionProvider, useSession } from './session';
 
 const MFA = lazy(() => import('./pages/MFA'));
+const SubscriberPortal = lazy(() => import('./pages/SubscriberPortal'));
 
 class Boundary extends Component<{ children: ReactNode; resetKey: string }, { error: unknown }> {
   state = { error: null as unknown };
@@ -32,6 +33,7 @@ function Routes() {
   const { path, query } = useLocation();
   const { me, workspace, instance } = useSession();
 
+  if (path === '/subscriber-portal') return <Suspense fallback={<Loading />}><SubscriberPortal /></Suspense>;
   if (path === '/') return <Landing />;
   if (path === '/reset-password') return <ResetPassword/>;
   if (path === '/account/reset-links') return me ? <ResetLinks/> : <Redirect to="/login?next=/account/reset-links"/>;

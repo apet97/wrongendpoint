@@ -124,6 +124,24 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - DELETE /projects/{id} (delete-project): Delete a project
 - GET /projects/{id} (get-project): Get a project
 - PATCH /projects/{id} (update-project): Update a project
+- GET /publishers (list-publishers): List publishing applications
+- POST /publishers (create-publisher): Create a publishing application
+- GET /publishers/{id}/customers (list-publisher-customers): List publishing customers
+- POST /publishers/{id}/customers (create-publisher-customer): Create a publishing customer
+- GET /publishers/{id}/customers/{customer_id} (get-publisher-customer): Read customer subscriptions and delivery analytics
+- POST /publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/abandon (abandon-publisher-hold): Close a held publication delivery with unknown outcome
+- POST /publishers/{id}/customers/{customer_id}/deliveries/{delivery_id}/retry (retry-publisher-delivery): Retry a settled delivery with a customer deduplication contract
+- DELETE /publishers/{id}/customers/{customer_id}/portal (revoke-subscriber-portal): Revoke a customer portal credential
+- POST /publishers/{id}/customers/{customer_id}/portal (issue-subscriber-portal): Issue or replace a customer portal credential
+- POST /publishers/{id}/customers/{customer_id}/subscriptions (create-publisher-subscription): Bind a verified destination and issue its signing key
+- GET /publishers/{id}/publications (list-publications): List recent publication receipts
+- POST /publishers/{id}/publications (publish-webhook): Publish a catalog event
+- DELETE /publishers/{id}/subscriptions/{subscription_id} (revoke-publisher-subscription): Revoke a subscription and retire its signing keys
+- GET /publishers/{id}/subscriptions/{subscription_id}/keys (list-publisher-keys): List active signing key metadata
+- POST /publishers/{id}/subscriptions/{subscription_id}/keys (rotate-publisher-key): Rotate a subscriber signing key
+- DELETE /publishers/{id}/subscriptions/{subscription_id}/keys/{key_id} (retire-publisher-key): Retire an overlap signing key
+- GET /publishers/{id}/topics (list-publisher-topics): List catalog topics
+- POST /publishers/{id}/topics (add-publisher-topic): Add a catalog topic
 - GET /replays (list-replays): List replay history
 - POST /replays (create-replay): Replay events or deliveries
 - POST /replays/preview (preview-replay): Preview the effect of a replay
@@ -137,6 +155,8 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /schema/infer (infer-event-schema): Infer a JSON Schema from visible event fields
 - POST /schema/validate (validate-schema): Validate a document or event against a JSON Schema
 - POST /signatures (generate-signature): Generate signature headers for a payload
+- GET /subscriber-portal (get-subscriber-portal): Read subscriptions and analytics for the authenticated customer
+- PUT /subscriber-portal/subscriptions/{subscription_id} (update-subscriber-subscription): Pause or enable a subscription for the authenticated customer
 - GET /templates (list-templates): List sample webhook payloads
 - GET /test-cases (list-test-cases): List saved test cases
 - POST /test-cases (create-test-case): Save a test case
@@ -152,6 +172,22 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /tokens (create-token): Create an API token
 - DELETE /tokens/{id} (revoke-token): Revoke an API token
 - POST /tokens/{id}/rotate (rotate-token): Replace the secret of an API token
+- POST /tunnel-agent/{id}/connect (connect-tunnel-agent): Enroll a CLI with locally consented service bindings
+- POST /tunnel-agent/{id}/jobs/{job_id}/report (report-tunnel-result): Settle a reserved transmission under its current named session
+- POST /tunnel-agent/{id}/poll (poll-tunnel-agent): Renew the current lease and reserve at most one local transmission
+- GET /tunnels (list-named-tunnels): List named tunnels and their leases
+- POST /tunnels (create-named-tunnel): Create a named tunnel
+- GET /tunnels/{id}/bindings (list-tunnel-bindings): List approved local service bindings
+- POST /tunnels/{id}/bindings (create-tunnel-binding): Approve a fixed local service for a saved test or capture endpoint
+- DELETE /tunnels/{id}/bindings/{binding_id} (revoke-tunnel-binding): Revoke a local service binding and cancel queued work for it
+- POST /tunnels/{id}/bindings/{binding_id}/execute (start-tunnel-execution): Queue the bound saved test case
+- POST /tunnels/{id}/bindings/{binding_id}/mirror (start-tunnel-mirror): Queue a projected capture from the bound endpoint
+- POST /tunnels/{id}/bindings/{binding_id}/return (start-tunnel-return): Queue a single enrolled return of a projected capture
+- DELETE /tunnels/{id}/enrollment (revoke-tunnel-enrollment): Revoke enrollment and the current named session
+- POST /tunnels/{id}/enrollment (issue-tunnel-enrollment): Issue or replace a named tunnel enrollment credential
+- GET /tunnels/{id}/jobs (list-tunnel-jobs): List local execution and mirror receipts
+- DELETE /tunnels/{id}/jobs/{job_id} (cancel-tunnel-job): Cancel a local job before its transmission is reserved
+- POST /tunnels/{id}/jobs/{job_id}/abandon (abandon-tunnel-hold): Close a held tunnel job with unknown outcome
 - DELETE /workspace (delete-workspace): Delete the workspace and all of its data
 - GET /workspace (get-workspace): Get the current workspace
 - PATCH /workspace (update-workspace): Update workspace settings

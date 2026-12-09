@@ -132,6 +132,21 @@ func (s *Store) Housekeeping(ctx context.Context, auditRetention, testRunRetenti
 					WHERE trigger='effect' AND status='pending' AND deadline_at<=clock_timestamp()`); err != nil {
 					return err
 				}
+				if _, err := tx.Exec(ctx, `UPDATE deliveries SET status='cancelled',completed_at=clock_timestamp(),updated_at=clock_timestamp()
+					WHERE trigger IN ('publish','tunnel') AND status='pending' AND deadline_at<=clock_timestamp();
+					UPDATE publications SET payload_ciphertext=NULL WHERE payload_ciphertext IS NOT NULL AND created_at<=clock_timestamp()-interval '24 hours';
+					DELETE FROM publisher_signing_keys k WHERE active_until<=clock_timestamp() AND NOT EXISTS (
+						SELECT FROM deliveries d JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id)
+						WHERE (d.workspace_id,d.publisher_id,d.subscription_id)=(k.workspace_id,k.publisher_id,k.subscription_id)
+						AND k.id=ANY(a.publisher_key_ids) AND a.publisher_write_until>clock_timestamp());
+					DELETE FROM publications p WHERE p.created_at<clock_timestamp()-interval '30 days'
+						AND NOT EXISTS (SELECT FROM deliveries d WHERE (d.workspace_id,d.publisher_id,d.publication_id)=(p.workspace_id,p.publisher_id,p.id)
+							AND (d.completed_at IS NULL OR d.completed_at>=clock_timestamp()-interval '24 hours'));
+					DELETE FROM deliveries WHERE trigger='tunnel' AND completed_at<clock_timestamp()-interval '30 days';
+					DELETE FROM publisher_subscriptions s WHERE s.revoked_at<clock_timestamp()-interval '30 days' AND NOT EXISTS(
+						SELECT FROM deliveries d WHERE (d.workspace_id,d.publisher_id,d.subscription_id)=(s.workspace_id,s.publisher_id,s.id))`); err != nil {
+					return err
+				}
 				if _, err := tx.Exec(ctx, `UPDATE idempotency_keys SET response=NULL WHERE (replay_id IS NOT NULL OR effect_id IS NOT NULL OR capture_event_id IS NOT NULL)
 					AND response IS NOT NULL AND finished_at < now() - interval '24 hours'`); err != nil {
 					return err

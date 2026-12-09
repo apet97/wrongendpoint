@@ -133,6 +133,8 @@ func (s *Server) mapStoreErr(err error, what string) error {
 		return errLimit("This workspace has reached the credential resource limit.")
 	case errors.Is(err, store.ErrActiveSecretLimit):
 		return errLimit("An endpoint can have at most five active signing secrets. Remove a key or rotate with zero hours of overlap.")
+	case errors.Is(err, store.ErrPublisherWriteActive):
+		return errConflict("transmission_active", "Wait for the in-flight transmission window to close.")
 	case errors.Is(err, store.ErrConflict):
 		return errConflict("conflict", what+" conflicts with an existing resource.")
 	case errors.Is(err, store.ErrStartInProgress):

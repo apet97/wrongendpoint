@@ -19,9 +19,10 @@ var AllScopes = []string{
 	"connectors:read", "connectors:manage", "connectors:invoke", "connectors:http", "connectors:postgres",
 	"connectors:kafka", "connectors:nats", "connectors:mqtt", "connectors:amqp", "connectors:s3", "connectors:smtp",
 	"connectors:slack", "connectors:pumble", "connectors:teams", "connectors:discord",
+	"publishing:read", "publishing:admin", "publishing:send", "tunnels:read", "tunnels:admin", "tunnels:execute", "tunnels:mirror",
 }
 
-var ReadScopes = []string{"connectors:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}
+var ReadScopes = []string{"connectors:read", "publishing:read", "tunnels:read", "events:read", "endpoints:read", "destinations:read", "routes:read", "deliveries:read", "mocks:read", "tests:read", "workspace:read"}
 
 func ValidScope(s string) bool { return s == "*" || slices.Contains(AllScopes, s) }
 
@@ -34,6 +35,7 @@ func RoleAtLeast(role, min string) bool {
 func ValidRole(role string) bool { return roleRank[role] > 0 }
 
 type Permission struct {
+	Capability    string
 	Principal     PrincipalKind
 	InstanceAdmin bool
 	Public        bool
@@ -93,6 +95,9 @@ func (p *Principal) HasScope(scope string) bool {
 }
 
 func (p *Principal) Allows(perm Permission) bool {
+	if perm.Capability != "" {
+		return false
+	}
 	if perm.Public {
 		return true
 	}

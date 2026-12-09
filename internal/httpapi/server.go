@@ -178,8 +178,11 @@ func (s *Server) Handler(listener net.Addr) http.Handler {
 	hc.Servers = []*huma.Server{{URL: "/api/v1", Description: "This installation"}}
 	hc.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", schemaNamer)
 	hc.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
-		"bearerAuth":    {Type: "http", Scheme: "bearer", Description: "API token (we_...)."},
-		"sessionCookie": {Type: "apiKey", In: "cookie", Name: sessionCookie, Description: "Browser session. Requires the X-WrongEndpoint-Workspace header for workspace operations."},
+		"subscriberCapability": {Type: "apiKey", In: "header", Name: "Authorization", Description: "Subscriber followed by a customer portal credential."},
+		"tunnelEnrollment":     {Type: "apiKey", In: "header", Name: "Authorization", Description: "Tunnel-Enrollment followed by a named tunnel enrollment credential."},
+		"tunnelSession":        {Type: "apiKey", In: "header", Name: "Authorization", Description: "Tunnel-Session followed by a current named tunnel session credential."},
+		"bearerAuth":           {Type: "http", Scheme: "bearer", Description: "API token (we_...)."},
+		"sessionCookie":        {Type: "apiKey", In: "cookie", Name: sessionCookie, Description: "Browser session. Requires the X-WrongEndpoint-Workspace header for workspace operations."},
 	}
 	s.api = humago.NewWithPrefix(apiMux, "/api/v1", hc)
 	s.api.UseMiddleware(s.authorize, s.idempotency)
@@ -486,6 +489,9 @@ func reg[I, O any](s *Server, method, path, id, tag, summary string, p auth.Perm
 	}
 	permText := ""
 	switch {
+	case p.Capability != "":
+		op.Security = []map[string][]string{{p.Capability: {}}}
+		op.Extensions["x-capability-auth"] = p.Capability
 	case p.Public:
 		op.Security = []map[string][]string{}
 	case p.Account:

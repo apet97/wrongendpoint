@@ -107,6 +107,9 @@ func queryOne[T any](ctx context.Context, db DBTX, sql string, args ...any) (*T,
 func mapErr(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
+		if pgErr.Code == "23514" && pgErr.ConstraintName == "publisher_write_window" {
+			return ErrPublisherWriteActive
+		}
 		if pgErr.Code == "23514" && pgErr.ConstraintName == "capture_budget" {
 			return ErrCaptureBudget
 		}
