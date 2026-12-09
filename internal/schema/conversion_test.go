@@ -54,6 +54,27 @@ func TestConversionCSVPreservesEmptyRecord(t *testing.T) {
 	}
 }
 
+func TestConversionXMLPreservesMixedContent(t *testing.T) {
+	const original = `<doc xmlns="urn:doc">before<![CDATA[ & during]]><!--comment--> after<plain xmlns="">bare<child/></plain><section/>tail</doc>`
+	value, err := DecodeFormat("xml", []byte(original))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"content":[{"text":"before \u0026 during after"},{"element":{"content":[{"text":"bare"},{"element":{"name":"child"}}],"name":"plain"}},{"element":{"name":"section","namespace":"urn:doc"}},{"text":"tail"}],"name":"doc","namespace":"urn:doc"}`
+	got, err := EncodeFormat("json", value)
+	if err != nil || got != want {
+		t.Errorf("decoded %s (%v)", got, err)
+	}
+	wire, err := EncodeFormat("xml", value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := DecodeFormat("xml", []byte(wire))
+	if err != nil || !reflect.DeepEqual(value, again) {
+		t.Fatalf("round trip changed mixed content or namespaces: %s (%v)", wire, err)
+	}
+}
+
 func TestMappingPinnedFieldMap(t *testing.T) {
 	compiled, err := CompileMapping(MappingDefinition{InputFormat: "json", OutputFormat: "json",
 		Fields:      []MappingField{{Name: "bucket", Expression: "body.category"}, {Name: "number", Expression: "pinned.draw"}},

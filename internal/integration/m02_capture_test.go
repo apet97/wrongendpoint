@@ -268,6 +268,31 @@ func TestProtectedMappingReopenPinnedRevision(t *testing.T) {
 	}
 }
 
+func TestMappingXMLRoundTripPinnedRevision(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	profileID := f.c.Post("/mapping-profiles", map[string]any{"name": "XML identity", "definition": map[string]string{
+		"input_format": "xml", "output_format": "xml", "expression": "body", "grouping_key": "body.content[1].element.name",
+	}}).Want(201).Str("id")
+	f.c.Get("/mapping-profiles/" + profileID + "?revision=1").Want(200)
+	preview := func(data string) *testutil.Resp {
+		t.Helper()
+		res := f.c.Post("/previews/mapping", map[string]any{"profile_id": profileID, "revision": 1, "data": data})
+		if res.Status != 200 {
+			t.Fatalf("XML preview returned %d: %s", res.Status, res.Str("detail"))
+		}
+		return res
+	}
+	first := preview(`<doc xmlns="urn:doc">before<![CDATA[ & during]]><item xmlns="">value</item></doc>`)
+	const expected = `<doc xmlns="urn:doc">before &amp; during<item xmlns="">value</item></doc>`
+	if first.Str("output") != expected || first.Str("grouping_key") != "item" {
+		t.Fatalf("unexpected XML output or grouping key: %s", first.Raw)
+	}
+	second := preview(first.Str("output"))
+	if second.Str("output") != expected || second.Str("grouping_key") != "item" {
+		t.Fatalf("XML output or grouping key changed on re-import: %s", second.Raw)
+	}
+}
+
 func TestAdmissionKeyFreshnessMissedWakeDuringUpload(t *testing.T) {
 	for _, scenario := range []struct {
 		name          string

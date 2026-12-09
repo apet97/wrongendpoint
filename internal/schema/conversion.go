@@ -125,7 +125,7 @@ func EncodeFormat(format string, value any) (string, error) {
 			return "", errors.New("XML output requires an element object")
 		}
 		e := xml.NewEncoder(&buf)
-		if err := encodeXML(e, root, 0); err != nil {
+		if err := encodeXML(e, root, "", 0); err != nil {
 			return "", err
 		}
 		if err := e.Close(); err != nil {
@@ -178,6 +178,15 @@ func decodeXML(data []byte) (any, error) {
 	d := xml.NewDecoder(bytes.NewReader(data))
 	var root *xmlElement
 	var stack []*xmlElement
+	var text strings.Builder
+	flushText := func() {
+		if text.Len() != 0 {
+			value := text.String()
+			parent := stack[len(stack)-1]
+			parent.Content = append(parent.Content, xmlContent{Text: &value})
+			text.Reset()
+		}
+	}
 	for tokens := 0; tokens < conversionNodes; tokens++ {
 		token, err := d.Token()
 		if err == io.EOF && root != nil && len(stack) == 0 {
@@ -201,6 +210,7 @@ func decodeXML(data []byte) (any, error) {
 			if len(stack) >= conversionDepth || len(token.Attr) > 128 {
 				return nil, errors.New("XML exceeds the nesting or attribute limit")
 			}
+			flushText()
 			element := &xmlElement{Name: token.Name.Local, Namespace: token.Name.Space}
 			for _, a := range token.Attr {
 				if a.Name.Space != "xmlns" && !(a.Name.Space == "" && a.Name.Local == "xmlns") {
@@ -217,13 +227,12 @@ func decodeXML(data []byte) (any, error) {
 			}
 			stack = append(stack, element)
 		case xml.EndElement:
+			flushText()
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
-			value := string(token)
 			if len(stack) > 0 {
-				parent := stack[len(stack)-1]
-				parent.Content = append(parent.Content, xmlContent{Text: &value})
-			} else if strings.TrimSpace(value) != "" {
+				text.Write(token)
+			} else if strings.TrimSpace(string(token)) != "" {
 				return nil, errors.New("unexpected text outside the XML element")
 			}
 		}
@@ -231,7 +240,7 @@ func decodeXML(data []byte) (any, error) {
 	return nil, errors.New("XML exceeds the token limit")
 }
 
-func encodeXML(e *xml.Encoder, node xmlElement, depth int) error {
+func encodeXML(e *xml.Encoder, node xmlElement, parentNamespace string, depth int) error {
 	name := xml.Name{Local: node.Name, Space: node.Namespace}
 	if depth > conversionDepth || !xmlName(node.Name) || len(node.Attributes) > 128 {
 		return errors.New("invalid or oversized XML element")
@@ -241,13 +250,18 @@ func encodeXML(e *xml.Encoder, node xmlElement, depth int) error {
 			return errors.New("invalid XML attribute name")
 		}
 	}
-	if err := e.EncodeToken(xml.StartElement{Name: name, Attr: node.Attributes}); err != nil {
+	attrs := node.Attributes
+	if node.Namespace == "" && parentNamespace != "" {
+		// The encoder declares nonempty default namespaces but does not clear them.
+		attrs = append([]xml.Attr{{Name: xml.Name{Local: "xmlns"}}}, attrs...)
+	}
+	if err := e.EncodeToken(xml.StartElement{Name: name, Attr: attrs}); err != nil {
 		return fmt.Errorf("XML start element: %w", err)
 	}
 	for _, child := range node.Content {
 		switch {
 		case child.Element != nil && child.Text == nil:
-			if err := encodeXML(e, *child.Element, depth+1); err != nil {
+			if err := encodeXML(e, *child.Element, node.Namespace, depth+1); err != nil {
 				return err
 			}
 		case child.Text != nil && child.Element == nil:

@@ -81,6 +81,23 @@ func TestCompileCacheConcurrentLimitsAndEviction(t *testing.T) {
 	}
 }
 
+func TestCELProfileMemoryDepthMatchesDocumentLimit(t *testing.T) {
+	expr, err := CompileExpression("body", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body any = "leaf"
+	for range maxJSONDepth {
+		body = []any{body}
+	}
+	if _, err := expr.Eval(t.Context(), map[string]any{"body": body}); err != nil {
+		t.Errorf("document at the permitted depth was rejected: %v", err)
+	}
+	if _, err := expr.Eval(t.Context(), map[string]any{"body": []any{body}}); err == nil || !strings.Contains(err.Error(), "memory limit") {
+		t.Errorf("document beyond the permitted depth was not bounded: %v", err)
+	}
+}
+
 func TestCELProfileExpandingOverloadsFailBeforeAllocation(t *testing.T) {
 	for _, profile := range []CELProfile{StrictCEL, DynamicMockCEL} {
 		for _, source := range []string{

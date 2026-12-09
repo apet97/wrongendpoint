@@ -38,8 +38,8 @@ const (
 	LegacyRouteCEL CELProfile = "legacy-route-v1"
 )
 
-// This revision identifies the fixed declarations, extensions, functions and parser limits.
-const celEnvironmentVersion = 4
+// This revision identifies the fixed declarations, functions and evaluation limits.
+const celEnvironmentVersion = 5
 
 var environments = sync.OnceValues(func() (map[CELProfile]*cel.Env, error) {
 	str := cel.MapType(cel.StringType, cel.StringType)
@@ -204,9 +204,13 @@ func compile(key expressionKey) (*Expression, error) {
 			return nil, fmt.Errorf("expression must evaluate to a boolean, but its type is %s", t)
 		}
 	}
+	// The memory estimator counts the root at depth one. Use the same depth
+	// limit as document inputs and results, with the estimator's size and traversal caps.
+	sizer := types.NewSizeCalculator(types.SizeCalculatorMaxDepth(maxJSONDepth + 1))
 	prg, err := env.Program(ast,
 		cel.CostLimit(key.costLimit),
 		cel.MemoryLimit(32<<20),
+		cel.MemoryTracking(types.MemoryTrackerSizeCalculator(sizer)),
 		cel.CustomDecoratorV2(celInstructionPolicy(env, ast, key.profile)),
 		cel.InterruptCheckFrequency(100),
 	)
