@@ -55,7 +55,7 @@ test('saved ramp and steady performance profiles execute their pinned receiver w
     const url = page.url();
     const runID = new URL(url).pathname.split('/').at(-1);
     const data = await (await api.get(`/api/v1/performance/runs/${runID}`, { headers })).json();
-    expect(data.counts).toMatchObject({ offered: offered(rate), started: offered(rate), terminal: offered(rate), physical_sends: offered(rate), unknown: 0 });
+    expect(data.counts).toMatchObject({ offered: offered(rate), started: offered(rate), terminal: offered(rate), physical_sends: offered(rate), unknown: 0, unknown_starts: 0, unknown_physical_sends: 0 });
     expect(data.profile).toMatchObject({ revision, destination_timeout_ms: 800 });
     const start = Date.parse(data.starts_at);
     const arrivals: number[] = (await (await api.get(target)).json()) ?? [];
@@ -87,6 +87,8 @@ test('saved ramp and steady performance profiles execute their pinned receiver w
     await expect(result.getByRole('heading', { name: `Run revision ${revision}` })).toBeVisible();
     await expect(result).toContainText(`steady · ${rate} requests/s · 2 s · concurrency 2`);
     await expect(result.getByText('800 ms', { exact: true })).toBeVisible();
+    await expect(result.getByText('Unknown starts', { exact: true }).locator('xpath=following-sibling::dd[1]')).toHaveText('0');
+    await expect(result.getByText('Unknown physical sends', { exact: true }).locator('xpath=following-sibling::dd[1]')).toHaveText('0');
     await expect(result.getByRole('row', { name: /All observed/ })).toContainText(String(offered(rate)));
   }
   await page.getByLabel('Compare with earlier run').selectOption({ index: 1 });

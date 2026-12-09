@@ -298,7 +298,9 @@ func parameterSubset(a, b *CustomerContract, left, right object) string {
 		target := d.(object)
 		source, exists := left[key].(object)
 		loc, _, _ := strings.Cut(key, "/")
-		if !supportedParameterStyle(loc, target) || (exists && !supportedParameterStyle(loc, source)) {
+		targetEncoding, _, _ := b.parameterSerialization(loc, target)
+		sourceEncoding, _, _ := a.parameterSerialization(loc, source)
+		if targetEncoding == parameterUnsupported || (exists && sourceEncoding == parameterUnsupported) {
 			result = worse(result, unknown)
 			continue
 		}
@@ -323,7 +325,7 @@ func parameterSubset(a, b *CustomerContract, left, right object) string {
 			result = worse(result, change)
 			continue
 		}
-		if target["content"] != nil || source["content"] != nil || !reflect.DeepEqual(source["style"], target["style"]) || !reflect.DeepEqual(source["explode"], target["explode"]) {
+		if sourceEncoding != targetEncoding {
 			result = worse(result, unknown)
 			continue
 		}
@@ -354,15 +356,20 @@ func bodySubset(a, b *CustomerContract, left, right any) string {
 }
 
 func mediaSubset(a, b *CustomerContract, left, right any) string {
-	l, _ := left.(object)
-	r, _ := right.(object)
+	l, lok := normalizeContractContent(left)
+	r, rok := normalizeContractContent(right)
+	if !lok || !rok {
+		return unknown
+	}
 	if len(l) == 0 && len(r) > 0 {
 		return breaking
 	}
 	result := compatible
 	for _, content := range []object{l, r} {
-		for media := range content {
-			if len(media) == 0 || media[len(media)-1] == '*' {
+		for media, definition := range content {
+			spec, ok := definition.(object)
+			if !ok || len(media) == 0 || media[len(media)-1] == '*' ||
+				(spec["schema"] != nil && media != "text/plain" && !contractJSONMedia(media)) {
 				return unknown
 			}
 		}

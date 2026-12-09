@@ -545,3 +545,87 @@ func TestPerformancePercentilePopulationExcludesDispatchGateWait(t *testing.T) {
 		t.Fatalf("the receiver saw no request: %+v", row)
 	}
 }
+
+func TestPerformanceWireBudgetRetryUsesActiveStageConcurrency(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	slowEntered, slowReturning := make(chan struct{}), make(chan struct{})
+	var firstResponse, retryArrival, stageBoundary atomic.Int64
+	var repeated, overlapped, active, lowStagePeak atomic.Int32
+	d, _ := verifiedFixtureReceiver(t, f, "/stage-capacity", map[string]any{"timeout_ms": 1800, "max_concurrency": 8}, func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now().UnixNano()
+		n := active.Add(1)
+		defer active.Add(-1)
+		if boundary := stageBoundary.Load(); boundary > 0 && now >= boundary {
+			for peak := lowStagePeak.Load(); n > peak && !lowStagePeak.CompareAndSwap(peak, n); peak = lowStagePeak.Load() {
+			}
+		}
+		id := r.Header.Get("X-Wrongendpoint-Performance-Request-Id")
+		switch {
+		case strings.HasSuffix(id, ":7"):
+			close(slowEntered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			close(slowReturning)
+		case strings.HasSuffix(id, ":8"):
+			if repeated.Add(1) == 1 {
+				// The approved backoff will carry this last-stage request
+				// past the two-second boundary even if its first send is on time.
+				time.Sleep(155 * time.Millisecond)
+				firstResponse.Store(time.Now().UnixNano())
+				w.WriteHeader(503)
+				return
+			}
+			retryArrival.Store(time.Now().UnixNano())
+			select {
+			case <-slowReturning:
+			default:
+				overlapped.Add(1)
+			}
+			time.Sleep(35 * time.Millisecond)
+		case strings.HasSuffix(id, ":9"):
+			select {
+			case <-slowReturning:
+			default:
+				overlapped.Add(1)
+			}
+		}
+		w.WriteHeader(204)
+	})
+	grantPerformance(f, d, "GET", 12, 3)
+	input := performanceInput(d,
+		api.PerformanceStage{Kind: "steady", Rate: 4, Seconds: 2, Concurrency: 3},
+		api.PerformanceStage{Kind: "steady", Rate: 1, Seconds: 1, Concurrency: 1})
+	input.Retry503 = true
+	p := profileFrom(f, input)
+	runID := startPerformance(f, p, ids.New())
+	var run api.PerformanceRun
+	f.c.Get("/performance/runs/" + runID).Want(200).JSON(&run)
+	capDrops := run.StartsAt.Add(2 * time.Second)
+	stageBoundary.Store(capDrops.UnixNano())
+	releaseAt := capDrops.Add(300 * time.Millisecond)
+	select {
+	case <-slowEntered:
+	case <-time.After(4 * time.Second):
+		t.Fatal("first-stage slow request never reached the receiver")
+	}
+	time.Sleep(time.Until(releaseAt))
+	close(release)
+	run = settledPerformance(f, runID, 5*time.Second)
+	if firstResponse.Load() == 0 || firstResponse.Load() >= releaseAt.UnixNano() ||
+		repeated.Load() != 2 || retryArrival.Load() < releaseAt.UnixNano() || overlapped.Load() != 0 ||
+		lowStagePeak.Load() != 1 || run.Samples[7].PhysicalSends != 2 || run.Samples[7].Outcome != "succeeded" ||
+		run.Samples[8].PhysicalSends != 1 {
+		t.Fatalf("lower stage receiver peak %d, overlap %d, visits to sample 8 %d, samples %+v",
+			lowStagePeak.Load(), overlapped.Load(), repeated.Load(), run.Samples)
+	}
+}

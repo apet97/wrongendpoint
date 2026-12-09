@@ -5402,6 +5402,15 @@ components:
           format: int64
           type: integer
         unknown:
+          description: Logical samples with an unknown terminal duration.
+          format: int64
+          type: integer
+        unknown_physical_sends:
+          description: Committed dispatches whose physical write could not be confirmed after an unknown outcome.
+          format: int64
+          type: integer
+        unknown_starts:
+          description: Samples with a committed dispatch gate and an unconfirmed first invocation.
           format: int64
           type: integer
       required:
@@ -5412,6 +5421,8 @@ components:
         - pre_start_cancelled
         - refused
         - unknown
+        - unknown_starts
+        - unknown_physical_sends
         - permits
         - dispatches
         - physical_sends

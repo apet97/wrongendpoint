@@ -118,6 +118,23 @@ func (s *Server) registerRecordingMocks() {
 }
 
 func recordingRule(credentials config.DataCredentials, tokens []string, mockID, name string, v *api.ProxyEvidence) (*api.MockRule, error) {
+	// HTTP can rewrite the casing of a field name before it is recorded.
+	foldedTokens := make([]string, len(tokens))
+	for i, token := range tokens {
+		foldedTokens[i] = strings.ToLower(token)
+	}
+	protectedHeaderName := func(name string) bool {
+		lower := strings.ToLower(name)
+		if credentials.ContainsOutputHeaderCredential(name) {
+			return true
+		}
+		for _, token := range foldedTokens {
+			if strings.Contains(lower, token) {
+				return true
+			}
+		}
+		return false
+	}
 	blocked := func(value string) bool {
 		lower := strings.ToLower(value)
 		if credentials.ContainsOutputCredential(value) || strings.Contains(lower, "/in/") || strings.Contains(lower, "/mock/") {
@@ -153,7 +170,7 @@ func recordingRule(credentials config.DataCredentials, tokens []string, mockID, 
 		if key == "Date" || key == "Content-Length" || key == "Transfer-Encoding" || key == "Connection" {
 			continue
 		}
-		if delivery.IsSensitiveHeader(h.Name) || recordingCredentialField(h.Name) || !ingest.ResponseHeaderAllowed(h.Name) || blocked(h.Value) {
+		if delivery.IsSensitiveHeader(h.Name) || recordingCredentialField(h.Name) || !ingest.ResponseHeaderAllowed(h.Name) || protectedHeaderName(h.Name) || blocked(h.Value) {
 			return nil, errConflict("unrepresentable_recording", "The recording contains response fields that cannot be replayed safely.")
 		}
 		if _, duplicate := response.Headers[key]; duplicate {

@@ -463,18 +463,41 @@ func (s *Store) ChargePerformanceReservation(ctx context.Context, w PerformanceW
 	return s.chargePerformanceRate(ctx, w, false)
 }
 
+// Count only leases whose gate committed. Queued reservations already
+// consume shared admission slots, but cannot block each other at this gate.
+// The current mark is tentative and excluded until it commits.
+const performanceStageAtCapacitySQL = `(
+	SELECT count(*) FROM deliveries d
+	JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id)
+	JOIN performance_samples active ON (active.workspace_id,active.last_effect_id)=(d.workspace_id,d.id)
+	WHERE d.workspace_id=g.workspace_id AND d.destination_id=g.destination_id
+	  AND d.synchronous_action='performance.run' AND d.id<>p.last_effect_id
+	  AND active.permits=active.dispatches
+	  AND a.status IN ('running','lost') AND a.lease_expires_at>instant.at
+) >= least(g.max_concurrency, coalesce((
+	SELECT concurrency FROM (
+		SELECT (stage->>'concurrency')::int AS concurrency,
+			sum((stage->>'seconds')::int) OVER (ORDER BY ordinal) AS ends_after
+		FROM jsonb_array_elements(r.profile->'stages') WITH ORDINALITY AS stages(stage,ordinal)
+	) stage_windows
+	WHERE instant.at < r.starts_at + ends_after * interval '1 second'
+	ORDER BY ends_after LIMIT 1
+), (r.profile->'stages'->-1->>'concurrency')::int))`
+
 // The locked binding permits a burst of two and replenishes one slot every
 // 1/max_rate seconds. Checking the same bound at dispatch also limits attempts
 // delayed after reservation.
 func (s *Store) chargePerformanceRate(ctx context.Context, w PerformanceWork, dispatch bool) error {
-	column := "next_reservation_at"
+	column, atCapacity := "next_reservation_at", "false"
 	if dispatch {
-		column = "next_dispatch_at"
+		column, atCapacity = "next_dispatch_at", performanceStageAtCapacitySQL
 	}
 	q := `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS at),
 		due AS MATERIALIZED (
-			SELECT instant.at, g.` + column + ` AS next, ` + performanceRateInterval + ` AS period
+			SELECT instant.at, g.` + column + ` AS next, ` + performanceRateInterval + ` AS period,
+				` + atCapacity + ` AS at_capacity
 			FROM instant, performance_grants g, performance_samples p
+			JOIN performance_runs r ON (r.workspace_id,r.id)=(p.workspace_id,p.run_id)
 			WHERE g.workspace_id=$1 AND g.destination_id=$2
 			  AND (p.workspace_id,p.run_id,p.ordinal)=($1,$3,$4)
 			  AND p.dispatch_by+CASE WHEN p.permits=2 THEN $5::interval ELSE interval '0' END>instant.at
@@ -482,10 +505,11 @@ func (s *Store) chargePerformanceRate(ctx context.Context, w PerformanceWork, di
 		charged AS (
 			UPDATE performance_grants g SET ` + column + `=greatest(due.next,due.at)+due.period
 			FROM due WHERE g.workspace_id=$1 AND g.destination_id=$2
-			AND (due.next IS NULL OR due.next<=due.at+due.period) RETURNING 1
+			AND NOT due.at_capacity AND (due.next IS NULL OR due.next<=due.at+due.period) RETURNING 1
 		)
 		SELECT EXISTS(SELECT FROM charged),
-			(SELECT ceil(extract(epoch FROM (next-at-period))*1000000)::bigint FROM due)`
+			(SELECT greatest(CASE WHEN at_capacity THEN 10000 ELSE 0 END,
+				ceil(extract(epoch FROM (next-at-period))*1000000))::bigint FROM due)`
 	var charged bool
 	var wait *int64
 	err := s.DB(ctx).QueryRow(ctx, q, w.WorkspaceID, w.Profile.DestinationID, w.RunID, w.Ordinal, PerformanceDispatchWindow.String()).Scan(&charged, &wait)
@@ -563,7 +587,10 @@ func (s *Store) PerformanceCancelled(ctx context.Context, w PerformanceWork) (bo
 
 func (s *Store) FinishPerformanceSample(ctx context.Context, w PerformanceWork, outcome string, at time.Time, elapsed *int64) error {
 	_, err := s.DB(ctx).Exec(ctx, `UPDATE performance_samples p SET finished_at=$4,duration_us=$5,
-		outcome=CASE WHEN p.started_at IS NULL AND r.cancelled THEN 'cancelled' ELSE $6 END,claim_until=NULL
+		outcome=CASE WHEN $6='unknown' AND p.dispatches>0 THEN 'unknown'
+			WHEN p.started_at IS NULL AND r.cancelled THEN 'cancelled'
+			WHEN $6='unknown' AND p.dispatches=0 THEN 'refused'
+			ELSE $6 END,claim_until=NULL
 		FROM performance_runs r WHERE (p.workspace_id,p.run_id,p.ordinal)=($1,$2,$3)
 			AND (r.workspace_id,r.id)=(p.workspace_id,p.run_id) AND p.outcome='claimed'`, w.WorkspaceID, w.RunID, w.Ordinal, at, elapsed, outcome)
 	return err
@@ -577,7 +604,7 @@ func (s *Store) RecoverPerformance(ctx context.Context) error {
 			OR (p.outcome='claimed' AND p.claim_until<=clock_timestamp())
 		ORDER BY p.due_at LIMIT 500 FOR UPDATE OF p SKIP LOCKED
 	)
-	UPDATE performance_samples p SET outcome=CASE WHEN permits>0 THEN 'unknown'
+	UPDATE performance_samples p SET outcome=CASE WHEN dispatches>0 THEN 'unknown'
 		WHEN expired.cancelled THEN 'cancelled' ELSE 'refused' END,finished_at=clock_timestamp()
 	FROM expired WHERE (p.workspace_id,p.run_id,p.ordinal)=(expired.workspace_id,expired.run_id,expired.ordinal)`)
 	if err != nil {
@@ -636,7 +663,13 @@ func SummarizePerformance(r *api.PerformanceRun) {
 	interrupted := r.Cancelled
 	r.Counts = api.PerformanceCounts{Offered: len(r.Samples)}
 	end := r.StageEndAt
-	for _, sample := range r.Samples {
+	for i := range r.Samples {
+		sample := &r.Samples[i]
+		// Retained reports from earlier versions can classify a pre-gate
+		// process loss as unknown based solely on its permit.
+		if sample.Outcome == "unknown" && sample.Dispatches == 0 && sample.StartedAt == nil {
+			sample.Outcome = "refused"
+		}
 		r.Counts.Permits += sample.Permits
 		r.Counts.Dispatches += sample.Dispatches
 		r.Counts.PhysicalSends += sample.PhysicalSends
@@ -650,6 +683,10 @@ func SummarizePerformance(r *api.PerformanceRun) {
 		case "queued", "claimed":
 		case "unknown":
 			r.Counts.Unknown++
+			if sample.Dispatches > 0 && sample.StartedAt == nil {
+				r.Counts.UnknownStarts++
+			}
+			r.Counts.UnknownPhysicalSends += sample.Dispatches - sample.PhysicalSends
 		case "refused":
 			r.Counts.Terminal++
 			r.Counts.Refused++

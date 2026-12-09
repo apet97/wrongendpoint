@@ -66,16 +66,18 @@ type PerformancePopulation struct {
 }
 
 type PerformanceCounts struct {
-	Offered           int `json:"offered"`
-	Admitted          int `json:"admitted"`
-	Started           int `json:"started"`
-	Terminal          int `json:"terminal"`
-	PreStartCancelled int `json:"pre_start_cancelled"`
-	Refused           int `json:"refused"`
-	Unknown           int `json:"unknown"`
-	Permits           int `json:"permits"`
-	Dispatches        int `json:"dispatches"`
-	PhysicalSends     int `json:"physical_sends"`
+	Offered              int `json:"offered"`
+	Admitted             int `json:"admitted"`
+	Started              int `json:"started"`
+	Terminal             int `json:"terminal"`
+	PreStartCancelled    int `json:"pre_start_cancelled"`
+	Refused              int `json:"refused"`
+	Unknown              int `json:"unknown" doc:"Logical samples with an unknown terminal duration."`
+	UnknownStarts        int `json:"unknown_starts" doc:"Samples with a committed dispatch gate and an unconfirmed first invocation."`
+	UnknownPhysicalSends int `json:"unknown_physical_sends" doc:"Committed dispatches whose physical write could not be confirmed after an unknown outcome."`
+	Permits              int `json:"permits"`
+	Dispatches           int `json:"dispatches"`
+	PhysicalSends        int `json:"physical_sends"`
 }
 
 type PerformanceRun struct {

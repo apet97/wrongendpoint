@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -417,6 +418,9 @@ func TestObservationHandoffSkipsInvalidLegacyRevision(t *testing.T) {
 
 func TestRecordingToMockRefusesCredentialAndIncompleteExports(t *testing.T) {
 	f := newFixture(t, testutil.Options{})
+	_, captureURL := f.endpoint(nil)
+	token := captureURL[strings.LastIndexByte(captureURL, '/')+1:]
+	headerName := "X-Export-" + strings.ToUpper(token)
 	var mode atomic.Int32
 	d, _ := verifiedFixtureReceiver(t, f, "/orders", nil, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -427,18 +431,31 @@ func TestRecordingToMockRefusesCredentialAndIncompleteExports(t *testing.T) {
 			_, _ = io.WriteString(w, `{"note":"Bea\u0072er this-is-sensitive-fixture-token"}`)
 		case 2:
 			_, _ = io.WriteString(w, `{"large":"`+strings.Repeat("a", 200_000)+`"}`)
+		case 3:
+			w.Header().Set(headerName, "ordinary value")
+			_, _ = io.WriteString(w, `{"ok":true}`)
 		}
 	})
 	route := createProxy(f, api.ProxySettings{DestinationID: d})
 	bearer := proxyToken(f, "proxy:forward")
 	mock := f.c.Post("/mocks", api.MockInput{Name: "Protected recording"}).Want(201)
 	input := map[string]any{"approved": true, "mock_id": mock.Str("id"), "name": "Refused fixture"}
-	for i, code := range []string{"unrepresentable_recording", "unrepresentable_recording", "incomplete_recording"} {
+	for i, code := range []string{"unrepresentable_recording", "unrepresentable_recording", "incomplete_recording", "unrepresentable_recording"} {
 		mode.Store(int32(i))
 		resp, _ := raw(t, "POST", route.Str("url"), []byte("{}"), proxyHeaders(bearer, ids.New()))
-		if id := proxyOperation(resp); id == "" {
+		id := proxyOperation(resp)
+		if id == "" {
 			t.Fatalf("missing recording receipt for %d: HTTP %d", i, resp.StatusCode)
-		} else if got := f.c.Post("/proxy/exchanges/"+id+"/mock-rule", input).Want(409).Code(); got != code {
+		}
+		if i == 3 {
+			evidence := decodeProxyEvidence(t, f, id)
+			if evidence.Upstream == nil || !slices.ContainsFunc(evidence.Upstream.Headers, func(field api.Header) bool {
+				return strings.EqualFold(field.Name, headerName)
+			}) {
+				t.Fatal("the fixture did not retain the case-normalized header name")
+			}
+		}
+		if got := f.c.Post("/proxy/exchanges/"+id+"/mock-rule", input).Want(409).Code(); got != code {
 			t.Fatalf("recording %d: expected %q, got %q", i, code, got)
 		}
 	}

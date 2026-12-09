@@ -262,3 +262,46 @@ func TestCustomerOpenAPIBreakingChangeComparesExactNumericEnumValues(t *testing.
 		t.Fatal(got)
 	}
 }
+
+func TestCustomerOpenAPIBreakingChangeUsesExchangeSerialization(t *testing.T) {
+	const source = `{
+	  "openapi":"3.1.0",
+	  "paths":{"/items":{"post":{
+	    "parameters":[{"in":"query","name":"ids","explode":true,"schema":{"type":"array","items":{"type":"integer"}}}],
+	    "requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},
+	    "responses":{"200":{"content":{"application/json":{"schema":{"type":"object"}}}}}
+	  }}}
+	}`
+	parse := func(text string) *CustomerContract {
+		t.Helper()
+		contract, err := ParseCustomerContract([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return contract
+	}
+	lower := parse(source)
+	upper := parse(strings.ReplaceAll(source, "application/json", "Application/JSON"))
+	ex := ContractExchange{Method: "POST", Path: "/items", Query: "ids=1&ids=2", Status: 200,
+		RequestHeaders:  http.Header{"Content-Type": {"application/json"}},
+		ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+		RequestBody:     []byte("{}"), ResponseBody: []byte("{}")}
+	if got := CompareCustomerContracts(lower, upper); got.Request != "compatible" || got.Response != "compatible" {
+		t.Fatalf("case-only media change: %+v", got)
+	}
+	for _, direction := range []string{"request", "response"} {
+		if got := upper.Validate(ex, direction); got.Outcome != "compatible" {
+			t.Fatalf("%s validation disagrees with media comparison: %+v", direction, got)
+		}
+	}
+	unsupported := strings.ReplaceAll(source, `"explode":true`, `"explode":false`)
+	old := parse(unsupported)
+	next := parse(strings.ReplaceAll(unsupported, `"type":"integer"`, `"type":"string"`))
+	ex.Query = "ids=1,2"
+	if got := old.Validate(ex, "request"); got.Outcome != "indeterminate" {
+		t.Fatalf("expected a query serialization the validator cannot interpret: %+v", got)
+	}
+	if got := CompareCustomerContracts(old, next); got.Request != "unknown" || got.Response != "compatible" {
+		t.Fatalf("non-exploded query array: %+v", got)
+	}
+}

@@ -105,14 +105,19 @@ after the original dispatch window to obtain capacity. Transport ambiguity
 is held and never triggers an implicit retry. Cancellation
 stops future dispatch and records observed in-flight outcomes. The shared
 lease protects the shared, load-grant and stage capacity while an ambiguous
-receiver may still be running, including across consecutive runs.
+receiver may still be running, including across consecutive runs. The dispatch
+gate applies the stage cap in force at the moment of dispatch to both new
+requests and retries. The final stage cap covers trailing dispatch within an
+allowed window.
 
 Offered counts planned opportunities. Admitted counts opportunities taken by
-a worker. Started counts logical requests that entered dispatch. Reserved
-permits, application dispatches and confirmed physical writes are shown
-separately. A lost observation may leave a permit or dispatch without a
-confirmed write. Queue time runs from the scheduled opportunity to first
-outbound invocation, including the durable dispatch gate. Latency runs
+a worker. Confirmed starts count observed first outbound invocations.
+Reserved permits, committed dispatch gates and confirmed physical writes are
+shown separately. A process loss before a committed gate settles as a pre-start
+refusal or cancellation. After a committed gate, missing invocation and physical
+write confirmations are counted separately as unknown starts and unknown
+physical sends. Unknown durations contribute no percentile samples.
+Queue time runs from the scheduled opportunity to first outbound invocation, including the durable dispatch gate. Latency runs
 from that invocation to observed terminal outcome,
 including an approved retry and its backoff. Throughput divides the measured
 terminal count by the scheduled stage interval extended to include trailing

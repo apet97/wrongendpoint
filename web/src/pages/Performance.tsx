@@ -172,14 +172,16 @@ function RunDetail({ id, baselines, admin }: { id: string; baselines: string[]; 
         <dt className="k">Receiver timeout</dt><dd className="v">{data.profile.destination_timeout_ms == null ? 'Unavailable' : `${data.profile.destination_timeout_ms} ms`}</dd>
         <dt className="k">Offered</dt><dd className="v">{counts.offered}</dd>
         <dt className="k">Admitted</dt><dd className="v">{counts.admitted}</dd>
-        <dt className="k">Started</dt><dd className="v">{counts.started}</dd>
+        <dt className="k">Confirmed starts</dt><dd className="v">{counts.started}</dd>
+        <dt className="k">Unknown starts</dt><dd className="v">{counts.unknown_starts}</dd>
         <dt className="k">Terminal</dt><dd className="v">{counts.terminal}</dd>
         <dt className="k">Cancelled before start</dt><dd className="v">{counts.pre_start_cancelled}</dd>
         <dt className="k">Refused</dt><dd className="v">{counts.refused}</dd>
         <dt className="k">Unknown duration</dt><dd className="v">{counts.unknown}</dd>
         <dt className="k">Reserved transmissions</dt><dd className="v">{counts.permits}</dd>
         <dt className="k">Application dispatches</dt><dd className="v">{counts.dispatches}</dd>
-        <dt className="k">Physical sends</dt><dd className="v">{counts.physical_sends}</dd>
+        <dt className="k">Confirmed physical sends</dt><dd className="v">{counts.physical_sends}</dd>
+        <dt className="k">Unknown physical sends</dt><dd className="v">{counts.unknown_physical_sends}</dd>
       </dl>
       <div role="region" aria-label="Latency percentiles" tabIndex={0} style={{ overflowX: 'auto' }}>
         <table className="table"><caption>Latency from first dispatch to observed terminal result</caption>

@@ -526,6 +526,43 @@ func supportedParameterStyle(loc string, p object) bool {
 	return p["content"] == nil && (p["style"] == nil || p["style"] == defaultStyle) && p["allowReserved"] != true
 }
 
+type parameterEncoding uint8
+
+const (
+	parameterUnsupported parameterEncoding = iota
+	parameterScalar
+	parameterRepeated
+	parameterCommaSeparated
+)
+
+func (c *CustomerContract) parameterSerialization(loc string, p object) (parameterEncoding, object, any) {
+	if !supportedParameterStyle(loc, p) {
+		return parameterUnsupported, nil, nil
+	}
+	sc, ok := c.resolve(p["schema"])
+	if !ok {
+		return parameterUnsupported, nil, nil
+	}
+	t := sc["type"]
+	if t == nil || scalarType(t) {
+		return parameterScalar, sc, t
+	}
+	if t == "array" {
+		item, ok := c.resolve(sc["items"])
+		if ok && scalarType(item["type"]) {
+			switch loc {
+			case "header":
+				return parameterCommaSeparated, sc, item["type"]
+			case "query":
+				if p["explode"] == nil || p["explode"] == true {
+					return parameterRepeated, sc, item["type"]
+				}
+			}
+		}
+	}
+	return parameterUnsupported, nil, nil
+}
+
 func (c *CustomerContract) checkParameter(f *contractCheck, key, loc string, p object, values []string) {
 	if !supportedParameterStyle(loc, p) {
 		f.unsupported(key)
@@ -541,35 +578,20 @@ func (c *CustomerContract) checkParameter(f *contractCheck, key, loc string, p o
 		f.unsupported(key)
 		return
 	}
-	sc, ok := c.resolve(p["schema"])
-	if !ok {
+	encoding, sc, t := c.parameterSerialization(loc, p)
+	if encoding == parameterUnsupported {
 		f.unsupported(key)
 		return
 	}
 	var value any
 	var valid bool
-	if t := sc["type"]; t != nil && t != "array" && !scalarType(t) {
-		f.unsupported(key)
-		return
-	}
-	if sc["type"] == "array" {
-		item, ok := c.resolve(sc["items"])
-		if !ok || !scalarType(item["type"]) {
-			f.unsupported(key)
-			return
-		}
-		explode, explicit := p["explode"].(bool)
-		repeated := loc == "query" && (!explicit || explode)
-		if loc == "path" || loc == "cookie" || (loc == "query" && !repeated) {
-			f.unsupported(key)
-			return
-		}
-		if !repeated {
+	if encoding != parameterScalar {
+		if encoding == parameterCommaSeparated {
 			values = strings.Split(strings.Join(values, ","), ",")
 		}
 		array := make([]any, len(values))
 		for i, raw := range values {
-			array[i], valid = scalarParameter(raw, item["type"])
+			array[i], valid = scalarParameter(raw, t)
 			if !valid {
 				f.issue(key, "invalid_serialization")
 				return
@@ -581,7 +603,7 @@ func (c *CustomerContract) checkParameter(f *contractCheck, key, loc string, p o
 			f.unsupported(key)
 			return
 		}
-		value, valid = scalarParameter(values[0], sc["type"])
+		value, valid = scalarParameter(values[0], t)
 		if !valid {
 			f.issue(key, "invalid_serialization")
 			return
@@ -631,9 +653,32 @@ func scalarParameter(raw string, t any) (any, bool) {
 	}
 }
 
-func (c *CustomerContract) checkContent(f *contractCheck, raw any, h http.Header, body []byte, protected bool) {
+func normalizeContractContent(raw any) (object, bool) {
+	if raw == nil {
+		return nil, true
+	}
 	content, ok := raw.(object)
 	if !ok || len(content) == 0 {
+		return nil, false
+	}
+	canonical := make(object, len(content))
+	for name, v := range content {
+		key, params, err := mime.ParseMediaType(name)
+		if _, duplicate := canonical[key]; duplicate || err != nil || len(params) > 0 {
+			return nil, false
+		}
+		canonical[key] = v
+	}
+	return canonical, true
+}
+
+func contractJSONMedia(media string) bool {
+	return media == "application/json" || strings.HasSuffix(media, "+json")
+}
+
+func (c *CustomerContract) checkContent(f *contractCheck, raw any, h http.Header, body []byte, protected bool) {
+	canonical, ok := normalizeContractContent(raw)
+	if !ok || len(canonical) == 0 {
 		f.unsupported("media_type")
 		return
 	}
@@ -652,15 +697,6 @@ func (c *CustomerContract) checkContent(f *contractCheck, raw any, h http.Header
 		return
 	}
 	major, _, _ := strings.Cut(media, "/")
-	canonical := object{}
-	for name, v := range content {
-		key, params, err := mime.ParseMediaType(name)
-		if _, duplicate := canonical[key]; duplicate || err != nil || len(params) > 0 {
-			f.unsupported("media_type")
-			return
-		}
-		canonical[key] = v
-	}
 	var selected any
 	for _, candidate := range []string{media, major + "/*", "*/*"} {
 		if v, present := canonical[candidate]; present {
@@ -690,7 +726,7 @@ func (c *CustomerContract) checkContent(f *contractCheck, raw any, h http.Header
 	}
 	var value any
 	switch {
-	case media == "application/json" || strings.HasSuffix(media, "+json"):
+	case contractJSONMedia(media):
 		if !json.Valid(body) {
 			f.issue("body", "invalid_json")
 			return

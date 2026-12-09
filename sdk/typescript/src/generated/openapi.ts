@@ -6953,8 +6953,21 @@ export interface components {
             started: number;
             /** Format: int64 */
             terminal: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Logical samples with an unknown terminal duration.
+             */
             unknown: number;
+            /**
+             * Format: int64
+             * @description Committed dispatches whose physical write could not be confirmed after an unknown outcome.
+             */
+            unknown_physical_sends: number;
+            /**
+             * Format: int64
+             * @description Samples with a committed dispatch gate and an unconfirmed first invocation.
+             */
+            unknown_starts: number;
         };
         PerformanceGrant: {
             /** Format: uuid */
