@@ -162,7 +162,7 @@ func (s *Server) splitSensitiveTestHeaders(ctx context.Context, ws string, t *ap
 	return sensitive, nil
 }
 
-func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.TestCase) error {
+func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.TestCase, revision *string) error {
 	masked := false
 	for _, h := range tc.Request.Headers {
 		if h.Sensitive {
@@ -173,7 +173,7 @@ func (s *Server) openTestCaseHeaders(ctx context.Context, ws string, tc *api.Tes
 	if !masked {
 		return nil
 	}
-	real, err := s.store.TestCaseSensitiveHeaders(ctx, ws, tc.ID)
+	real, err := s.store.TestCaseSensitiveHeadersAt(ctx, ws, tc.ID, revision)
 	if err != nil {
 		return err
 	}
@@ -349,8 +349,10 @@ func (s *Server) runTestCase(ctx context.Context, p *auth.Principal, tc *api.Tes
 }
 
 type testRunFixture struct {
-	Token         string
-	PositiveProof bool
+	Token          string
+	PositiveProof  bool
+	HeaderRevision string
+	MatrixID       string
 }
 
 func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, tc *api.TestCase, secret, key string, triggerWorkflow bool, fixture testRunFixture) (*executedTestCase, error) {
@@ -372,6 +374,16 @@ func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, 
 		return &executedTestCase{recovery: &api.TestRunRecovery{TestCaseID: tc.ID, ReceiverOperation: *op}}, nil
 	}
 	identity := synchronousStart(p, key, "tests:write", tc.ID, false)
+	var headerRevision *string
+	if fixture.PositiveProof {
+		headerRevision = &fixture.HeaderRevision
+		identity.Prepare = func(ctx context.Context, operation string) (context.Context, error) {
+			if err := s.checkDispatchAuthority(ctx); err != nil {
+				return ctx, err
+			}
+			return ctx, s.store.BindMatrixReceiver(ctx, ws, fixture.MatrixID, operation)
+		}
+	}
 	if key != "" || tc.Target.Type == "destination" {
 		prior, err := s.store.LookupSynchronousStart(ctx, identity.StartIdentity)
 		if err != nil {
@@ -430,7 +442,7 @@ func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, 
 		} else {
 			tc.Request.Body = string(body)
 		}
-	} else if err := s.openTestCaseHeaders(ctx, ws, tc); err != nil {
+	} else if err := s.openTestCaseHeaders(ctx, ws, tc, headerRevision); err != nil {
 		run.Status, run.Error = "error", "the stored credential headers could not be read"
 		return save()
 	}
@@ -493,6 +505,10 @@ func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, 
 			HasEvent: res.EventID != "", Verification: res.Verification, SchemaStatus: res.SchemaStatus, Deliveries: res.RouteCount}
 		obs.DurationMs = int(time.Since(start).Milliseconds()) + res.DelayMs
 		eventID = res.EventID
+		if fixture.PositiveProof && storedHeaders {
+			run.ResponseProtected = true
+			fail("This request used protected credentials. Receiver output and assertions are withheld.")
+		}
 	case "mock":
 		m, err := s.store.GetMock(ctx, ws, tc.Target.ID)
 		if err != nil {
@@ -501,6 +517,9 @@ func (s *Server) runTestCaseWithFixture(ctx context.Context, p *auth.Principal, 
 		}
 		run.TargetLabel = "mock " + m.Name
 		send.Signing = nil
+		if fixture.Token != "" {
+			send.Query = redact.RawQuery(strings.TrimPrefix(send.Query, "?"))
+		}
 		req, err := s.buildSend(ctx, ws, nil, send, "test")
 		if err != nil {
 			fail(err.Error())
@@ -855,7 +874,7 @@ func (s *Server) registerTests() {
 				if err := s.checkTestSource(ctx, t, protectedRun || protectedTestInput(t)); err != nil {
 					return nil, err
 				}
-				if err := s.openTestCaseHeaders(ctx, ws, t); err != nil {
+				if err := s.openTestCaseHeaders(ctx, ws, t, nil); err != nil {
 					return nil, s.mapStoreErr(err, "The stored credential headers")
 				}
 				if err := s.audit(ctx, "test_case.reveal", "test_case", t.ID, nil); err != nil {

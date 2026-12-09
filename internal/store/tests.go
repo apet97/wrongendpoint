@@ -33,8 +33,13 @@ func (s *Store) sealTestCaseHeaders(ws, id string, headers []api.Header) ([]byte
 }
 
 func (s *Store) TestCaseSensitiveHeaders(ctx context.Context, ws, id string) ([]api.Header, error) {
+	return s.TestCaseSensitiveHeadersAt(ctx, ws, id, nil)
+}
+
+func (s *Store) TestCaseSensitiveHeadersAt(ctx context.Context, ws, id string, revision *string) ([]api.Header, error) {
 	var ct []byte
-	if err := s.DB(ctx).QueryRow(ctx, `SELECT sensitive_ciphertext FROM test_cases WHERE workspace_id = $1 AND id = $2`, ws, id).Scan(&ct); err != nil {
+	if err := s.DB(ctx).QueryRow(ctx, `SELECT sensitive_ciphertext FROM test_cases WHERE workspace_id = $1 AND id = $2
+     AND ($3::text IS NULL OR encode(sha256(sensitive_ciphertext),'hex')=$3)`, ws, id, revision).Scan(&ct); err != nil {
 		return nil, err
 	}
 	return s.openTestCaseHeaders(ws, id, ct)

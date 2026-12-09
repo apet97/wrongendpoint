@@ -153,6 +153,12 @@ const (
 
 // MockRuleSnapshot reads the rules and their epoch in one statement snapshot.
 func (s *Store) MockRuleSnapshot(ctx context.Context, m *ServeMock) ([]api.MockRule, error) {
+	if m.SuiteRules {
+		var rows []api.MockRule
+		err := s.DB(ctx).QueryRow(ctx, `SELECT rules FROM test_suite_mock_revisions
+         WHERE (workspace_id,mock_id,revision)=($1,$2,$3)`, m.WorkspaceID, m.ID, m.RulesRevision).Scan(&rows)
+		return rows, err
+	}
 	return queryAll[api.MockRule](ctx, s.DB(ctx), `SELECT `+mockRuleCols+` FROM mock_rules r
 		WHERE workspace_id=$1 AND mock_id=$2 AND EXISTS(SELECT FROM mocks WHERE workspace_id=$1 AND id=$2
 		AND rules_revision=$3 AND rules_bytes<=$4) ORDER BY id LIMIT $5`, m.WorkspaceID, m.ID, m.RulesRevision, MaxMockRulesBytes, MaxMockRules+1)
@@ -186,6 +192,7 @@ func (s *Store) VisitMockRuleCandidates(ctx context.Context, m *ServeMock, visit
 }
 
 type ServeMock struct {
+	SuiteRules       bool
 	RulesRevision    int64
 	RulesBytes       int64
 	ID               string
@@ -207,18 +214,24 @@ func (s *Store) ServeMockByToken(ctx context.Context, token string, lock bool) (
 		clause = " FOR SHARE OF m"
 	}
 	return queryOne[ServeMock](ctx, s.DB(ctx), `WITH binding AS (
-		SELECT workspace_id,id AS mock_id,id AS environment_id,true AS baseline,NULL::bigint AS suite_rules_revision FROM mocks WHERE token=$1
+		SELECT workspace_id,id AS mock_id,id AS environment_id,true AS baseline,NULL::bigint AS suite_rules_revision,NULL::uuid AS suite_source_id FROM mocks WHERE token=$1
 		UNION ALL
-		SELECT workspace_id,mock_id,id,false,suite_rules_revision FROM mock_environments WHERE token=$1
+		SELECT workspace_id,mock_id,id,false,suite_rules_revision,suite_source_id FROM mock_environments WHERE token=$1
           AND coalesce(suite_expires_at,'infinity')>clock_timestamp()
 	)
-	SELECT m.id,m.workspace_id,b.environment_id,m.profile,m.enabled,m.rules_revision,m.rules_bytes,
+	SELECT m.id,m.workspace_id,b.environment_id,m.profile,m.enabled,coalesce(p.revision,m.rules_revision) AS rules_revision,
+        coalesce(p.rules_bytes,m.rules_bytes) AS rules_bytes, (p.revision IS NOT NULL) AS suite_rules,
 		(m.record_requests AND b.baseline) AS record_requests,w.max_body_bytes AS ws_max_body_bytes,
 		w.ingest_rate_per_sec AS ws_ingest_rate,w.max_events AS ws_max_events,w.max_storage_bytes AS ws_max_storage,
 		(w.expires_at IS NOT NULL AND w.expires_at<clock_timestamp()) AS workspace_expired
 		FROM binding b JOIN mocks m ON (m.workspace_id,m.id)=(b.workspace_id,b.mock_id)
 			JOIN workspaces w ON w.id=m.workspace_id
-        WHERE b.suite_rules_revision IS NULL OR b.suite_rules_revision=m.rules_revision AND m.profile='strict'`+clause, token)
+        LEFT JOIN test_suite_mock_revisions p
+          ON (p.workspace_id,p.mock_id,p.revision)=(m.workspace_id,m.id,b.suite_rules_revision)
+        WHERE b.suite_rules_revision IS NULL OR (p.revision IS NOT NULL AND m.profile='strict'
+          AND EXISTS (SELECT FROM mock_environments e
+            WHERE (e.workspace_id,e.mock_id,e.id)=(b.workspace_id,b.mock_id,b.suite_source_id)
+              AND e.token IS NOT NULL AND e.suite_expires_at IS NULL FOR SHARE)) `+clause, token)
 }
 
 func (s *Store) MockEvents(ctx context.Context, ws, mockID string, since any, limit int) ([]EventRow, error) {

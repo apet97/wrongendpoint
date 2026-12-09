@@ -138,6 +138,68 @@ func TestMappingConsumerParity(t *testing.T) {
 	})
 }
 
+func TestMappingConsumerParityCaptureDefaults(t *testing.T) {
+	f := automationAPI(t)
+	const producer = "m07-signed-capture-identity"
+	const body = `{"customer":"Ada"}`
+	ref := mappingProfile(f, "Capture identity",
+		"{'identity':pinned.id,'clock':string(pinned.clock),'capture_clock':event.received_at,'verification':event.verification}",
+		"pinned.id + '|' + string(pinned.clock) + '|' + event.verification")
+	for _, test := range []struct {
+		name string
+		pins *rules.PinnedInputs
+	}{
+		{name: "omitted"}, {name: "partial override", pins: &rules.PinnedInputs{ID: "fixed"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			binding := ref
+			binding.Pinned = test.pins
+			ep, url := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"}, "secret": producer, "reject_invalid": true})
+			dest, sink := automationSink(t, f, nil)
+			groupDest, groupSink := automationSink(t, f, nil)
+			f.route(ep, []string{dest}, map[string]any{"gateway": api.GatewayPolicy{Mode: "single", Priority: 1},
+				"transform": map[string]any{"mapping": binding}})
+			countRoute := f.route(ep, []string{groupDest}, map[string]any{"gateway": api.GatewayPolicy{Mode: "count", GroupMapping: &binding, WindowSeconds: 300}})
+			w := createWorkflow(f, api.WorkflowStep{ID: "mapped", Kind: "http", DestinationID: dest, Mapping: &binding})
+			saveWorkflowTrigger(f, w, ep, false, false)
+			status, capture := send(t, url, body, githubSignature(t, producer, []byte(body)))
+			if status != 200 {
+				t.Fatalf("signed capture returned %d", status)
+			}
+			params := map[string]any{"profile_id": binding.ID, "revision": binding.Revision, "event_id": capture}
+			if test.pins != nil {
+				params["pinned"] = test.pins
+			}
+			var preview schema.MappingResult
+			f.c.Post("/previews/mapping", params).Want(200).JSON(&preview)
+			identity := capture
+			if test.pins != nil {
+				identity = test.pins.ID
+			}
+			if !strings.Contains(preview.Output, `"verification":""`) || !strings.Contains(preview.Output, `"identity":"`+identity+`"`) {
+				t.Fatalf("incorrect capture projection: %+v", preview)
+			}
+			sqlExec(f, "UPDATE gateway_groups SET window_end=clock_timestamp()-interval '1 millisecond' WHERE route_id=$1", countRoute)
+			worker := automationWorker(t, f, delivery.Config{})
+			defer worker.Stop()
+			for range 2 {
+				if got := mustReceive(t, sink); string(got.Body) != preview.Output {
+					t.Fatalf("wire mapping differs from preview: %s vs %s", got.Body, preview.Output)
+				}
+			}
+			var aggregate struct {
+				Count     int
+				KeyDigest string `json:"key_digest"`
+			}
+			got := mustReceive(t, groupSink)
+			digest := sha256.Sum256([]byte(preview.GroupingKey))
+			if err := json.Unmarshal(got.Body, &aggregate); err != nil || aggregate.Count != 1 || aggregate.KeyDigest != hex.EncodeToString(digest[:]) {
+				t.Fatalf("group projection differs from preview: %s vs %+v", got.Body, preview)
+			}
+		})
+	}
+}
+
 func TestLegacyMappingDisposition(t *testing.T) {
 	for _, dynamicFirst := range []bool{false, true} {
 		expression := "uuid() + '" + ids.New() + "'"

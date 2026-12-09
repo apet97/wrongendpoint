@@ -136,7 +136,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 	hub := live.NewHub()
 	a.Notifier = live.NewNotifier(pool, a.Store, hub, log)
 
-	if cfg.Role == "all" || cfg.Role == "api" {
+	if cfg.Role == "all" || cfg.Role == "api" || cfg.Role == "worker" {
 		a.Ingest = ingest.New(cfg, a.Store, a.Notifier, log)
 		mocks := mock.New(cfg, a.Store, a.Notifier, a.Ingest.Usage, log)
 		a.Notifier.OnConfig = func(key string) {
@@ -171,7 +171,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		allow := func(b connectors.Binding, d connectors.Driver) bool {
 			return connectors.TargetAllowed(cfg, netip.AddrPort{}, a.Outbound.Policy(), b, d)
 		}
-		if a.Server != nil {
+		if cfg.Role != "worker" && a.Server != nil {
 			allow = a.Server.ConnectorTargetAllowed
 		}
 		a.Engine.WorkflowConnectors = &delivery.WorkflowConnectors{
@@ -209,10 +209,12 @@ func (a *App) Run(ctx context.Context) error {
 	wg.Add(1)
 	go func() { defer wg.Done(); a.Notifier.Run(bg) }()
 
-	var srv *http.Server
-	if a.Server != nil {
+	if a.Ingest != nil {
 		wg.Add(1)
 		go func() { defer wg.Done(); a.Ingest.Usage.Run(bg) }()
+	}
+	var srv *http.Server
+	if a.Server != nil && a.Config.Role != "worker" {
 		ln := a.Listener
 		if ln == nil {
 			var err error
@@ -269,6 +271,8 @@ func (a *App) Run(ctx context.Context) error {
 		go func() { defer wg.Done(); a.Store.RunCaptureObservers(bg, a.Log) }()
 		wg.Add(1)
 		go func() { defer wg.Done(); a.Store.PollAutomation(bg, a.Log) }()
+		wg.Add(1)
+		go func() { defer wg.Done(); a.Server.RunTestMatrices(bg) }()
 		wg.Add(1)
 		go func() { defer wg.Done(); a.Alerts.Run(ctx) }()
 	} else {

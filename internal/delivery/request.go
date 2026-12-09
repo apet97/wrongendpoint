@@ -109,7 +109,9 @@ func BuildRequestWithMapping(ctx context.Context, st *store.Store, ev *store.Eve
 		if st == nil {
 			return nil, fmt.Errorf("a mapping revision could not be loaded")
 		}
-		result, err := st.EvaluateMapping(ctx, ev.WorkspaceID, *t.Mapping, in.Body, in.Vars(), schema.PinnedInputs{Clock: &ev.ReceivedAt, ID: ev.ID}, protected)
+		capture, pins := store.CaptureMappingInput(ev, nil)
+		in.ReceivedAt, in.Verification = capture.ReceivedAt, ""
+		result, err := st.EvaluateMapping(ctx, ev.WorkspaceID, *t.Mapping, in.Body, in.Vars(), pins, protected)
 		if err != nil {
 			return nil, fmt.Errorf("the pinned mapping could not process the request")
 		}

@@ -2432,7 +2432,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Evaluate a strict mapping offline
+         * Evaluate a strict mapping offline using capture identity and time as default pins
          * @description Requires workspace role `viewer` or higher. API tokens need the `routes:read` scope.
          */
         post: operations["preview-mapping"];
@@ -3532,8 +3532,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Run a pinned integration suite
-         * @description Each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run.
+         * Queue a pinned integration suite
+         * @description The receipt returns immediately. Poll get-test-matrix for the terminal result. Suites use the saved query projection, and each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run.
          *
          *     Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
          */

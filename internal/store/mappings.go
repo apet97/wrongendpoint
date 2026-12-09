@@ -3,6 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"time"
+
+	"github.com/apet97/wrongendpoint/internal/rules"
 
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/schema"
@@ -82,17 +86,23 @@ func (s *Store) EvaluateMapping(ctx context.Context, ws string, ref api.MappingR
 		return schema.MappingResult{}, err
 	}
 	if ref.Pinned != nil {
-		if ref.Pinned.Clock != nil {
-			pinned.Clock = ref.Pinned.Clock
-		}
-		if ref.Pinned.ID != "" {
-			pinned.ID = ref.Pinned.ID
-		}
-		if ref.Pinned.Draw != nil {
-			pinned.Draw = ref.Pinned.Draw
-		}
+		pinned = schema.OverridePins(pinned, *ref.Pinned)
 	}
 	result, err := mapping.EvaluateWithProvenance(ctx, data, vars, pinned, protected)
 	result.Revision = ref.Revision
 	return result, err
+}
+
+// CaptureMappingInput defaults pins to capture identity and time. The visible
+// projection omits verification metadata alongside other protected findings.
+func CaptureMappingInput(ev *EventRow, projection *api.Redaction) (*rules.Input, schema.PinnedInputs) {
+	input := *ev
+	// PostgreSQL persists microsecond precision. Ingest can evaluate a
+	// grouping mapping before the capture has made that round trip.
+	input.ReceivedAt = ev.ReceivedAt.UTC().Truncate(time.Microsecond)
+	if projection != nil {
+		input.Headers = slices.Clone(ev.Headers)
+		input.Project(*projection)
+	}
+	return input.Input(), schema.PinnedInputs{Clock: &input.ReceivedAt, ID: ev.ID}
 }

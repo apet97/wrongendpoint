@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"io"
@@ -145,6 +146,11 @@ func TestWorkflowProtectedBranch(t *testing.T) {
 		}
 		body, _ := io.ReadAll(r.Body)
 		requests <- body
+		// The receiver can make its bounded acknowledgement depend on a
+		// protected value without copying that value into the response.
+		if r.Header.Get("Authorization") == "Bearer "+credential && string(body) == "reject" {
+			w.WriteHeader(http.StatusForbidden)
+		}
 		_, _ = io.WriteString(w, `{"ordinary":"`+credential+`","approved":true}`)
 	}))
 	defer peer.Close()
@@ -198,6 +204,34 @@ func TestWorkflowProtectedBranch(t *testing.T) {
 		}
 	default:
 		t.Fatal("connector did not send a request")
+	}
+	token := f.c.Post("/tokens", map[string]any{"name": "Use-only connector", "scopes": []string{
+		"workflows:run", "workflows:read", "destinations:write", "connectors:read", "connectors:invoke",
+		"connectors:http", "auth-profiles:use", "routes:read", "publishing:read", "publishing:send",
+	}}).Want(201).Str("secret")
+	useOnly := f.env.NewClient().WithToken(token)
+	var protected api.WorkflowRunDetail
+	useOnly.Get("/workflow-runs/" + run.ID).Want(200).JSON(&protected)
+	if protected.Status != "evidence_unavailable" || protected.CompletedAt != nil || len(protected.Steps) != 0 {
+		t.Fatal("credential-use authority exposed another run's protected receiver disposition")
+	}
+	for _, message := range []string{"pinned", "reject"} {
+		denied := runWorkflow(f.fixture, useOnly, w, ids.New(), map[string]any{"message": message})
+		workflowState(f.fixture, denied.ID, "failed")
+		if countRows(f.fixture, `SELECT count(*) FROM workflow_steps WHERE run_id=$1 AND step_id='invoke' AND status='action_denied'`, denied.ID) != 1 {
+			t.Fatal("use-only run exposed a receiver-controlled disposition")
+		}
+	}
+	if len(requests) != 0 || len(published) != 0 {
+		t.Fatal("a use-only run reached the protected receiver or the subscriber")
+	}
+	authorizedFailure := runWorkflow(f.fixture, f.c, w, ids.New(), map[string]any{"message": "reject"})
+	workflowState(f.fixture, authorizedFailure.ID, "failed")
+	if got := workflowConnectorReceipt(f, b, authorizedFailure.ID); got.Status != "rejected" {
+		t.Fatalf("authorized result grant did not retain bounded failure: %+v", got)
+	}
+	if len(requests) != 1 || len(published) != 0 {
+		t.Fatal("receiver rejection did not stop the authorized publication")
 	}
 }
 
@@ -272,6 +306,77 @@ func TestWorkflowActionOutcome(t *testing.T) {
 	}
 }
 
+func TestWorkflowActionOutcomeReconcilesPublication(t *testing.T) {
+	for _, test := range []struct {
+		name, disposition, want string
+		cancel                  bool
+	}{
+		{name: "applied", disposition: "applied", want: "succeeded"},
+		{name: "no effect", disposition: "no_effect", want: "cancelled"},
+		{name: "cancelled during hold", disposition: "applied", want: "cancelled", cancel: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			public, signer, err := ed25519.GenerateKey(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := connectorTest(t, func(c *testutilConfig) { c.EffectReceiptKey = public })
+			var wire atomic.Int32
+			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				wire.Add(1)
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}))
+			defer receiver.Close()
+			b := f.binding("http.post", receiver.URL)
+			f.c.Post("/connectors", f.proof(b)).Want(201)
+			publisher, customer := publisherFixture(t, f.fixture)
+			signed := make(chan received, 1)
+			dest, _ := automationSink(t, f.fixture, func(w http.ResponseWriter, body []byte, header http.Header) {
+				signed <- received{Body: body, Header: header}
+				w.WriteHeader(204)
+			})
+			sub := subscribe(f.fixture, publisher, customer, dest, "invoice.paid", false)
+			ref := mappingProfile(f.fixture, "Pinned input", "body", "")
+			w := createWorkflow(f.fixture, connectorStep(b, ref), api.WorkflowStep{
+				ID: "notify", Kind: "publish", After: []string{"invoke"}, When: "params.invoke == 'succeeded'", Mapping: &ref,
+				Publication: &api.WorkflowPublishAction{PublisherID: strings.TrimPrefix(publisher, "/publishers/"), Topic: "invoice.paid"},
+			})
+			run := runWorkflow(f.fixture, f.c, w, ids.New(), map[string]any{"payload": "settled"})
+			workflowState(f.fixture, run.ID, "held")
+			if countRows(f.fixture, `SELECT count(*) FROM workflow_steps WHERE run_id=$1 AND step_id='notify' AND status<>'pending'`, run.ID) != 0 {
+				t.Fatal("holding the connector terminalized its successor")
+			}
+			receipt := workflowConnectorReceipt(f, b, run.ID)
+			if receipt.TransmissionID == nil {
+				t.Fatal("held invocation lost its transmission")
+			}
+			if test.cancel {
+				f.c.Post("/workflow-runs/"+run.ID+"/cancel", nil).Want(204)
+			}
+			proof := store.ConnectorSettlement{Purpose: "connector.settlement", WorkspaceID: f.c.Workspace, BindingID: b.ID,
+				InvocationID: receipt.ID, TransmissionID: *receipt.TransmissionID, Generation: receipt.Generation, Action: b.Action,
+				Version: b.Version, Disposition: test.disposition, ExpiresAt: time.Now().Add(time.Minute)}
+			f.c.Post(invocations(b)+"/"+receipt.ID+"/reconcile", signConnectorDocument(t, signer, proof)).Want(200)
+			workflowState(f.fixture, run.ID, test.want)
+			if test.want == "succeeded" {
+				actual := mustReceive(t, signed)
+				if !verifyPublisherMAC(t, actual, sub.Key.Secret) || !bytes.Contains(actual.Body, []byte(`"payload":"settled"`)) {
+					t.Fatal("signed reconciliation lost the pinned publication")
+				}
+			} else if len(signed) != 0 || countRows(f.fixture, "SELECT count(*) FROM publications") != 0 {
+				t.Fatal("reconciliation started a publication after cancellation or no-effect evidence")
+			}
+			if wire.Load() != 1 {
+				t.Fatalf("reconciliation repeated the connector: %d", wire.Load())
+			}
+		})
+	}
+}
+
 func TestWorkflowPublicationBudget(t *testing.T) {
 	f := automationAPI(t)
 	app, first := publisherFixture(t, f)
@@ -290,4 +395,63 @@ func TestWorkflowPublicationBudget(t *testing.T) {
 		countRows(f, "SELECT count(*) FROM workflow_steps WHERE run_id=$1 AND status='action_denied'", run.ID) != 1 {
 		t.Fatal("denied publication left a queued effect, subscriber request or incorrect disposition")
 	}
+}
+
+func TestWorkflowConnectorWorkspaceSlotIsolation(t *testing.T) {
+	f := connectorTest(t, func(c *testutilConfig) { c.Role = "api" })
+	other := *f.c
+	other.Workspace = f.c.Post("/workspaces", map[string]string{"name": "Second connector workspace"}).Want(201).Str("id")
+	f2 := *f.fixture
+	f2.c = &other
+
+	arrivals := make(chan string, 4)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		arrivals <- string(b)
+		w.WriteHeader(204)
+	}))
+	defer peer.Close()
+	enroll := func(f *connectorFixture, data string) api.WorkflowRun {
+		b := f.binding("http.post", peer.URL)
+		f.c.Post("/connectors", f.proof(b)).Want(201)
+		ref := mappingProfile(f.fixture, "Connector payload", "body", "")
+		w := createWorkflow(f.fixture, connectorStep(b, ref))
+		return runWorkflow(f.fixture, f.c, w, ids.New(), map[string]any{"payload": data})
+	}
+	a := enroll(f, "first")
+	b := enroll(&connectorFixture{fixture: &f2, key: f.key}, "second")
+	st := f.env.App.Store
+	if err := st.AdvanceWorkflows(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(f.fixture, "UPDATE deliveries SET next_attempt_at=clock_timestamp()-interval '30 seconds' WHERE workspace_id=$1 AND connector_id IS NOT NULL", f.c.Workspace)
+	lock, err := st.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	if _, err := lock.Exec(t.Context(), "SELECT pg_advisory_xact_lock(762451,hashtext($1))", f.c.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Start(t, testutil.Options{DBURL: f.env.DBURL, Config: func(c *testutilConfig) {
+		c.Role, c.DestinationAttestationKey = "worker", f.env.Cfg.DestinationAttestationKey
+	}, Engine: delivery.Config{PollInterval: 50 * time.Millisecond}})
+	wait := func(want string) {
+		t.Helper()
+		select {
+		case got := <-arrivals:
+			if got != want {
+				t.Fatalf("received %q instead of %q", got, want)
+			}
+		case <-time.After(7 * time.Second):
+			t.Fatalf("independent receiver did not receive %q", want)
+		}
+	}
+	wait("second")
+	workflowState(&f2, b.ID, "succeeded")
+	if err := lock.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wait("first")
+	workflowState(f.fixture, a.ID, "succeeded")
 }

@@ -166,3 +166,17 @@ func (r MappingResult) ContentType() string {
 		return "application/json"
 	}
 }
+
+// OverridePins applies explicitly supplied values over consumer defaults.
+func OverridePins(defaults, overrides PinnedInputs) PinnedInputs {
+	if overrides.Clock != nil {
+		defaults.Clock = overrides.Clock
+	}
+	if overrides.ID != "" {
+		defaults.ID = overrides.ID
+	}
+	if overrides.Draw != nil {
+		defaults.Draw = overrides.Draw
+	}
+	return defaults
+}

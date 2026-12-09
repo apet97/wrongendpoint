@@ -213,9 +213,15 @@ func (s *Server) registerWorkflows() {
 	}
 	reg(s, http.MethodGet, workflowPath+"/runs", "list-workflow-runs", tag, "List workflow runs", read,
 		func(ctx context.Context, in *runList) (*Out[api.Page[api.WorkflowRun]], error) {
-			rows, err := s.store.WorkflowRuns(ctx, mustPrincipal(ctx).WorkspaceID, in.ID, in.params())
+			p := mustPrincipal(ctx)
+			rows, protected, err := s.store.WorkflowRuns(ctx, p.WorkspaceID, in.ID, in.params(), p.Allows(perm(api.RoleAdmin, "receiver-results:reveal")))
 			if err != nil {
 				return nil, s.mapStoreErr(err, "workflow runs")
+			}
+			if protected {
+				if err := s.audit(ctx, "workflow.result.read", "workflow", in.ID, nil); err != nil {
+					return nil, err
+				}
 			}
 			return out(rows), nil
 		})
@@ -226,9 +232,14 @@ func (s *Server) registerWorkflows() {
 			if p.Allows(approve) && workflowGrant(p) == nil {
 				reviewer = workflowActor(p)
 			}
-			row, err := s.store.WorkflowRun(ctx, p.WorkspaceID, in.ID, reviewer)
+			row, protected, err := s.store.WorkflowRun(ctx, p.WorkspaceID, in.ID, reviewer, p.Allows(perm(api.RoleAdmin, "receiver-results:reveal")))
 			if err != nil {
 				return nil, s.mapStoreErr(err, "workflow run")
+			}
+			if protected {
+				if err := s.audit(ctx, "workflow.result.read", "workflow_run", in.ID, nil); err != nil {
+					return nil, err
+				}
 			}
 			return out(*row), nil
 		})

@@ -150,32 +150,73 @@ func (s *Store) SaveWorkflowTrigger(ctx context.Context, ws, id string, input ap
 
 const workflowRunCols = `id,workflow_id,revision,root_id,parent_id,source,source_event_id AS event_id,scheduled_for,status,created_at,completed_at`
 
-func (s *Store) WorkflowRuns(ctx context.Context, ws, id string, p PageParams) (api.Page[api.WorkflowRun], error) {
-	if _, err := s.Workflow(ctx, ws, id, 0); err != nil {
-		return api.Page[api.WorkflowRun]{}, err
+type workflowHistoryRow struct {
+	api.WorkflowRun
+	Protected bool
+}
+
+const workflowHistoryCols = workflowRunCols + `,(SELECT root.protected_connector_result FROM workflow_runs root
+    WHERE (root.workspace_id,root.id)=(r.workspace_id,r.root_id)) AS protected`
+
+func (r *workflowHistoryRow) project(canRead bool) {
+	if r.Protected && !canRead {
+		r.Status = "evidence_unavailable"
+		r.CompletedAt = nil
 	}
-	rows, err := queryAll[api.WorkflowRun](ctx, s.DB(ctx), `SELECT `+workflowRunCols+` FROM workflow_runs
+}
+
+func (s *Store) WorkflowRuns(ctx context.Context, ws, id string, p PageParams, canRead bool) (api.Page[api.WorkflowRun], bool, error) {
+	if _, err := s.Workflow(ctx, ws, id, 0); err != nil {
+		return api.Page[api.WorkflowRun]{}, false, err
+	}
+	rows, err := queryAll[workflowHistoryRow](ctx, s.DB(ctx), `SELECT `+workflowHistoryCols+` FROM workflow_runs r
 		WHERE workspace_id=$1 AND workflow_id=$2 AND ($3::uuid IS NULL OR (created_at,id)<(
 			SELECT created_at,id FROM workflow_runs WHERE workspace_id=$1 AND workflow_id=$2 AND id=$3))
 		ORDER BY created_at DESC,id DESC LIMIT $4`, ws, id, nullable(p.Cursor), p.limit()+1)
-	return page(rows, p.limit(), func(row api.WorkflowRun) string { return row.ID }), err
+	runs := make([]api.WorkflowRun, 0, len(rows))
+	disclosed := false
+	for _, row := range rows {
+		row.project(canRead)
+		runs = append(runs, row.WorkflowRun)
+		disclosed = disclosed || canRead && row.Protected
+	}
+	return page(runs, p.limit(), func(row api.WorkflowRun) string { return row.ID }), disclosed, err
 }
 
-func (s *Store) WorkflowRun(ctx context.Context, ws, id string, reviewer WorkflowActor) (*api.WorkflowRunDetail, error) {
+func (s *Store) WorkflowRun(ctx context.Context, ws, id string, reviewer WorkflowActor, canRead bool) (*api.WorkflowRunDetail, bool, error) {
 	q := s.DB(ctx)
-	row, err := queryOne[api.WorkflowRun](ctx, q, "SELECT "+workflowRunCols+" FROM workflow_runs WHERE workspace_id=$1 AND id=$2", ws, id)
+	row, err := queryOne[workflowHistoryRow](ctx, q, "SELECT "+workflowHistoryCols+" FROM workflow_runs r WHERE workspace_id=$1 AND id=$2", ws, id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	row.project(canRead)
+	if row.Protected && !canRead {
+		return &api.WorkflowRunDetail{WorkflowRun: row.WorkflowRun, Steps: []api.WorkflowStepRun{}}, false, nil
 	}
 	approve, revoke, err := workflowApprovalAccess(ctx, q, ws, id, reviewer, false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	steps, err := queryAll[api.WorkflowStepRun](ctx, q, `SELECT step_id,iteration,status,ready_at,delivery_id,child_id,publication_id,approval_expires_at,
 		$3::boolean AND status='blocked' AS approval_available,
 		$4::boolean AND coalesce(approval_expires_at>clock_timestamp(),false) AS approval_revocable
 		FROM workflow_steps WHERE workspace_id=$1 AND run_id=$2 ORDER BY step_id,iteration`, ws, id, approve, revoke)
-	return &api.WorkflowRunDetail{WorkflowRun: *row, Steps: steps}, err
+	if !row.Protected {
+		// A connector reservation can commit between the header and step reads.
+		// Re-evaluate the classification after collecting the steps.
+		var protected bool
+		if scanErr := q.QueryRow(ctx, `SELECT protected_connector_result FROM workflow_runs WHERE workspace_id=$1 AND id=$2`, ws, row.RootID).Scan(&protected); scanErr != nil {
+			return nil, false, scanErr
+		}
+		if protected {
+			row.Protected = true
+			if !canRead {
+				row.project(false)
+				steps = []api.WorkflowStepRun{}
+			}
+		}
+	}
+	return &api.WorkflowRunDetail{WorkflowRun: row.WorkflowRun, Steps: steps}, canRead && row.Protected, err
 }
 
 type newWorkflowRun struct {
@@ -238,13 +279,23 @@ func (s *Store) StartWorkflow(ctx context.Context, ws, id, key string, revision 
 	hash := featureDigest(string(input), formatRevision(revision))
 	type bound struct {
 		api.WorkflowRun
+		Protected   bool
 		RequestHash string
 	}
-	old, err := queryOne[bound](ctx, q, `SELECT `+workflowRunCols+`,request_hash FROM workflow_runs
+	old, err := queryOne[bound](ctx, q, `SELECT `+workflowRunCols+`,request_hash,protected_connector_result AS protected FROM workflow_runs
 		WHERE workspace_id=$1 AND workflow_id=$2 AND actor_kind=$3 AND actor_id=$4 AND start_key=$5 FOR SHARE`, ws, id, a.Kind, a.ID, key)
 	if err == nil {
 		if old.RequestHash != hash {
 			return nil, false, ErrEffectKeyConflict
+		}
+		if old.Protected {
+			allowed, err := workflowActorCurrent(ctx, q, ws, a, true, "receiver-results:reveal")
+			if err != nil {
+				return nil, false, err
+			}
+			if !allowed {
+				old.Status, old.CompletedAt = "evidence_unavailable", nil
+			}
 		}
 		return &old.WorkflowRun, false, nil
 	}
@@ -274,7 +325,7 @@ func (s *Store) CancelWorkflow(ctx context.Context, ws, id string) error {
 		return err
 	}
 	return affected(q.Exec(ctx, `UPDATE workflow_runs SET cancel_requested=true,next_tick=clock_timestamp()
-		WHERE workspace_id=$1 AND root_id=$2 AND status IN ('running','waiting')`, ws, root.ID))
+		WHERE workspace_id=$1 AND root_id=$2 AND status IN ('running','waiting','held')`, ws, root.ID))
 }
 
 // Read and mutation share the same reviewer and lineage eligibility. The

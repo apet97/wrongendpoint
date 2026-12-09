@@ -15315,7 +15315,7 @@ paths:
       security:
         - bearerAuth: []
         - sessionCookie: []
-      summary: Evaluate a strict mapping offline
+      summary: Evaluate a strict mapping offline using capture identity and time as default pins
       tags:
         - Mappings
       x-required-role: viewer
@@ -18967,7 +18967,7 @@ paths:
   /test-suites/{id}/runs:
     post:
       description: |-
-        Each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run.
+        The receipt returns immediately. Poll get-test-matrix for the terminal result. Suites use the saved query projection, and each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run.
 
         Requires workspace role `member` or higher. API tokens need the `tests:write` scope.
       operationId: run-test-matrix
@@ -19009,7 +19009,7 @@ paths:
       security:
         - bearerAuth: []
         - sessionCookie: []
-      summary: Run a pinned integration suite
+      summary: Queue a pinned integration suite
       tags:
         - Testing
       x-required-role: member

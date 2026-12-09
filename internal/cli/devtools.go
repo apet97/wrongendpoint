@@ -916,9 +916,15 @@ func writeJUnit(w io.Writer, doc junitSuites) error {
 }
 
 func (a *app) runMatrix(ctx context.Context, c *client.Client, id string, revision int64, key, format string) error {
+	ctx, cancel := context.WithTimeout(ctx, 36*time.Minute)
+	defer cancel()
 	result, err := c.RunTestMatrix(ctx, id, revision, key)
 	if err != nil {
 		return err
+	}
+	result, err = c.WaitTestMatrix(ctx, result)
+	if err != nil {
+		return fmt.Errorf("waiting for suite run %s: %w", result.ID, err)
 	}
 	switch format {
 	case "json":

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,7 +75,7 @@ func (s *Server) registerTestMatrices(read, write auth.Permission) {
 		}) (*Out[api.TestSuite], error) {
 			return save(ctx, in.ID, in.Revision, in.Body)
 		}, maxBody(128<<10))
-	reg(s, http.MethodPost, path+"/runs", "run-test-matrix", tag, "Run a pinned integration suite", write,
+	reg(s, http.MethodPost, path+"/runs", "run-test-matrix", tag, "Queue a pinned integration suite", write,
 		func(ctx context.Context, in *struct {
 			IDIn
 			Key  string `header:"Idempotency-Key" required:"true" minLength:"16" maxLength:"200"`
@@ -87,7 +88,7 @@ func (s *Server) registerTestMatrices(read, write auth.Permission) {
 				return nil, err
 			}
 			return out(*row), nil
-		}, describe("Each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run."))
+		}, describe("The receipt returns immediately. Poll get-test-matrix for the terminal result. Suites use the saved query projection, and each parameter row starts from fresh strict mock fixture state. Endpoint signing is diagnostic. Retries with the same key return the recorded run."))
 	reg(s, http.MethodGet, "/test-suite-runs/{id}", "get-test-matrix", tag, "Read retained case results", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.TestMatrixRun], error) {
 			p := mustPrincipal(ctx)
@@ -136,7 +137,7 @@ func (s *Server) suitePins(ctx context.Context, p *auth.Principal, def api.TestS
 	}
 	pins := make([]store.SuiteCasePin, 0, len(def.Cases))
 	for _, c := range def.Cases {
-		tc, err := s.store.GetTestCase(ctx, p.WorkspaceID, c.TestCaseID)
+		tc, headerRevision, err := s.store.PinSuiteCase(ctx, p.WorkspaceID, c.TestCaseID)
 		if err != nil {
 			return nil, s.mapStoreErr(err, "saved case")
 		}
@@ -151,6 +152,10 @@ func (s *Server) suitePins(ctx context.Context, p *auth.Principal, def api.TestS
 		if err := s.suiteCaseGrant(ctx, p, tc, c); err != nil {
 			return nil, err
 		}
+		raw, _ := json.Marshal(tc)
+		if tc.Signing != nil && tc.Signing.Secret != "" || s.cfg.DataCredentials().ContainsOutputCredential(string(raw)) {
+			return nil, errInvalid("cases", "Suite revisions require stored signing references and cannot retain installation credentials.")
+		}
 		var pin store.SuiteCasePin
 		if c.FixtureID != "" {
 			fixture, err := s.store.SuiteMockPin(ctx, p.WorkspaceID, tc.Target.ID, c.FixtureID)
@@ -159,7 +164,7 @@ func (s *Server) suitePins(ctx context.Context, p *auth.Principal, def api.TestS
 			}
 			pin = *fixture
 		}
-		pin.UpdatedAt = tc.UpdatedAt
+		pin.Case, pin.HeaderRevision, pin.UpdatedAt = tc, headerRevision, tc.UpdatedAt
 		pins = append(pins, pin)
 	}
 	return pins, nil
@@ -235,60 +240,109 @@ func (s *Server) runTestMatrix(ctx context.Context, p *auth.Principal, id string
 	var fresh bool
 	err = s.store.Atomic(ctx, func(ctx context.Context) error {
 		var err error
-		run, fresh, err = s.store.BeginMatrixRun(ctx, ws, id, string(p.Kind)+":"+p.ActorID(), key, rev, len(rows)*len(ver.Definition.Cases))
+		run, fresh, err = s.store.BeginMatrixRun(ctx, ws, id, store.ExecutionActor{Kind: string(p.Kind), ID: p.ActorID(), Session: p.SessionID}, key, rev, len(rows)*len(ver.Definition.Cases))
 		if err != nil || !fresh {
 			return err
 		}
 		return s.audit(ctx, "test_suite.run", "test_suite", id, map[string]any{"run_id": run.ID, "revision": rev, "cases": run.Total})
 	})
+	if errors.Is(err, store.ErrMatrixReportExpired) {
+		return nil, errConflict("idempotency_response_unavailable", "The previous run report expired. This key is still bound to that run.")
+	}
 	if err != nil {
 		return nil, s.featureError(err, "integration suite run")
 	}
-	if !fresh {
-		return run, nil
-	}
+	return run, nil
+}
 
+// RunTestMatrices runs in the worker role. An API request owns only admission;
+// neither HTTP disconnect nor a duplicate start can execute the queue item twice.
+func (s *Server) RunTestMatrices(ctx context.Context) {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		work, err := s.store.ClaimMatrix(ctx)
+		if err == nil {
+			s.executeTestMatrix(ctx, *work)
+			continue
+		}
+		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
+			s.log.Warn("claim integration suite", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) executeTestMatrix(ctx context.Context, work store.MatrixWork) {
+	ctx, cancel := context.WithDeadline(ctx, work.Deadline)
+	defer cancel()
 	state := "incomplete"
 	defer func() {
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		_ = s.store.FinishMatrixRun(finish, ws, run.ID, state)
+		if err := s.store.FinishMatrixRun(finish, work.WorkspaceID, work.ID, state); err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("finish integration suite", "run_id", work.ID, "error", err)
+		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
+	p, err := s.store.MatrixAuthority(ctx, work)
+	if err != nil {
+		return
+	}
+	ver, err := s.store.SuiteVersion(ctx, work.WorkspaceID, work.SuiteID, work.Revision)
+	if err != nil || suiteFixtureRead(p, ver) != nil {
+		return
+	}
+	recheck := func(ctx context.Context) error {
+		live, err := s.store.MatrixAuthority(ctx, work)
+		if err != nil {
+			return err
+		}
+		if live.Role != p.Role || !slices.Equal(live.Scopes, p.Scopes) {
+			return store.ErrExecutionApproval
+		}
+		return nil
+	}
+	ctx = context.WithValue(ctx, infoKey, &requestInfo{ID: work.ID,
+		DataCredentials: s.cfg.DataCredentials()})
+	ctx = context.WithValue(context.WithValue(ctx, principalKey, p), recheckKey, recheck)
 	program, err := testkit.CompileSuite(ver.Definition)
 	if err != nil {
-		return nil, errInvalid("cases", "The pinned suite cannot be compiled.")
+		return
 	}
-	snapshots, err := s.store.SuiteSnapshots(ctx, ws, id, rev)
+	snapshots, err := s.store.SuiteSnapshots(ctx, work.WorkspaceID, work.SuiteID, work.Revision)
 	if err != nil {
-		return nil, s.mapStoreErr(err, "suite snapshots")
+		return
 	}
 	snapshotByCase := make(map[[2]string]api.SuiteSnapshot, len(snapshots))
 	for _, snap := range snapshots {
 		snapshotByCase[[2]string{snap.Row, snap.Case}] = snap
 	}
+	rows := ver.Definition.Rows
+	if len(rows) == 0 {
+		rows = []api.TestMatrixRow{{Name: "default"}}
+	}
 	failed, incomplete := false, false
 	for _, row := range rows {
-		result, err := s.runTestMatrixRow(ctx, p, ver, run.ID, row, program, snapshotByCase)
+		result, err := s.runTestMatrixRow(ctx, p, ver, work.ID, row, program, snapshotByCase)
 		if err != nil {
-			return nil, err
+			return
 		}
 		for _, c := range result {
 			failed = failed || c.Status == "failed" || c.Status == "error"
 			incomplete = incomplete || c.Status == "incomplete"
 		}
 	}
-	terminal := "passed"
 	if incomplete {
-		terminal = "incomplete"
-	} else if failed {
-		terminal = "failed"
+		return
 	}
-	if err := s.store.FinishMatrixRun(ctx, ws, run.ID, terminal); err != nil {
-		return nil, s.mapStoreErr(err, "integration suite run")
+	state = "passed"
+	if failed {
+		state = "failed"
 	}
-	return s.store.MatrixRun(ctx, ws, run.ID)
 }
 
 func (s *Server) runTestMatrixRow(ctx context.Context, p *auth.Principal, ver *store.SuiteVersion, run string, row api.TestMatrixRow,
@@ -314,11 +368,11 @@ func (s *Server) runTestMatrixRow(ctx context.Context, p *auth.Principal, ver *s
 		}
 		result := api.SuiteCaseResult{Row: row.Name, Name: spec.Name, Status: "error"}
 		pin := ver.Cases[i]
-		tc, err := s.store.GetTestCase(ctx, ws, spec.TestCaseID)
+		tc, headerRevision, err := s.store.SuiteCase(ctx, ws, spec.TestCaseID, pin)
 		switch {
-		case err != nil || !tc.UpdatedAt.Equal(pin.UpdatedAt):
+		case err != nil:
 			result.Failure = "The pinned saved case is unavailable. Publish a new suite revision."
-		case s.suiteCaseGrant(ctx, p, tc, spec) != nil:
+		case tc.Signing != nil && tc.Signing.Secret != "" || s.suiteCaseGrant(ctx, p, tc, spec) != nil:
 			result.Failure = "The case or fixture is unavailable to this actor."
 		default:
 			var token string
@@ -326,7 +380,7 @@ func (s *Server) runTestMatrixRow(ctx context.Context, p *auth.Principal, ver *s
 				key := [2]string{tc.Target.ID, spec.FixtureID}
 				env := envs[key]
 				if env == nil {
-					env, err = s.store.CreateSuiteMock(ctx, ws, tc.Target.ID, pin)
+					env, err = s.store.CreateSuiteMock(ctx, ws, tc.Target.ID, spec.FixtureID, pin)
 					if err == nil {
 						envs[key] = env
 					}
@@ -337,7 +391,7 @@ func (s *Server) runTestMatrixRow(ctx context.Context, p *auth.Principal, ver *s
 				}
 				token = *env.Token
 			}
-			s.runMatrixCase(ctx, p, tc, spec, program[i], pinned, values, token, run, snapshots[[2]string{row.Name, spec.Name}], &result)
+			s.runMatrixCase(ctx, p, tc, spec, program[i], pinned, values, token, run, headerRevision, snapshots[[2]string{row.Name, spec.Name}], &result)
 		}
 		if err := s.store.RecordMatrixCase(ctx, ws, run, result); err != nil {
 			return nil, s.mapStoreErr(err, "integration suite case")
@@ -348,7 +402,7 @@ func (s *Server) runTestMatrixRow(ctx context.Context, p *auth.Principal, ver *s
 }
 
 func (s *Server) runMatrixCase(ctx context.Context, p *auth.Principal, tc *api.TestCase, spec api.SuiteCase, program testkit.SuiteProgram,
-	pinned, values map[string]any, token, matrixID string, snapshot api.SuiteSnapshot, result *api.SuiteCaseResult) {
+	pinned, values map[string]any, token, matrixID, headerRevision string, snapshot api.SuiteSnapshot, result *api.SuiteCaseResult) {
 	if program.Body != nil {
 		body, err := testkit.SuiteBody(ctx, program.Body, pinned)
 		if err != nil || len(body) > 64<<10 || s.cfg.DataCredentials().ContainsOutputCredential(body) {
@@ -361,7 +415,7 @@ func (s *Server) runMatrixCase(ctx context.Context, p *auth.Principal, tc *api.T
 	if tc.Target.Type == "destination" {
 		key = "suite:" + digest([]byte(matrixID+"/"+result.Row+"/"+spec.Name))
 	}
-	execution, err := s.runTestCaseWithFixture(ctx, p, tc, "", key, false, testRunFixture{Token: token, PositiveProof: true})
+	execution, err := s.runTestCaseWithFixture(ctx, p, tc, "", key, false, testRunFixture{Token: token, PositiveProof: true, HeaderRevision: headerRevision, MatrixID: matrixID})
 	if err != nil {
 		result.Failure = "The test could not execute with current authority and receiver configuration."
 		if key != "" {

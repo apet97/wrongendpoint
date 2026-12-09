@@ -192,14 +192,15 @@ const connectorReceiptCols = `d.id, d.connector_id AS binding_id, b.action, b.ve
 const connectorReceiptFrom = ` FROM deliveries d JOIN connector_bindings b ON (b.workspace_id,b.id)=(d.workspace_id,d.connector_id)
 	LEFT JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id,a.attempt)=(d.workspace_id,d.id,1) AND a.transmission_reserved_at IS NOT NULL`
 
-func (s *Store) ListConnectorReceipts(ctx context.Context, ws, id, actorKind, actorID string, admin bool, params PageParams) (api.Page[api.ConnectorReceipt], error) {
+func (s *Store) ListConnectorReceipts(ctx context.Context, ws, id, actorKind, actorID string, admin, protectedWorkflowResults bool, params PageParams) (api.Page[api.ConnectorReceipt], error) {
 	limit := params.limit()
 	rows, err := queryAll[api.ConnectorReceipt](ctx, s.DB(ctx), `SELECT `+connectorReceiptCols+connectorReceiptFrom+
 		` WHERE d.workspace_id=$1 AND d.connector_id=$2
 		AND ($5 OR (d.synchronous_actor_kind=$3 AND d.synchronous_actor_id=$4) OR EXISTS (
 			SELECT FROM workflow_steps st JOIN workflow_runs r ON (r.workspace_id,r.id)=(st.workspace_id,st.run_id)
 			WHERE (st.workspace_id,st.delivery_id)=(d.workspace_id,d.id) AND r.actor_kind=$3 AND r.actor_id=$4))
-		AND ($6::uuid IS NULL OR d.id<$6) ORDER BY d.id DESC LIMIT $7`, ws, id, actorKind, actorID, admin, nullable(params.Cursor), limit+1)
+		AND ($8 OR d.trigger<>'workflow' OR NOT (b.document ? 'secret_id') OR a.id IS NULL)
+        AND ($6::uuid IS NULL OR d.id<$6) ORDER BY d.id DESC LIMIT $7`, ws, id, actorKind, actorID, admin, nullable(params.Cursor), limit+1, protectedWorkflowResults)
 	return page(rows, limit, func(r api.ConnectorReceipt) string { return r.ID }), err
 }
 

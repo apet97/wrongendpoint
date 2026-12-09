@@ -249,7 +249,7 @@ function RunHistory({ workflow, selected }: { workflow: Workflow; selected?: str
     try { await action(); invalidate('/workflow-runs', '/workflows'); } catch (error) { toastError(error); }
   };
   const data = run.data;
-  const active = data?.status === 'running' || data?.status === 'waiting';
+  const active = data?.status === 'running' || data?.status === 'waiting' || data?.status === 'held';
   let detail: ReactNode;
   if (selected) detail = run.isPending ? <Loading /> : run.isError ? <ErrorState error={run.error} /> : data && <section className="panel pad col gap-12">
     <div className="row gap-8" style={{ flexWrap: 'wrap' }}><h3 className="grow">Run {data.id.slice(-8)}</h3>

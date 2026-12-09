@@ -76,12 +76,6 @@ func (s *Service) loadRules(ctx context.Context, m *store.ServeMock) error {
 	sortRules(entry.compiled)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for candidate, previous := range s.compiled {
-		if candidate.mock == key.mock && candidate.workspace == key.workspace {
-			delete(s.compiled, candidate)
-			s.compiledWeight -= previous.weight
-		}
-	}
 	if len(s.compiled) >= mockCacheEntries || s.compiledWeight+entry.weight > mockCacheWeight {
 		clear(s.compiled)
 		s.compiledWeight = 0

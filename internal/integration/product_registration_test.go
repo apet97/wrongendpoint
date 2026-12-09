@@ -26,7 +26,7 @@ var handlerAudits = []string{
 	"reveal-proxy-exchange proxy_exchange.reveal",
 	"proxy-data-plane proxy_exchange.dispatch", "proxy-data-plane proxy_exchange.inline_reveal",
 	"skip-gateway-hold gateway.hold_skip", "create-workflow workflow.save", "revise-workflow workflow.save",
-	"start-workflow workflow.start", "cancel-workflow-run workflow.cancel", "decide-workflow-approval workflow.approval",
+	"start-workflow workflow.start", "list-workflow-runs workflow.result.read", "get-workflow-run workflow.result.read", "cancel-workflow-run workflow.cancel", "decide-workflow-approval workflow.approval",
 	"save-workflow-trigger workflow.trigger", "create-schedule schedule.create", "update-schedule schedule.state",
 	"import-postman-environment environment.postman_import", "export-postman-environment environment.postman_export",
 	"set-client-environment-variables environment.client_variables_save",

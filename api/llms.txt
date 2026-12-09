@@ -151,7 +151,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /previews/destinations/{id} (offline-update-destination): Validate without writing or resolving destinations
 - POST /previews/endpoints (offline-create-endpoint): Validate without writing or resolving destinations
 - POST /previews/endpoints/{id} (offline-update-endpoint): Validate without writing or resolving destinations
-- POST /previews/mapping (preview-mapping): Evaluate a strict mapping offline
+- POST /previews/mapping (preview-mapping): Evaluate a strict mapping offline using capture identity and time as default pins
 - POST /previews/mocks (offline-create-mock): Validate without writing or resolving destinations
 - POST /previews/mocks/{id} (offline-update-mock): Validate without writing or resolving destinations
 - POST /previews/routes (offline-create-route): Validate without writing or resolving destinations
@@ -228,7 +228,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - POST /test-suites (create-test-suite): Save an integration suite
 - GET /test-suites/{id} (get-test-suite): Read a suite revision
 - PUT /test-suites/{id} (revise-test-suite): Publish an integration suite revision
-- POST /test-suites/{id}/runs (run-test-matrix): Run a pinned integration suite
+- POST /test-suites/{id}/runs (run-test-matrix): Queue a pinned integration suite
 - GET /test-suites/{id}/snapshots (list-suite-snapshots): Read approved fixture snapshots
 - POST /test-suites/{id}/snapshots (approve-suite-snapshot): Approve an observed fixture snapshot
 - GET /tokens (list-tokens): List API tokens

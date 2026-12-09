@@ -151,7 +151,7 @@ func (s *Server) registerConnectors() {
 			}
 			p := mustPrincipal(ctx)
 			rows, err := s.store.ListConnectorReceipts(ctx, p.WorkspaceID, in.ID, string(p.Kind), p.ActorID(),
-				auth.RoleAtLeast(p.Role, api.RoleAdmin), in.PageIn.params())
+				auth.RoleAtLeast(p.Role, api.RoleAdmin), p.Allows(perm(api.RoleAdmin, "receiver-results:reveal")), in.PageIn.params())
 			return out(rows), s.connectorError(err)
 		})
 	type reconcileConnectorIn struct {

@@ -97,7 +97,10 @@ export default function TestSuites({ selected, canWrite, canApprove }: { selecte
   const [runID, setRunID] = useState('');
   const [review, setReview] = useState<Result>();
   const [runKey, setRunKey] = useState(() => crypto.randomUUID());
-  const retained = useGet('/test-suite-runs/{id}', { path: { id: runID } }, { enabled: !!runID });
+  const retained = useGet('/test-suite-runs/{id}', { path: { id: runID } }, {
+    enabled: !!runID,
+    refetchInterval: query => (query.state.data as Run | undefined)?.status === 'running' ? 1000 : false,
+  });
   const run = retained.data ?? receipt;
   const snapshots = useGet('/test-suites/{id}/snapshots', { path: { id: selected ?? '' }, query: { revision: run?.revision ?? suite?.revision } },
     { enabled: !!suite && canApprove && !!suite.cases?.some(item => item.snapshot) });
@@ -109,8 +112,8 @@ export default function TestSuites({ selected, canWrite, canApprove }: { selecte
         path: { id: suite.id }, body: { revision: suite.revision }, idempotencyKey: runKey,
       });
       setReceipt(res);
-      setRunID('');
-      if (res.status !== 'running') setRunKey(crypto.randomUUID());
+      setRunID(res.id);
+      setRunKey(crypto.randomUUID());
     } catch (error) { toastError(error); }
     finally { setBusy(false); }
   };
@@ -133,7 +136,7 @@ export default function TestSuites({ selected, canWrite, canApprove }: { selecte
         <h2 className="grow">{suite.name}</h2><span>Revision {suite.revision}</span>
         {canWrite && <>
           <button className="btn" onClick={() => setEditor('edit')}>Edit suite</button>
-          <button className="btn primary" disabled={busy} onClick={() => void start()}>{busy ? 'Running…' : 'Run suite'}</button>
+          <button className="btn primary" disabled={busy || run?.status === 'running'} onClick={() => void start()}>{busy || run?.status === 'running' ? 'Running…' : 'Run suite'}</button>
         </>}
       </div>
       <ol>{suite.cases?.map(item => <li key={item.name}>

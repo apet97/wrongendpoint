@@ -82,7 +82,7 @@ func (s *Server) registerMappings() {
 			Original   bool                      `json:"original,omitempty"`
 		}
 	}
-	reg(s, http.MethodPost, "/previews/mapping", "preview-mapping", tag, "Evaluate a strict mapping offline", read,
+	reg(s, http.MethodPost, "/previews/mapping", "preview-mapping", tag, "Evaluate a strict mapping offline using capture identity and time as default pins", read,
 		func(ctx context.Context, in *previewIn) (*Out[schema.MappingResult], error) {
 			b := in.Body
 			if (b.Definition == nil) == (b.ProfileID == "") || (b.Data == nil) == (b.EventID == "") || b.Original && b.EventID == "" {
@@ -100,7 +100,9 @@ func (s *Server) registerMappings() {
 						return nil, err
 					}
 				}
-				data, vars = ev.Body, ev.Input().Vars()
+				input, defaults := store.CaptureMappingInput(ev, nil)
+				data, vars = input.Body, input.Vars()
+				b.Pinned = schema.OverridePins(defaults, b.Pinned)
 			} else {
 				data = []byte(*b.Data)
 			}

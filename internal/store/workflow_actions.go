@@ -37,6 +37,19 @@ func workflowConnectorAuthority(ctx context.Context, q DBTX, ws string, actor Wo
 	return err
 }
 
+// A credential-bearing receiver controls even the acknowledgement bit. A
+// workflow may use it only under the live administrator result grant.
+func workflowConnectorResultAuthority(ctx context.Context, q DBTX, ws string, actor WorkflowActor, b connectors.Binding) error {
+	if b.SecretID == "" {
+		return nil
+	}
+	ok, err := workflowActorCurrent(ctx, q, ws, actor, true, "receiver-results:reveal")
+	if err == nil && !ok {
+		return ErrExecutionApproval
+	}
+	return err
+}
+
 func (s *Store) startWorkflowAction(ctx context.Context, q DBTX, ws string, root, run *workflowRunRow, spec api.WorkflowStep, now time.Time) error {
 	record := func(status string, delivery *string) error {
 		return putWorkflowStep(ctx, q, ws, run.ID, spec.ID, 1, status, nil, delivery, nil)
@@ -157,6 +170,26 @@ type WorkflowConnectorWork struct {
 type WorkflowConnectorPrepare func(context.Context, connectors.Binding, api.ConnectorInput) (int, error)
 
 func (s *Store) ReserveWorkflowConnector(ctx context.Context, worker string, prepare WorkflowConnectorPrepare) (*WorkflowConnectorWork, error) {
+	// Walk one ready job per workspace before revisiting a contended tenant.
+	candidates, err := queryAll[struct{ WorkspaceID string }](ctx, s.DB(ctx), `SELECT workspace_id FROM (
+		SELECT DISTINCT ON (workspace_id) workspace_id,next_attempt_at,id FROM deliveries
+		WHERE trigger='workflow' AND status='pending' AND connector_id IS NOT NULL
+		  AND deadline_at>statement_timestamp() AND next_attempt_at<=statement_timestamp()
+		ORDER BY workspace_id,next_attempt_at,id
+	) ready ORDER BY next_attempt_at,id LIMIT 16`)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range candidates {
+		work, err := s.reserveWorkspaceConnector(ctx, worker, c.WorkspaceID, prepare)
+		if work != nil || err != nil {
+			return work, err
+		}
+	}
+	return nil, nil
+}
+
+func (s *Store) reserveWorkspaceConnector(ctx context.Context, worker, ws string, prepare WorkflowConnectorPrepare) (*WorkflowConnectorWork, error) {
 	var work *WorkflowConnectorWork
 	err := s.Atomic(ctx, func(ctx context.Context) error {
 		q := s.DB(ctx).(pgx.Tx)
@@ -169,17 +202,21 @@ func (s *Store) ReserveWorkflowConnector(ctx context.Context, worker string, pre
 			BodyOverride                 []byte
 			DeadlineAt                   time.Time
 		}](ctx, q, `SELECT id,workspace_id,connector_id,destination_version,body_override,deadline_at FROM deliveries
-			WHERE trigger='workflow' AND status='pending' AND connector_id IS NOT NULL
+			WHERE workspace_id=$1 AND trigger='workflow' AND status='pending' AND connector_id IS NOT NULL
 			AND deadline_at>clock_timestamp() AND next_attempt_at<=clock_timestamp()
-			ORDER BY next_attempt_at,id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED`)
+			ORDER BY next_attempt_at,id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED`, ws)
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		slots, err := workspaceClaimSlots(ctx, q, c.WorkspaceID)
-		if err != nil || slots == 0 {
+		slots, err := workspaceClaimSlots(ctx, q, ws)
+		if err != nil {
+			return err
+		}
+		if slots == 0 {
+			_, err := q.Exec(ctx, `UPDATE deliveries SET next_attempt_at=clock_timestamp()+interval '1 second' WHERE id=$1`, c.ID)
 			return err
 		}
 		claim := ClaimedDelivery{ID: c.ID, WorkspaceID: c.WorkspaceID, ConnectorID: c.ConnectorID,
@@ -206,7 +243,8 @@ func (s *Store) ReserveWorkflowConnector(ctx context.Context, worker string, pre
 				return err
 			}
 			if err := tx.QueryRow(ctx, `UPDATE deliveries SET status='running',attempt_count=1,lease_owner=$2,
-				lease_expires_at=clock_timestamp()+interval '20 seconds',updated_at=now(),body_override=NULL
+				lease_expires_at=clock_timestamp()+interval '20 seconds',updated_at=now(),body_override=NULL,
+                workflow_result_authorized=true
 				WHERE id=$1 RETURNING lease_expires_at`, c.ID, worker).Scan(&claim.LeaseExpiresAt); err != nil {
 				return err
 			}

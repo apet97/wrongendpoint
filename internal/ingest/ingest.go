@@ -523,8 +523,8 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 			if r.Gateway.Active() {
 				key, keyOK := store.GatewayKey(ctx, r.Gateway.Key, input)
 				if ref := r.Gateway.GroupMapping; ref != nil {
-					pinned := schema.PinnedInputs{Clock: &ev.ReceivedAt, ID: ev.ID}
-					mapped, err := s.store.EvaluateMapping(ctx, ev.WorkspaceID, *ref, input.Body, input.Vars(), pinned, false)
+					projected, pins := store.CaptureMappingInput(ev, &verification.Redaction)
+					mapped, err := s.store.EvaluateMapping(ctx, ev.WorkspaceID, *ref, projected.Body, projected.Vars(), pins, false)
 					key, keyOK = store.GatewayKeyDigest(mapped.GroupingKey)
 					keyOK = keyOK && err == nil
 				}

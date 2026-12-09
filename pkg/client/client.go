@@ -540,6 +540,28 @@ func (c *Client) RunTestMatrix(ctx context.Context, suite string, revision int64
 	return
 }
 
+func (c *Client) TestMatrix(ctx context.Context, runID string) (out api.TestMatrixRun, err error) {
+	return out, c.Do(ctx, http.MethodGet, "/test-suite-runs/"+url.PathEscape(runID), nil, nil, &out)
+}
+
+func (c *Client) WaitTestMatrix(ctx context.Context, run api.TestMatrixRun) (api.TestMatrixRun, error) {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for run.Status == "running" {
+		select {
+		case <-ctx.Done():
+			return run, ctx.Err()
+		case <-ticker.C:
+			next, err := c.TestMatrix(ctx, run.ID)
+			if err != nil {
+				return run, err
+			}
+			run = next
+		}
+	}
+	return run, nil
+}
+
 func (c *Client) TestSuite(ctx context.Context, suite string, revision int64) (out api.TestSuite, err error) {
 	return out, c.Do(ctx, http.MethodGet, "/test-suites/"+url.PathEscape(suite),
 		url.Values{"revision": {strconv.FormatInt(revision, 10)}}, nil, &out)

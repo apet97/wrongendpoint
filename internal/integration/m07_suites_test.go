@@ -1,7 +1,9 @@
 package integration
 
 import (
+	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -10,13 +12,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
+	"github.com/apet97/wrongendpoint/pkg/client"
 )
 
 func suiteMockFixture(t *testing.T, f *fixture) (string, string) {
 	t.Helper()
+	if f.env.Cfg.Role == "api" {
+		automationWorker(t, f, delivery.Config{})
+	}
 	mock := f.c.Post("/mocks", map[string]any{"name": "Suite mock", "profile": "strict"}).Want(201).Str("id")
 	path := "/mocks/" + mock
 	fixture := f.c.Post(path+"/fixtures", api.MockFixtureInput{Name: "Pinned", PinnedID: "stable", PinnedClock: time.Unix(1735689600, 0).UTC(), Seed: 23}).Want(201).Str("id")
@@ -44,6 +51,14 @@ func suiteRun(t *testing.T, c *testutil.Client, id string, revision int64, key s
 	client.Headers = map[string]string{"Idempotency-Key": key}
 	var run api.TestMatrixRun
 	client.Post("/test-suites/"+id+"/runs", map[string]int64{"revision": revision}).Want(200).JSON(&run)
+	deadline := time.Now().Add(10 * time.Second)
+	for run.Status == "running" && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+		c.Get("/test-suite-runs/" + run.ID).Want(200).JSON(&run)
+	}
+	if run.Status == "running" {
+		t.Fatalf("queued suite did not settle: %+v", run)
+	}
 	return run
 }
 
@@ -91,6 +106,13 @@ func TestVersionedSuiteFixture(t *testing.T) {
 	if countRows(f, "SELECT count(*) FROM mock_environments WHERE suite_expires_at IS NOT NULL OR scenarios<>'{}'::jsonb") != 0 {
 		t.Fatal("case execution left temporary state or touched the shared fixture")
 	}
+	f.c.Do("PATCH", "/test-cases/"+create, map[string]any{"assertions": []api.Assertion{{Type: "status", Value: "418"}}}).Want(200)
+	rules := f.c.Get("/mocks/" + mock + "/rules").Want(200).List()
+	for _, rule := range rules {
+		ruleID := rule["id"].(string)
+		f.c.Do("DELETE", "/mocks/"+mock+"/rules/"+ruleID, nil).Want(204)
+	}
+	f.env.Stop()
 	session := testutil.Start(t, testutil.Options{DBURL: f.env.DBURL})
 	restarted := *f.c
 	restarted.Base = session.BaseURL
@@ -200,6 +222,7 @@ func TestSuiteSnapshotAndJUnit(t *testing.T) {
 
 func TestSignedSuiteTriggerIsolation(t *testing.T) {
 	f := automationAPI(t)
+	automationWorker(t, f, delivery.Config{})
 	ep, _ := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"},
 		"secret": "suite-producer-key", "reject_invalid": true})
 	f.c.Post("/endpoints/"+ep+"/secrets", map[string]string{"secret": "suite-test-key", "use_class": "test_signing"}).Want(201)
@@ -249,5 +272,131 @@ func TestSuiteFixturePreservesReceiverAmbiguity(t *testing.T) {
 	}
 	if prior := suiteRun(t, f.c, suite, 1, key); prior.ID != run.ID || calls.Load() != 1 {
 		t.Fatal("recovering the matrix repeated the ambiguous receiver operation")
+	}
+	sqlExec(f, "UPDATE test_matrix_runs SET finished_at=clock_timestamp()-interval '31 days' WHERE id=$1", run.ID)
+	if err := f.env.App.Store.CleanTestMatrices(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.c.Get("/test-suite-runs/" + run.ID).Want(404)
+	retry := *f.c
+	retry.Headers = map[string]string{"Idempotency-Key": key}
+	retry.Post("/test-suites/"+suite+"/runs", map[string]int64{"revision": 1}).Want(409)
+	if calls.Load() != 1 || countRows(f, "SELECT count(*) FROM test_matrix_runs WHERE id=$1 AND report_expired AND cases='[]'", run.ID) != 1 {
+		t.Fatal("retention released an unresolved receiver start or retained output")
+	}
+
+}
+
+func TestSuiteFixtureDetachedExecution(t *testing.T) {
+	f := automationAPI(t)
+	var calls atomic.Int32
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	defer close(release)
+	_, dest := verifiedPublishingDestination(t, f, "Slow suite receiver", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-time.After(1200 * time.Millisecond):
+		}
+		w.WriteHeader(204)
+	})
+	tc := saveSuiteCase(f, "Slow case", "destination", dest, "", []api.Assertion{{Type: "status", Value: "204"}})
+	suite := f.c.Post("/test-suites", api.TestSuiteDefinition{Name: "Worker matrix",
+		Cases: []api.SuiteCase{{Name: "call", TestCaseID: tc}}, Rows: []api.TestMatrixRow{{Name: "one"}, {Name: "two"}},
+	}).Want(201).Str("id")
+	token := f.c.Post("/tokens", map[string]any{"name": "Matrix CI", "scopes": []string{"tests:read", "tests:write", "destinations:read"}}).Want(201).Str("secret")
+	c := client.New(f.env.BaseURL, token)
+	c.HTTP.Timeout = 500 * time.Millisecond
+	key := ids.New()
+	run, err := c.RunTestMatrix(t.Context(), suite, 1, key)
+	if err != nil || run.Status != "running" {
+		t.Fatalf("admission did not return a receipt: %+v %v", run, err)
+	}
+	dsn := f.env.DBURL
+	f.env.Stop()
+	revived := testutil.Start(t, testutil.Options{DBURL: dsn, Config: func(c *testutilConfig) { c.Role = "api" }})
+	c.BaseURL = revived.BaseURL
+	worker := automationWorker(t, &fixture{env: revived}, delivery.Config{})
+	defer worker.Stop()
+	select {
+	case <-entered:
+	case <-time.After(8 * time.Second):
+		t.Fatal("separate worker did not claim the matrix")
+	}
+	wait, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	prior, err := c.WaitTestMatrix(wait, run)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) || prior.Status != "running" {
+		t.Fatalf("cancelled observation returned a terminal report: %+v %v", prior, err)
+	}
+	again, err := c.RunTestMatrix(t.Context(), suite, 1, key)
+	if err != nil || again.ID != run.ID {
+		t.Fatalf("lost receipt identity: %+v %v", again, err)
+	}
+	wait, cancel = context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	result, err := c.WaitTestMatrix(wait, again)
+	if err != nil || result.Status != "passed" || len(result.Cases) != 2 || calls.Load() != 2 {
+		t.Fatalf("worker repeated or abandoned a case: %+v %v (calls %d)", result, err, calls.Load())
+	}
+}
+
+func TestSuiteSnapshotMasksQueryBeforeComputation(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	mock, fixtureID := suiteMockFixture(t, f)
+	const secret = "query-suite-private-input"
+	echo := mockRule("/query-check", "unused")
+	echo["responses"] = []map[string]any{{"status": 200, "template": true, "body": `{"ordinary":"{{ query.token }}"}`}}
+	f.c.Post("/mocks/"+mock+"/rules", echo).Want(201)
+	tc := f.c.Post("/test-cases", api.TestCaseInput{Name: "Echo masked query", Target: api.TestTarget{Type: "mock", ID: mock},
+		Request:    api.TestRequest{Method: "POST", Path: "/query-check", Query: "to%6ben=" + secret},
+		Assertions: []api.Assertion{{Type: "status", Value: "200"}}}).Want(201).Str("id")
+	suite := f.c.Post("/test-suites", api.TestSuiteDefinition{Name: "Mask query fixture",
+		Cases: []api.SuiteCase{{Name: "echo", TestCaseID: tc, FixtureID: fixtureID, Assert: "body.ordinary == '[REDACTED]'", Snapshot: true}}}).Want(201).Str("id")
+	run := suiteRun(t, f.c, suite, 1, ids.New())
+	if run.Status != "failed" || len(run.Cases) != 1 || run.Cases[0].Snapshot != "missing" || run.Cases[0].TestRunID == nil {
+		t.Fatalf("redacted input did not produce the projected observation: %+v", run)
+	}
+	path := "/test-suites/" + suite + "/snapshots"
+	f.c.Post(path, api.SuiteSnapshotApproval{RunID: run.ID, Row: "default", Case: "echo", ObservedSHA256: run.Cases[0].ActualSHA256}).Want(200)
+	cmd := suiteCLI(t, f)
+	code, junit, stderr := cmd.run("test", "run", "--suite", suite, "--revision", "1", "--format", "junit")
+	if code != 0 {
+		t.Fatalf("approved projected snapshot failed CI (%d): %s %s", code, junit, stderr)
+	}
+	for _, result := range []string{junit, string(f.c.Get(path).Want(200).Raw),
+		string(f.c.Get("/test-runs/" + *run.Cases[0].TestRunID).Want(200).Raw),
+		string(f.c.Get("/export?type=configuration").Want(200).Raw)} {
+		if strings.Contains(result, secret) {
+			t.Fatal("saved query credential escaped its projection")
+		}
+	}
+}
+
+func TestSuiteFixtureRetentionRestoresCapacity(t *testing.T) {
+	f := automationAPI(t)
+	ep, _ := f.endpoint(nil)
+	tc := saveSuiteCase(f, "No receiver", "endpoint", ep, "", nil)
+	suite := f.c.Post("/test-suites", api.TestSuiteDefinition{Name: "Matrix retention",
+		Cases: []api.SuiteCase{{Name: "case", TestCaseID: tc}}}).Want(201).Str("id")
+	sqlExec(f, `INSERT INTO test_matrix_runs(workspace_id,id,suite_id,revision,actor_key,start_hash,status,created_at,deadline_at,total,generation,claimed_at)
+    SELECT $1,gen_random_uuid(),$2,1,'user:expired',g::text,'running',
+         clock_timestamp()-interval '32 days',clock_timestamp()-interval '31 days',1,
+         (SELECT coalesce(generation,bootstrap_generation) FROM execution_cutover),clock_timestamp()-interval '32 days'
+    FROM generate_series(1,8192) g`, f.c.Workspace, suite)
+	initiate := *f.c
+	initiate.Headers = map[string]string{"Idempotency-Key": ids.New()}
+	initiate.Post("/test-suites/"+suite+"/runs", map[string]int64{"revision": 1}).Want(429)
+	if err := f.env.App.Store.CleanTestMatrices(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, "SELECT count(*) FROM test_matrix_runs") != 0 {
+		t.Fatal("expired matrices with no unresolved receiver retained report capacity")
+	}
+	var receipt api.TestMatrixRun
+	initiate.Post("/test-suites/"+suite+"/runs", map[string]int64{"revision": 1}).Want(200).JSON(&receipt)
+	if receipt.Status != "running" {
+		t.Fatalf("released capacity did not admit a new matrix: %+v", receipt)
 	}
 }
