@@ -2984,6 +2984,10 @@ components:
           maximum: 5000
           minimum: 1
           type: integer
+        client_binding:
+          description: Binding returned with the reviewed HTTP Client request revision. Required for run-client-request.
+          pattern: ^[a-f0-9]{64}$
+          type: string
         operation:
           maxLength: 80
           type: string
@@ -4820,6 +4824,9 @@ components:
     Revision:
       additionalProperties: false
       properties:
+        client_binding:
+          description: Binding for the reviewed HTTP Client request and its dependencies.
+          type: string
         revision:
           format: int64
           type: integer
@@ -6468,6 +6475,24 @@ paths:
     get:
       description: Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
       operationId: get-approval-revision
+      parameters:
+        - description: Saved request to bind when reviewing an HTTP Client run.
+          explode: false
+          in: query
+          name: client_request_id
+          schema:
+            description: Saved request to bind when reviewing an HTTP Client run.
+            format: uuid
+            type: string
+        - description: Saved request revision being reviewed.
+          explode: false
+          in: query
+          name: client_request_revision
+          schema:
+            description: Saved request revision being reviewed.
+            format: int64
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:
@@ -6484,7 +6509,7 @@ paths:
       security:
         - bearerAuth: []
         - sessionCookie: []
-      summary: Read the workspace revision for independent approval
+      summary: Read the workspace revision and optional HTTP Client binding for independent approval
       tags:
         - Administration
       x-required-role: admin

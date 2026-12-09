@@ -91,3 +91,35 @@ func FuzzConversion(f *testing.F) {
 		}
 	})
 }
+
+func TestMappingStableOutputAndGrouping(t *testing.T) {
+	ctx := t.Context()
+	pinned := PinnedInputs{ID: "fixed"}
+	data := []byte(`{"nested":{"c":1,"a":3,"b":2}}`)
+	t.Run("stable comprehensions", func(t *testing.T) {
+		m, err := CompileMapping(MappingDefinition{InputFormat: "json", OutputFormat: "json",
+			Expression: `body.nested.map(k,k)`, GroupingKey: `{'c':3,'a':1,'b':2}.map(k,k)[0]+body.nested.map(k,k)[0]+pinned.id`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 100 {
+			got, err := m.Evaluate(ctx, data, nil, pinned)
+			if err != nil || got.Output != `["a","b","c"]` || got.GroupingKey != "aafixed" {
+				t.Fatalf("unstable mapping: %+v (%v)", got, err)
+			}
+		}
+	})
+	t.Run("colliding JSON keys", func(t *testing.T) {
+		m, err := CompileMapping(MappingDefinition{InputFormat: "json", OutputFormat: "json",
+			Expression: `{'nested':{'1':'string',1:'integer'}}`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 25 {
+			got, err := m.Evaluate(ctx, data, nil, pinned)
+			if err == nil || !strings.Contains(err.Error(), "keys collide") || got.Output != "" {
+				t.Fatalf("colliding map returned %+v (%v)", got, err)
+			}
+		}
+	})
+}

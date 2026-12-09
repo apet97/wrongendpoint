@@ -78,8 +78,8 @@ func (s *Store) DeleteExpiredEvents(ctx context.Context, t RetentionTarget, cuto
 }
 
 func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string, eventIDs []string) (deleted int, bytes int64, err error) {
-	// Event locks exclude new replays. Lock deliveries before holds, in the
-	// same order as settlement, before detaching the hold from its payload.
+	// Lock deliveries before deciding which captures can be removed. Retry
+	// and hold settlement take the same row lock.
 	if _, err := tx.Exec(ctx, `SELECT id FROM deliveries WHERE workspace_id=$1 AND event_id=ANY($2::uuid[])
 		ORDER BY id FOR NO KEY UPDATE`, ws, eventIDs); err != nil {
 		return 0, 0, err
@@ -93,19 +93,6 @@ func deleteEventsWithoutOpenDeliveries(ctx context.Context, tx pgx.Tx, ws string
 	}
 	eventIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || len(eventIDs) == 0 {
-		return 0, 0, err
-	}
-	if _, err := tx.Exec(ctx, `WITH held AS (
-		SELECT d.id,d.replay_id,coalesce(e.execution_root_id,e.id) AS capture_start_id
-		FROM events e JOIN deliveries d ON (d.workspace_id,d.event_id)=(e.workspace_id,e.id)
-		JOIN delivery_upgrade_holds h ON (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)
-		WHERE e.workspace_id=$1 AND e.id=ANY($2::uuid[])
-		)
-		UPDATE delivery_upgrade_holds h SET purged_at=clock_timestamp(),capture_start_id=d.capture_start_id,replay_id=d.replay_id,
-		  transmission_id=(SELECT id FROM delivery_attempts a WHERE (a.workspace_id,a.delivery_id)=($1,d.id)
-                    AND (a.transmission_reserved_at IS NOT NULL OR a.request_method<>'' OR a.status='lost')
-                    ORDER BY attempt DESC LIMIT 1)
-		FROM held d WHERE (h.workspace_id,h.delivery_id)=($1,d.id)`, ws, eventIDs); err != nil {
 		return 0, 0, err
 	}
 	err = tx.QueryRow(ctx, `WITH del AS (

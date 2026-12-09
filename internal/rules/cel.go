@@ -13,13 +13,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
-	"cel.dev/cel-go/interpreter"
 	"github.com/google/uuid"
 )
 
@@ -39,7 +39,7 @@ const (
 )
 
 // This revision identifies the fixed declarations, extensions, functions and parser limits.
-const celEnvironmentVersion = 2
+const celEnvironmentVersion = 3
 
 var environments = sync.OnceValues(func() (map[CELProfile]*cel.Env, error) {
 	str := cel.MapType(cel.StringType, cel.StringType)
@@ -57,7 +57,7 @@ var environments = sync.OnceValues(func() (map[CELProfile]*cel.Env, error) {
 		cel.OptionalTypes(),
 		cel.CrossTypeNumericComparisons(true),
 		cel.DefaultUTCTimeZone(true),
-		ext.Strings(),
+		ext.Strings(ext.StringsMaxPrecision(100)),
 		ext.Encoders(),
 		ext.Math(),
 		ext.Lists(),
@@ -207,15 +207,7 @@ func compile(key expressionKey) (*Expression, error) {
 	prg, err := env.Program(ast,
 		cel.CostLimit(key.costLimit),
 		cel.MemoryLimit(32<<20),
-		cel.CustomDecoratorV2(func(step interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
-			if call, ok := step.(interpreter.InterpretableCall); ok {
-				switch call.Function() {
-				case "format", "replace", "join", "flatten":
-					return nil, fmt.Errorf("%s exceeds the supported allocation model", call.Function())
-				}
-			}
-			return step, nil
-		}),
+		cel.CustomDecoratorV2(celInstructionPolicy(env, ast, key.profile)),
 		cel.InterruptCheckFrequency(100),
 	)
 	if err != nil {
@@ -322,18 +314,29 @@ func (b *resultBudget) convert(v ref.Val, depth int) (any, error) {
 	switch t := v.(type) {
 	case traits.Mapper:
 		out := make(map[string]any)
-		it := t.Iterator()
+		ordered := stableMap(t, func() bool { return b.ctx.Err() != nil })
+		if failure, ok := ordered.(*types.Err); ok {
+			return nil, failure
+		}
+		it := ordered.(traits.Mapper).Iterator()
 		for it.HasNext() == types.True {
 			k := it.Next()
 			key, err := b.convert(k, depth+1)
 			if err != nil {
 				return nil, err
 			}
+			field := Stringify(key)
+			if !utf8.ValidString(field) {
+				return nil, errors.New("expression map key is invalid UTF-8")
+			}
+			if _, exists := out[field]; exists {
+				return nil, errors.New("expression map keys collide in the JSON representation")
+			}
 			val, err := b.convert(t.Get(k), depth+1)
 			if err != nil {
 				return nil, err
 			}
-			out[Stringify(key)] = val
+			out[field] = val
 		}
 		return out, nil
 	case traits.Lister:

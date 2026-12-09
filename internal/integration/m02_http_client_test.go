@@ -315,9 +315,12 @@ func TestClientStreamsCancellationAndFrameLimit(t *testing.T) {
 	connected := make(chan struct{}, 1)
 	f, col, dest, _ := clientFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		if r.Header.Get("X-Stream-Scenario") == "cancel" {
+		switch r.Header.Get("X-Stream-Scenario") {
+		case "cancel":
 			_, _ = io.WriteString(w, "data: received before cancel\n\n")
 			w.(http.Flusher).Flush()
+			fallthrough
+		case "cancel_before_headers":
 			connected <- struct{}{}
 			<-r.Context().Done()
 			return
@@ -333,43 +336,48 @@ func TestClientStreamsCancellationAndFrameLimit(t *testing.T) {
 	if result.Termination != "frame_limit" || len(result.Frames) != 16 {
 		t.Fatal("frame limit was not enforced at receiver")
 	}
-	request := saveClientRequest(f, col, api.ClientRequestInput{Name: "Cancelled", DestinationID: dest, Method: "GET", Protocol: "sse",
-		Headers: []api.Header{{Name: "X-Stream-Scenario", Value: "cancel"}}})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.env.BaseURL+"/api/v1/http-client/requests/"+request+"/run", strings.NewReader(`{"revision":1}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", ids.New())
-	req.Header.Set("X-WrongEndpoint-Workspace", f.c.Workspace)
-	done := make(chan error, 1)
-	go func() {
-		res, err := f.c.HTTP.Do(req)
-		if res != nil {
-			res.Body.Close()
-		}
-		done <- err
-	}()
-	select {
-	case <-connected:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stream peer was not connected")
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("client cancellation did not return")
-	}
-	var runID string
-	testutil.Eventually(t, 5*time.Second, "cancelled stream result retained", func() bool {
-		return f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM client_runs WHERE request_id=$1 AND result_ciphertext IS NOT NULL`, request).Scan(&runID) == nil
-	})
-	f.c.Get("/http-client/runs/" + runID + "/result").Want(200).JSON(&result)
-	if result.Termination != "cancelled" {
-		t.Fatalf("unexpected terminal reason: %q", result.Termination)
+	for _, scenario := range []string{"cancel", "cancel_before_headers"} {
+		t.Run(scenario, func(t *testing.T) {
+			request := saveClientRequest(f, col, api.ClientRequestInput{Name: "Cancelled", DestinationID: dest, Method: "GET", Protocol: "sse",
+				Headers: []api.Header{{Name: "X-Stream-Scenario", Value: scenario}}})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.env.BaseURL+"/api/v1/http-client/requests/"+request+"/run", strings.NewReader(`{"revision":1}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", ids.New())
+			req.Header.Set("X-WrongEndpoint-Workspace", f.c.Workspace)
+			done := make(chan error, 1)
+			go func() {
+				res, err := f.c.HTTP.Do(req)
+				if res != nil {
+					res.Body.Close()
+				}
+				done <- err
+			}()
+			select {
+			case <-connected:
+			case <-time.After(5 * time.Second):
+				t.Fatal("stream peer was not connected")
+			}
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("client cancellation did not return")
+			}
+			var runID string
+			testutil.Eventually(t, 5*time.Second, "cancelled stream result retained", func() bool {
+				return f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM client_runs WHERE request_id=$1 AND result_ciphertext IS NOT NULL`, request).Scan(&runID) == nil
+			})
+			var cancelled api.ClientResult
+			f.c.Get("/http-client/runs/" + runID + "/result").Want(200).JSON(&cancelled)
+			if cancelled.Termination != "cancelled" || scenario == "cancel_before_headers" && (cancelled.Status != 0 || cancelled.ErrorKind != "canceled") {
+				t.Fatalf("unexpected terminal reason: %q", cancelled.Termination)
+			}
+		})
 	}
 }
 
@@ -394,10 +402,19 @@ func TestClientSharedAuthProfileApprovalBindings(t *testing.T) {
 	client := f.c.WithToken(token.Str("secret"))
 	path := "/http-client/requests/" + req + "/run"
 	body := api.ClientRunInput{Revision: 1}
-	approve := func() {
-		client.Headers = map[string]string{"Idempotency-Key": ids.New(), "X-WrongEndpoint-Approval": authorizeAction(t, admin, "token", token.Str("id"), "run-client-request", path, body, 1)}
+	review := func() map[string]any {
+		snapshot := admin.Get("/agent-approvals/revision?client_request_id=" + req + "&client_request_revision=1").Want(200).Map()
+		return map[string]any{"actor_kind": "token", "actor_id": token.Str("id"), "operation": "run-client-request",
+			"path": path, "request_body": `{"revision":1}`, "budget": 1, "revision": snapshot["revision"], "client_binding": snapshot["client_binding"]}
 	}
-	approve()
+	approve := func(snapshot map[string]any) {
+		nonce := admin.Post("/agent-approvals", snapshot).Want(200).Str("nonce")
+		client.Headers = map[string]string{"Idempotency-Key": ids.New(), "X-WrongEndpoint-Approval": nonce}
+	}
+	missing := review()
+	delete(missing, "client_binding")
+	admin.Post("/agent-approvals", missing).Want(422)
+	approve(review())
 	client.Post(path, body).Want(200)
 	for _, edit := range []func(){
 		func() {
@@ -414,11 +431,16 @@ func TestClientSharedAuthProfileApprovalBindings(t *testing.T) {
 			f.c.Patch("/auth-profiles/"+profile, fields).Want(200)
 		},
 	} {
-		approve()
+		snapshot := review()
+		approve(snapshot)
 		edit()
 		client.Post(path, body).Want(403)
+		// A fresh workspace revision must not make the old reviewed
+		// dependency binding eligible for a new nonce.
+		snapshot["revision"] = review()["revision"]
+		admin.Post("/agent-approvals", snapshot).Want(409)
 	}
-	approve()
+	approve(review())
 	definition.Body = "edited saved request"
 	f.c.Do("PUT", "/http-client/requests/"+req, struct {
 		api.ClientRequestInput
@@ -560,5 +582,24 @@ func TestClientStreamsLimitsAndHandshakeDisclosure(t *testing.T) {
 			slices.Contains(result.Headers, api.Header{Name: "X-Fixture-Handshake", Value: "ordinary-handshake-canary"}) != item.handshake {
 			t.Fatalf("unexpected audited stream evidence: %+v", result)
 		}
+	}
+}
+
+func TestClientStreamsMixedSSELineEndings(t *testing.T) {
+	f, col, dest, _ := clientFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, chunk := range []string{"\ufeffevent: change\rdata: first\rdata: second\r\r", "data: third\r", "\n\r", "\ndata: fourth\n\n"} {
+			_, _ = io.WriteString(w, chunk)
+			w.(http.Flusher).Flush()
+		}
+	})
+	id := saveClientRequest(f, col, api.ClientRequestInput{Name: "SSE line endings", DestinationID: dest, Protocol: "sse", Method: "GET"})
+	run := runClient(f, f.c, id, ids.New(), api.ClientRunInput{Revision: 1}, 200)
+	var result api.ClientResult
+	f.c.Get("/http-client/runs/" + run.Str("id") + "/result").Want(200).JSON(&result)
+	if result.Termination != "end_of_stream" || len(result.Frames) != 3 ||
+		result.Frames[0].Type != "change" || result.Frames[0].Body.Data != "first\nsecond" ||
+		result.Frames[1].Body.Data != "third" || result.Frames[2].Body.Data != "fourth" {
+		t.Fatalf("SSE line endings changed the frames: %+v", result)
 	}
 }

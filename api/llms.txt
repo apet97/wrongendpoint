@@ -6,7 +6,7 @@ Base: /api/v1. Authenticate with a workspace bearer token or a user session and 
 - GET /admin/password-reset-links (list-password-reset-links): Read the last 100 link audit records without their secrets
 - POST /admin/password-reset-links (create-password-reset-link): Issue a one-hour password reset link as the setup account
 - POST /agent-approvals (approve-agent-action): Approve one exact action for a different principal
-- GET /agent-approvals/revision (get-approval-revision): Read the workspace revision for independent approval
+- GET /agent-approvals/revision (get-approval-revision): Read the workspace revision and optional HTTP Client binding for independent approval
 - GET /alert-history (list-alert-history): List alert firings and outcomes
 - GET /alert-rules (list-alert-rules): List alert rules
 - POST /alert-rules (create-alert-rule): Create an alert rule

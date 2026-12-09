@@ -68,9 +68,15 @@ func (s *Service) Handler(transport func(context.Context) (string, bool), cleanT
 			if prepared == nil {
 				prepared = res.prepare(r.Method, w.Header().Get("X-Request-Id"))
 			}
+			controller := http.NewResponseController(w)
+			deadline := time.Now().Add(time.Minute)
+			if res.settleBy != nil {
+				deadline = *res.settleBy
+			}
+			_ = controller.SetWriteDeadline(deadline)
 			complete := prepared.write(w)
 			if res.EventID != "" {
-				complete = complete && http.NewResponseController(w).Flush() == nil && r.Context().Err() == nil
+				complete = complete && controller.Flush() == nil && r.Context().Err() == nil
 				s.recordResponse(r.Context(), res, complete)
 			}
 		}
@@ -102,6 +108,9 @@ func (s *Service) Handler(transport func(context.Context) (string, bool), cleanT
 			write(refuse(http.StatusBadRequest, "bad_request", "The request body could not be read."))
 			return
 		}
+		// The response clock starts at durable admission. No response
+		// bytes are written while the store is waiting to admit the capture.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		res := s.Capture(r.Context(), token, &Request{
 			WireURI: r.URL.RequestURI(), Method: r.Method, Path: rest, RawQuery: r.URL.RawQuery, Headers: HeadersFromRequest(r), Body: body,
 			RemoteAddr: ip, Host: r.Host, Proto: r.Proto, TLS: secure,

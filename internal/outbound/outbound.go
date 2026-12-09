@@ -444,7 +444,7 @@ func classify(ctx context.Context, err error) *Error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &Error{Kind: KindTimeout, Err: errors.New("the request timed out")}
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return &Error{Kind: KindCanceled, Err: errors.New("the request was canceled")}
 	}
 	var dnsErr *net.DNSError

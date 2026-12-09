@@ -76,7 +76,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read the workspace revision for independent approval
+         * Read the workspace revision and optional HTTP Client binding for independent approval
          * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
          */
         get: operations["get-approval-revision"];
@@ -4231,6 +4231,8 @@ export interface components {
              * @description Maximum logical starts. Each replay delivery or test case counts as one.
              */
             budget: number;
+            /** @description Binding returned with the reviewed HTTP Client request revision. Required for run-client-request. */
+            client_binding?: string;
             operation: string;
             /** @description Exact workspace API path, without /api/v1. */
             path: string;
@@ -4987,6 +4989,8 @@ export interface components {
             retry_on_status?: string[] | null;
         };
         Revision: {
+            /** @description Binding for the reviewed HTTP Client request and its dependencies. */
+            client_binding?: string;
             /** Format: int64 */
             revision: number;
         };
@@ -5780,7 +5784,12 @@ export interface operations {
     };
     "get-approval-revision": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Saved request to bind when reviewing an HTTP Client run. */
+                client_request_id?: string;
+                /** @description Saved request revision being reviewed. */
+                client_request_revision?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;

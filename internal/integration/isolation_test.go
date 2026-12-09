@@ -29,8 +29,9 @@ func TestWorkspaceIsolation(t *testing.T) {
 	alertBody := map[string]any{"name": "isolated", "kind": "dead_letters_over", "threshold": 2, "destination_id": destID, "format": "generic", "cooldown_seconds": 60, "enabled": false}
 	alertID := a.Post("/alert-rules", alertBody).Want(201).Str("id")
 	routeID := fa.route(epID, []string{destID}, nil)
-	_, eventID := send(t, epURL, `{"marker":"`+marker+`"}`, nil)
-	_, event2 := send(t, epURL, `{"marker":"`+marker+`","n":2}`, nil)
+	first, second := `{"marker":"`+marker+`"}`, `{"marker":"`+marker+`","n":2}`
+	_, eventID := send(t, epURL, first, githubSignature(t, "a-secret", []byte(first)))
+	_, event2 := send(t, epURL, second, githubSignature(t, "a-secret", []byte(second)))
 	delivery := fa.waitDeliveries("&event_id="+eventID, "succeeded", 1, 10*time.Second)[0]["id"].(string)
 	replayID := a.Post("/replays", map[string]any{"event_ids": []string{eventID}, "target": "destination", "destination_id": destID}).Want(201).Str("id")
 	mockID := a.Post("/mocks", map[string]any{"name": "A mock"}).Want(201).Str("id")

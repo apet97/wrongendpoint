@@ -67,24 +67,47 @@ func approvable(id string) bool {
 	return false
 }
 func (s *Server) registerApprovals() {
-	type revision struct {
-		Revision int64 `json:"revision"`
+	type revisionIn struct {
+		ClientRequestID       string `query:"client_request_id" format:"uuid" doc:"Saved request to bind when reviewing an HTTP Client run."`
+		ClientRequestRevision int64  `query:"client_request_revision" minimum:"1" doc:"Saved request revision being reviewed."`
 	}
-	reg(s, http.MethodGet, "/agent-approvals/revision", "get-approval-revision", "Administration", "Read the workspace revision for independent approval", perm(api.RoleAdmin, "workspace:admin"), func(ctx context.Context, _ *struct{}) (*Out[revision], error) {
+	type revision struct {
+		Revision      int64  `json:"revision"`
+		ClientBinding string `json:"client_binding,omitempty" doc:"Binding for the reviewed HTTP Client request and its dependencies."`
+	}
+	reg(s, http.MethodGet, "/agent-approvals/revision", "get-approval-revision", "Administration", "Read the workspace revision and optional HTTP Client binding for independent approval", perm(api.RoleAdmin, "workspace:admin"), func(ctx context.Context, in *revisionIn) (*Out[revision], error) {
+		p := mustPrincipal(ctx)
 		var v revision
-		err := s.store.DB(ctx).QueryRow(ctx, `select approval_revision from workspaces where id=$1`, mustPrincipal(ctx).WorkspaceID).Scan(&v.Revision)
-		return out(v), s.mapStoreErr(err, "revision")
+		switch {
+		case in.ClientRequestID == "" && in.ClientRequestRevision == 0:
+			if err := s.store.DB(ctx).QueryRow(ctx, `select approval_revision from workspaces where id=$1`, p.WorkspaceID).Scan(&v.Revision); err != nil {
+				return nil, s.mapStoreErr(err, "revision")
+			}
+		case in.ClientRequestID == "" || in.ClientRequestRevision < 1:
+			return nil, errInvalid("client_request_revision", "Supply both a saved request ID and its reviewed revision.")
+		default:
+			if !p.HasScope("http-client:read") || !p.HasScope("destinations:read") {
+				return nil, errForbidden("Reviewing an HTTP Client binding requires request and destination access.")
+			}
+			binding, revision, err := s.store.ClientApprovalBinding(ctx, p.WorkspaceID, in.ClientRequestID, in.ClientRequestRevision)
+			if err != nil {
+				return nil, s.mapStoreErr(err, "reviewed HTTP client request")
+			}
+			v.Revision, v.ClientBinding = revision, digest([]byte(binding))
+		}
+		return out(v), nil
 	})
 	type input struct {
 		Body struct {
-			Revision    int64  `json:"revision" minimum:"1" doc:"Workspace configuration revision reviewed by the approver."`
-			ReplaySet   string `json:"replay_set,omitempty" pattern:"^[a-f0-9]{64}$" doc:"Complete set digest from the reviewed replay preview. Required for event replays through routes."`
-			ActorKind   string `json:"actor_kind" enum:"user,token"`
-			ActorID     string `json:"actor_id" format:"uuid"`
-			Operation   string `json:"operation" maxLength:"80"`
-			Path        string `json:"path" maxLength:"256" doc:"Exact workspace API path, without /api/v1."`
-			RequestBody string `json:"request_body,omitempty" maxLength:"1048576" doc:"Exact JSON request, preserving field order. Whitespace between JSON tokens is ignored. Omit for an empty body."`
-			Budget      int    `json:"budget" minimum:"1" maximum:"5000" doc:"Maximum logical starts. Each replay delivery or test case counts as one."`
+			Revision      int64  `json:"revision" minimum:"1" doc:"Workspace configuration revision reviewed by the approver."`
+			ClientBinding string `json:"client_binding,omitempty" pattern:"^[a-f0-9]{64}$" doc:"Binding returned with the reviewed HTTP Client request revision. Required for run-client-request."`
+			ReplaySet     string `json:"replay_set,omitempty" pattern:"^[a-f0-9]{64}$" doc:"Complete set digest from the reviewed replay preview. Required for event replays through routes."`
+			ActorKind     string `json:"actor_kind" enum:"user,token"`
+			ActorID       string `json:"actor_id" format:"uuid"`
+			Operation     string `json:"operation" maxLength:"80"`
+			Path          string `json:"path" maxLength:"256" doc:"Exact workspace API path, without /api/v1."`
+			RequestBody   string `json:"request_body,omitempty" maxLength:"1048576" doc:"Exact JSON request, preserving field order. Whitespace between JSON tokens is ignored. Omit for an empty body."`
+			Budget        int    `json:"budget" minimum:"1" maximum:"5000" doc:"Maximum logical starts. Each replay delivery or test case counts as one."`
 		}
 	}
 	type issued struct {
@@ -145,12 +168,17 @@ func (s *Server) registerApprovals() {
 				return nil, errInvalid("request_body", "Supply the reviewed saved request revision.")
 			}
 			id := strings.Split(b.Path, "/")[3]
-			binding, err := s.store.ClientApprovalBinding(ctx, p.WorkspaceID, id, input.Revision)
+			binding, revision, err := s.store.ClientApprovalBinding(ctx, p.WorkspaceID, id, input.Revision)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "reviewed HTTP client request")
 			}
-			hash := digest([]byte(binding))
-			clientBinding = &hash
+			if b.ClientBinding == "" {
+				return nil, errInvalid("client_binding", "Supply the binding from the reviewed HTTP Client snapshot.")
+			}
+			if revision != b.Revision || b.ClientBinding != digest([]byte(binding)) {
+				return nil, errConflict("precondition_failed", "The reviewed HTTP Client binding changed.")
+			}
+			clientBinding = &b.ClientBinding
 		}
 		nonce := ids.Token(32)
 		tag, err := s.store.DB(ctx).Exec(ctx, `INSERT INTO action_approvals(nonce_hash,workspace_id,approver_id,actor_kind,actor_id,operation,path,body_hash,revision,budget,expires_at,replay_set,client_binding)

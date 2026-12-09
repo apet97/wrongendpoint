@@ -38,16 +38,19 @@ func readEventStream(ctx context.Context, body io.Reader, result *Response) {
 	size := 0
 	eventType := "message"
 	var readErr error
+	var skipLF bool
+	firstLine := true
+	lineBuf := make([]byte, 0, streamFrameBytes)
 	for {
-		raw, err := reader.ReadSlice('\n')
+		raw, err := readSSELine(reader, lineBuf, &skipLF)
 		if err != nil {
 			readErr = err
 			break
 		}
-		line := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
-		if len(line) > streamFrameBytes {
-			result.Termination = "frame_size_limit"
-			return
+		line := string(raw)
+		if firstLine {
+			line = strings.TrimPrefix(line, "\ufeff")
+			firstLine = false
 		}
 		if line == "" {
 			if len(data) != 0 {
@@ -79,14 +82,40 @@ func readEventStream(ctx context.Context, body io.Reader, result *Response) {
 	switch {
 	case ctx.Err() != nil:
 		result.Termination = streamTermination(ctx)
-	case limited.N == 0:
-		result.Termination = "byte_limit"
 	case errors.Is(readErr, bufio.ErrBufferFull):
 		result.Termination = "frame_size_limit"
+	case limited.N == 0:
+		result.Termination = "byte_limit"
 	case !errors.Is(readErr, io.EOF):
 		result.Termination = "disconnected"
 	default:
 		result.Termination = "end_of_stream"
+	}
+}
+
+// SSE accepts CR, LF, and CRLF. A CR ends the line immediately. The
+// optional LF is consumed on the next read, even across buffered reads.
+func readSSELine(reader *bufio.Reader, buf []byte, skipLF *bool) ([]byte, error) {
+	for {
+		c, err := reader.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if *skipLF {
+			*skipLF = false
+			if c == '\n' {
+				continue
+			}
+		}
+		switch c {
+		case '\r', '\n':
+			*skipLF = c == '\r'
+			return buf, nil
+		}
+		if len(buf) == streamFrameBytes {
+			return nil, bufio.ErrBufferFull
+		}
+		buf = append(buf, c)
 	}
 }
 
@@ -123,7 +152,12 @@ func (c *Client) webSocket(ctx context.Context, req Request, h http.Header) (*Re
 	})
 	if err != nil {
 		if resp != nil {
-			return &Response{Status: resp.StatusCode, Headers: boundedHeaders(resp.Header), Termination: "handshake_rejected"}, nil
+			result := &Response{Status: resp.StatusCode, Headers: boundedHeaders(resp.Header), Termination: "handshake_rejected"}
+			if ctx.Err() != nil {
+				result.Termination = streamTermination(ctx)
+				return result, classify(ctx, err)
+			}
+			return result, nil
 		}
 		return nil, classify(ctx, err)
 	}

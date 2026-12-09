@@ -3,8 +3,12 @@ package rules
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
+
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 func TestCELProfileWarmOrderAndPinnedValues(t *testing.T) {
@@ -77,7 +81,7 @@ func TestCompileCacheConcurrentLimitsAndEviction(t *testing.T) {
 }
 
 func TestCELProfileExpandingOverloadsFailBeforeAllocation(t *testing.T) {
-	for _, profile := range []CELProfile{StrictCEL, DynamicMockCEL, LegacyRouteCEL} {
+	for _, profile := range []CELProfile{StrictCEL, DynamicMockCEL} {
 		for _, source := range []string{
 			`size(raw.replace("", raw))`, `size(["a","b"].join(raw))`,
 			`size("%s".format([raw]))`, `size([[raw]].flatten())`,
@@ -91,5 +95,46 @@ func TestCELProfileExpandingOverloadsFailBeforeAllocation(t *testing.T) {
 				t.Fatalf("%s rejection allocated %.0f objects on a warm cache", profile, n)
 			}
 		}
+	}
+}
+
+func TestCELProfileLegacyBoundedExpansion(t *testing.T) {
+	for source, want := range map[string]any{
+		`['a','b'].join('-')`:         "a-b",
+		`body.parts.join('-')`:        "a-b",
+		`'%s:%d'.format(['count',2])`: "count:2",
+		`'a-a'.replace('a','word',1)`: "word-a",
+		`size([[1],[2,3]].flatten())`: int64(3),
+	} {
+		e, err := CompileExpressionProfile(source, false, LegacyRouteCEL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.Eval(t.Context(), map[string]any{"body": map[string]any{"parts": []string{"a", "b"}}})
+		if err != nil || got != want {
+			t.Fatalf("%s returned %v, %v", source, got, err)
+		}
+	}
+	raw := strings.Repeat("x", MaxTransformedBody)
+	var nested any = "x"
+	for range 6 {
+		nested = []any{nested, nested, nested, nested, nested, nested, nested, nested}
+	}
+	for _, source := range []string{
+		`size(raw.replace('',raw))`, `size(['a','b'].join(raw))`,
+		`size('%s'.format([raw]))`,
+	} {
+		e, err := CompileExpressionProfile(source, false, LegacyRouteCEL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Eval(t.Context(), map[string]any{"raw": raw}); err == nil || !strings.Contains(err.Error(), "expansion limit") {
+			t.Fatalf("%s did not reject expansion before invoking the overload: %v", source, err)
+		}
+	}
+	// Measure the flatten preflight directly so the CEL input memory
+	// tracker cannot reject the shared container before the call is reached.
+	if boundedLegacyOperands("flatten", []ref.Val{types.DefaultTypeAdapter.NativeToValue(nested), types.Int(10)}) {
+		t.Fatal("flatten preflight accepted oversized expansion")
 	}
 }

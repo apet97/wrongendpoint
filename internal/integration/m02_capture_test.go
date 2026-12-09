@@ -139,11 +139,7 @@ func sendSignedCapture(t *testing.T, u, key string) (string, int) {
 		t.Fatal(err)
 	}
 	if key != "" {
-		fields, err := signature.Sign(signature.Policy{Provider: signature.GitHub}, key, signature.SignInput{Body: body})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for k, v := range fields {
+		for k, v := range githubSignature(t, key, body) {
 			req.Header.Set(k, v)
 		}
 	}
@@ -273,9 +269,27 @@ func TestProtectedMappingReopenPinnedRevision(t *testing.T) {
 }
 
 func TestAdmissionKeyFreshnessMissedWakeDuringUpload(t *testing.T) {
+	for _, scenario := range []struct {
+		name          string
+		rejectInvalid bool
+		status        int
+		eligibility   string
+	}{
+		{"reject", true, 401, "rejected"},
+		{"retain diagnostic", false, 200, "indeterminate"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			assertAdmissionKeyFreshnessDuringUpload(t, scenario.rejectInvalid, scenario.status, scenario.eligibility)
+		})
+	}
+}
+
+func assertAdmissionKeyFreshnessDuringUpload(t *testing.T, rejectInvalid bool, failedStatus int, eligibility string) {
 	f := newFixture(t, testutil.Options{})
-	id, liveURL := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"}, "secret": "key-before-upload", "reject_invalid": true})
+	id, liveURL := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"}, "secret": "key-before-upload", "reject_invalid": rejectInvalid})
 	observer(f, id, false)
+	sink := newSink(t)
+	f.route(id, []string{f.destination("legacy upload receiver", sink.URL, nil)}, nil)
 	stale := ingest.New(f.env.Cfg, f.env.App.Store, f.env.App.Notifier, f.env.App.Log)
 	server := httptest.NewServer(stale.Handler(func(context.Context) (string, bool) { return "127.0.0.1", false }, func(context.Context, http.Header) int { return 0 }))
 	defer server.Close()
@@ -322,8 +336,8 @@ func TestAdmissionKeyFreshnessMissedWakeDuringUpload(t *testing.T) {
 		}
 		defer r.res.Body.Close()
 		ev := r.res.Header.Get("X-Wrongendpoint-Event-Id")
-		if r.res.StatusCode != 401 || countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1`, ev) != 0 ||
-			countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND admitted_at IS NOT NULL AND capture_eligibility='rejected'`, ev) != 1 {
+		if r.res.StatusCode != failedStatus || countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, ev) != 0 || countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1`, ev) != 0 ||
+			countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND admitted_at IS NOT NULL AND capture_eligibility=$2 AND route_count=0`, ev, eligibility) != 1 {
 			t.Fatal("stale signed upload passed locked admission")
 		}
 	case <-time.After(5 * time.Second):
@@ -338,7 +352,7 @@ func TestAdmissionKeyFreshnessMissedWakeDuringUpload(t *testing.T) {
 	}
 	sqlExec(f, `DELETE FROM endpoint_secrets WHERE endpoint_id=$1 AND label='rotated'`, id)
 	revoked, status := sendSignedCapture(t, staleURL, "rotated-fixture-key")
-	if status != 401 || countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1`, revoked) != 0 {
+	if status != failedStatus || countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, revoked) != 0 || countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1`, revoked) != 0 {
 		t.Fatal("stale replica admitted a revoked generation")
 	}
 }
@@ -640,4 +654,107 @@ func TestCaptureHandoffWorkerDrainsBacklog(t *testing.T) {
 	testutil.Eventually(t, 4*time.Second, "worker drained more than one observer batch", func() bool {
 		return countRows(f, `SELECT count(*) FROM capture_observations WHERE disposition='observed'`) == want
 	})
+}
+
+func TestCaptureEligibilityFailedLegacySignatureCannotDispatch(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	ep, target := f.endpoint(map[string]any{"verification": map[string]string{"provider": "github"}, "secret": "legacy-producer", "reject_invalid": false})
+	sink := newSink(t)
+	f.route(ep, []string{f.destination("legacy receiver", sink.URL, nil)}, nil)
+	observer(f, ep, true)
+	control, status := sendSignedCapture(t, target, "legacy-producer")
+	if status != 200 {
+		t.Fatalf("valid ingress: %d", status)
+	}
+	f.waitDeliveries("&event_id="+control, "succeeded", 1, 5*time.Second)
+
+	// The cached endpoint remains warm after a key is expired without a wake.
+	sqlExec(f, `UPDATE endpoint_secrets SET expires_at=clock_timestamp()-interval '1 second' WHERE endpoint_id=$1`, ep)
+	for _, key := range []string{"legacy-producer", "different-key", ""} {
+		event, status := sendSignedCapture(t, target, key)
+		if status != 200 ||
+			countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND accepted AND capture_eligibility='indeterminate' AND route_count=0`, event) != 1 ||
+			countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, event) != 0 ||
+			countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1`, event) != 0 {
+			t.Fatalf("a failed signature acquired legacy dispatch authority: event %q status %d", event, status)
+		}
+	}
+	unsigned, url := f.endpoint(nil)
+	f.route(unsigned, []string{f.destination("explicit unsigned receiver", sink.URL, nil)}, nil)
+	event, status := sendSignedCapture(t, url, "")
+	if status != 200 {
+		t.Fatalf("unsigned ingress: %d", status)
+	}
+	f.waitDeliveries("&event_id="+event, "succeeded", 1, 5*time.Second)
+}
+
+func TestExchangeFidelityResponseDeadlineStartsAtAdmission(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
+	ep, target := f.endpoint(map[string]any{"response_delay_ms": 1500, "response_body": "delayed but flushed"})
+	observer(f, ep, true)
+	// Represent a request received well before admission without a minute of
+	// wall-clock sleep. The storage row lock below really blocks the write.
+	sqlExec(f, `CREATE FUNCTION fixture_old_received_at() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN NEW.received_at=clock_timestamp()-interval '2 minutes'; RETURN NEW; END $$;
+		CREATE TRIGGER fixture_old_received_at BEFORE INSERT ON events
+		FOR EACH ROW EXECUTE FUNCTION fixture_old_received_at()`)
+	tx, err := f.env.App.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	if _, err := tx.Exec(t.Context(), `SELECT workspace_id FROM workspace_usage WHERE workspace_id=$1 FOR UPDATE`, f.c.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		r   *http.Response
+		err error
+	}
+	done := make(chan result, 1)
+	go func() { r, err := http.Get(target); done <- result{r, err} }()
+	testutil.Eventually(t, 3*time.Second, "capture blocked on storage", func() bool {
+		return countRows(f, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+			AND wait_event_type='Lock' AND query LIKE '%INSERT INTO events%'`) > 0
+	})
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var event string
+	testutil.Eventually(t, 3*time.Second, "committed response awaiting flush", func() bool {
+		return f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM events WHERE endpoint_id=$1 AND response_settle_by=admitted_at+interval '1 minute'
+			AND received_at<clock_timestamp()-interval '1 minute'`, ep).Scan(&event) == nil
+	})
+	var pending api.EventDetail
+	f.c.Get("/events/" + event + "?reveal=true").Want(200).JSON(&pending)
+	if pending.Exchange.ResponseState != "pending" {
+		t.Fatalf("response before flush: %s", pending.Exchange.ResponseState)
+	}
+	if err := f.env.App.Store.ConsumeCaptureObservations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1 AND direction='response' AND observed_at IS NOT NULL`, event) != 0 {
+		t.Fatal("response observer settled before the admission-relative deadline")
+	}
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		defer got.r.Body.Close()
+		body, err := io.ReadAll(got.r.Body)
+		if err != nil || string(body) != "delayed but flushed" {
+			t.Fatalf("wire response: %q (%v)", body, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture response did not flush")
+	}
+	testutil.Eventually(t, 3*time.Second, "successful response settlement", func() bool {
+		return countRows(f, `SELECT count(*) FROM events WHERE id=$1 AND exchange_response_state='available'`, event) == 1
+	})
+	if err := f.env.App.Store.ConsumeCaptureObservations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(f, `SELECT count(*) FROM capture_observations WHERE event_id=$1 AND disposition='observed'`, event) != 2 {
+		t.Fatal("observer lost availability after successful flush")
+	}
 }

@@ -157,7 +157,14 @@ func TestCLI(t *testing.T) {
 	if diagnostic["verification_status"] != "valid" || diagnostic["route_count"] != float64(0) {
 		t.Fatal("CLI test signing did not verify without routing")
 	}
-	r.jsonOut(&routed, "send", "GitHub CI", "--template", "github.push")
+	r.jsonOut(&diagnostic, "send", "GitHub CI", "--template", "github.push")
+	if diagnostic["verification_status"] != "missing" || diagnostic["route_count"] != float64(0) ||
+		countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1`, diagnostic["event_id"]) != 0 {
+		t.Fatal("unsigned CLI send bypassed the verification policy")
+	}
+	r.ok("endpoints", "create", "Unsigned CI")
+	r.ok("routes", "create", "Unsigned CI", "--to", "ci-sink", "--filter", `headers["x-github-event"] == "push"`, "--body", `{"repo": body.repository.full_name}`)
+	r.jsonOut(&routed, "send", "Unsigned CI", "--template", "github.push")
 	f.waitDeliveries("&event_id="+routed["event_id"].(string), "succeeded", 1, 10*time.Second)
 	if got := string(sink.Requests()[0].Body); got != `{"repo":"acme-example/checkout-service"}` {
 		t.Fatalf("transformed delivery: %s", got)

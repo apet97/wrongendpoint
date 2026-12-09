@@ -211,7 +211,7 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 			environmentRevision = &env.ClientVariablesRevision
 		}
 		if approval, ok := txCtx.Value(approvalKey{}).(*approvalUse); ok {
-			binding, err := s.store.ClientApprovalBinding(txCtx, ws, current.ID, current.Revision)
+			binding, _, err := s.store.ClientApprovalBinding(txCtx, ws, current.ID, current.Revision)
 			if err != nil {
 				return txCtx, err
 			}
@@ -278,6 +278,16 @@ func (s *Server) runClientRequest(ctx context.Context, id, key string, input api
 				var transport *outbound.Error
 				if errors.As(sendErr, &transport) {
 					v.ErrorKind = transport.Kind
+				}
+			}
+			if req.Mode != "" && v.Termination == "" && sendErr != nil {
+				switch v.ErrorKind {
+				case outbound.KindCanceled:
+					v.Termination = "cancelled"
+				case outbound.KindTimeout:
+					v.Termination = "deadline"
+				default:
+					v.Termination = "disconnected"
 				}
 			}
 			return s.store.SaveClientResult(ctx, ws, operation, v)

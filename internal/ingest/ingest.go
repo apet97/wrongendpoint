@@ -191,6 +191,7 @@ func (r *Request) header(name string) string {
 }
 
 type Result struct {
+	settleBy     *time.Time
 	prepared     *preparedResponse
 	workspaceID  string
 	EventID      string
@@ -423,6 +424,7 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 		return r
 	}
 
+	res.settleBy = ev.ResponseSettleBy
 	committed := func() {
 		s.Usage.Add(c.WorkspaceID, 1, int64(len(req.Body)+ev.ExchangeBytes))
 		s.notifier.EventCommitted(c.WorkspaceID, ev.ID)
@@ -441,8 +443,10 @@ func (s *Service) capture(ctx context.Context, token string, req *Request, now t
 func (s *Service) planCapture(ctx context.Context, token string, req *Request, c *endpointConfig, ev *store.EventRow, res *Result,
 	verification store.CaptureVerification, pinDestinations bool) []store.NewDelivery {
 	ev.VerificationStatus = signature.StatusNone
-	signatureAllowsRouting := true
-	if policy := verification.Policy; policy.Provider != "" && policy.Provider != signature.None {
+	policy := verification.Policy
+	unsigned := policy.Provider == "" || policy.Provider == signature.None
+	signatureAllowsRouting := ev.Origin == "ingest"
+	if !unsigned {
 		rawURL := ""
 		if signature.URLBound(policy.Provider) {
 			uri := req.WireURI
@@ -475,21 +479,25 @@ func (s *Service) planCapture(ctx context.Context, token string, req *Request, c
 		res.Body = `{"error":{"code":"loop_detected","message":"The request was forwarded through too many WrongEndpoint endpoints."}}`
 	} else if res.Accepted && !verification.DiagnosticOnly && len(c.routes) > 0 {
 		in := ev.Input()
+		// The authenticated API action may reach an enrolled local receiver.
+		// A consumed return envelope continues that same bounded lineage.
+		localDispatch := unsigned && (ev.Origin == "api" && ev.ActorID != "" ||
+			ev.Origin == "self_return" && req.Return != nil && ev.ExecutionRootID != "" &&
+				(ev.ExecutionRootOrigin == "api" || ev.ExecutionRootOrigin == "ingest"))
 		for _, r := range c.routes {
-			routingAllowed := signatureAllowsRouting
-			if r.CELMode == rules.LegacyRouteCEL && s.cfg.DestinationVerification != "required" &&
-				ev.VerificationStatus != signature.StatusValid {
-				// Preserve optional-signature routing in compatibility
-				// installations. It never changes observer eligibility.
-				routingAllowed = true
-			}
-			if !routingAllowed && ev.Origin != "demo" || !r.filter.Match(ctx, in, nil) {
+			// Compatibility deployments explicitly enable the legacy
+			// unsigned API-send path through a route on a policy-free endpoint.
+			routingAllowed := signatureAllowsRouting || ev.Origin == "api" && unsigned &&
+				r.CELMode == rules.LegacyRouteCEL && s.cfg.DestinationVerification != "required"
+			if !routingAllowed && !localDispatch && ev.Origin != "demo" || !r.filter.Match(ctx, in, nil) {
 				continue
 			}
 			for _, d := range r.Destinations {
 				// Server-seeded demonstrations may exercise the built-in sink.
 				// A diagnostic signature never authorizes an external receiver.
-				if !d.Usable || (!routingAllowed && !(ev.Origin == "demo" && d.VerificationMethod == "built_in_sink")) {
+				local := localDispatch && d.VerificationMethod == "local_enrollment"
+				demo := ev.Origin == "demo" && d.VerificationMethod == "built_in_sink"
+				if !d.Usable || !routingAllowed && !local && !demo {
 					continue
 				}
 				nd := store.NewDelivery{

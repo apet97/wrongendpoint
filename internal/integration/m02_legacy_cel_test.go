@@ -3,10 +3,10 @@ package integration
 import (
 	"bytes"
 	"crypto/ed25519"
-	"github.com/apet97/wrongendpoint/internal/store"
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 )
 
@@ -28,15 +28,16 @@ func TestLegacyCELUpgradePinsFirstRenderedRequest(t *testing.T) {
 	delete(def, "cel_mode")
 	delete(def, "transform")
 	route := f.c.Post("/routes", def).Want(201).Str("id")
-	sqlExec(f, `UPDATE routes SET filter='{"expression":"now() > timestamp(0)"}',
-		transform='{"body_expression":"uuid()"}' WHERE id=$1`, route)
+	sqlExec(f, `UPDATE routes SET filter=jsonb_build_object('expression', $2::text),
+		transform=jsonb_build_object('body_expression', $3::text) WHERE id=$1`, route,
+		`["hook","ok"].join("-") == "hook-ok" && now() > timestamp(0)`, `"%s:%s".format(["legacy",uuid()])`)
 	if f.c.Get("/routes/"+route).Want(200).Str("cel_profile") != "legacy-route-v1" {
 		t.Fatal("legacy decision is invisible")
 	}
 	_, event := send(t, u, "{}", nil)
 	testutil.Eventually(t, 6*time.Second, "legacy transform retried", func() bool { return sink.Count() == 2 })
 	rows := sink.Requests()
-	if len(rows[0].Body) < 30 || !bytes.Equal(rows[0].Body, rows[1].Body) {
+	if len(rows[0].Body) < 30 || !bytes.HasPrefix(rows[0].Body, []byte(`"legacy:`)) || !bytes.Equal(rows[0].Body, rows[1].Body) {
 		t.Fatal("retry reevaluated volatile mapping")
 	}
 	if countRows(f, `SELECT count(*) FROM deliveries WHERE event_id=$1 AND rendered_transform IS NOT NULL`, event) != 1 {
@@ -50,7 +51,7 @@ func TestLegacyCELUpgradePinsFirstRenderedRequest(t *testing.T) {
 }
 
 func TestLegacyCELUpgradeHoldsUnprovablePriorBytes(t *testing.T) {
-	for _, action := range []string{"delete", "expire"} {
+	for _, action := range []string{"delete", "expire", "endpoint"} {
 		t.Run(action, func(t *testing.T) {
 			legacyCELHoldAndPurge(t, action)
 		})
@@ -90,13 +91,18 @@ func legacyCELHoldAndPurge(t *testing.T, action string) {
 	if sink.Count() != 1 {
 		t.Fatal("unproven legacy representation was sent again")
 	}
-	var delivery string
-	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT id FROM deliveries WHERE event_id=$1`, event).Scan(&delivery); err != nil {
+	var delivery, transmission string
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT d.id,a.id
+		FROM deliveries d JOIN delivery_attempts a ON (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id)
+		WHERE d.event_id=$1 AND a.transmission_reserved_at IS NOT NULL`, event).Scan(&delivery, &transmission); err != nil {
 		t.Fatal(err)
 	}
-	if action == "delete" {
+	switch action {
+	case "delete":
 		f.c.Delete("/events/" + event).Want(204)
-	} else {
+	case "endpoint":
+		f.c.Delete("/endpoints/" + ep).Want(204)
+	default:
 		n, _, err := f.env.App.Store.DeleteExpiredEvents(t.Context(), store.RetentionTarget{WorkspaceID: f.c.Workspace}, time.Now().Add(time.Minute), 10)
 		if n != 1 || err != nil {
 			t.Fatalf("retention deleted %d (%v)", n, err)
@@ -109,13 +115,14 @@ func legacyCELHoldAndPurge(t *testing.T, action string) {
 	if countRows(f, `SELECT count(*) FROM deliveries WHERE id=$1`, delivery) != 0 ||
 		countRows(f, `SELECT count(*) FROM delivery_attempts WHERE delivery_id=$1`, delivery) != 0 ||
 		countRows(f, `SELECT count(*) FROM delivery_upgrade_holds WHERE delivery_id=$1 AND capture_start_id=$2
-			AND purged_at IS NOT NULL AND transmission_id IS NOT NULL`, delivery, event) != 1 {
+			AND purged_at IS NOT NULL AND transmission_id=$3`, delivery, event, transmission) != 1 {
 		t.Fatal("retention kept payload rows or lost the unresolved hold identity")
 	}
 
-	receipt := store.EffectReceipt{WorkspaceID: f.c.Workspace, EffectID: delivery, Action: "delivery.upgrade", Disposition: "applied", ExpiresAt: time.Now().Add(time.Minute)}
-	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT generation,transmission_id FROM delivery_upgrade_holds WHERE delivery_id=$1`, delivery).
-		Scan(&receipt.Generation, &receipt.TransmissionID); err != nil {
+	receipt := store.EffectReceipt{WorkspaceID: f.c.Workspace, EffectID: delivery, TransmissionID: transmission,
+		Action: "delivery.upgrade", Disposition: "applied", ExpiresAt: time.Now().Add(time.Minute)}
+	if err := f.env.App.Pool.QueryRow(t.Context(), `SELECT generation FROM delivery_upgrade_holds WHERE delivery_id=$1`, delivery).
+		Scan(&receipt.Generation); err != nil {
 		t.Fatal(err)
 	}
 	f.c.Post("/effects/"+delivery+"/reconcile", map[string]string{"evidence": string(signFixtureDocument(t, private, receipt))}).Want(200)

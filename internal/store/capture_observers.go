@@ -64,7 +64,7 @@ func (s *Store) consumeCaptureObservations(ctx context.Context) (int64, error) {
 				THEN 'evidence_unavailable' ELSE 'observed' END AS disposition
 		FROM capture_observations w LEFT JOIN events e ON (e.workspace_id,e.id)=(w.workspace_id,w.event_id)
 		WHERE w.observed_at IS NULL AND (w.direction='request' OR e.exchange_response_state IS DISTINCT FROM 'pending'
-			OR w.admitted_at<clock_timestamp()-interval '1 minute')
+			OR e.response_settle_by<=clock_timestamp())
 		ORDER BY w.admitted_at LIMIT 500 FOR UPDATE OF w SKIP LOCKED
 	)
 	UPDATE capture_observations w SET observed_at=clock_timestamp(),disposition=p.disposition

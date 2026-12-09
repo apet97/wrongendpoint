@@ -22,6 +22,7 @@ const eventCols = `ev.id, ev.source, ev.endpoint_id, ev.mock_id, ev.mock_rule_id
 type EventRow struct {
 	ExchangeBytes         int
 	AdmittedAt            *time.Time
+	ResponseSettleBy      *time.Time
 	Exchange              *api.CaptureExchange
 	ExchangeResponseState *string
 	CaptureEligibility    *string
@@ -119,11 +120,13 @@ func queueEvent(b *pgx.Batch, e *EventRow, searchText string) {
 		headers, body, body_size, search_text, content_type, remote_addr, host, proto, tls, user_agent, request_id, verification_status,
 		verification, schema_status, schema_errors, accepted, response_status, response_delay_ms, route_count,sealed_meta,sealed_details,initiating_actor_kind,initiating_actor_id,verification_revision,
 		execution_root_id,execution_parent_id,execution_root_origin,execution_approval,exchange,exchange_response_state,capture_eligibility,exchange_bytes,admitted_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44)
+		RETURNING admitted_at,response_settle_by`,
 		e.ID, e.WorkspaceID, e.Source, e.EndpointID, e.MockID, e.MockRuleID, e.Origin, e.ReceivedAt, e.Method, e.Path, e.Query,
 		e.Headers, e.Body, e.BodySize, searchText, e.ContentType, e.RemoteAddr, e.Host, e.Proto, e.TLS, e.UserAgent, e.RequestID,
 		e.VerificationStatus, e.Verification, e.SchemaStatus, e.SchemaErrors, e.Accepted, e.ResponseStatus, e.ResponseDelayMs, e.RouteCount, e.SealedMeta, e.SealedDetails, nullable(e.ActorKind), nullable(e.ActorID), e.VerificationRevision,
-		nullable(e.ExecutionRootID), nullable(e.ExecutionParentID), nullable(e.ExecutionRootOrigin), e.executionApproval, e.Exchange, e.ExchangeResponseState, e.CaptureEligibility, e.ExchangeBytes, e.AdmittedAt)
+		nullable(e.ExecutionRootID), nullable(e.ExecutionParentID), nullable(e.ExecutionRootOrigin), e.executionApproval, e.Exchange, e.ExchangeResponseState, e.CaptureEligibility, e.ExchangeBytes, e.AdmittedAt).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&e.AdmittedAt, &e.ResponseSettleBy) })
 }
 
 func QueueDelivery(b *pgx.Batch, ws string, d NewDelivery) {
@@ -219,7 +222,7 @@ func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedR
 			signatureCurrent := !verified || e.Verification.Timestamp == nil ||
 				current.Unix()-*e.Verification.Timestamp <= int64(e.Verification.Tolerance)
 			if keyCurrent && (signatureCurrent || p.verification.DiagnosticOnly) {
-				if _, err := attempt.Exec(ctx, `UPDATE events SET admitted_at=$3 WHERE workspace_id=$1 AND id=$2`, e.WorkspaceID, e.ID, current); err != nil {
+				if err := finalizeCaptureAdmission(ctx, attempt, e, current); err != nil {
 					return err
 				}
 				return attempt.Commit(ctx)
@@ -235,6 +238,15 @@ func (s *Store) AdmitEndpointCapture(ctx context.Context, e *EventRow, reviewedR
 			}
 		}
 	})
+}
+
+// Sample admission after storage and work have been reserved. A slow upload
+// or a blocked insert must leave the response writer its settlement window.
+func finalizeCaptureAdmission(ctx context.Context, tx pgx.Tx, e *EventRow, decision time.Time) error {
+	return tx.QueryRow(ctx, `UPDATE events SET admitted_at=$3,
+			response_settle_by=CASE WHEN exchange_response_state='pending' THEN $3::timestamptz+interval '1 minute' END
+		WHERE workspace_id=$1 AND id=$2 RETURNING admitted_at,response_settle_by`,
+		e.WorkspaceID, e.ID, decision).Scan(&e.AdmittedAt, &e.ResponseSettleBy)
 }
 
 func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveries []NewDelivery, enabled bool) error {
@@ -256,7 +268,11 @@ func (s *Store) writeEvent(ctx context.Context, tx pgx.Tx, e *EventRow, deliveri
 		QueueDelivery(b, row.WorkspaceID, d)
 	}
 	e.PayloadSealed = enabled
-	return mapErr(tx.SendBatch(ctx, b).Close())
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return mapErr(err)
+	}
+	e.AdmittedAt, e.ResponseSettleBy = row.AdmittedAt, row.ResponseSettleBy
+	return nil
 }
 
 // Every legacy projection is lowercase. The uppercase marker is neither
@@ -410,7 +426,7 @@ func (s *Store) getEvent(ctx context.Context, ws, id string, exchange bool) (*Ev
 	fields := eventCols + `, ev.workspace_id, ev.headers, ev.body, ev.verification, ev.schema_errors,ev.sealed_details,coalesce(ep.redaction,'{}') AS redaction`
 	if exchange {
 		fields += `, ev.exchange,
-		CASE WHEN ev.exchange_response_state='pending' AND ev.received_at<clock_timestamp()-interval '1 minute' THEN 'unknown' ELSE ev.exchange_response_state END AS exchange_response_state,
+		CASE WHEN ev.exchange_response_state='pending' AND ev.response_settle_by<=clock_timestamp() THEN 'unknown' ELSE ev.exchange_response_state END AS exchange_response_state,
 		ev.capture_eligibility,coalesce(ev.initiating_actor_kind, '') AS actor_kind,coalesce(ev.initiating_actor_id::text, '') AS actor_id,
 		ev.verification_revision,ev.admitted_at`
 	}
@@ -485,7 +501,7 @@ func (s *Store) SettleCaptureResponse(ctx context.Context, ws, id string, comple
 	if complete {
 		state = "available"
 	}
-	_, err := s.Pool.Exec(ctx, `UPDATE events SET exchange_response_state=$3
+	_, err := s.Pool.Exec(ctx, `UPDATE events SET exchange_response_state=CASE WHEN response_settle_by>clock_timestamp() THEN $3 ELSE 'unknown' END
 		WHERE workspace_id=$1 AND id=$2 AND exchange_response_state='pending'`, ws, id, state)
 	return err
 }

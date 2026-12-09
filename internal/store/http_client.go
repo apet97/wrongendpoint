@@ -191,21 +191,23 @@ func (s *Store) UpdateClientEnvironment(ctx context.Context, ws, id string, revi
 
 // ClientApprovalBinding identifies each independently versioned dependency
 // without retaining the wire payload or opening credentials.
-func (s *Store) ClientApprovalBinding(ctx context.Context, ws, id string, revision int64) (string, error) {
+func (s *Store) ClientApprovalBinding(ctx context.Context, ws, id string, revision int64) (string, int64, error) {
 	var binding string
+	var workspaceRevision int64
 	err := s.DB(ctx).QueryRow(ctx, `SELECT jsonb_build_array(r.id,r.revision,d.id,d.dispatch_version,
 	    e.id,e.client_variables_revision,p.id,p.revision,p.environment_id,k.id,k.revision,p.secret_revision,
-	    p.revoked_at,k.revoked_at)::text
+	    p.revoked_at,k.revoked_at)::text,w.approval_revision
 	    FROM client_requests r
+	    JOIN workspaces w ON w.id=r.workspace_id
 	    JOIN destinations d ON (d.workspace_id,d.id)=(r.workspace_id,r.destination_id)
 	    LEFT JOIN environments e ON e.workspace_id=r.workspace_id AND e.id=(r.definition->>'environment_id')::uuid
 	    LEFT JOIN auth_profiles p ON (p.workspace_id,p.id)=(r.workspace_id,r.profile_id)
 	    LEFT JOIN environment_secrets k ON (k.workspace_id,k.id)=(p.workspace_id,p.secret_id)
-	    WHERE r.workspace_id=$1 AND r.id=$2 AND r.revision=$3`, ws, id, revision).Scan(&binding)
+	    WHERE r.workspace_id=$1 AND r.id=$2 AND r.revision=$3`, ws, id, revision).Scan(&binding, &workspaceRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrConflict
+		return "", 0, ErrConflict
 	}
-	return binding, err
+	return binding, workspaceRevision, err
 }
 
 // A retained result belongs to the receiver revision in effect at its send.
