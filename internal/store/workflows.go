@@ -149,18 +149,20 @@ func (s *Store) WorkflowRuns(ctx context.Context, ws, id string, p PageParams) (
 	return page(rows, p.limit(), func(row api.WorkflowRun) string { return row.ID }), err
 }
 
-func (s *Store) WorkflowRun(ctx context.Context, ws, id string) (*api.WorkflowRunDetail, error) {
-	row, err := queryOne[api.WorkflowRun](ctx, s.DB(ctx), "SELECT "+workflowRunCols+" FROM workflow_runs WHERE workspace_id=$1 AND id=$2", ws, id)
+func (s *Store) WorkflowRun(ctx context.Context, ws, id string, reviewer WorkflowActor) (*api.WorkflowRunDetail, error) {
+	q := s.DB(ctx)
+	row, err := queryOne[api.WorkflowRun](ctx, q, "SELECT "+workflowRunCols+" FROM workflow_runs WHERE workspace_id=$1 AND id=$2", ws, id)
 	if err != nil {
 		return nil, err
 	}
-	steps, err := queryAll[api.WorkflowStepRun](ctx, s.DB(ctx), `SELECT st.step_id,st.iteration,st.status,st.ready_at,st.delivery_id,st.child_id,st.approval_expires_at,
-		coalesce(st.approval_expires_at>clock_timestamp(),false) AND target.status IN ('running','waiting','succeeded')
-		AND NOT target.cancel_requested AND root.status IN ('running','waiting') AND NOT root.cancel_requested
-		AND root.expires_at>clock_timestamp() AS approval_revocable
-		FROM workflow_steps st JOIN workflow_runs target ON (target.workspace_id,target.id)=(st.workspace_id,st.run_id)
-		JOIN workflow_runs root ON (root.workspace_id,root.id)=(target.workspace_id,target.root_id)
-		WHERE st.workspace_id=$1 AND st.run_id=$2 ORDER BY st.step_id,st.iteration`, ws, id)
+	approve, revoke, err := workflowApprovalAccess(ctx, q, ws, id, reviewer, false)
+	if err != nil {
+		return nil, err
+	}
+	steps, err := queryAll[api.WorkflowStepRun](ctx, q, `SELECT step_id,iteration,status,ready_at,delivery_id,child_id,approval_expires_at,
+		$3::boolean AND status='blocked' AS approval_available,
+		$4::boolean AND coalesce(approval_expires_at>clock_timestamp(),false) AS approval_revocable
+		FROM workflow_steps WHERE workspace_id=$1 AND run_id=$2 ORDER BY step_id,iteration`, ws, id, approve, revoke)
 	return &api.WorkflowRunDetail{WorkflowRun: *row, Steps: steps}, err
 }
 
@@ -263,43 +265,46 @@ func (s *Store) CancelWorkflow(ctx context.Context, ws, id string) error {
 		WHERE workspace_id=$1 AND root_id=$2 AND status IN ('running','waiting')`, ws, root.ID))
 }
 
+// Read and mutation share the same reviewer and lineage eligibility. The
+// mutation holds the root lock and also locks the reviewer's live grant.
+func workflowApprovalAccess(ctx context.Context, q DBTX, ws, id string, a WorkflowActor, lockReviewer bool) (approve, revoke bool, err error) {
+	if a.Kind != "user" || a.ID != a.UserID || a.UserID == "" || a.Session == "" {
+		return false, false, nil
+	}
+	lock := ""
+	if lockReviewer {
+		lock = " FOR SHARE OF m,u,s"
+	}
+	err = q.QueryRow(ctx, `SELECT target.status IN ('running','waiting'), target.status IN ('running','waiting','succeeded')
+		FROM workflow_runs target
+		JOIN workflow_runs root ON (root.workspace_id,root.id)=(target.workspace_id,target.root_id)
+		JOIN workspaces w ON w.id=target.workspace_id
+		JOIN memberships m ON (m.workspace_id,m.user_id)=(target.workspace_id,$3)
+		JOIN users u ON u.id=m.user_id
+		JOIN sessions s ON s.id=$4 AND s.user_id=u.id
+		WHERE target.workspace_id=$1 AND target.id=$2 AND NOT target.cancel_requested
+		AND root.status IN ('running','waiting') AND NOT root.cancel_requested AND root.expires_at>clock_timestamp()
+		AND root.actor_user_id<>u.id AND NOT w.is_demo AND u.disabled_at IS NULL AND s.expires_at>clock_timestamp()
+		AND m.role IN ('admin','owner') AND (NOT w.require_mfa OR s.mfa_verified)
+		AND (root.source<>'capture' OR EXISTS(SELECT FROM workflow_capture_starts c
+			WHERE (c.workspace_id,c.run_id)=(root.workspace_id,root.id)
+			AND (c.eligibility<>'internal' OR c.initiator_user_id<>u.id)))`+lock, ws, id, a.UserID, a.Session).Scan(&approve, &revoke)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	return approve, revoke, err
+}
+
 func (s *Store) ApproveWorkflow(ctx context.Context, ws, id, step string, a WorkflowActor, revoke bool) error {
 	q := s.DB(ctx)
-	root, err := lockWorkflowRoot(ctx, q, ws, id)
+	if _, err := lockWorkflowRoot(ctx, q, ws, id); err != nil {
+		return err
+	}
+	canApprove, canRevoke, err := workflowApprovalAccess(ctx, q, ws, id, a, true)
 	if err != nil {
 		return err
 	}
-	if root.ActorUserID == a.UserID || root.CancelRequested || (root.Status != "running" && root.Status != "waiting") {
-		return ErrExecutionApproval
-	}
-	if root.Source == "capture" {
-		var independent bool
-		err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_capture_starts
-			WHERE workspace_id=$1 AND run_id=$2 AND (eligibility<>'internal' OR initiator_user_id<>$3))`, ws, root.ID, a.UserID).Scan(&independent)
-		if err != nil {
-			return err
-		}
-		if !independent {
-			return ErrExecutionApproval
-		}
-	}
-	var active bool
-	err = q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM workflow_runs target
-		JOIN workflow_runs root ON (root.workspace_id,root.id)=(target.workspace_id,target.root_id)
-		WHERE target.workspace_id=$1 AND target.id=$2 AND NOT target.cancel_requested
-		AND (target.status IN ('running','waiting') OR ($3 AND target.status='succeeded'))
-		AND root.expires_at>clock_timestamp())`, ws, id, revoke).Scan(&active)
-	if err != nil {
-		return err
-	}
-	if !active {
-		return ErrExecutionApproval
-	}
-	ok, err := workflowActorCurrent(ctx, q, ws, a, true, "workflows:approve")
-	if err != nil {
-		return err
-	}
-	if !ok || a.Session == "" {
+	if (revoke && !canRevoke) || (!revoke && !canApprove) {
 		return ErrExecutionApproval
 	}
 	if revoke {

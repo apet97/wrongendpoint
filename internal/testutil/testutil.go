@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -65,6 +66,8 @@ type Options struct {
 	Engine delivery.Config
 	Quiet  bool
 	Log    *slog.Logger
+	// HandlerOnly serves the API without application background tasks.
+	HandlerOnly bool
 }
 
 func BaseConfig(dbURL string) *config.Config {
@@ -94,6 +97,9 @@ func Start(t testing.TB, o Options) *Env {
 	cfg.BaseURL, cfg.IngestBaseURL = base, base
 	if o.Config != nil {
 		o.Config(cfg)
+	}
+	if o.HandlerOnly {
+		cfg.Role = "api"
 	}
 	cfg.DatabaseURL, err = fixture.ApplicationURL(t.Context(), cfg.DatabaseURL)
 	if err != nil {
@@ -125,6 +131,17 @@ func Start(t testing.TB, o Options) *Env {
 	}
 	a.Listener = ln
 	env := &Env{T: t, App: a, Cfg: cfg, BaseURL: base.String(), DBURL: cfg.DatabaseURL, stop: cancel, done: make(chan struct{})}
+	if o.HandlerOnly {
+		server := &httptest.Server{Listener: ln, Config: &http.Server{Handler: a.Server.Handler(ln.Addr())}}
+		server.Start()
+		env.stop = func() {
+			cancel()
+			server.Close()
+			close(env.done)
+		}
+		t.Cleanup(env.Stop)
+		return env
+	}
 	if cfg.Role == "worker" {
 		ln.Close()
 	}

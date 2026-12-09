@@ -95,6 +95,7 @@ func (s *Server) registerWorkflows() {
 	read := perm(api.RoleViewer, "workflows:read")
 	manage := perm(api.RoleAdmin, "workflows:manage")
 	run := perm(api.RoleMember, "workflows:run")
+	approve := sessionPerm(api.RoleAdmin, "workflows:approve")
 	reg(s, http.MethodGet, "/workflows", "list-workflows", tag, "List workflows", read,
 		func(ctx context.Context, in *PageIn) (*Out[api.Page[api.Workflow]], error) {
 			rows, err := s.store.Workflows(ctx, mustPrincipal(ctx).WorkspaceID, in.params())
@@ -188,7 +189,12 @@ func (s *Server) registerWorkflows() {
 		})
 	reg(s, http.MethodGet, runPath, "get-workflow-run", tag, "Get run and step history", read,
 		func(ctx context.Context, in *IDIn) (*Out[api.WorkflowRunDetail], error) {
-			row, err := s.store.WorkflowRun(ctx, mustPrincipal(ctx).WorkspaceID, in.ID)
+			p := mustPrincipal(ctx)
+			var reviewer store.WorkflowActor
+			if p.Allows(approve) && workflowGrant(p) == nil {
+				reviewer = workflowActor(p)
+			}
+			row, err := s.store.WorkflowRun(ctx, p.WorkspaceID, in.ID, reviewer)
 			if err != nil {
 				return nil, s.mapStoreErr(err, "workflow run")
 			}
@@ -213,7 +219,7 @@ func (s *Server) registerWorkflows() {
 		}
 	}
 	regAtomic(s, http.MethodPost, runPath+"/steps/{step}/approval", "decide-workflow-approval", tag, "Approve a waiting step or revoke its approval",
-		sessionPerm(api.RoleAdmin, "workflows:approve"), func(ctx context.Context, in *approveIn) (*struct{}, error) {
+		approve, func(ctx context.Context, in *approveIn) (*struct{}, error) {
 			p := mustPrincipal(ctx)
 			if err := workflowGrant(p); err != nil {
 				return nil, err

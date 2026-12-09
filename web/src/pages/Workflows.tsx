@@ -215,10 +215,10 @@ function RunHistory({ workflow, selected }: { workflow: Workflow; selected?: str
           const child = await call('get', '/workflow-runs/{id}', { path: { id: s.child_id! } });
           navigate(`/app/workflows/${child.workflow_id}/${child.id}`);
         })}>Open subflow</button>}
-        {atLeast(ws, 'admin') && ((active && s.status === 'blocked') || s.approval_revocable) &&
+        {(s.approval_available || s.approval_revocable) &&
           <button className="btn sm" onClick={() => void mutate(() => call('post', '/workflow-runs/{id}/steps/{step}/approval',
-            { path: { id: data.id, step: s.step_id }, body: { revoke: s.status !== 'blocked' } }))}>
-            {s.status === 'blocked' ? 'Approve' : 'Revoke approval'}
+            { path: { id: data.id, step: s.step_id }, body: { revoke: !s.approval_available } }))}>
+            {s.approval_available ? 'Approve' : 'Revoke approval'}
           </button>}
       </td></tr>)}</tbody>
     </table></div>

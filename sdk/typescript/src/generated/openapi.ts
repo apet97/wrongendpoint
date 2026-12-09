@@ -7168,9 +7168,11 @@ export interface components {
             workflow_id?: string;
         };
         WorkflowStepRun: {
+            /** @description The current caller can independently approve this step. */
+            approval_available?: boolean;
             /** Format: date-time */
             approval_expires_at?: string;
-            /** @description An authorized reviewer can still revoke this approval while the workflow lineage is active. */
+            /** @description The current caller can independently revoke this approval while the workflow lineage is active. */
             approval_revocable?: boolean;
             /** Format: uuid */
             child_id?: string;

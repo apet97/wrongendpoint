@@ -253,7 +253,12 @@ test.describe('signed in', () => {
       const childURL = page.url();
       const childID = new URL(childURL).pathname.split('/').pop();
       await expect(step).toContainText('blocked');
+      await expect(step.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
       expect((await reviewer.post(`/api/v1/workflow-runs/${childID}/steps/review/approval`, { headers, data: {} })).status()).toBe(204);
+      await expect(step).toContainText('succeeded');
+      await expect(step.getByRole('button', { name: 'Revoke approval' })).toHaveCount(0);
+      const selfRevocation = await page.request.post(`/api/v1/workflow-runs/${childID}/steps/review/approval`, { headers, data: { revoke: true } });
+      expect(selfRevocation.status()).toBe(403);
 
       const context = await browser.newContext({ baseURL, storageState: await reviewer.storageState() });
       try {

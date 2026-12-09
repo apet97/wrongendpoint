@@ -7758,11 +7758,14 @@ components:
     WorkflowStepRun:
       additionalProperties: false
       properties:
+        approval_available:
+          description: The current caller can independently approve this step.
+          type: boolean
         approval_expires_at:
           format: date-time
           type: string
         approval_revocable:
-          description: An authorized reviewer can still revoke this approval while the workflow lineage is active.
+          description: The current caller can independently revoke this approval while the workflow lineage is active.
           type: boolean
         child_id:
           format: uuid

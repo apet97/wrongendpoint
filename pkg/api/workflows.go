@@ -46,7 +46,8 @@ type WorkflowRun struct {
 }
 
 type WorkflowStepRun struct {
-	ApprovalRevocable bool       `json:"approval_revocable,omitempty" doc:"An authorized reviewer can still revoke this approval while the workflow lineage is active."`
+	ApprovalAvailable bool       `json:"approval_available,omitempty" doc:"The current caller can independently approve this step."`
+	ApprovalRevocable bool       `json:"approval_revocable,omitempty" doc:"The current caller can independently revoke this approval while the workflow lineage is active."`
 	ApprovalExpiresAt *time.Time `json:"approval_expires_at,omitempty"`
 	StepID            string     `json:"step_id"`
 	Iteration         int        `json:"iteration"`

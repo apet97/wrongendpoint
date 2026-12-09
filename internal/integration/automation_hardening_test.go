@@ -400,6 +400,12 @@ func TestWorkflowParentRevalidatesCompletedChildApproval(t *testing.T) {
 			if len(detail.Steps) != 1 || !detail.Steps[0].ApprovalRevocable {
 				t.Fatal("completed child approval was not revocable while its lineage was active")
 			}
+			var initiatorDetail api.WorkflowRunDetail
+			f.c.Get("/workflow-runs/" + childRunID).Want(200).JSON(&initiatorDetail)
+			if len(initiatorDetail.Steps) != 1 || initiatorDetail.Steps[0].ApprovalRevocable {
+				t.Fatal("initiating administrator was offered revocation")
+			}
+			f.c.Post(approval, map[string]bool{"revoke": true}).Want(403)
 			if mode == "revoke during delay" {
 				reviewer.Post(approval, map[string]bool{"revoke": true}).Want(204)
 			}
@@ -475,7 +481,20 @@ func TestWorkflowInternalInitiatorCannotApproveOwnCapture(t *testing.T) {
 			testutil.Eventually(t, 5*time.Second, "internal approval wait", func() bool {
 				return f.env.App.Pool.QueryRow(t.Context(), "SELECT id FROM workflow_runs WHERE source_event_id=$1 AND status='waiting'", event).Scan(&id) == nil
 			})
-			path := "/workflow-runs/" + id + "/steps/review/approval"
+			runPath := "/workflow-runs/" + id
+			path := runPath + "/steps/review/approval"
+			for _, denied := range []*testutil.Client{initiator, f.c} {
+				var detail api.WorkflowRunDetail
+				denied.Get(runPath).Want(200).JSON(&detail)
+				if len(detail.Steps) != 1 || detail.Steps[0].ApprovalAvailable {
+					t.Fatal("a principal involved in the capture was offered approval")
+				}
+			}
+			var review api.WorkflowRunDetail
+			reviewer.Get(runPath).Want(200).JSON(&review)
+			if len(review.Steps) != 1 || !review.Steps[0].ApprovalAvailable {
+				t.Fatal("the independent reviewer was not offered approval")
+			}
 			initiator.Post(path, map[string]bool{}).Want(403)
 			f.c.Post(path, map[string]bool{}).Want(403)
 			if countRows(f, "SELECT count(*) FROM deliveries WHERE trigger='workflow'") != 0 {
