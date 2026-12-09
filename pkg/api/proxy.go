@@ -51,9 +51,9 @@ type ProxyWireResponse struct {
 	Trailers      []Header `json:"trailers"`
 	Body          []byte   `json:"body" doc:"Base64-encoded bytes."`
 	Truncated     bool     `json:"truncated"`
-	Incomplete    bool     `json:"incomplete"`
+	Incomplete    bool     `json:"incomplete" doc:"The receiver response ended before its framing or trailers could be verified."`
 	OmittedFields int      `json:"omitted_fields"`
-	BodyOmitted   bool     `json:"body_omitted"`
+	BodyOmitted   bool     `json:"body_omitted" doc:"Observed response bytes withheld by the credential policy."`
 }
 
 type ProxyReceipt struct {

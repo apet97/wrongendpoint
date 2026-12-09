@@ -6028,8 +6028,10 @@ export interface components {
         ProxyWireResponse: {
             /** @description Base64-encoded bytes. */
             body: string;
+            /** @description Observed response bytes withheld by the credential policy. */
             body_omitted: boolean;
             headers: components["schemas"]["Header"][] | null;
+            /** @description The receiver response ended before its framing or trailers could be verified. */
             incomplete: boolean;
             /** Format: int64 */
             omitted_fields: number;

@@ -416,8 +416,9 @@ type Request struct {
 	PermitPeer       func(netip.AddrPort) bool
 	CapturePartial   bool
 	// InspectResponseFields observes transport-bounded fields before evidence limits.
+	// trailersComplete is true after a successful read to EOF or when the framing cannot carry trailers.
 	// The callback must neither modify nor retain the header maps.
-	InspectResponseFields func(headers, trailers http.Header)
+	InspectResponseFields func(headers, trailers http.Header, trailersComplete bool)
 }
 
 type Response struct {
@@ -621,7 +622,12 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 		out.Body = body
 	}
 	if req.InspectResponseFields != nil {
-		req.InspectResponseFields(resp.Header, resp.Trailer)
+		// Go accepts undeclared trailers on chunked responses. Hitting the
+		// local body limit is not proof that the trailer section was read.
+		canCarryTrailers := resp.ProtoMajor >= 2 || slices.Contains(resp.TransferEncoding, "chunked") ||
+			len(resp.Trailer) != 0 || len(resp.Header.Values("Trailer")) != 0
+		trailersComplete := !canCarryTrailers || (!out.Truncated && out.Termination == "")
+		req.InspectResponseFields(resp.Header, resp.Trailer, trailersComplete)
 	}
 	headers, omittedHeaders := responseFields(resp.Header, req.CapturePartial)
 	trailers, omittedTrailers := responseFields(resp.Trailer, req.CapturePartial)

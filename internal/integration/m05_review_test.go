@@ -396,3 +396,55 @@ func TestRecordingProxyRejectsGetAndHeadBodies(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyInlineDisclosureWithholdsUnreadTrailerAliases(t *testing.T) {
+	f := newFixture(t, testutil.Options{})
+	const opaque = "opaque-synthetic-unread-trailer-value"
+	for _, variant := range []string{"declared", "undeclared", "interrupted"} {
+		t.Run(variant, func(t *testing.T) {
+			dest, _ := proxyReceiver(t, f, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Echo", opaque)
+				trailer := "Set-Cookie"
+				if variant == "undeclared" {
+					trailer = http.TrailerPrefix + trailer
+				} else {
+					w.Header().Set("Trailer", trailer)
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, opaque)
+				w.(http.Flusher).Flush()
+				if variant == "interrupted" {
+					panic(http.ErrAbortHandler)
+				}
+				_, _ = io.WriteString(w, strings.Repeat("x", 64<<10))
+				w.Header().Set(trailer, "we_session="+opaque)
+			})
+			route := createProxy(f, api.ProxySettings{DestinationID: dest})
+			token := proxyToken(f, "proxy:forward", "proxy:raw")
+			res, body := raw(t, "POST", route.Str("url"), nil, proxyHeaders(token, variant, "raw"))
+			if res.StatusCode != http.StatusBadGateway || strings.Contains(string(body), opaque) || res.Header.Get("X-Echo") != "" {
+				t.Fatal("partial upstream bytes escaped inline")
+			}
+			id := proxyOperation(res)
+			if f.c.Get("/proxy/exchanges/"+id).Want(200).Str("upstream_state") != "incomplete" {
+				t.Fatal("the exchange lost its incomplete observation")
+			}
+			upstream := decodeProxyEvidence(t, f, id).Upstream
+			if upstream == nil || upstream.Status != http.StatusCreated || !upstream.Incomplete || upstream.Truncated != (variant != "interrupted") {
+				t.Fatal("the partial receiver observation was lost")
+			}
+			if !upstream.BodyOmitted || len(upstream.Body) != 0 || len(upstream.Headers) != 0 || len(upstream.Trailers) != 0 || upstream.OmittedFields == 0 {
+				t.Fatal("retained evidence exposed bytes without complete trailer classification")
+			}
+			// The prior writer had no way to attest the partial-body projection.
+			sqlExec(f, `UPDATE proxy_exchanges SET incomplete_response_projected=false WHERE id=$1`, id)
+			receipt := f.c.Get("/proxy/exchanges/" + id).Want(200)
+			if receipt.Str("upstream_state") != "incomplete" || receipt.Map()["evidence_available"] != false {
+				t.Fatal("legacy receipt lost its disposition or offered unsafe evidence")
+			}
+			if f.c.Post("/proxy/exchanges/"+id+"/reveal", nil).Want(404).Str("code") != "evidence_unavailable" {
+				t.Fatal("legacy incomplete evidence was not blocked")
+			}
+		})
+	}
+}

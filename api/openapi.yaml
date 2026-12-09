@@ -5188,6 +5188,7 @@ components:
           description: Base64-encoded bytes.
           type: string
         body_omitted:
+          description: Observed response bytes withheld by the credential policy.
           type: boolean
         headers:
           items:
@@ -5196,6 +5197,7 @@ components:
             - array
             - "null"
         incomplete:
+          description: The receiver response ended before its framing or trailers could be verified.
           type: boolean
         omitted_fields:
           format: int64

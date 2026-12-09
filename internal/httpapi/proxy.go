@@ -358,8 +358,12 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 	}
 	request := outbound.Request{Method: input.Method, URL: d.URL, MaxResponseBytes: proxyMaxBody, CapturePartial: true}
 	responseCredentials := credentials
-	var encodedResponse bool
-	request.InspectResponseFields = func(headers, trailers http.Header) {
+	var encodedResponse, trailersComplete bool
+	request.InspectResponseFields = func(headers, trailers http.Header, complete bool) {
+		trailersComplete = complete
+		if !complete {
+			return
+		}
 		var cookies []string
 		for _, fields := range []http.Header{headers, trailers} {
 			cookies = append(cookies, fields.Values("Set-Cookie")...)
@@ -441,13 +445,13 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 	}
 	result, err := delivery.SendPreparedDestination(ctx, s.store, s.outbound, start, d.ID, revision, true, &request,
 		func(txCtx context.Context, id string, resp *outbound.Response, sendErr error) error {
-			evidence.Upstream = proxyObservedResponse(resp, sendErr)
-			if resp != nil {
+			evidence.Upstream = proxyObservedResponse(resp, sendErr, trailersComplete)
+			if resp != nil && trailersComplete {
 				projectProxyResponse(evidence.Upstream, responseCredentials, resp.ConnectionFields, encodedResponse)
 			}
 			state := "complete"
 			switch {
-			case resp != nil && (sendErr != nil || resp.Truncated || resp.Termination != ""):
+			case evidence.Upstream != nil && (evidence.Upstream.Truncated || evidence.Upstream.Incomplete):
 				state = "incomplete"
 			case sendErr != nil:
 				state = "unknown"
@@ -461,12 +465,21 @@ func (s *Server) runProxy(ctx context.Context, start store.SynchronousStart, rou
 	return result, evidence, err
 }
 
-func proxyObservedResponse(resp *outbound.Response, sendErr error) *api.ProxyWireResponse {
+func proxyObservedResponse(resp *outbound.Response, sendErr error, trailersComplete bool) *api.ProxyWireResponse {
 	if resp == nil {
 		return nil
 	}
-	reply := &api.ProxyWireResponse{Status: resp.Status, Body: resp.Body, Truncated: resp.Truncated, OmittedFields: resp.OmittedFields, Incomplete: sendErr != nil || resp.Termination != "",
-		Headers: []api.Header{}, Trailers: []api.Header{}}
+	reply := &api.ProxyWireResponse{Status: resp.Status, Truncated: resp.Truncated, OmittedFields: resp.OmittedFields,
+		Incomplete: sendErr != nil || resp.Termination != "" || !trailersComplete,
+		Body:       []byte{}, Headers: []api.Header{}, Trailers: []api.Header{}}
+	// An unread trailer can name an opaque credential echoed anywhere in
+	// the response, including in an otherwise permitted header name.
+	if !trailersComplete {
+		reply.BodyOmitted = len(resp.Body) > 0
+		reply.OmittedFields += len(resp.Headers) + len(resp.Trailers)
+		return reply
+	}
+	reply.Body = resp.Body
 	for _, h := range resp.Headers {
 		reply.Headers = append(reply.Headers, api.Header{Name: h[0], Value: h[1]})
 	}
