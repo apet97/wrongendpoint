@@ -32,6 +32,7 @@ type TunnelConsent struct {
 }
 
 type TunnelConnect struct {
+	Nonce              string          `json:"nonce" pattern:"^we_connect_[a-z2-7]{52}$" doc:"Secret random identity of this logical connection. Reuse it with the same input to recover a lost response."`
 	Takeover           bool            `json:"takeover,omitempty" doc:"Explicitly replace a live agent session."`
 	ExpectedGeneration int64           `json:"expected_generation,omitempty" minimum:"1"`
 	Bindings           []TunnelConsent `json:"bindings" minItems:"1" maxItems:"16"`
@@ -53,16 +54,25 @@ type TunnelJob struct {
 }
 
 type TunnelDispatch struct {
-	ReturnPeers    []string      `json:"return_peers,omitempty"`
-	JobID          string        `json:"job_id"`
-	AttemptID      string        `json:"attempt_id"`
-	Generation     int64         `json:"generation"`
-	Binding        TunnelConsent `json:"binding"`
-	ReturnEnvelope string        `json:"return_envelope,omitempty"`
-	ContentType    string        `json:"content_type"`
-	Headers        []Header      `json:"headers,omitempty"`
-	Body           []byte        `json:"body"`
-	Assertions     []Assertion   `json:"assertions,omitempty"`
+	ReturnPolicy   *TunnelReturnPolicy `json:"return_policy,omitempty"`
+	JobID          string              `json:"job_id"`
+	AttemptID      string              `json:"attempt_id"`
+	Generation     int64               `json:"generation"`
+	Binding        TunnelConsent       `json:"binding"`
+	ReturnEnvelope string              `json:"return_envelope,omitempty"`
+	ContentType    string              `json:"content_type"`
+	Headers        []Header            `json:"headers,omitempty"`
+	Body           []byte              `json:"body"`
+	Assertions     []Assertion         `json:"assertions,omitempty"`
+}
+
+type TunnelReturnPolicy struct {
+	Mode         string   `json:"mode" enum:"strict,trusted,local,local-private"`
+	AllowCIDRs   []string `json:"allow_cidrs,omitempty"`
+	DenyCIDRs    []string `json:"deny_cidrs,omitempty"`
+	AllowPorts   []int    `json:"allow_ports,omitempty"`
+	RequireHTTPS bool     `json:"require_https"`
+	Peers        []string `json:"peers" minItems:"1" maxItems:"128"`
 }
 
 type TunnelPoll struct {

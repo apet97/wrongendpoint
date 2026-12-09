@@ -115,8 +115,8 @@ var otherBinaryFields = []string{
 var transportSites = []string{
 	"internal/delivery.writePublication outbound.Request", "internal/delivery.writePublication outbound.Client.Do",
 	"internal/cli.dispatchTunnel outbound.Request", "internal/cli.dispatchTunnel outbound.Client.Do",
-	"internal/delivery.ExecuteProfileEffect outbound.Request",
-	"internal/delivery.ExecuteProfileEffect outbound.Client.Do",
+	"internal/delivery.executeProfileEffect outbound.Request",
+	"internal/delivery.executeProfileEffect outbound.Client.Do",
 	"internal/delivery.execute outbound.Request", "internal/delivery.send outbound.Request",
 	"internal/httpapi.registerRouting outbound.Request", "internal/httpapi.runTestCase outbound.Request",
 	// Verification can dispatch a challenge POST and a well-known GET.

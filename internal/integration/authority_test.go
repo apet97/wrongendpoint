@@ -159,7 +159,9 @@ func TestWorkspaceDeletionAudit(t *testing.T) {
 }
 
 func TestOfflinePreview(t *testing.T) {
-	f := newFixture(t, testutil.Options{})
+	// Attribute statement-level writes to the API under test. The all role
+	// starts a janitor pass that issues DELETEs even when no rows expire.
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
 	sink := newSink(t)
 	dest := f.destination("fixture", sink.URL, nil)
 	token := f.c.Post("/tokens", map[string]any{"name": "offline", "scopes": []string{"destinations:write"}}).Want(201)
@@ -185,8 +187,16 @@ func TestOfflinePreview(t *testing.T) {
 		c.Post("/previews/destinations", map[string]string{"name": "offline", "url": "https://does-not-resolve.invalid/"}).Want(200)
 		c.Patch("/destinations/"+dest+"?dry_run=true", map[string]any{"url": "https://does-not-resolve.invalid/", "auth": map[string]string{"type": "none"}}).Want(200)
 	}
-	if countRows(f, `SELECT count(*) FROM preview_writes WHERE is_called`) != 0 || resolutions.Load() != 0 || sink.Count() != 0 || countRows(f, `select count(*) from audit_log`) != before || countRows(f, `select count(*) from api_tokens where last_used_at is not null`) != 0 {
-		t.Fatal("offline preview performed I/O or recorded use")
+	writes, dns, sends := countRows(f, `SELECT count(*) FROM preview_writes WHERE is_called`), resolutions.Load(), sink.Count()
+	audits, tokenUses := countRows(f, `select count(*) from audit_log`)-before, countRows(f, `select count(*) from api_tokens where last_used_at is not null`)
+	if writes != 0 || dns != 0 || sends != 0 || audits != 0 || tokenUses != 0 {
+		t.Fatalf("offline preview activity: write detector=%d DNS=%d sends=%d audit change=%d token uses=%d", writes, dns, sends, audits, tokenUses)
+	}
+	// A janitor pass on this same fixture trips the old combined assertion
+	// even though no session expires. This also checks the write detector.
+	cleanup, err := f.env.App.Store.Housekeeping(t.Context(), time.Hour, time.Hour)
+	if err != nil || cleanup.Sessions != 0 || countRows(f, `SELECT count(*) FROM preview_writes WHERE is_called`) != 1 {
+		t.Fatalf("janitor did not exercise the statement detector without expiring a session: %v", err)
 	}
 }
 

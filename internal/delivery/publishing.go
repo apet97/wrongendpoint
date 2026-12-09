@@ -11,7 +11,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/store"
 )
 
-func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDelivery) error {
+func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDelivery, prepared func()) error {
 	reserve, cancel := context.WithDeadline(ctx, c.SendBy)
 	err := e.store.Atomic(reserve, func(ctx context.Context) error {
 		ok, err := e.store.ReserveRenderedDeliveryTransmission(ctx, c, e.cfg.WorkerID, true, c.Dest.URL, http.MethodPost)
@@ -40,13 +40,14 @@ func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDeliver
 			e.cfg.AfterPublicationReservation(ctx, c)
 		}
 		if time.Now().Before(c.SendBy) {
-			o, err = e.writePublication(ctx, c)
+			o, err = e.writePublication(ctx, c, prepared)
 			if err != nil {
 				return err
 			}
 		}
 	}
 
+	prepared()
 	settle, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	applied, err := e.store.CompleteAttempt(settle, c, e.cfg.WorkerID, o)
@@ -60,7 +61,7 @@ func (e *Engine) executePublication(ctx context.Context, c *store.ClaimedDeliver
 // commit and retain its row locks through the HTTP/1 request write. A mutation
 // that wins first changes the validation snapshot. A mutation that loses can
 // acknowledge only after the guarded request has crossed the write boundary.
-func (e *Engine) writePublication(ctx context.Context, c *store.ClaimedDelivery) (store.AttemptOutcome, error) {
+func (e *Engine) writePublication(ctx context.Context, c *store.ClaimedDelivery, prepared func()) (store.AttemptOutcome, error) {
 	o := store.AttemptOutcome{Status: "failed", NextStatus: "cancelled", ErrorKind: "config", ProtectedRequest: true}
 	wireCtx, stop := context.WithDeadline(ctx, c.LeaseExpiresAt)
 	defer stop()
@@ -99,6 +100,7 @@ func (e *Engine) writePublication(ctx context.Context, c *store.ClaimedDelivery)
 		<-written // The transport and transaction share the bounded wire deadline.
 		return e.store.FinishPublisherWrite(ctx, c)
 	})
+	prepared()
 	if done == nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrExecutionApproval) || errors.Is(err, store.ErrDestinationBinding) {
 			return o, nil

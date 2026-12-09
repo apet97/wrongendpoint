@@ -52,6 +52,7 @@ func ContainsControlCredential(text string) bool {
 	return ContainsAPIToken(text) ||
 		containsIssuedToken(text, "we_portal_", 32) ||
 		containsIssuedToken(text, "we_enroll_", 32) ||
+		containsIssuedToken(text, "we_connect_", 32) ||
 		containsIssuedToken(text, "we_agent_", 32)
 }
 

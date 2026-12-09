@@ -17,6 +17,10 @@ var ErrEffectSettlement = errors.New("the effect settlement could not be confirm
 // ExecuteProfileEffect uses the same durable boundary for a synchronous API
 // caller and a detached worker reclaiming work before first transmission.
 func ExecuteProfileEffect(ctx context.Context, st *store.Store, client *outbound.Client, claim *store.ClaimedDelivery, worker string) (store.EffectOperation, error) {
+	return executeProfileEffect(ctx, st, client, claim, worker, func() {})
+}
+
+func executeProfileEffect(ctx context.Context, st *store.Store, client *outbound.Client, claim *store.ClaimedDelivery, worker string, prepared func()) (store.EffectOperation, error) {
 	var req outbound.Request
 	reserve, cancel := context.WithDeadline(ctx, claim.SendBy)
 	err := st.Atomic(reserve, func(ctx context.Context) error {
@@ -41,6 +45,7 @@ func ExecuteProfileEffect(ctx context.Context, st *store.Store, client *outbound
 		return err
 	})
 	cancel()
+	prepared()
 	var result store.AttemptOutcome
 	outcome := "protected"
 	switch {

@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"mime"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -57,6 +60,9 @@ func (s *Store) IssueTunnelEnrollment(ctx context.Context, ws, tunnel string) (a
 	err := s.DB(ctx).QueryRow(ctx, `UPDATE named_tunnels SET enrollment_hash=$3,enrollment_generation=(SELECT coalesce(generation,bootstrap_generation) FROM execution_cutover),enrollment_expires=clock_timestamp()+interval '24 hours',
 		session_hash=NULL,expires_at=NULL,dispatch_until=NULL,revoked_at=NULL,generation=generation+1,consented_bindings='{}'
 		WHERE workspace_id=$1 AND id=$2 RETURNING enrollment_expires`, ws, tunnel, featureDigest(token)).Scan(&issue.ExpiresAt)
+	if err == nil {
+		_, err = s.DB(ctx).Exec(ctx, `DELETE FROM tunnel_connect_receipts WHERE workspace_id=$1 AND tunnel_id=$2`, ws, tunnel)
+	}
 	return issue, err
 }
 
@@ -77,9 +83,13 @@ func (s *Store) RevokeNamedTunnel(ctx context.Context, ws, tunnel string) error 
 	if err := s.lockTunnelChange(ctx, ws, tunnel); err != nil {
 		return err
 	}
-	return affected(s.DB(ctx).Exec(ctx, `UPDATE named_tunnels SET enrollment_hash=NULL,enrollment_generation=NULL,enrollment_expires=NULL,session_hash=NULL,
+	if err := affected(s.DB(ctx).Exec(ctx, `UPDATE named_tunnels SET enrollment_hash=NULL,enrollment_generation=NULL,enrollment_expires=NULL,session_hash=NULL,
 		expires_at=NULL,revoked_at=clock_timestamp(),generation=generation+1,consented_bindings='{}'
-		WHERE workspace_id=$1 AND id=$2`, ws, tunnel))
+		WHERE workspace_id=$1 AND id=$2`, ws, tunnel)); err != nil {
+		return err
+	}
+	_, err := s.DB(ctx).Exec(ctx, `DELETE FROM tunnel_connect_receipts WHERE workspace_id=$1 AND tunnel_id=$2`, ws, tunnel)
+	return err
 }
 
 func (s *Store) requireNamedTunnel(ctx context.Context, ws, id string) error {
@@ -136,53 +146,87 @@ type TunnelAuthority struct {
 	Ready           bool
 }
 
-func (s *Store) ConnectTunnel(ctx context.Context, id, token string, manifest []api.TunnelConsent, expected int64, takeover bool) (*TunnelAuthority, api.TunnelLease, error) {
+func (s *Store) ConnectTunnel(ctx context.Context, id, token string, in api.TunnelConnect) (*TunnelAuthority, api.TunnelLease, bool, error) {
 	q := s.DB(ctx)
 	if err := s.checkExecution(ctx, q); err != nil {
-		return nil, api.TunnelLease{}, err
+		return nil, api.TunnelLease{}, false, err
 	}
 	a, err := queryOne[TunnelAuthority](ctx, q, `SELECT workspace_id,id,generation,dispatch_until,coalesce(expires_at>clock_timestamp(),false) AS current_lease,
 		NOT coalesce(dispatch_until>clock_timestamp(),false) AS ready FROM named_tunnels
 		WHERE id=$1 AND enrollment_hash=$2 AND enrollment_expires>clock_timestamp() AND revoked_at IS NULL
         AND enrollment_generation=(SELECT coalesce(generation,bootstrap_generation) FROM execution_cutover) FOR UPDATE`, id, featureDigest(token))
 	if err != nil {
-		return nil, api.TunnelLease{}, err
+		return nil, api.TunnelLease{}, false, err
 	}
-	if expected != 0 && expected != a.Generation {
-		return nil, api.TunnelLease{}, ErrTunnelLease
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return nil, api.TunnelLease{}, false, err
 	}
-
-	if expected == 0 && a.Current && !takeover {
-		return nil, api.TunnelLease{}, ErrTunnelSessionActive
+	nonceHash, requestHash := featureDigest(in.Nonce), featureDigest(string(encoded))
+	var previous int64
+	var previousHash string
+	var expiry time.Time
+	err = q.QueryRow(ctx, `SELECT r.generation,r.request_hash,t.expires_at FROM tunnel_connect_receipts r
+		JOIN named_tunnels t ON (t.workspace_id,t.id)=(r.workspace_id,r.tunnel_id)
+		WHERE r.workspace_id=$1 AND r.tunnel_id=$2 AND r.nonce_hash=$3`, a.WorkspaceID, id, nonceHash).Scan(&previous, &previousHash, &expiry)
+	if err == nil {
+		if previous != a.Generation || previousHash != requestHash {
+			return nil, api.TunnelLease{}, false, ErrTunnelLease
+		}
+		return a, api.TunnelLease{Token: tunnelSessionToken(token, id, nonceHash, previous), Generation: previous, ExpiresAt: expiry}, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, api.TunnelLease{}, false, err
+	}
+	if in.ExpectedGeneration != 0 && in.ExpectedGeneration != a.Generation {
+		return nil, api.TunnelLease{}, false, ErrTunnelLease
+	}
+	if a.Current && !in.Takeover {
+		return nil, api.TunnelLease{}, false, ErrTunnelSessionActive
 	}
 
 	if !a.Ready {
-		return nil, api.TunnelLease{}, ErrTunnelDispatchActive
+		return nil, api.TunnelLease{}, false, ErrTunnelDispatchActive
 	}
-	bindings := make([]string, 0, len(manifest))
+	bindings := make([]string, 0, len(in.Bindings))
 	seen := map[string]bool{}
-	for _, c := range manifest {
+	for _, c := range in.Bindings {
 		b, err := s.TunnelBinding(ctx, a.WorkspaceID, id, c.ID)
 		if err != nil {
-			return nil, api.TunnelLease{}, err
+			return nil, api.TunnelLease{}, false, err
 		}
 		headers, err := outbound.AgentConsentHeaders(c.AllowedHeaders)
 		if err != nil || !slices.Equal(headers, b.AllowedHeaders) || seen[c.ID] || c.LocalURL != b.LocalURL || c.Method != b.Method || c.Action != b.Action || c.SourceID != b.SourceID {
-			return nil, api.TunnelLease{}, ErrDestinationBinding
+			return nil, api.TunnelLease{}, false, ErrDestinationBinding
 		}
 		seen[c.ID] = true
 		bindings = append(bindings, c.ID)
 	}
 	gen, err := currentExecutionGeneration(ctx, q)
 	if err != nil {
-		return nil, api.TunnelLease{}, err
+		return nil, api.TunnelLease{}, false, err
 	}
-	lease := api.TunnelLease{Token: "we_agent_" + ids.Token(32)}
+	if err := affected(q.Exec(ctx, `INSERT INTO tunnel_connect_receipts(workspace_id,tunnel_id,nonce_hash,request_hash,generation)
+		SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM tunnel_connect_receipts WHERE workspace_id=$1 AND tunnel_id=$2)<4096`,
+		a.WorkspaceID, id, nonceHash, requestHash, a.Generation+1)); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			err = ErrFeatureBudget
+		}
+		return nil, api.TunnelLease{}, false, err
+	}
+	lease := api.TunnelLease{Token: tunnelSessionToken(token, id, nonceHash, a.Generation+1)}
 	err = q.QueryRow(ctx, `UPDATE named_tunnels SET session_hash=$3,generation=generation+1,
 		expires_at=least(enrollment_expires,clock_timestamp()+make_interval(secs=>$4)),dispatch_until=NULL,
 		consented_bindings=$5,execution_generation=$6 WHERE workspace_id=$1 AND id=$2 RETURNING generation,expires_at`,
 		a.WorkspaceID, id, featureDigest(lease.Token), tunnelLeaseSeconds, bindings, gen).Scan(&lease.Generation, &lease.ExpiresAt)
-	return a, lease, err
+	return a, lease, err == nil, err
+}
+
+func tunnelSessionToken(enrollment, id, nonceHash string, generation int64) string {
+	mac := hmac.New(sha256.New, []byte(enrollment))
+	_, _ = mac.Write([]byte(featureDigest("named-tunnel-session-v1", id, nonceHash, strconv.FormatInt(generation, 10))))
+	encoding := base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+	return "we_agent_" + encoding.EncodeToString(mac.Sum(nil))
 }
 
 func (s *Store) ActiveTunnel(ctx context.Context, id, token string, generation int64) (*TunnelAuthority, error) {
@@ -421,7 +465,7 @@ func (s *Store) tunnelRequest(ctx context.Context, ws string, b *api.TunnelBindi
 	return out, nil
 }
 
-func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority, returnPeers []netip.Prefix) (*api.TunnelDispatch, error) {
+func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority, policy *outbound.Policy) (*api.TunnelDispatch, error) {
 	q := s.DB(ctx)
 	tx := q.(pgx.Tx)
 	var expires time.Time
@@ -483,11 +527,11 @@ func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority, returnPeers 
 		return nil, s.CancelTunnelJob(ctx, a.WorkspaceID, a.ID, id)
 	}
 	if b.Action == "return" {
-		peers, err := tunnelReturnPeers(b.LocalURL, returnPeers)
+		grant, err := policy.ReturnGrant(b.LocalURL)
 		if err != nil || s.selfReturnEndpoint(b.LocalURL) == "" {
 			return nil, s.CancelTunnelJob(ctx, a.WorkspaceID, a.ID, id)
 		}
-		dispatch.ReturnPeers = peers
+		dispatch.ReturnPolicy = grant
 	}
 	// Roll back both charges together on denial. A spent root is terminal;
 	// workspace throttling remains retryable and leaves the job pending.
@@ -586,26 +630,6 @@ func (s *Store) ReportTunnel(ctx context.Context, a *TunnelAuthority, id string,
 		return ErrTunnelLease
 	}
 	return affected(q.Exec(ctx, `UPDATE named_tunnels SET dispatch_until=NULL WHERE workspace_id=$1 AND id=$2`, a.WorkspaceID, a.ID))
-}
-
-// A numeric origin with no override is itself the approved peer. DNS
-// origins are usable only with an explicit operator peer policy.
-func tunnelReturnPeers(raw string, configured []netip.Prefix) ([]string, error) {
-	u, err := outbound.AgentReturnTarget(raw)
-	if err != nil {
-		return nil, err
-	}
-	ip, err := netip.ParseAddr(u.Hostname())
-	if err == nil && len(configured) == 0 {
-		ip = ip.Unmap()
-		configured = []netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}
-	}
-	out := make([]string, 0, len(configured))
-	for _, p := range configured {
-		out = append(out, p.String())
-	}
-	_, err = outbound.AgentReturnPolicy(raw, out)
-	return out, err
 }
 
 func (s *Store) AbandonTunnelHold(ctx context.Context, ws, tunnel, id string) (string, error) {

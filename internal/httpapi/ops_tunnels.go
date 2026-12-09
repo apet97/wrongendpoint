@@ -261,12 +261,15 @@ func (s *Server) registerTunnelAgent() {
 			if err != nil {
 				return nil, err
 			}
-			a, lease, err := s.store.ConnectTunnel(ctx, in.ID, token, in.Body.Bindings, in.Body.ExpectedGeneration, in.Body.Takeover)
+			a, lease, fresh, err := s.store.ConnectTunnel(ctx, in.ID, token, in.Body)
 			if errors.Is(err, store.ErrNotFound) {
 				return nil, newError(http.StatusUnauthorized, "invalid_capability", "Check the enrollment credential and service bindings.")
 			}
 			if err != nil {
 				return nil, s.featureError(err, "tunnel enrollment")
+			}
+			if !fresh {
+				return out(lease), nil
 			}
 			ctx = tunnelAuditContext(ctx, a)
 			return out(lease), s.audit(ctx, "tunnel.connect", "tunnel", in.ID, map[string]any{"generation": lease.Generation})
@@ -284,7 +287,7 @@ func (s *Server) registerTunnelAgent() {
 			if err != nil {
 				return nil, err
 			}
-			d, err := s.store.PollTunnel(ctx, a, s.cfg.SelfReturnPeers)
+			d, err := s.store.PollTunnel(ctx, a, s.outbound.Policy())
 			if err != nil {
 				return nil, s.featureError(err, "tunnel dispatch")
 			}

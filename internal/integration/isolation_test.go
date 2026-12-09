@@ -191,7 +191,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		"create-tunnel-binding":          map[string]string{"name": "cross-tenant", "local_url": binding.LocalURL, "method": "POST", "action": "mirror", "source_id": epID},
 		"start-tunnel-mirror":            map[string]string{"event_id": eventID},
 		"start-tunnel-return":            map[string]string{"event_id": eventID},
-		"connect-tunnel-agent":           map[string]any{"bindings": []any{binding}},
+		"connect-tunnel-agent":           map[string]any{"nonce": "we_connect_" + strings.Repeat("a", 52), "bindings": []any{binding}},
 		"poll-tunnel-agent":              map[string]int{"generation": 1},
 		"report-tunnel-result":           map[string]any{"generation": 1, "attempt_id": attemptID, "outcome": "denied", "response_status": 0},
 	}

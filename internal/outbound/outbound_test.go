@@ -443,10 +443,16 @@ func TestAgentReturnPolicyRejectsPeerBeforeHTTP(t *testing.T) {
 	}
 	r := Request{Method: http.MethodPost, URL: target, ReturnEnvelope: "grant"}
 	for _, tt := range []struct {
-		cidr    string
+		peer    string
+		deny    []string
 		allowed bool
-	}{{"203.0.113.0/24", false}, {"127.0.0.1/32", true}} {
-		p, err := AgentReturnPolicy(target, []string{tt.cidr})
+	}{{"203.0.113.0/24", nil, false}, {"127.0.0.1/32", []string{"127.0.0.1/32"}, false}, {"127.0.0.1/32", nil, true}} {
+		installation := Policy{Mode: "trusted", SelfReturnPeers: mustPrefixes(tt.peer), AllowCIDRs: mustPrefixes("127.0.0.1/32"), DenyCIDRs: mustPrefixes(tt.deny...)}
+		grant, err := installation.ReturnGrant(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := AgentReturnPolicy(target, grant)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -461,6 +467,20 @@ func TestAgentReturnPolicyRejectsPeerBeforeHTTP(t *testing.T) {
 		}
 		if !tt.allowed && (!IsBlocked(err) || requests.Load() != 0) {
 			t.Fatalf("denied peer reached transport: %v", err)
+		}
+	}
+}
+
+func TestAgentReturnGrantChecksInstallationURL(t *testing.T) {
+	target := "http://127.0.0.1:7300/internal/return/00000000-0000-4000-8000-000000000001"
+	for _, p := range []Policy{
+		{Mode: "trusted", AllowHosts: []string{"example.org"}},
+		{Mode: "trusted", AllowPorts: []int{443}},
+		{Mode: "trusted", RequireHTTPS: true},
+		{Mode: "trusted", AllowURLPrefixes: []string{"http://127.0.0.1:7300/elsewhere/"}},
+	} {
+		if _, err := p.ReturnGrant(target); !IsBlocked(err) {
+			t.Fatalf("installation URL policy did not block the return grant: %v", err)
 		}
 	}
 }

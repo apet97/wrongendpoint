@@ -7,6 +7,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,13 +76,14 @@ func TestNamedTunnelCompetingSessionsAndRevocation(t *testing.T) {
 	c2 := client.New(replica.BaseURL, "")
 	agents := []*client.Client{c1, c2}
 	leases := make([]api.TunnelLease, 2)
+	requests := []api.TunnelConnect{client.NewTunnelConnect([]api.TunnelConsent{b}, 0, true), client.NewTunnelConnect([]api.TunnelConsent{b}, 0, true)}
 	errs := make([]error, 2)
 	var group sync.WaitGroup
 	for i, c := range agents {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			leases[i], errs[i] = c.ConnectTunnel(t.Context(), id, enroll, []api.TunnelConsent{b})
+			leases[i], errs[i] = c.ConnectTunnelRequest(t.Context(), id, enroll, requests[i])
 		}()
 	}
 	group.Wait()
@@ -96,6 +101,15 @@ func TestNamedTunnelCompetingSessionsAndRevocation(t *testing.T) {
 	}
 	_, err := agents[older].PollTunnel(t.Context(), id, leases[older])
 	tunnelAgentError(t, err, 401)
+	_, err = agents[older].ConnectTunnelRequest(t.Context(), id, enroll, requests[older])
+	tunnelAgentError(t, err, 401)
+	_, err = c1.ConnectTunnel(t.Context(), id, enroll, []api.TunnelConsent{b})
+	tunnelAgentError(t, err, 409)
+	_, err = c1.OpenTunnel(t.Context(), id, enroll, []api.TunnelConsent{b}, leases[newer].Generation, false)
+	tunnelAgentError(t, err, 409)
+	if _, err := agents[newer].PollTunnel(t.Context(), id, leases[newer]); err != nil {
+		t.Fatal(err)
+	}
 
 	_, event := send(t, hook, `{"dispatch":true}`, nil)
 	job := tunnelStart(f.c, id, b, "only-once", event).Want(201).Str("id")
@@ -110,7 +124,7 @@ func TestNamedTunnelCompetingSessionsAndRevocation(t *testing.T) {
 	if err != nil || poll.Dispatch == nil || poll.Dispatch.JobID != job {
 		t.Fatalf("missing current transmission: %v", err)
 	}
-	_, err = c1.ConnectTunnel(t.Context(), id, enroll, []api.TunnelConsent{b})
+	_, err = c1.OpenTunnel(t.Context(), id, enroll, []api.TunnelConsent{b}, 0, true)
 	tunnelAgentError(t, err, 409)
 	f.c.Delete("/tunnels/" + id + "/enrollment").Want(409)
 	f.c.Delete("/tunnels/" + id + "/jobs/" + job).Want(404)
@@ -127,6 +141,72 @@ func TestNamedTunnelCompetingSessionsAndRevocation(t *testing.T) {
 	tunnelAgentError(t, err, 401)
 	if sink.Count() != 0 {
 		t.Fatal("fencing test reached the receiver")
+	}
+}
+
+func TestNamedTunnelCLIRecoversCommittedConnectResponses(t *testing.T) {
+	f, id, enroll := setupTunnel(t, testutil.Options{})
+	ep, ingress := f.endpoint(nil)
+	sink := newSink(t)
+	b := tunnelBinding(f, id, "CLI service", "mirror", ep, sink.URL+"/mirror")
+	manifest, _ := json.Marshal([]api.TunnelConsent{b})
+	file := filepath.Join(t.TempDir(), "consent.json")
+	if err := os.WriteFile(file, manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := url.Parse(f.env.BaseURL)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	direct := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		direct(r)
+		r.Host = target.Host
+	}
+	var connects atomic.Int32
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/connect") {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		response := httptest.NewRecorder()
+		proxy.ServeHTTP(response, r)
+		if response.Code == http.StatusOK {
+			switch connects.Add(1) {
+			case 1, 3:
+				panic(http.ErrAbortHandler) // drop the connection after commit
+			}
+		}
+		w.Header().Set("Content-Type", response.Header().Get("Content-Type"))
+		w.WriteHeader(response.Code)
+		_, _ = w.Write(response.Body.Bytes())
+	}))
+	defer relay.Close()
+	t.Setenv("WRONGENDPOINT_TUNNEL_ENROLLMENT", enroll)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan int, 1)
+	go func() {
+		done <- cli.Run(ctx, []string{"--url", relay.URL, "listen", "--tunnel", id, "--bindings", file}, strings.NewReader(""), io.Discard, io.Discard)
+	}()
+	queue := func(key string) {
+		_, event := send(t, ingress, "{}", nil)
+		tunnelStart(f.c, id, b, key, event).Want(201)
+	}
+	queue("initial")
+	testutil.Eventually(t, 10*time.Second, "initial lost response recovered", func() bool {
+		return countRows(f, `SELECT count(*) FROM deliveries WHERE trigger='tunnel' AND status='succeeded'`) == 1
+	})
+	sqlExec(f, `UPDATE named_tunnels SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, id)
+	queue("expired")
+	testutil.Eventually(t, 10*time.Second, "expiry reconnect lost response recovered", func() bool {
+		return countRows(f, `SELECT count(*) FROM deliveries WHERE trigger='tunnel' AND status='succeeded'`) == 2
+	})
+	stop()
+	if code := <-done; code != 0 {
+		t.Fatalf("CLI exited with code %d", code)
+	}
+	if connects.Load() != 4 || sink.Count() != 2 || countRows(f, `SELECT generation FROM named_tunnels WHERE id=$1`, id) != 3 ||
+		countRows(f, `SELECT count(*) FROM audit_log WHERE action='tunnel.connect'`) != 2 {
+		t.Fatal("connect retries changed the generation, duplicated audit entries, or resent a job")
 	}
 }
 
@@ -282,6 +362,29 @@ func TestTunnelSelfReturnSingleUseBoundLineage(t *testing.T) {
 	next, err := agent.PollTunnel(t.Context(), id, lease)
 	if err != nil || next.Dispatch == nil || next.Dispatch.JobID != eligible {
 		t.Fatalf("spent root blocked the next job: %v", err)
+	}
+}
+
+func TestTunnelSelfReturnHonorsInstallationDenials(t *testing.T) {
+	f, id, enroll := setupTunnel(t, testutil.Options{Config: func(c *config.Config) {
+		c.SelfReturnOrigins = []*url.URL{c.IngestBaseURL}
+		c.SelfReturnPeers = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+		c.Outbound.DenyCIDRs = c.SelfReturnPeers
+	}})
+	source, ingress := f.endpoint(nil)
+	target, _ := f.endpoint(map[string]any{"name": "Denied return"})
+	b := tunnelBinding(f, id, "Return capture", "return", source, f.env.BaseURL+config.SelfReturnPath+target)
+	_, event := send(t, ingress, "{}", nil)
+	job := tunnelStart(f.c, id, b, "denied-return", event).Want(201).Str("id")
+	agent := client.New(f.env.BaseURL, "")
+	lease, err := agent.ConnectTunnel(t.Context(), id, enroll, []api.TunnelConsent{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll, err := agent.PollTunnel(t.Context(), id, lease)
+	if err != nil || poll.Dispatch != nil || countRows(f, `SELECT count(*) FROM deliveries WHERE id=$1 AND status='cancelled'`, job) != 1 ||
+		countRows(f, `SELECT count(*) FROM self_return_envelopes`) != 0 || countRows(f, `SELECT count(*) FROM events WHERE endpoint_id=$1`, target) != 0 {
+		t.Fatalf("installation-denied peer obtained return authority: %v", err)
 	}
 }
 

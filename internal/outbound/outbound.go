@@ -22,6 +22,7 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/redact"
 	"github.com/apet97/wrongendpoint/internal/rules"
+	"github.com/apet97/wrongendpoint/pkg/api"
 )
 
 type Policy struct {
@@ -38,6 +39,7 @@ type Policy struct {
 	SelfReturnHost     func(host, scheme string) bool
 	SelfReturnPeers    []netip.Prefix
 	requireReturnPeers bool
+	exactURL           string
 }
 
 const HeaderSelfReturn = "X-Wrongendpoint-Return-Envelope"
@@ -200,6 +202,9 @@ func (p *Policy) checkPort(port int) error {
 }
 
 func (p *Policy) CheckURL(raw string) (*url.URL, error) {
+	if p.exactURL != "" && raw != p.exactURL {
+		return nil, &BlockedError{Reason: "the URL is outside the approved resource"}
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, &BlockedError{Reason: "the URL cannot be parsed"}
@@ -623,25 +628,72 @@ func AgentReturnTarget(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// AgentReturnPolicy combines the locally consented resource, the operator's
-// grant-specific CIDRs and the standard dial and TLS checks.
-func AgentReturnPolicy(raw string, peers []string) (Policy, error) {
+// ReturnGrant checks the installation policy before disclosing a capture to
+// the agent. The agent repeats address restrictions where DNS is resolved.
+func (p *Policy) ReturnGrant(raw string) (*api.TunnelReturnPolicy, error) {
+	u, err := p.CheckURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	peers := p.SelfReturnPeers
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && len(peers) == 0 {
+		ip = ip.Unmap()
+		peers = []netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}
+	}
+	grant := &api.TunnelReturnPolicy{Mode: p.Mode, AllowPorts: p.AllowPorts, RequireHTTPS: p.RequireHTTPS}
+	for _, prefix := range peers {
+		grant.Peers = append(grant.Peers, prefix.String())
+	}
+	for _, prefix := range p.AllowCIDRs {
+		grant.AllowCIDRs = append(grant.AllowCIDRs, prefix.String())
+	}
+	for _, prefix := range p.DenyCIDRs {
+		grant.DenyCIDRs = append(grant.DenyCIDRs, prefix.String())
+	}
+	_, err = AgentReturnPolicy(raw, grant)
+	return grant, err
+}
+
+// AgentReturnPolicy intersects the enrolled peer set with the installation's
+// address policy and constrains the transport to the exact reviewed resource.
+func AgentReturnPolicy(raw string, grant *api.TunnelReturnPolicy) (Policy, error) {
 	u, err := AgentReturnTarget(raw)
 	if err != nil {
 		return Policy{}, err
 	}
-	if len(peers) == 0 || len(peers) > 128 {
+	if grant == nil || len(grant.Peers) == 0 || len(grant.Peers) > 128 {
 		return Policy{}, &BlockedError{Reason: "missing or oversized return peer policy"}
 	}
-	p := Policy{Origin: raw, RequireHTTPS: u.Scheme == "https", requireReturnPeers: true, DenyCIDRs: metadataPrefixes}
-	for _, text := range peers {
+	switch grant.Mode {
+	case "strict", "trusted", "local", "local-private":
+	default:
+		return Policy{}, &BlockedError{Reason: "invalid installation outbound mode"}
+	}
+	p := Policy{exactURL: raw, Mode: grant.Mode, AllowPorts: grant.AllowPorts,
+		RequireHTTPS: grant.RequireHTTPS || u.Scheme == "https", requireReturnPeers: true,
+		DenyCIDRs: append([]netip.Prefix(nil), metadataPrefixes...)}
+	for _, text := range grant.Peers {
 		prefix, err := netip.ParsePrefix(text)
 		if err != nil || prefix.Bits() == 0 {
 			return Policy{}, &BlockedError{Reason: "invalid return peer policy"}
 		}
 		p.SelfReturnPeers = append(p.SelfReturnPeers, prefix.Masked())
 	}
-	p.AllowCIDRs = p.SelfReturnPeers
+	for _, list := range []struct {
+		values []string
+		target *[]netip.Prefix
+	}{{grant.AllowCIDRs, &p.AllowCIDRs}, {grant.DenyCIDRs, &p.DenyCIDRs}} {
+		for _, text := range list.values {
+			prefix, err := netip.ParsePrefix(text)
+			if err != nil {
+				return Policy{}, &BlockedError{Reason: "invalid installation outbound CIDR"}
+			}
+			*list.target = append(*list.target, prefix.Masked())
+		}
+	}
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !contains(p.SelfReturnPeers, ip.Unmap()) {
+		return Policy{}, &BlockedError{Reason: "the return address is outside the local enrollment"}
+	}
 	p.SelfReturnEndpoint = func(candidate string) string {
 		if candidate == raw {
 			return strings.TrimPrefix(u.Path, config.SelfReturnPath)

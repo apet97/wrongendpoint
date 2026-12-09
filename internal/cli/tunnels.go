@@ -61,11 +61,11 @@ func (a *app) listenTunnel(ctx context.Context, id, manifest string, takeover bo
 		manifestBindings = append(manifestBindings, b)
 	}
 	var lease api.TunnelLease
-	var expected int64
+	connect := client.NewTunnelConnect(manifestBindings, 0, takeover)
 	for ctx.Err() == nil {
 		if lease.Token == "" {
 			var err error
-			lease, err = c.OpenTunnel(ctx, id, credential, manifestBindings, expected, takeover && expected == 0)
+			lease, err = c.ConnectTunnelRequest(ctx, id, credential, connect)
 			if err != nil {
 				var apiErr *client.Error
 				if errors.As(err, &apiErr) && apiErr.Status < 500 && apiErr.Status != 429 && apiErr.Code != "transmission_active" {
@@ -89,7 +89,7 @@ func (a *app) listenTunnel(ctx context.Context, id, manifest string, takeover bo
 				if apiErr.Code != "tunnel_lease_expired" {
 					return &exitError{ExitAuth, "named tunnel session was replaced or revoked"}
 				}
-				expected, lease = lease.Generation, api.TunnelLease{}
+				connect, lease = client.NewTunnelConnect(manifestBindings, lease.Generation, false), api.TunnelLease{}
 			}
 			if !waitTunnel(ctx) {
 				break
@@ -177,7 +177,7 @@ func dispatchTunnel(ctx context.Context, d api.TunnelDispatch, generation int64,
 	}
 	policy, err := outbound.AgentServicePolicy(consent.LocalURL)
 	if consent.Action == "return" && len(d.ReturnEnvelope) == 52 {
-		policy, err = outbound.AgentReturnPolicy(consent.LocalURL, d.ReturnPeers)
+		policy, err = outbound.AgentReturnPolicy(consent.LocalURL, d.ReturnPolicy)
 	} else if d.ReturnEnvelope != "" {
 		return r
 	}

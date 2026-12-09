@@ -5431,10 +5431,15 @@ components:
           format: int64
           minimum: 1
           type: integer
+        nonce:
+          description: Secret random identity of this logical connection. Reuse it with the same input to recover a lost response.
+          pattern: ^we_connect_[a-z2-7]{52}$
+          type: string
         takeover:
           description: Explicitly replace a live agent session.
           type: boolean
       required:
+        - nonce
         - bindings
       type: object
     TunnelConsent:
@@ -5509,12 +5514,8 @@ components:
           type: string
         return_envelope:
           type: string
-        return_peers:
-          items:
-            type: string
-          type:
-            - array
-            - "null"
+        return_policy:
+          $ref: "#/components/schemas/TunnelReturnPolicy"
       required:
         - job_id
         - attempt_id
@@ -5596,6 +5597,50 @@ components:
         - generation
         - outcome
         - response_status
+      type: object
+    TunnelReturnPolicy:
+      additionalProperties: false
+      properties:
+        allow_cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        allow_ports:
+          items:
+            format: int64
+            type: integer
+          type:
+            - array
+            - "null"
+        deny_cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        mode:
+          enum:
+            - strict
+            - trusted
+            - local
+            - local-private
+          type: string
+        peers:
+          items:
+            type: string
+          maxItems: 128
+          minItems: 1
+          type:
+            - array
+            - "null"
+        require_https:
+          type: boolean
+      required:
+        - mode
+        - require_https
+        - peers
       type: object
     UpdateMeRequest:
       additionalProperties: false

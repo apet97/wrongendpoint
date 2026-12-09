@@ -5400,6 +5400,8 @@ export interface components {
             bindings: components["schemas"]["TunnelConsent"][] | null;
             /** Format: int64 */
             expected_generation?: number;
+            /** @description Secret random identity of this logical connection. Reuse it with the same input to recover a lost response. */
+            nonce: string;
             /** @description Explicitly replace a live agent session. */
             takeover?: boolean;
         };
@@ -5426,7 +5428,7 @@ export interface components {
             headers?: components["schemas"]["Header"][] | null;
             job_id: string;
             return_envelope?: string;
-            return_peers?: string[] | null;
+            return_policy?: components["schemas"]["TunnelReturnPolicy"];
         };
         TunnelJob: {
             attempt_id?: string;
@@ -5457,6 +5459,15 @@ export interface components {
             outcome: "succeeded" | "failed" | "ambiguous" | "denied";
             /** Format: int64 */
             response_status: number;
+        };
+        TunnelReturnPolicy: {
+            allow_cidrs?: string[] | null;
+            allow_ports?: number[] | null;
+            deny_cidrs?: string[] | null;
+            /** @enum {string} */
+            mode: "strict" | "trusted" | "local" | "local-private";
+            peers: string[] | null;
+            require_https: boolean;
         };
         UpdateMeRequest: {
             current_password?: string;

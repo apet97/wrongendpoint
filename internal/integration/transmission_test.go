@@ -4,15 +4,77 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/db"
+	"github.com/apet97/wrongendpoint/internal/delivery"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
+
+func TestDirectedPreparationBackpressure(t *testing.T) {
+	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role, c.DBMaxConns = "api", 5 }})
+	ep, ingress := f.endpoint(nil)
+	sink := newSink(t)
+	dest := f.destination("queued receiver", sink.URL, map[string]any{"max_concurrency": 6})
+	f.route(ep, []string{dest}, nil)
+	for range 6 {
+		send(t, ingress, "{}", nil)
+	}
+	observer, err := db.Connect(t.Context(), f.env.DBURL, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	count := func(sql string) int {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		var n int
+		if err := observer.QueryRow(ctx, sql, f.c.Workspace).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	gate, err := f.env.App.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(t.Context()) //nolint:errcheck
+	if _, err := gate.Exec(t.Context(), `INSERT INTO workspace_transmission_budget(workspace_id,minute,transmissions)
+		VALUES($1,date_trunc('minute',clock_timestamp()),1)`, f.c.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	worker := delivery.NewEngine(delivery.Config{WorkerID: "preparation-fixture", Concurrency: 6, PollInterval: 50 * time.Millisecond},
+		f.env.App.Store, f.env.App.Outbound, slog.Default())
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	})
+	testutil.Eventually(t, 5*time.Second, "claims waiting for database preparation", func() bool {
+		return count(`SELECT count(*) FROM delivery_attempts WHERE workspace_id=$1 AND status='running'`) >= 2
+	})
+	if pending := count(`SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND status='pending' AND attempt_count=0`); pending != 4 {
+		t.Fatalf("worker started leases for jobs queued behind database preparation: %d remain unclaimed", pending)
+	}
+	if err := gate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.waitDeliveries("", "succeeded", 6, 10*time.Second)
+	if sink.Count() != 6 || countRows(f, `SELECT count(*) FROM deliveries WHERE workspace_id=$1 AND attempt_count=1`, f.c.Workspace) != 6 {
+		t.Fatal("queued jobs did not all transmit on their first attempt")
+	}
+}
 
 func TestTransmissionRootWaitLeavesWorkspaceBudgetAvailable(t *testing.T) {
 	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) { c.Role = "api" }})
