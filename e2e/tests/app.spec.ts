@@ -23,6 +23,13 @@ function authenticatorCode(base32: string) {
 
 const events = (page: Page) => page.getByRole('list', { name: 'Events' }).getByRole('listitem');
 
+async function archiveFixtureDestination(page: Page, headers: Record<string, string>, id: string) {
+  // Keep the observed failure history and stop queued retries before the next test.
+  const archived = await page.request.patch(`/api/v1/destinations/${id}`, { headers, data: { archived: true } });
+  expect(archived.status()).toBe(200);
+  expect(await archived.json()).toMatchObject({ archived_at: expect.any(String), health: { pending: 0 } });
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test.describe('first run', () => {
@@ -762,6 +769,7 @@ test.describe('signed in', () => {
     await dialog.getByLabel('Circuit failure threshold').fill('0');
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByLabel('Destination detail').getByText('disabled', { exact: true })).toBeVisible();
+    await archiveFixtureDestination(page, headers, id);
   });
 
   test('administrator manages an alert and sees its firing history', async ({ page, request }) => {
@@ -792,6 +800,7 @@ test.describe('signed in', () => {
     await dialog.getByRole('button',{name:'Delete rule'}).click();
     await expect(page.getByRole('button',{name:'Edit Notify operations'})).toHaveCount(0);
     await expect(page.getByText(/destination_failing · observed .* · sent/)).toBeVisible();
+    await archiveFixtureDestination(page, headers, subject.id);
   });
 
   test('editing a destination URL to a new origin asks for credentials again', async ({ page }) => {
@@ -1064,7 +1073,15 @@ test.describe('signed in', () => {
     await expect(page.getByText('You are offline')).toHaveCount(0);
     await page.goto('/app/events/01900000-0000-7000-8000-000000000000');
     await expect(page.getByRole('alert')).toContainText('was not found');
-    await page.goto('/app/deliveries?status=cancelled');
+    const who = await (await page.request.get('/api/v1/auth/me')).json();
+    const unused = await page.request.post('/api/v1/destinations', {
+      headers: { 'X-WrongEndpoint-Workspace': who.workspaces[0].id },
+      data: { name: 'Unused delivery receiver', url: `${state.mockUrl}/ok` },
+    });
+    expect(unused.status()).toBe(201);
+    const { id } = await unused.json();
+    await page.goto(`/app/deliveries?status=cancelled&destination_id=${id}`);
+    await expect(page.getByLabel('Filter by destination')).toHaveValue(id);
     await expect(page.getByRole('heading', { name: 'No deliveries' })).toBeVisible();
     await page.goto('/nope');
     await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();

@@ -12,7 +12,13 @@ test('saved ramp and steady performance profiles execute their pinned receiver w
     : await api.post('/api/v1/auth/login', { data: account });
   expect(login.status()).toBe(200);
   const { workspaces } = await login.json();
-  const headers = { 'X-Wrongendpoint-Workspace': workspaces[0].id };
+  // Other browser journeys create async deliveries in the default workspace.
+  // Run the measured workload with its own workspace claim and send budgets.
+  const workspaceName = 'Performance rehearsal';
+  const created = await api.post('/api/v1/workspaces', { data: { name: workspaceName } });
+  expect(created.status()).toBe(201);
+  const { id: workspaceID } = await created.json();
+  const headers = { 'X-Wrongendpoint-Workspace': workspaceID };
   const target = `http://127.0.0.1:${port}/performance/test`;
   const saved = await api.post('/api/v1/destinations', { headers, data: { name: 'Performance canary receiver', url: target, timeout_ms: 800, max_concurrency: 6 } });
   expect(saved.status()).toBe(201);
@@ -23,6 +29,9 @@ test('saved ramp and steady performance profiles execute their pinned receiver w
   expect((await verified.json()).method).toBe('challenge');
 
   await page.goto('/app/inbox');
+  await page.getByRole('button', { name: workspaces[0].name, exact: true }).click();
+  await page.getByRole('menuitem', { name: `${workspaceName} owner`, exact: true }).click();
+  await expect(page.getByRole('button', { name: workspaceName, exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Performance', exact: true }).click();
   await page.getByRole('button', { name: 'Manage load grant' }).click();
   const dialog = page.getByRole('dialog');
