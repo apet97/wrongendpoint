@@ -46,6 +46,11 @@ type RuntimeFence struct {
 	memo     continuityMemo
 }
 
+// fenceCacheWindow bounds how long an unchanged file observation is trusted
+// without re-reading and re-verifying the signed document. It covers in-place
+// rewrites that preserve inode, size, mode and mtime.
+const fenceCacheWindow = time.Second
+
 type verifiedAuthority struct {
 	file    os.FileInfo
 	expires time.Time
@@ -99,7 +104,7 @@ func (f *RuntimeFence) Check() error {
 		return ErrCutoverClosed
 	}
 	// The path resolves to the same unmodified document, which is still
-	// within the expiry it carried when authenticated.
+	// within the expiry it carried when authenticated and the cache window.
 	if seen := f.verified.Load(); seen != nil && time.Now().Before(seen.expires) {
 		if info, err := os.Stat(f.path); err == nil && sameRecord(info, seen.file) {
 			return nil
@@ -113,6 +118,9 @@ func (f *RuntimeFence) Check() error {
 	}
 	if f.closed.Load() {
 		return ErrCutoverClosed
+	}
+	if bound := time.Now().Add(fenceCacheWindow); bound.Before(expires) {
+		expires = bound
 	}
 	f.verified.Store(&verifiedAuthority{file: info, expires: expires})
 	return nil

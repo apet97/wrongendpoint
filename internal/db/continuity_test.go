@@ -151,6 +151,36 @@ func TestRuntimeFenceCachedVerification(t *testing.T) {
 			t.Fatalf("an in-place rewrite was accepted: %v", err)
 		}
 	})
+	t.Run("metadata-preserving rewrite", func(t *testing.T) {
+		if err := open(t, func(path string) {
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := doc
+			other.Timeline = "00000002"
+			payload, err := json.Marshal(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(map[string][]byte{"payload": payload, "signature": ed25519.Sign(private, payload)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if int64(len(raw)) != before.Size() {
+				t.Fatalf("rewrite size %d differs from %d", len(raw), before.Size())
+			}
+			if err := os.WriteFile(path, raw, before.Mode()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(fenceCacheWindow + 100*time.Millisecond)
+		}); !errors.Is(err, ErrCutoverClosed) {
+			t.Fatalf("a rewrite preserving file metadata stayed cached: %v", err)
+		}
+	})
 	t.Run("withdrawal", func(t *testing.T) {
 		if err := open(t, func(path string) {
 			if err := os.Remove(path); err != nil {
