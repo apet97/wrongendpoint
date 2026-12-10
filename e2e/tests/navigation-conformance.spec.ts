@@ -19,7 +19,6 @@ interface Fixture {
   viewerEmail: string;
   api: APIRequestContext;
   baseURL: string;
-  configuration: boolean;
   memo: Map<string, Promise<any>>;
 }
 
@@ -44,7 +43,6 @@ interface Destination {
   // Creates real state and returns what must still be shown after reload.
   // Resolves to undefined only when the persisted action needs an unavailable fixture.
   persist?: (f: Fixture, page: Page) => Promise<((page: Page) => Locator) | undefined>;
-  stateless?: string;
 }
 
 const PASSWORD = 'navigation conformance password';
@@ -319,12 +317,25 @@ const destinations: Destination[] = [
     },
   },
   {
-    section: 'Manage', name: 'Configuration', link: 'Settings', tab: 'Configuration', path: '/app/settings/configuration', heading: 'Settings',
-    palette: 'Configuration', minRole: 'admin', list: '/environments', empty: text('Create an environment first'),
-    // The Configuration tab, page and API ship with the M10 branch (Settings.navigation.ts,
-    // ConfigurationSettings.tsx, internal/configuration), outside this branch's editable files.
-    // The test activates when the tab exists; m10-configuration.spec owns apply, reload and history.
-    stateless: 'Configuration plan and apply are owned by m10-configuration.spec, which covers apply, reload and history.',
+    section: 'Manage', name: 'Configuration', link: 'Configuration', path: '/app/configuration', heading: 'Configuration',
+    palette: 'Configuration', minRole: 'admin', list: '/audit-log', empty: text('No configuration reviews yet'),
+    missing: '/app/configuration/endpoint/' + MISSING, unavailable: text('This resource is unavailable.'),
+    privileged: [{ role: 'link', name: 'Download portable export' }],
+    // Inspect the exact portable bytes of a resource, approve that revision and
+    // keep the audited decision across reload.
+    persist: async (f, page) => {
+      const source = await endpoint(f);
+      await page.goto('/app/configuration/endpoint/' + source.id);
+      await page.getByRole('button', { name: 'Inspect portable bytes' }).click();
+      await expect(page.getByText('Fingerprint')).toBeVisible();
+      // The ingest URL carries the endpoint's capture token, which never becomes portable.
+      expect(source.url).toBeTruthy();
+      await expect(page.locator('body')).not.toContainText(source.url);
+      await page.getByRole('button', { name: 'Approve for export' }).click();
+      const approved = (page: Page) => page.getByRole('list', { name: 'Review history' }).getByRole('listitem').filter({ hasText: 'Approved for export' });
+      await expect(approved(page)).toBeVisible();
+      return approved;
+    },
   },
   {
     section: 'Manage', name: 'Administration', link: 'Settings', path: '/app/settings/workspace', heading: 'Settings', palette: 'Workspace settings',
@@ -399,7 +410,7 @@ async function paletteTo(page: Page, label: string) {
 
 test.describe('navigation conformance', () => {
 
-  test.beforeAll(async ({ playwright, browser, baseURL }) => {
+  test.beforeAll(async ({ playwright, baseURL }) => {
     const api = await playwright.request.newContext({ baseURL });
     const account = { email: 'owner@example.com', password: 'correct horse battery staple' };
     const instance = await (await api.get('/api/v1/instance')).json();
@@ -417,25 +428,13 @@ test.describe('navigation conformance', () => {
     try {
       const registered = await viewerApi.post('/api/v1/auth/register', { data: { email, name: 'Conformance viewer', password: PASSWORD, invitation_token: (await invitation.json()).token } });
       expect(registered.status()).toBe(200);
-      fixture = { workspace, api, baseURL: baseURL!, owner: await api.storageState(), viewer: await viewerApi.storageState(), viewerEmail: email, configuration: false, memo: new Map() };
+      fixture = { workspace, api, baseURL: baseURL!, owner: await api.storageState(), viewer: await viewerApi.storageState(), viewerEmail: email, memo: new Map() };
     } finally {
       await viewerApi.dispose();
-    }
-    // The Configuration settings tab ships with Config as Code. Detect it in
-    // the embedded UI instead of assuming the build includes it.
-    const { context, page } = await open(browser, fixture, fixture.owner);
-    try {
-      await page.goto('/app/settings/workspace');
-      await expect(page.getByRole('tablist', { name: 'Settings sections' })).toBeVisible();
-      fixture.configuration = await page.getByRole('tab', { name: 'Configuration', exact: true }).count() === 1;
-    } finally {
-      await context.close();
     }
   });
 
   test.afterAll(async () => { await fixture?.api.dispose(); });
-
-  const built = (d: Destination) => d.name !== 'Configuration' || fixture.configuration;
 
   test('the sidebar groups every destination in its product section', async ({ browser }) => {
     const { context, page, errors } = await open(browser, fixture, fixture.owner);
@@ -448,7 +447,7 @@ test.describe('navigation conformance', () => {
       for (const d of destinations) await expect(sidebar(page, d), d.name).toHaveAttribute('href', d.tab || d.name === 'Administration' ? '/app/settings/workspace' : d.path);
       await page.goto('/app/settings/workspace');
       const tabs = page.getByRole('tablist', { name: 'Settings sections' });
-      for (const d of destinations.filter(d => d.tab && built(d))) await expect(tabs.getByRole('tab', { name: d.tab, exact: true })).toBeVisible();
+      for (const d of destinations.filter(d => d.tab)) await expect(tabs.getByRole('tab', { name: d.tab, exact: true })).toBeVisible();
       expect(unexpected(errors)).toEqual([]);
     } finally {
       await context.close();
@@ -459,7 +458,7 @@ test.describe('navigation conformance', () => {
     test(`${section} destinations show their empty state in a new workspace`, async ({ browser }) => {
       const { context, page, errors } = await open(browser, fixture, fixture.owner);
       try {
-        for (const d of destinations.filter(d => d.section === section && built(d))) {
+        for (const d of destinations.filter(d => d.section === section)) {
           await page.goto(d.name === 'Administration' ? '/app/settings/projects' : d.path);
           await expect(d.empty(page), d.name).toBeVisible();
         }
@@ -472,8 +471,6 @@ test.describe('navigation conformance', () => {
 
   for (const d of destinations) {
     test(`${d.section} › ${d.name}`, async ({ browser }) => {
-      test.skip(!built(d), 'Exception: the Configuration settings tab ships with M10 and is absent from this build; this test runs once it exists.');
-      if (d.stateless) test.info().annotations.push({ type: 'stateless', description: d.stateless });
 
       let shown: ((page: Page) => Locator) | undefined;
       let shownAt = '';
