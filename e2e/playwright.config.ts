@@ -32,6 +32,9 @@ export default defineConfig({
   timeout: 45_000,
   expect: { timeout: 10_000 },
   outputDir,
+  // One project named after the selected engine, so `--project=chromium` (the
+  // default WE_BROWSER) selects the same run as no project filter.
+  projects: [{ name: engine }],
   preserveOutput: 'never',
   quiet: true,
   reporter: [['./tests/status-reporter.ts']],

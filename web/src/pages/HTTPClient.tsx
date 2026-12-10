@@ -331,6 +331,7 @@ export default function HTTPClient() {
       <button className="btn primary" disabled={busy || !name.trim()}>Create collection</button>
     </form>}
     {collections.isPending ? <Loading /> : collections.isError ? <ErrorState error={collections.error} /> :
+      !collections.data?.length ? <Empty title="No collections yet">{atLeast(workspace, 'member') ? 'Create a collection to save requests you can run again.' : 'Saved request collections of this workspace appear here.'}</Empty> :
       <nav aria-label="HTTP collections" className="row wrap">{(collections.data ?? []).map(row =>
         <Link className="btn" aria-current={row.id === collection ? 'page' : undefined} key={row.id} to={`/app/http-client/${row.id}`}>{row.name}</Link>)}</nav>}
     {collection && (requests.isPending ? <Loading /> : requests.isError ? <ErrorState error={requests.error} /> : <>

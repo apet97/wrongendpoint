@@ -65,7 +65,7 @@ describe('product navigation', () => {
       Automate: ['Routes', 'Destinations', 'Mappings', 'Publishing', 'Gateway', 'Workflows', 'Schedules'],
       Verify: ['Tests', 'Replays', 'Contracts', 'Performance'],
       Operate: ['Monitoring', 'Incidents', 'Operations', 'Deliveries'],
-      Manage: ['Settings'],
+      Manage: ['Configuration', 'Settings'],
     };
     for (const section of sections) {
       expect(destinations.filter(d => d.section === section).map(d => d.label)).toEqual(expect.arrayContaining(expected[section]));

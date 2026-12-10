@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { atLeast, call, errorMessage, useGet, useInvalidate, WrongEndpointError, type components } from '../api';
 import { MappingPicker } from '../components/MappingPicker';
 import { Page } from '../components/Shell';
-import { Dialog, ErrorState, Field, Loading, Segment, confirm, toast, toastError } from '../components/ui';
+import { Dialog, Empty, ErrorState, Field, Loading, Segment, confirm, toast, toastError } from '../components/ui';
 import { Link, navigate, useParams } from '../router';
 import { useWorkspace } from '../session';
 
@@ -306,6 +306,9 @@ export default function Workflows() {
       </select></label>
     </div>
     {all.isError && <ErrorState error={all.error} />}
+    {!workflow && all.data && !all.data.items?.length && <Empty title="No workflows yet">
+      {atLeast(ws, 'admin') ? 'Create a workflow to run connector, delivery and approval steps in order.' : 'Workflows of this workspace appear here.'}
+    </Empty>}
     {workflow && (current.isPending ? <Loading /> : current.isError ? <ErrorState error={current.error} /> : selected && <>
       <section className="panel pad col gap-12">
         <div className="row gap-8" style={{ flexWrap: 'wrap' }}>
