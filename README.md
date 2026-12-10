@@ -65,6 +65,36 @@ Then:
 
 For TLS, a public hostname, backup and upgrade, see [docs/operations.md](docs/operations.md).
 
+### Install a release
+
+Each release has archives for five targets, a packed TypeScript SDK and an OCI image
+layout, with `release-manifest.json` and `SHA256SUMS`.
+
+| Platform | Archive | Image |
+|---|---|---|
+| Linux x86-64 | `wrongendpoint_VERSION_linux_amd64.tar.gz` | `linux/amd64` |
+| Linux ARM64 | `wrongendpoint_VERSION_linux_arm64.tar.gz` | `linux/arm64` |
+| macOS Intel | `wrongendpoint_VERSION_darwin_amd64.tar.gz` | |
+| macOS Apple silicon | `wrongendpoint_VERSION_darwin_arm64.tar.gz` | |
+| Windows x86-64 | `wrongendpoint_VERSION_windows_amd64.zip` | |
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+tar -xzf wrongendpoint_VERSION_linux_amd64.tar.gz
+cd wrongendpoint_VERSION_linux_amd64
+./wrongendpoint-server version
+./wrongendpoint --version
+```
+
+Each archive contains the server `wrongendpoint-server`, the CLI `wrongendpoint`, `LICENSE`,
+`NOTICE` and `THIRD_PARTY_NOTICES.md`. The default deployment is two containers, PostgreSQL
+and the server (above). For a native install, point `WE_DATABASE_URL` at PostgreSQL, run
+`wrongendpoint-server migrate`, then `wrongendpoint-server serve`. `WE_ROLE=api` and
+`WE_ROLE=worker` run the two roles as separate processes; see
+[docs/operations.md](docs/operations.md). Build a release yourself with
+`scripts/release.sh vX.Y.Z` and the toolchain pinned in `scripts/release-toolchain.env`. [Release verification](docs/verification.md#release-packaging-and-readiness-gate)
+describes the manifest and the readiness gate.
+
 ### Run from source
 
 ```sh
@@ -169,6 +199,8 @@ CI runs on every push: <https://github.com/apet97/wrongendpoint/actions>.
 | Fuzz targets, TLA+ model of the delivery state machine | `make fuzz`, `make tla` | Yes |
 | Windows build, unit tests and integration tests, container image build | | Yes |
 | Large event table and configurable failure-test duration | `Scale` workflow | By hand |
+| Release verifier: signed READY only, 36 offline cases | `sh scripts/verify-release-readiness.sh --self-test` | On version tags |
+| Reproducible release build, packed SDK consumer, native and image installs | `go test ./internal/integration -run 'TestPackedSDKConsumer\|TestNativeReleaseInstall'` | No (needs Docker buildx) |
 
 Measured results:
 
@@ -202,7 +234,8 @@ checks it, with the measured results and the known gaps.
 ## Status
 
 Version 0.1. The project has not been used in production. Read the "Known gaps" section
-of [docs/verification.md](docs/verification.md) before you depend on it.
+of [docs/verification.md](docs/verification.md) before you depend on it. Enterprise identity
+(WebAuthn, SCIM and service accounts) is deferred.
 
 ## License
 
