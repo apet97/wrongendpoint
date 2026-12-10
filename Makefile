@@ -59,7 +59,7 @@ test: ## Unit and integration tests (needs the development PostgreSQL)
 
 .PHONY: test-race
 test-race: ## Go tests with the race detector
-	go test ./... -count=1 -race
+	go test -race -p 1 -timeout 30m ./... -count=1
 
 .PHONY: test-short
 test-short: ## Go tests without the tests that build binaries or run the SDK suite

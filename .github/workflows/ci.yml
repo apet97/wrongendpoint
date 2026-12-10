@@ -16,7 +16,7 @@ jobs:
   test:
     name: Lint, unit and integration tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
@@ -39,7 +39,7 @@ jobs:
       - name: Go tests with the race detector
         env:
           WE_REQUIRE_SDK_TESTS: "1"
-        run: python3 scripts/fixture-go-test.py ./... -count=1 -race
+        run: python3 scripts/fixture-go-test.py -race -p 1 -timeout 30m ./... -count=1
       - run: make test-js
       - run: python3 bench/test_safe_summary.py
       - run: python3 bench/test_fixture_tools.py

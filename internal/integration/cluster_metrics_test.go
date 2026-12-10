@@ -342,7 +342,9 @@ func TestCorrelationAccessWorkflowEffectsAndIncidents(t *testing.T) {
 	}
 
 	_, failedDestination := verifiedPublishingDestination(t, f.fixture, "Monitor correlation receiver", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		// The correlation appears after a terminal outcome. Use a response
+		// that needs no delivery retries to produce the incident.
+		w.WriteHeader(http.StatusBadRequest)
 	})
 	monitor := createSynthetic(t, f.fixture, "Correlation outage", []string{failedDestination}, "once", time.Now().Add(-time.Second), 0)
 	testutil.Eventually(t, 10*time.Second, "monitor creates an incident correlated with the scheduled workflow", func() bool {
