@@ -1,11 +1,28 @@
 name: Release
 
+# A version tag reaches publication only through the release readiness gate:
+# scripts/verify-release-readiness.sh must accept a READY decision signed by the pinned
+# qualification identity for the peeled tag commit, the exact version and the digests of
+# every rebuilt archive, SDK/provider package and OCI index/platform manifest.
+#
+# Trust roots come from outside the candidate: WE_RELEASE_ALLOWED_SIGNERS is a repository
+# (or organization) variable holding the OpenSSH allowed_signers line of
+# release-qualification@wrongendpoint. The signed decision is read from
+# decisions/<tag>/decision.json(.sig) on the release-readiness branch.
+#
+# Publication is a no-op sentinel: no job holds write permissions, credentials, registry
+# logins, uploads, pushes or deployments. There is no ordinary-CI fallback.
+
 on:
   push:
     tags: ['v*']
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -20,6 +37,8 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
@@ -35,17 +54,28 @@ jobs:
       - run: python3 scripts/fixture-go-test.py ./... -count=1
       - run: make test-js
 
-  release:
-    needs: verify
+  gate:
+    name: Release readiness gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      packages: write
+    timeout-minutes: 45
+    outputs:
+      revision: ${{ steps.peel.outputs.revision }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Peel the tag
+        id: peel
+        run: |
+          revision=$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")
+          if [ "$revision" != "$GITHUB_SHA" ]; then
+            echo "tag ${GITHUB_REF_NAME} peels to $revision, workflow runs $GITHUB_SHA" >&2
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Verifier self-test (offline, test trust)
+        run: sh scripts/verify-release-readiness.sh --self-test
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
@@ -55,36 +85,131 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: make web
-      - run: scripts/release.sh "${GITHUB_REF_NAME}"
-      - name: Release kind and image tags
-        id: kind
-        run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          tags="$image:$GITHUB_REF_NAME"
-          case "$GITHUB_REF_NAME" in
-            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
-            *) tags="$tags,$image:latest"; echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
-          esac
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
-      - name: Create the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ steps.kind.outputs.prerelease }}
-        run: |
-          flag=""
-          if [ "$PRERELEASE" = true ]; then flag="--prerelease"; fi
-          gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes --verify-tag ${flag:+"$flag"}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+      - name: Rebuild the release from the tag
+        env:
+          WE_RELEASE_DIST: ${{ runner.temp }}/release
+        run: sh scripts/release.sh "$GITHUB_REF_NAME"
+      - name: Fetch the readiness decision and the external trust root
+        env:
+          ALLOWED_SIGNERS: ${{ vars.WE_RELEASE_ALLOWED_SIGNERS }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          if [ -z "$ALLOWED_SIGNERS" ]; then
+            echo "WE_RELEASE_ALLOWED_SIGNERS is not configured: release denied" >&2
+            exit 1
+          fi
+          printf '%s\n' "$ALLOWED_SIGNERS" > "$RUNNER_TEMP/allowed_signers"
+          git fetch --no-tags --depth=1 origin "+refs/heads/release-readiness:refs/remotes/origin/release-readiness" || {
+            echo "release-readiness branch is missing: release denied" >&2
+            exit 1
+          }
+          for f in decision.json decision.json.sig; do
+            git show "refs/remotes/origin/release-readiness:decisions/${GITHUB_REF_NAME}/$f" > "$RUNNER_TEMP/evidence/$f" || {
+              echo "decisions/${GITHUB_REF_NAME}/$f is missing: release denied" >&2
+              exit 1
+            }
+          done
+      - name: Verify the readiness decision against the rebuilt artifacts
+        run: |
+          sh scripts/verify-release-readiness.sh \
+            --decision "$RUNNER_TEMP/evidence/decision.json" \
+            --revision "${{ steps.peel.outputs.revision }}" \
+            --version "$GITHUB_REF_NAME" \
+            --tag "$GITHUB_REF_NAME" \
+            --artifacts "$RUNNER_TEMP/release" \
+            --trust "$RUNNER_TEMP/allowed_signers" \
+            --verify-only
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+          name: verified-release
+          path: |
+            ${{ runner.temp }}/release
+            ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 7
+
+  native-install:
+    name: Native install ${{ matrix.target }}
+    needs: gate
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: linux/amd64, runner: ubuntu-24.04, archive: tar.gz }
+          - { target: linux/arm64, runner: ubuntu-24.04-arm, archive: tar.gz }
+          - { target: darwin/amd64, runner: macos-15-intel, archive: tar.gz }
+          - { target: darwin/arm64, runner: macos-15, archive: tar.gz }
+          - { target: windows/amd64, runner: windows-2025, archive: zip }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: VERSION=${{ github.ref_name }}
-          tags: ${{ steps.kind.outputs.tags }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-release
+          path: ${{ runner.temp }}/verified
+      - name: Re-verify the consumed objects
+        env:
+          ALLOWED_SIGNERS: ${{ vars.WE_RELEASE_ALLOWED_SIGNERS }}
+        run: |
+          v="$RUNNER_TEMP/verified"
+          printf '%s\n' "$ALLOWED_SIGNERS" > "$RUNNER_TEMP/allowed_signers"
+          sh scripts/verify-release-readiness.sh --decision "$v/evidence/decision.json" \
+            --revision "${{ needs.gate.outputs.revision }}" --version "$GITHUB_REF_NAME" \
+            --artifacts "$v/release" --trust "$RUNNER_TEMP/allowed_signers" --verify-only
+      - name: Install and invoke natively
+        env:
+          TARGET: ${{ matrix.target }}
+          KIND: ${{ matrix.archive }}
+        run: |
+          os="${TARGET%/*}" arch="${TARGET#*/}" ext=""
+          [ "$os" = windows ] && ext=".exe"
+          name="wrongendpoint_${GITHUB_REF_NAME}_${os}_${arch}"
+          install="$RUNNER_TEMP/install"
+          mkdir -p "$install"
+          if [ "$KIND" = zip ]; then
+            unzip -q "$RUNNER_TEMP/verified/release/$name.zip" -d "$install"
+          else
+            tar -xzf "$RUNNER_TEMP/verified/release/$name.tar.gz" -C "$install"
+          fi
+          test -f "$install/$name/THIRD_PARTY_NOTICES.md"
+          server_version=$("$install/$name/wrongendpoint-server$ext" version | tr -d '\r')
+          cli_version=$("$install/$name/wrongendpoint$ext" --version | tr -d '\r')
+          [ "$server_version" = "$GITHUB_REF_NAME" ] || { echo "server reports $server_version" >&2; exit 1; }
+          case "$cli_version" in *"$GITHUB_REF_NAME"*) ;; *) echo "CLI reports $cli_version" >&2; exit 1 ;; esac
+          "$install/$name/wrongendpoint-server$ext" help >/dev/null
+          echo "native execution: $TARGET server=$server_version cli=$cli_version"
+
+  publish:
+    name: Publication sentinel (no-op)
+    needs: [verify, gate, native-install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-release
+          path: ${{ runner.temp }}/verified
+      - name: Gate and reach the no-op publication sentinel
+        env:
+          ALLOWED_SIGNERS: ${{ vars.WE_RELEASE_ALLOWED_SIGNERS }}
+        run: |
+          v="$RUNNER_TEMP/verified"
+          printf '%s\n' "$ALLOWED_SIGNERS" > "$RUNNER_TEMP/allowed_signers"
+          sh scripts/verify-release-readiness.sh --decision "$v/evidence/decision.json" \
+            --revision "${{ needs.gate.outputs.revision }}" --version "$GITHUB_REF_NAME" \
+            --artifacts "$v/release" --trust "$RUNNER_TEMP/allowed_signers" --sentinel "$RUNNER_TEMP/sentinel.json"
+          grep -q '"trust":"production"' "$RUNNER_TEMP/sentinel.json"
+          cat "$RUNNER_TEMP/sentinel.json"
