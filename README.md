@@ -228,6 +228,7 @@ checks it, with the measured results and the known gaps.
 | [docs/mcp.md](docs/mcp.md) | MCP server and client configuration |
 | [docs/failure-testing.md](docs/failure-testing.md) | Guarantees under failure, fault injection, invariants |
 | [docs/verification.md](docs/verification.md) | Acceptance matrix and test results |
+| [TECH_DEBT.md](TECH_DEBT.md) | Deferred features and verification gates that have not run, with commands |
 | [spec/tla/README.md](spec/tla/README.md) | TLA+ model |
 | [bench/README.md](bench/README.md) | Benchmark method |
 
@@ -235,7 +236,8 @@ checks it, with the measured results and the known gaps.
 
 Version 0.1. The project has not been used in production. Read the "Known gaps" section
 of [docs/verification.md](docs/verification.md) before you depend on it. Enterprise identity
-(WebAuthn, SCIM and service accounts) is deferred.
+(WebAuthn, SCIM and service accounts) is deferred. [TECH_DEBT.md](TECH_DEBT.md) lists every
+deferred item and qualification gate that has not passed.
 
 ## License
 
