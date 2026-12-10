@@ -189,9 +189,11 @@ test.describe('signed in', () => {
     await page.getByRole('button', { name: 'Create schedule' }).click();
     const schedule = page.getByRole('row', { name: /Daily check/ });
     await expect(schedule).toContainText('revision 2');
+    const paused = schedule.getByRole('cell', { name: 'Paused', exact: true });
     await schedule.getByRole('button', { name: 'Pause' }).click();
+    await expect(paused).toBeVisible();
     await page.reload();
-    await expect(schedule).toContainText('Paused');
+    await expect(paused).toBeVisible();
 
     await page.getByRole('link', { name: 'Gateway', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Gateway' })).toBeVisible();
