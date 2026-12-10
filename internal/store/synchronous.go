@@ -88,7 +88,7 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 	var operation *api.ReceiverOperation
 	var returnEnvelope string
 	err := s.Atomic(ctx, func(ctx context.Context) error {
-		tx := s.DB(ctx)
+		tx := s.DB(ctx).(pgx.Tx)
 		var startGeneration string
 		if start.FiringID == "" {
 			gen, existing, err := s.BeginIdempotent(ctx, start.StartIdentity)
@@ -134,7 +134,7 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 			}
 			return ErrDestinationBinding
 		}
-		claims, err := s.claimForDestination(ctx, id, worker, 1, 10*time.Second, owner)
+		claims, err := s.claimForDestination(ctx, tx, id, worker, 1, 10*time.Second, owner)
 		if err != nil {
 			return err
 		}
@@ -142,7 +142,6 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 			return ErrDestinationCapacity
 		}
 		claimed = &claims[0]
-		var ok bool
 		if start.ProxyWire != nil && isProxyAction(action) {
 			var self *ReturnRequest
 			if claimed.Dest.VerificationMethod == "local_enrollment" {
@@ -152,16 +151,16 @@ func (s *Store) BeginDestinationTransmission(ctx context.Context, start Synchron
 				}
 				returnEnvelope = self.Envelope
 			}
-			ok, err = s.reserveDeliveryTransmission(ctx, claimed, worker, protected, self, target, method,
+			err = s.reserveTransmission(ctx, tx, claimed, worker, protected, self, target, method,
 				len(start.ProxyWire.Body)+start.ProxyWire.MaxResponseBytes)
 		} else {
-			ok, err = s.reserveDeliveryTransmission(ctx, claimed, worker, protected, nil, target, method, start.WireBytes)
+			err = s.reserveTransmission(ctx, tx, claimed, worker, protected, nil, target, method, start.WireBytes)
+		}
+		if errors.Is(err, errRejectedTransmission) {
+			return ErrDestinationBinding
 		}
 		if err != nil {
 			return err
-		}
-		if !ok {
-			return ErrDestinationBinding
 		}
 		if start.Reserve != nil {
 			if err := start.Reserve(ctx); err != nil {

@@ -56,16 +56,26 @@ type primaryContinuity struct {
 // catalog tuple identities so disabling and re-enabling triggers is observable.
 func PrimaryContinuity(ctx context.Context, q continuityQuery) (installation, witness string, err error) {
 	var c primaryContinuity
-	err = q.QueryRow(ctx, `SELECT p.cluster_id,p.timeline,d.oid::text,current_schema(),
+	// Reuse the trigger inventory and look up each handler once. The
+	// witness still records the individual trigger and relation identities.
+	err = q.QueryRow(ctx, `WITH protected AS MATERIALIZED (
+		SELECT t.tgrelid,t.tgname,t.oid,t.xmin,t.tgenabled,t.tgfoid,r.relname
+		FROM pg_trigger t JOIN pg_class r ON r.oid=t.tgrelid JOIN pg_namespace n ON n.oid=r.relnamespace
+		WHERE n.nspname=current_schema() AND t.tgname IN ('installation_continuity_write','installation_continuity_owner')
+	), handlers AS MATERIALIZED (
+		SELECT f.oid,f.xmin FROM (SELECT DISTINCT tgfoid FROM protected) t JOIN pg_proc f ON f.oid=t.tgfoid
+	), relations AS (
+		SELECT tgrelid AS oid,relname FROM protected WHERE tgname='installation_continuity_write'
+		UNION
+		SELECT r.oid,r.relname FROM pg_namespace n JOIN pg_class r ON r.relnamespace=n.oid
+		WHERE n.nspname=current_schema() AND r.relname IN ('installation_continuity','installation_audit')
+	)
+	SELECT p.cluster_id,p.timeline,d.oid::text,current_schema(),
 		pg_postmaster_start_time(),(SELECT string_agg(format('%s:%s:%s',r.relname,r.oid,pg_relation_filenode(r.oid)),',' ORDER BY r.relname)
-		FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=current_schema()
-		AND (r.relname IN ('installation_continuity','installation_audit') OR EXISTS (SELECT FROM pg_trigger t
-			WHERE t.tgrelid=r.oid AND t.tgname='installation_continuity_write'))),
+		FROM relations r),
 		g.marker::text||':'||g.xmin::text,
-		coalesce((SELECT string_agg(format('%s:%s:%s:%s:%s:%s',t.oid,t.xmin,t.tgenabled,f.oid,f.xmin,r.relname),',' ORDER BY t.oid)
-		FROM pg_trigger t JOIN pg_proc f ON f.oid=t.tgfoid JOIN pg_class r ON r.oid=t.tgrelid
-		JOIN pg_namespace n ON n.oid=r.relnamespace
-		WHERE n.nspname=current_schema() AND t.tgname IN ('installation_continuity_write','installation_continuity_owner')),'')
+		coalesce((SELECT string_agg(format('%s:%s:%s:%s:%s:%s',t.oid,t.xmin,t.tgenabled,f.oid,f.xmin,t.relname),',' ORDER BY t.oid)
+		FROM protected t JOIN handlers f ON f.oid=t.tgfoid),'')
 		||':'||(SELECT xmin::text FROM pg_proc WHERE oid='serving_write_authorized(execution_cutover)'::regprocedure)
 		FROM execution_primary() p CROSS JOIN pg_database d CROSS JOIN installation_continuity g
 		WHERE d.datname=current_database() AND NOT pg_is_in_recovery()`).

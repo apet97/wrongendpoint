@@ -22,6 +22,11 @@ import (
 
 func killAutomationChild(t *testing.T, testName, barrier string, env ...string) {
 	t.Helper()
+	killAutomationChildWhenReady(t, testName, barrier, "", nil, env...)
+}
+
+func killAutomationChildWhenReady(t *testing.T, testName, barrier, ready string, start func(), env ...string) {
+	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +49,12 @@ func killAutomationChild(t *testing.T, testName, barrier string, env ...string) 
 		}
 	}()
 	scanner := bufio.NewScanner(pipe)
+	if start != nil {
+		if !scanner.Scan() || scanner.Text() != ready {
+			t.Fatal("subprocess did not become ready")
+		}
+		start()
+	}
 	if !scanner.Scan() || scanner.Text() != barrier {
 		t.Fatal("subprocess did not reach the committed boundary")
 	}

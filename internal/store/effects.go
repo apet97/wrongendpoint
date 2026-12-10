@@ -86,7 +86,7 @@ func (s *Store) CreateProfileEffect(ctx context.Context, start StartIdentity, d 
 func (s *Store) ClaimProfileEffect(ctx context.Context, ws, actor, id string, d *api.Destination, profile string, revision int64, worker string) (*ClaimedDelivery, error) {
 	var claimed *ClaimedDelivery
 	err := s.Atomic(ctx, func(ctx context.Context) error {
-		tx := s.DB(ctx)
+		tx := s.DB(ctx).(pgx.Tx)
 		var allowed bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM deliveries d,execution_cutover c
 			WHERE workspace_id=$1 AND effect_actor=$2 AND id=$3 AND destination_id=$4 AND effect_profile_id=$5
@@ -99,7 +99,7 @@ func (s *Store) ClaimProfileEffect(ctx context.Context, ws, actor, id string, d 
 		if !allowed {
 			return ErrNotFound
 		}
-		claims, err := s.claimForDestination(ctx, d.ID, worker, 1, 10*time.Second, id)
+		claims, err := s.claimForDestination(ctx, tx, d.ID, worker, 1, 10*time.Second, id)
 		if err == nil && len(claims) == 1 {
 			claimed = &claims[0]
 		}

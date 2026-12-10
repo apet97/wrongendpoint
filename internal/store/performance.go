@@ -24,7 +24,10 @@ func (*PerformancePaced) Error() string { return "the performance grant is pacin
 
 const PerformanceDispatchWindow = 500 * time.Millisecond
 const performanceStageTolerance = 50 * time.Millisecond
-const performancePrepareLead = 100 * time.Millisecond
+
+// Give the shared durable claim and reservation time to run before the due
+// date. Dispatch still uses the same due date, deadline and rate gate.
+const performancePrepareLead = 200 * time.Millisecond
 const PerformanceRetryBackoff = 150 * time.Millisecond
 
 type PerformanceOpportunity struct {
@@ -378,29 +381,46 @@ func (s *Store) performanceRunCurrent(ctx context.Context, w PerformanceWork) er
 	return s.checkExecution(ctx, db)
 }
 
+const lockPerformanceGrantSQL = "SELECT " + performanceGrantCols + ` FROM performance_grants
+	WHERE workspace_id=$1 AND destination_id=$2 FOR NO KEY UPDATE`
+
 func (s *Store) lockPerformanceGrant(ctx context.Context, ws, destination string) (*api.PerformanceGrant, error) {
-	return queryOne[api.PerformanceGrant](ctx, s.DB(ctx), "SELECT "+performanceGrantCols+` FROM performance_grants
-		WHERE workspace_id=$1 AND destination_id=$2 FOR NO KEY UPDATE`, ws, destination)
+	return queryOne[api.PerformanceGrant](ctx, s.DB(ctx), lockPerformanceGrantSQL, ws, destination)
 }
 
 func (s *Store) currentPerformanceGrant(ctx context.Context, w PerformanceWork) (*api.PerformanceGrant, error) {
 	p := w.Profile
-	g, err := s.lockPerformanceGrant(ctx, w.WorkspaceID, p.DestinationID)
-	if err != nil {
-		return nil, err
-	}
-	if !g.Enabled || g.Revision != p.GrantRevision || g.DestinationRevision != p.DestinationRevision || g.Method != p.Method || p.DestinationTimeoutMs <= 0 {
-		return nil, ErrDestinationBinding
-	}
-	var current bool
-	err = s.DB(ctx).QueryRow(ctx, `SELECT dispatch_version=$3 AND timeout_ms=$4 AND NOT paused AND archived_at IS NULL
+	var g *api.PerformanceGrant
+	// Pipeline the two reads in lock order. Separate statements keep the
+	// destination read fresh after any wait for the grant.
+	batch := &pgx.Batch{}
+	batch.Queue(lockPerformanceGrantSQL, w.WorkspaceID, p.DestinationID).Query(func(rows pgx.Rows) error {
+		var err error
+		g, err = pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByNameLax[api.PerformanceGrant])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err == nil && (!g.Enabled || g.Revision != p.GrantRevision || g.DestinationRevision != p.DestinationRevision ||
+			g.Method != p.Method || p.DestinationTimeoutMs <= 0) {
+			return ErrDestinationBinding
+		}
+		return err
+	})
+	batch.Queue(`SELECT dispatch_version=$3 AND timeout_ms=$4 AND NOT paused AND archived_at IS NULL
 		AND destination_proven(verified_at,verification_method,proof_revision,dispatch_version,operator_proof_expires_at)
 		FROM destinations WHERE workspace_id=$1 AND id=$2 FOR SHARE`,
-		w.WorkspaceID, p.DestinationID, p.DestinationRevision, p.DestinationTimeoutMs).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !current) {
-		return nil, ErrDestinationBinding
+		w.WorkspaceID, p.DestinationID, p.DestinationRevision, p.DestinationTimeoutMs).QueryRow(func(row pgx.Row) error {
+		var current bool
+		err := row.Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !current) {
+			return ErrDestinationBinding
+		}
+		return err
+	})
+	if err := s.DB(ctx).SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
 	}
-	return g, err
+	return g, nil
 }
 
 func (s *Store) ReservePerformanceSample(ctx context.Context, w PerformanceWork, attempt int, operation string) error {
@@ -412,55 +432,48 @@ func (s *Store) ReservePerformanceSample(ctx context.Context, w PerformanceWork,
 		return err
 	}
 	db := s.DB(ctx)
-	var cap int
-	err = db.QueryRow(ctx, `UPDATE performance_samples SET permits=permits+1,last_effect_id=$5
+	// The locked grant coordinates consecutive runs and replicas. Count
+	// timed-out sends until their leases expire. The permit update rolls
+	// back on either capacity or pacing refusal.
+	var atCapacity bool
+	var waitMicros int64
+	err = db.QueryRow(ctx, `WITH reserved AS (
+		UPDATE performance_samples SET permits=permits+1,last_effect_id=$5
 		WHERE workspace_id=$1 AND run_id=$2 AND ordinal=$3 AND permits=$4-1 AND outcome='claimed'
-		  AND claim_until>clock_timestamp()+interval '5 seconds'
-		  AND dispatch_by+CASE WHEN $4=2 THEN $6::interval ELSE interval '0' END>clock_timestamp()
-		RETURNING concurrency`, w.WorkspaceID, w.RunID, w.Ordinal, attempt, operation, PerformanceDispatchWindow.String()).Scan(&cap)
+			AND claim_until>clock_timestamp()+interval '5 seconds'
+			AND dispatch_by+CASE WHEN $4=2 THEN $6::interval ELSE interval '0' END>clock_timestamp()
+		RETURNING concurrency
+	)
+	SELECT (SELECT count(*) FROM deliveries d JOIN delivery_attempts a
+		ON (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id)
+		WHERE d.workspace_id=$1 AND d.destination_id=$7 AND d.synchronous_action='performance.run'
+			AND a.status IN ('running','lost') AND a.lease_expires_at>clock_timestamp())
+		>= least(reserved.concurrency,g.max_concurrency),
+		greatest(0,ceil(extract(epoch FROM (g.next_reservation_at-clock_timestamp()-`+performanceRateInterval+`))*1000000))::bigint
+	FROM reserved, performance_grants g WHERE g.workspace_id=$1 AND g.destination_id=$7`,
+		w.WorkspaceID, w.RunID, w.Ordinal, attempt, operation, PerformanceDispatchWindow.String(), g.DestinationID).
+		Scan(&atCapacity, &waitMicros)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrPerformanceStopped
 	}
 	if err != nil {
 		return err
 	}
-	// The locked grant coordinates consecutive runs as well as replicas.
-	// A timed-out send remains charged until its physical attempt lease ends.
-	var active int
-	err = db.QueryRow(ctx, `SELECT count(*) FROM deliveries d JOIN delivery_attempts a
-		ON (a.workspace_id,a.delivery_id)=(d.workspace_id,d.id)
-		WHERE d.workspace_id=$1 AND d.destination_id=$2 AND d.synchronous_action='performance.run'
-		  AND a.status IN ('running','lost') AND a.lease_expires_at>clock_timestamp()`, w.WorkspaceID, g.DestinationID).Scan(&active)
-	if err != nil {
-		return err
-	}
-	if active >= min(cap, g.MaxConcurrency) {
+	if atCapacity {
 		return ErrDestinationCapacity
 	}
-	// Check the locked clock before entering the shared claim path. The
-	// charge is still committed only alongside the physical reservation.
-	return s.performanceCooldown(ctx, w, "next_reservation_at")
+	if waitMicros > 0 {
+		return &PerformancePaced{Wait: time.Duration(waitMicros) * time.Microsecond}
+	}
+	return nil
 }
 
 // The grant clock represents the next regular slot. One extra slot can
 // absorb scheduler jitter without carrying an unbounded backlog.
 const performanceRateInterval = `((1000000+g.max_rate-1)/g.max_rate)*interval '1 microsecond'`
 
-func (s *Store) performanceCooldown(ctx context.Context, w PerformanceWork, column string) error {
-	var us int64
-	err := s.DB(ctx).QueryRow(ctx, `SELECT greatest(0, ceil(extract(epoch FROM (g.`+column+`-clock_timestamp()-`+performanceRateInterval+`))*1000000))::bigint
-		FROM performance_grants g WHERE workspace_id=$1 AND destination_id=$2`, w.WorkspaceID, w.Profile.DestinationID).Scan(&us)
-	if err != nil {
-		return err
-	}
-	if us > 0 {
-		return &PerformancePaced{Wait: time.Duration(us) * time.Microsecond}
-	}
-	return nil
-}
-
 func (s *Store) ChargePerformanceReservation(ctx context.Context, w PerformanceWork) error {
-	return s.chargePerformanceRate(ctx, w, false)
+	return s.chargePerformanceRate(ctx, w, "")
 }
 
 // Count only leases whose gate committed. Queued reservations already
@@ -487,12 +500,29 @@ const performanceStageAtCapacitySQL = `(
 // The locked binding permits a burst of two and replenishes one slot every
 // 1/max_rate seconds. Checking the same bound at dispatch also limits attempts
 // delayed after reservation.
-func (s *Store) chargePerformanceRate(ctx context.Context, w PerformanceWork, dispatch bool) error {
+func (s *Store) chargePerformanceRate(ctx context.Context, w PerformanceWork, operation string) error {
 	column, atCapacity := "next_reservation_at", "false"
-	if dispatch {
+	prepare, afterMark, waitUntilDue := "", "", "NULL"
+	args := []any{w.WorkspaceID, w.Profile.DestinationID, w.RunID, w.Ordinal, PerformanceDispatchWindow.String()}
+	if operation != "" {
 		column, atCapacity = "next_dispatch_at", performanceStageAtCapacitySQL
+		args = append(args, operation)
+		prepare = `eligible AS MATERIALIZED (
+			SELECT ordinal,due_at,clock_timestamp() AS at FROM performance_samples
+			WHERE (workspace_id,run_id,ordinal)=($1,$3,$4) AND last_effect_id=$6 AND permits=dispatches+1 AND outcome='claimed'
+			  AND claim_until>clock_timestamp()+interval '5 seconds'
+			  AND dispatch_by+CASE WHEN permits=2 THEN $5::interval ELSE interval '0' END>clock_timestamp()
+		), marked AS (
+			UPDATE performance_samples p SET dispatches=dispatches+1 FROM eligible e
+			WHERE (p.workspace_id,p.run_id,p.ordinal)=($1,$3,e.ordinal) AND p.outcome='claimed'
+			  AND p.permits=p.dispatches+1 AND e.due_at<=e.at RETURNING 1
+		), `
+		// Sample the pacing clock only after the mark has taken any row
+		// locks and run its triggers. A late or uncharged mark rolls back.
+		afterMark = " FROM marked"
+		waitUntilDue = "(SELECT ceil(extract(epoch FROM (due_at-at))*1000000)::bigint FROM eligible WHERE due_at>at)"
 	}
-	q := `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS at),
+	q := `WITH ` + prepare + `instant AS MATERIALIZED (SELECT clock_timestamp() AS at` + afterMark + `),
 		due AS MATERIALIZED (
 			SELECT instant.at, g.` + column + ` AS next, ` + performanceRateInterval + ` AS period,
 				` + atCapacity + ` AS at_capacity
@@ -507,12 +537,12 @@ func (s *Store) chargePerformanceRate(ctx context.Context, w PerformanceWork, di
 			FROM due WHERE g.workspace_id=$1 AND g.destination_id=$2
 			AND NOT due.at_capacity AND (due.next IS NULL OR due.next<=due.at+due.period) RETURNING 1
 		)
-		SELECT EXISTS(SELECT FROM charged),
+		SELECT EXISTS(SELECT FROM charged),coalesce(` + waitUntilDue + `,
 			(SELECT greatest(CASE WHEN at_capacity THEN 10000 ELSE 0 END,
-				ceil(extract(epoch FROM (next-at-period))*1000000))::bigint FROM due)`
+				ceil(extract(epoch FROM (next-at-period))*1000000))::bigint FROM due))`
 	var charged bool
 	var wait *int64
-	err := s.DB(ctx).QueryRow(ctx, q, w.WorkspaceID, w.Profile.DestinationID, w.RunID, w.Ordinal, PerformanceDispatchWindow.String()).Scan(&charged, &wait)
+	err := s.DB(ctx).QueryRow(ctx, q, args...).Scan(&charged, &wait)
 	if err != nil || charged {
 		return err
 	}
@@ -523,6 +553,9 @@ func (s *Store) chargePerformanceRate(ctx context.Context, w PerformanceWork, di
 }
 
 func (s *Store) MarkPerformanceDispatch(ctx context.Context, w PerformanceWork, operation string) error {
+	if operation == "" {
+		return ErrPerformanceStopped
+	}
 	return s.Atomic(ctx, func(ctx context.Context) error {
 		if err := s.performanceRunCurrent(ctx, w); err != nil {
 			return err
@@ -533,31 +566,7 @@ func (s *Store) MarkPerformanceDispatch(ctx context.Context, w PerformanceWork, 
 		if _, err := s.currentPerformanceGrant(ctx, w); err != nil {
 			return err
 		}
-		db := s.DB(ctx)
-		var marked bool
-		var wait *int64
-		err := db.QueryRow(ctx, `WITH eligible AS MATERIALIZED (
-				SELECT ordinal,due_at,clock_timestamp() AS at FROM performance_samples
-				WHERE workspace_id=$1 AND run_id=$2 AND ordinal=$3 AND last_effect_id=$4 AND permits=dispatches+1 AND outcome='claimed'
-				  AND claim_until>clock_timestamp()+interval '5 seconds'
-				  AND dispatch_by+CASE WHEN permits=2 THEN $5::interval ELSE interval '0' END>clock_timestamp()
-			), marked AS (
-				UPDATE performance_samples p SET dispatches=dispatches+1 FROM eligible e
-				WHERE (p.workspace_id,p.run_id,p.ordinal)=($1,$2,e.ordinal) AND p.outcome='claimed'
-				  AND p.permits=p.dispatches+1 AND e.due_at<=e.at RETURNING 1
-			)
-			SELECT EXISTS(SELECT FROM marked), (SELECT ceil(extract(epoch FROM (due_at-at))*1000000)::bigint FROM eligible)`,
-			w.WorkspaceID, w.RunID, w.Ordinal, operation, PerformanceDispatchWindow.String()).Scan(&marked, &wait)
-		if err != nil {
-			return err
-		}
-		if !marked {
-			if wait != nil && *wait > 0 {
-				return &PerformancePaced{Wait: time.Duration(*wait) * time.Microsecond}
-			}
-			return ErrPerformanceStopped
-		}
-		return s.chargePerformanceRate(ctx, w, true)
+		return s.chargePerformanceRate(ctx, w, operation)
 	})
 }
 
