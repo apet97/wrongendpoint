@@ -144,7 +144,7 @@ describe('pagination', () => {
   });
 });
 
-import { compileExample } from './compile.js';
+import { compileExample, compileTimeoutMs } from './compile.js';
 
 describe('contract binding', () => {
   it('rejects operations that are not in the OpenAPI document at compile time', () => {
@@ -160,5 +160,5 @@ describe('contract binding', () => {
       "we.endpoints.create({ name: 'x' });",
     ].join('\n'));
     expect(diagnostics.map(({ line, code }) => [line, code])).toEqual([[3, 2345], [4, 2345], [5, 2353], [6, 2353]]);
-  });
+  }, compileTimeoutMs);
 });

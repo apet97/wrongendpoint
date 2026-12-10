@@ -1,6 +1,9 @@
 import { resolve } from 'node:path';
 import ts from 'typescript';
 
+// A full TypeScript program check takes about 1.3 s on an idle machine; allow for a loaded CI host.
+export const compileTimeoutMs = 60_000;
+
 export function compileExample(source: string) {
   const filename = resolve('sdk-example.ts');
   const config = ts.readConfigFile('tsconfig.json', ts.sys.readFile);
