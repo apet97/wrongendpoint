@@ -5,19 +5,23 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/apet97/wrongendpoint/internal/ids"
 )
 
 // Every tool result is limited to maxResultBytes of JSON. Strings and arrays
 // shrink until the result fits; each clipped location is listed in
 // truncated_fields, and clipped strings end with an explicit marker.
 const (
-	maxResultBytes  = 48 << 10
+	maxResultBytes  = 64 << 10
 	minStringChars  = 256
 	minArrayItems   = 5
 	maxTruncNotes   = 20
@@ -38,15 +42,16 @@ func clip(s string, n int) string {
 }
 
 // untrusted marks a reply that carries captured or receiver-controlled content.
-// Fields names the reply locations; string values under the fenceKeys are wrapped
-// in a per-reply fence that the content cannot predict or close.
+// Fields names reply locations as dotted paths ("event", "preview.items"). Every
+// string leaf under each location is wrapped in a per-reply fence the content
+// cannot predict or close; only canonical IDs and RFC 3339 timestamps, which
+// cannot carry text, stay bare. Map keys under a location are neutralized.
 type untrusted struct {
 	Fields []string
 }
 
-var fenceKeys = map[string]bool{"body": true, "data": true, "query": true, "user_agent": true, "left": true, "right": true}
-
-var tagPattern = regexp.MustCompile(`(?i)untrusted-content`)
+// tagPattern matches fence lookalikes, including spacing, underscore and dash variants.
+var tagPattern = regexp.MustCompile(`(?i)untrusted[\s_\-\x{2010}-\x{2015}]*content`)
 
 func newFence() string {
 	b := make([]byte, 8)
@@ -56,11 +61,41 @@ func newFence() string {
 	return hex.EncodeToString(b)
 }
 
+func neutralize(s string) string { return tagPattern.ReplaceAllString(s, "untrusted\u2010content") }
+
 // fenceText neutralizes any fence-like text inside the content before wrapping it.
 func fenceText(nonce, s string) string {
-	s = tagPattern.ReplaceAllString(s, "untrusted‐content")
-	return fmt.Sprintf("<%s nonce=%q>\n%s\n</%s nonce=%q>", fenceTag, nonce, s, fenceTag, nonce)
+	return fmt.Sprintf("<%s nonce=%q>\n%s\n</%s nonce=%q>", fenceTag, nonce, neutralize(s), fenceTag, nonce)
 }
+
+// inert reports whether s is a strictly formatted value that cannot carry text:
+// empty, a canonical UUID, an RFC 3339 timestamp, a standard HTTP method or
+// protocol version, or an IP address with an optional port. The test is on the
+// value, never the key.
+func inert(s string) bool {
+	if s == "" || ids.Valid(s) || inertTokens[s] {
+		return true
+	}
+	if _, err := netip.ParseAddr(s); err == nil {
+		return true
+	}
+	if _, err := netip.ParseAddrPort(s); err == nil {
+		return true
+	}
+	if len(s) >= 20 && len(s) <= 35 {
+		_, err := time.Parse(time.RFC3339Nano, s)
+		return err == nil
+	}
+	return false
+}
+
+var inertTokens = map[string]bool{
+	"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "OPTIONS": true, "CONNECT": true, "TRACE": true,
+	"HTTP/1.0": true, "HTTP/1.1": true, "HTTP/2.0": true, "HTTP/2": true, "HTTP/3": true, "HTTP/3.0": true,
+}
+
+// indexPattern strips array indices so "items[3].body" matches the location "items".
+var indexPattern = regexp.MustCompile(`\[\d+\]`)
 
 // credentialKey matches names whose string values may carry a credential.
 // Server projections already omit credentials; this is a second barrier for
@@ -88,6 +123,7 @@ func withholdCredentials(v any) any {
 type limiter struct {
 	strCap, arrCap int
 	nonce          string
+	fields         map[string]bool
 	notes          []string
 }
 
@@ -97,12 +133,20 @@ func (l *limiter) note(s string) {
 	}
 }
 
-func (l *limiter) apply(v any, path string) any {
+// apply clips v and, when under is set (v lies inside an untrusted location),
+// fences every string leaf after clipping so the closing fence always survives.
+func (l *limiter) apply(v any, path string, under bool) any {
+	if !under && l.nonce != "" && l.fields[indexPattern.ReplaceAllString(path, "")] {
+		under = true
+	}
 	switch t := v.(type) {
 	case string:
 		if len(t) > l.strCap {
 			l.note(path)
-			return clip(t, l.strCap)
+			t = clip(t, l.strCap)
+		}
+		if under && !inert(t) {
+			return fenceText(l.nonce, t)
 		}
 		return t
 	case []any:
@@ -113,7 +157,7 @@ func (l *limiter) apply(v any, path string) any {
 		}
 		res := make([]any, len(out))
 		for i, x := range out {
-			res[i] = l.apply(x, fmt.Sprintf("%s[%d]", path, i))
+			res[i] = l.apply(x, fmt.Sprintf("%s[%d]", path, i), under)
 		}
 		return res
 	case map[string]any:
@@ -128,12 +172,11 @@ func (l *limiter) apply(v any, path string) any {
 			if path != "" {
 				p = path + "." + k
 			}
-			if s, ok := t[k].(string); ok && l.nonce != "" && fenceKeys[k] {
-				// Clip the content first so the closing fence always survives.
-				res[k] = fenceText(l.nonce, l.apply(s, p).(string))
-				continue
+			name := k
+			if under {
+				name = neutralize(k)
 			}
-			res[k] = l.apply(t[k], p)
+			res[name] = l.apply(t[k], p, under)
 		}
 		return res
 	}
@@ -141,12 +184,16 @@ func (l *limiter) apply(v any, path string) any {
 }
 
 // boundTree shrinks a decoded JSON object until it marshals within maxResultBytes.
-// A non-empty nonce fences string values under fenceKeys.
-func boundTree(tree map[string]any, nonce string) map[string]any {
-	l := limiter{strCap: maxBodyChars, arrCap: maxItems, nonce: nonce}
+// A non-empty nonce fences every string leaf under the untrusted fields.
+func boundTree(tree map[string]any, nonce string, fields []string) map[string]any {
+	set := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		set[f] = true
+	}
+	l := limiter{strCap: maxBodyChars, arrCap: maxItems, nonce: nonce, fields: set}
 	for {
 		l.notes = nil
-		out := l.apply(tree, "").(map[string]any)
+		out := l.apply(tree, "", false).(map[string]any)
 		if len(l.notes) > 0 {
 			out["truncated_fields"] = l.notes
 		}
@@ -177,7 +224,7 @@ func boundTree(tree map[string]any, nonce string) map[string]any {
 			omitted++
 			continue
 		}
-		if nonce != "" && fenceKeys[k] {
+		if nonce != "" && set[k] {
 			omitted++
 			continue
 		}
@@ -215,12 +262,12 @@ func reply(v any, o replyOpts) (*mcp.CallToolResult, any, error) {
 	if o.credentials {
 		withholdCredentials(tree)
 	}
-	nonce := ""
+	nonce, fields := "", []string(nil)
 	if o.untrusted != nil {
-		nonce = newFence()
-		tree["untrusted_content"] = map[string]any{"fields": o.untrusted.Fields, "fence": fenceTag + " nonce=" + nonce, "notice": untrustedNotice}
+		nonce, fields = newFence(), o.untrusted.Fields
+		tree["untrusted_content"] = map[string]any{"fields": fields, "fence": fenceTag + " nonce=" + nonce, "notice": untrustedNotice}
 	}
-	out := boundTree(tree, nonce)
+	out := boundTree(tree, nonce, fields)
 	text, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return nil, nil, err

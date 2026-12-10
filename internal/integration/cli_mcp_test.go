@@ -528,7 +528,8 @@ func TestMCPServer(t *testing.T) {
 	if strings.Contains(text, "do-not-leak-me") || strings.Contains(text, "4111111111111111") {
 		t.Fatal("get_event leaked a redacted value")
 	}
-	if out, _, _ := callTool(t, cs, "get_event", map[string]any{"event_id": eventID, "json_path": "customer.email"}); out["body_at_path"] != "a@example.com" {
+	// body_at_path is captured text, so it arrives fenced; the fenced value is exact.
+	if out, _, _ := callTool(t, cs, "get_event", map[string]any{"event_id": eventID, "json_path": "customer.email"}); !fenced.MatchString(fmt.Sprint(out["body_at_path"])) || unfence(t, out["body_at_path"]) != "a@example.com" {
 		t.Fatalf("get_event json_path: %v", out)
 	}
 	deliveries, _, _ := callTool(t, cs, "list_deliveries", map[string]any{"event_id": eventID})

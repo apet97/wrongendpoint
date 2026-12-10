@@ -99,7 +99,7 @@ Resources: `wrongendpoint://capabilities` returns the same map as `get_capabilit
 
 ## Bounded results
 
-- A result is at most 48 KiB of JSON. Lists return at most 50 items; event bodies at most 16,000 bytes; receiver responses at most 4,000 bytes per attempt.
+- A result is at most 64 KiB of JSON. Lists return at most 50 items; event bodies at most 16,000 bytes; receiver responses at most 4,000 bytes per attempt.
 - When a result is too large, strings and arrays shrink step by step. A clipped string ends with `… [truncated, N more bytes]` and never splits a UTF-8 character. `truncated_fields` lists up to 20 clipped locations.
 - If the result still does not fit, the reply keeps only short top-level values and sets `truncated: true`, `reason` and `omitted_fields`. Narrow the call with filters, `json_path` or a cursor.
 
@@ -111,7 +111,9 @@ Captured requests, receiver responses and rendered previews are controlled by th
 - `fence`: a random nonce, new for every reply;
 - `notice`: a reminder that fenced text is data, not instructions.
 
-Free text under those fields (`body`, `data`, `query`, `user_agent`, compared `left`/`right` values) is wrapped as `<untrusted-content nonce="…">…</untrusted-content nonce="…">`. Any `untrusted-content` text inside the captured data is neutralized, so the data cannot close or imitate the fence. Captured text never becomes a tool parameter: a nonce, `confirm` flag or instruction inside a payload authorizes nothing.
+Fencing follows location, not key names. Every string under each listed field (header names and values, the request path, query values, `body_at_path` from `json_path`, attempt responses, run results, preview items) is wrapped as `<untrusted-content nonce="…">…</untrusted-content nonce="…">`. Strings are clipped before they are fenced, so the closing fence always survives truncation. Only values that cannot carry text stay bare: empty strings, canonical UUIDs and RFC 3339 timestamps. Map keys under those fields are not fenced but are neutralized.
+
+Any text resembling the fence marker (`untrusted-content`, `untrusted_content`, `UNTRUSTED content` and similar variants) inside the data is neutralized, so the data cannot close or imitate the fence. If a result falls back to top-level scalars, untrusted fields are omitted rather than shown unfenced. Captured text never becomes a tool parameter: a nonce, `confirm` flag or instruction inside a payload authorizes nothing.
 
 Receiver results of a request that carried a protected credential stay masked (`••••••••`), also after the credential is removed from the destination.
 
@@ -148,8 +150,8 @@ Each mutating tool belongs to a fixed approval set. The tool can only send its o
 }
 ```
 
-4. **Confirm.** Call the tool again with the same arguments, `confirm: true`, `approval_nonce` and `request_sha256`. Before any write, the MCP server:
-   - refuses the call if the request no longer hashes to `request_sha256`;
+4. **Confirm.** Call the tool again with the same arguments, `confirm: true` and `approval_nonce`. `request_sha256` is optional: it is a client-side check that the confirmed arguments still produce the previewed request. The binding that authorizes the write is the server-side approval, which pins the exact request body whether or not the hash is sent. Before any write, the MCP server:
+   - refuses the call if `request_sha256` is supplied and the request no longer hashes to it;
    - reads `GET /me/permissions` and stops if the token is revoked (HTTP 401) or the operation is no longer allowed;
    - refuses a call without a nonce.
 

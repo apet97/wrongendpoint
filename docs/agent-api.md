@@ -36,6 +36,6 @@ The MCP server (`wrongendpoint mcp`) uses these REST operations with the same to
 | `POST /previews/COLLECTION` | Preview of `create_*`/`update_*` tools, counted by the preview meter |
 | `POST /agent-approvals` | Issued by a different administrator for the `approval_request` that the preview returned |
 
-MCP results are limited to 48 KiB, list `truncated_fields`, fence captured text with a per-reply nonce and withhold credential-like values from generic resource reads. A confirmed MCP write rechecks `GET /me/permissions` first, so a revoked token or narrowed grant sends nothing.
+MCP results are limited to 64 KiB, list `truncated_fields`, fence captured text with a per-reply nonce and withhold credential-like values from generic resource reads. A confirmed MCP write rechecks `GET /me/permissions` first, so a revoked token or narrowed grant sends nothing.
 
 See [CLI commands and exit codes](cli.md), [MCP tools and resources](mcp.md) and [TypeScript SDK examples](../sdk/typescript/README.md).

@@ -136,7 +136,7 @@ func New(c *client.Client, version string) *mcp.Server {
 			if err != nil {
 				return fail(err)
 			}
-			return untrustedResult(page, "items")
+			return untrustedResult(page, eventSummaryFields...)
 		})
 
 	type getEventIn struct {
@@ -178,7 +178,7 @@ func New(c *client.Client, version string) *mcp.Server {
 			default:
 				out["body"] = clip(ev.Body.Data, maxBodyChars)
 			}
-			return untrustedResult(out, "event", "headers", "query_params", "body", "body_at_path")
+			return untrustedResult(out, "event", "headers", "query_params", "schema_errors", "redacted_fields", "body", "body_at_path")
 		})
 
 	type compareIn struct {
@@ -198,7 +198,7 @@ func New(c *client.Client, version string) *mcp.Server {
 			for i := range cmp.Body {
 				cmp.Body[i].Left, cmp.Body[i].Right = clipAny(cmp.Body[i].Left), clipAny(cmp.Body[i].Right)
 			}
-			return untrustedResult(cmp, "headers", "query", "body")
+			return untrustedResult(cmp, "method", "path", "headers", "query", "body")
 		})
 
 	type sendIn struct {
@@ -278,7 +278,7 @@ func New(c *client.Client, version string) *mcp.Server {
 			if err != nil {
 				return fail(err)
 			}
-			return untrustedResult(page, "items")
+			return untrustedResult(page, "items.last_error")
 		})
 
 	type deliveryIn struct {
@@ -306,7 +306,7 @@ func New(c *client.Client, version string) *mcp.Server {
 					}
 				}
 			}
-			return untrustedResult(d, "attempts")
+			return untrustedResult(d, "attempts", "last_error")
 		})
 
 	addTool(s, &mcp.Tool{Name: "list_destinations", Title: "List destinations", Annotations: readOnly,

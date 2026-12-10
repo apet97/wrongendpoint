@@ -21,7 +21,10 @@ type collection struct {
 	Path      string // list path, also the prefix of the item path
 	Operation string // list operation ID used for permission discovery
 	Item      string // get operation ID when GET Path/{id} exists
-	// Untrusted marks collections whose items hold captured or receiver-controlled content.
+	// Untrusted marks collections whose items hold captured, caller- or
+	// receiver-controlled strings: client results, proxy exchanges, test and
+	// performance results, replay notes and filters, monitor observation reasons,
+	// alert messages, incident entries and delivery errors.
 	Untrusted bool
 }
 
@@ -48,12 +51,12 @@ var collections = map[string]collection{
 	"test-runs":               {Path: "/test-runs", Operation: "list-test-runs", Item: "get-test-run", Untrusted: true},
 	"contracts":               {Path: "/contracts", Operation: "list-customer-contracts", Item: "get-customer-contract"},
 	"performance/profiles":    {Path: "/performance/profiles", Operation: "list-performance-profiles", Item: "get-performance-profile"},
-	"performance/runs":        {Path: "/performance/runs", Item: "get-performance-run"},
-	"replays":                 {Path: "/replays", Operation: "list-replays", Item: "get-replay"},
-	"monitors":                {Path: "/monitors", Operation: "list-monitors"},
+	"performance/runs":        {Path: "/performance/runs", Item: "get-performance-run", Untrusted: true},
+	"replays":                 {Path: "/replays", Operation: "list-replays", Item: "get-replay", Untrusted: true},
+	"monitors":                {Path: "/monitors", Operation: "list-monitors", Untrusted: true},
 	"alert-rules":             {Path: "/alert-rules", Operation: "list-alert-rules", Item: "get-alert-rule"},
-	"alert-history":           {Path: "/alert-history", Operation: "list-alert-history"},
-	"incidents":               {Path: "/incidents", Operation: "list-incidents"},
+	"alert-history":           {Path: "/alert-history", Operation: "list-alert-history", Untrusted: true},
+	"incidents":               {Path: "/incidents", Operation: "list-incidents", Untrusted: true},
 	"deliveries":              {Path: "/deliveries", Operation: "list-deliveries", Item: "get-delivery", Untrusted: true},
 	"effects/held":            {Path: "/effects/held", Operation: "list-held-receiver-operations"},
 	"environments":            {Path: "/environments", Operation: "list-environments"},

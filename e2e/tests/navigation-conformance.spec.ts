@@ -1,5 +1,6 @@
 import type { APIRequestContext, Browser, BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 
 // Product navigation conformance: every product destination of the five
 // sections is reached from the sidebar, keyboard, narrow drawer and command
@@ -41,7 +42,8 @@ interface Destination {
   // Shown to the owner and withheld from a viewer.
   privileged?: Control[];
   // Creates real state and returns what must still be shown after reload.
-  persist?: (f: Fixture, page: Page) => Promise<(page: Page) => Locator>;
+  // Resolves to undefined only when the persisted action needs an unavailable fixture.
+  persist?: (f: Fixture, page: Page) => Promise<((page: Page) => Locator) | undefined>;
   stateless?: string;
 }
 
@@ -203,7 +205,20 @@ const destinations: Destination[] = [
     list: '/connectors', missing: '/app/connectors/' + MISSING, unavailable: text('This connector binding is unavailable.'),
     empty: text('No connector bindings'),
     privileged: [{ role: 'button', name: 'Enroll connector' }],
-    stateless: 'Enrollment needs signed evidence from the isolated connector receiver; app.spec covers enroll, invoke and reload when WE_E2E_CONNECTORS=1.',
+    // Enrollment only accepts an operator-signed binding; no unsigned path exists by design.
+    // The isolated connector receiver (WE_E2E_CONNECTORS=1) signs one for this workspace.
+    persist: async f => {
+      const descriptor = process.env.WE_E2E_CONNECTOR_DESCRIPTOR;
+      if (!descriptor) {
+        test.info().annotations.push({ type: 'exception', description: 'Connectors persistence needs operator-signed enrollment evidence, which only the isolated connector receiver issues; run with WE_E2E_CONNECTORS=1.' });
+        return undefined;
+      }
+      const receiver: string = JSON.parse(readFileSync(descriptor, 'utf8'));
+      const proof = await f.api.get(receiver + '/proof?workspace=' + f.workspace);
+      expect(proof.ok()).toBe(true);
+      const binding = await post(f, '/connectors', { evidence: await proof.text() });
+      return page => page.getByRole('list', { name: 'Connector bindings' }).getByRole('link', { name: binding.name, exact: true });
+    },
   },
   {
     section: 'Automate', name: 'Schedules', link: 'Schedules', path: '/app/schedules', heading: 'Schedules', palette: 'Schedules', list: '/schedules',
@@ -306,7 +321,10 @@ const destinations: Destination[] = [
   {
     section: 'Manage', name: 'Configuration', link: 'Settings', tab: 'Configuration', path: '/app/settings/configuration', heading: 'Settings',
     palette: 'Configuration', minRole: 'admin', list: '/environments', empty: text('Create an environment first'),
-    stateless: 'Plan and apply need the fixture sink; m10-configuration.spec covers apply, reload and history.',
+    // The Configuration tab, page and API ship with the M10 branch (Settings.navigation.ts,
+    // ConfigurationSettings.tsx, internal/configuration), outside this branch's editable files.
+    // The test activates when the tab exists; m10-configuration.spec owns apply, reload and history.
+    stateless: 'Configuration plan and apply are owned by m10-configuration.spec, which covers apply, reload and history.',
   },
   {
     section: 'Manage', name: 'Administration', link: 'Settings', path: '/app/settings/workspace', heading: 'Settings', palette: 'Workspace settings',
@@ -454,7 +472,7 @@ test.describe('navigation conformance', () => {
 
   for (const d of destinations) {
     test(`${d.section} › ${d.name}`, async ({ browser }) => {
-      test.skip(!built(d), 'The Configuration settings tab is not part of this build.');
+      test.skip(!built(d), 'Exception: the Configuration settings tab ships with M10 and is absent from this build; this test runs once it exists.');
       if (d.stateless) test.info().annotations.push({ type: 'stateless', description: d.stateless });
 
       let shown: ((page: Page) => Locator) | undefined;
@@ -488,9 +506,11 @@ test.describe('navigation conformance', () => {
         if (d.persist) {
           await page.goto(d.path);
           shown = await d.persist(fixture, page);
-          await page.reload();
-          await expect(shown(page)).toBeVisible();
-          shownAt = page.url();
+          if (shown) {
+            await page.reload();
+            await expect(shown(page)).toBeVisible();
+            shownAt = page.url();
+          }
           if (d.name === 'Secrets') await expect(page.locator('body')).not.toContainText('conformance-canary-token');
           expect(unexpected(errors), 'console errors').toEqual([]);
         }

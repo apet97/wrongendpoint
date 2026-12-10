@@ -270,11 +270,18 @@ func toolValue[T any](v T, err error) (*mcp.CallToolResult, any, error) {
 	return result(v)
 }
 
+// eventSummaryFields are the event list locations that hold captured text.
+// Server-assigned values in the same items (IDs, timestamps, statuses) are not listed.
+var eventSummaryFields = []string{"items.method", "items.path", "items.query", "items.content_type", "items.host", "items.proto", "items.user_agent", "items.remote_addr"}
+
+// eventContextFields are the EventContext locations that hold captured or receiver text.
+var eventContextFields = []string{"method", "path", "query", "headers", "body", "deliveries"}
+
 func untrustedValue[T any](v T, err error) (*mcp.CallToolResult, any, error) {
 	if err != nil {
 		return fail(err)
 	}
-	return untrustedResult(v, "path", "query", "headers", "body")
+	return untrustedResult(v, eventContextFields...)
 }
 
 func newTool(name, description string, annotations *mcp.ToolAnnotations) *mcp.Tool {
@@ -306,7 +313,7 @@ func addAgentTools(g *tools) {
 		if err != nil {
 			return fail(err)
 		}
-		return untrustedResult(page, "items")
+		return untrustedResult(page, eventSummaryFields...)
 	})
 	addTool(s, newTool("diagnose_delivery", "Classify a delivery failure with bounded evidence and suggested operations.", readOnly), func(ctx context.Context, _ *mcp.CallToolRequest, in deliveryIDArg) (*mcp.CallToolResult, any, error) {
 		if !ids.Valid(in.DeliveryID) {
@@ -347,7 +354,7 @@ func addAgentTools(g *tools) {
 				if e != nil {
 					return nil, e
 				}
-				v, opts.untrusted = ev, &untrusted{Fields: []string{"path", "query", "headers", "body"}}
+				v, opts.untrusted = ev, &untrusted{Fields: eventContextFields}
 			} else {
 				d, e := c.GetDelivery(ctx, id)
 				if e != nil {
