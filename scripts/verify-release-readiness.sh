@@ -38,8 +38,10 @@ usage() {
   exit 2
 }
 
+# One path format for every side of a comparison: resolved, case-normalised on Windows and
+# with forward slashes, so Git Bash and native Windows paths compare correctly.
 realpath_of() {
-  "$PY" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  "$PY" -I -c 'import os, sys; print(os.path.normcase(os.path.realpath(sys.argv[1])).replace(os.sep, "/"))' "$1"
 }
 
 inside() {
@@ -79,7 +81,8 @@ verify_main() {
     identity=$PROD_IDENTITY namespace=$PROD_NAMESPACE
     trust_real=$(realpath_of "$trust")
     artifacts_real=$(realpath_of "$artifacts")
-    if inside "$trust_real" "$ROOT" || inside "$trust_real" "$artifacts_real"; then
+    root_real=$(realpath_of "$ROOT")
+    if inside "$trust_real" "$root_real" || inside "$trust_real" "$artifacts_real"; then
       deny "trust root $trust is candidate-authored (inside the source tree or artifact directory)"
     fi
   else

@@ -313,8 +313,6 @@ def cmd_manifest(a):
             "archives": sorted(x["platform"] for x in artifacts if x["kind"] == "archive"),
             "providers": providers,
             "images": sorted(inputs["image"]["platforms"]),
-            "build_host": inputs["build_host"],
-            "build_mode": {t: ("native" if t == inputs["build_host"] else "cross") for t in TARGETS},
         },
         "provider": {"present": bool(providers)},
         "sdk": {"package": "@wrongendpoint/sdk", "version": a.version.lstrip("v"),
@@ -614,7 +612,7 @@ def cmd_fixture(a):
         image["layout"] = f"wrongendpoint_{version}_oci.tar"
         inputs = {"build_inputs": {"ldflags": LDFLAGS.format(version=version), "cgo_enabled": "0", "goflags": "-trimpath",
                                    "label": "synthetic self-test fixture"},
-                  "build_host": "linux/arm64", "image": image, "artifact_inputs": artifact_inputs}
+                  "image": image, "artifact_inputs": artifact_inputs}
         inputs_path = os.path.join(work, "inputs.json")
         write_bytes(inputs_path, pretty(inputs))
         dirty = "true" if a.defect == "dirty-source" else "false"

@@ -92,7 +92,7 @@ and the server (above). For a native install, point `WE_DATABASE_URL` at Postgre
 `wrongendpoint-server migrate`, then `wrongendpoint-server serve`. `WE_ROLE=api` and
 `WE_ROLE=worker` run the two roles as separate processes; see
 [docs/operations.md](docs/operations.md). Build a release yourself with
-`scripts/release.sh vX.Y.Z`. [Release verification](docs/verification.md#release-packaging-and-readiness-gate)
+`scripts/release.sh vX.Y.Z` and the toolchain pinned in `scripts/release-toolchain.env`. [Release verification](docs/verification.md#release-packaging-and-readiness-gate)
 describes the manifest and the readiness gate.
 
 ### Run from source

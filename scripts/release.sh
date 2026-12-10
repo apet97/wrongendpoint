@@ -13,6 +13,10 @@
 # comes from the commit time (SOURCE_DATE_EPOCH), so two builds of one commit with the same
 # toolchain produce identical digests. The images reuse the archived Linux binaries through
 # the Dockerfile's runtime stage. WE_RELEASE_BUILDER selects a docker buildx builder.
+#
+# The toolchain must match scripts/release-toolchain.env exactly. The output directory must
+# be ./dist or lie outside the checkout, and may contain only files from an earlier release
+# build; only those are removed.
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd -P)
@@ -25,13 +29,52 @@ fi
 PKG_VERSION="${VERSION#v}"
 TARGETS="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64"
 LDFLAGS="-s -w -X github.com/apet97/wrongendpoint/internal/config.Version=$VERSION"
-OUT="${WE_RELEASE_DIST:-dist}"
 TOOL="python3 -I $ROOT/scripts/release_tool.py"
 
+# ---- output directory: ./dist or a directory outside the checkout, holding only release files
+refuse_out() {
+  echo "release: refusing output directory $1: $2" >&2
+  exit 1
+}
+OUT="${WE_RELEASE_DIST:-dist}"
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd -P)
+[ "$OUT" != / ] || refuse_out "$OUT" "it is the file system root"
+case "$ROOT/" in "$OUT"/*) refuse_out "$OUT" "it is the checkout or one of its parents" ;; esac
+case "$OUT/" in "$ROOT"/*) [ "$OUT" = "$ROOT/dist" ] || refuse_out "$OUT" "only $ROOT/dist may be used inside the checkout" ;; esac
+is_release_file() {
+  case "$1" in
+    release-manifest.json | SHA256SUMS | wrongendpoint_v*.tar.gz | wrongendpoint_v*.zip | wrongendpoint_v*_oci.tar | \
+      wrongendpoint-sdk-*.tgz | terraform-provider-wrongendpoint_*.zip) return 0 ;;
+  esac
+  return 1
+}
+STALE=""
+for entry in "$OUT"/* "$OUT"/.[!.]* "$OUT"/..?*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  name=${entry##*/}
+  if [ -L "$entry" ] || [ ! -f "$entry" ] || ! is_release_file "$name"; then
+    refuse_out "$OUT" "$name is not a release artifact from an earlier build"
+  fi
+  STALE="$STALE $name"
+done
+
+# ---- pinned toolchain
+# shellcheck source=/dev/null
+. "$ROOT/scripts/release-toolchain.env"
 for tool in git go node pnpm npm python3 docker; do
   command -v "$tool" >/dev/null 2>&1 || { echo "release: $tool is required" >&2; exit 1; }
 done
 docker buildx version >/dev/null 2>&1 || { echo "release: docker buildx is required for the OCI layout" >&2; exit 1; }
+BUILDKIT=$(docker buildx inspect ${WE_RELEASE_BUILDER:+"$WE_RELEASE_BUILDER"} --bootstrap 2>/dev/null | sed -n 's/^BuildKit version: *//p' | head -n 1)
+for pin in "go:$(go env GOVERSION):$WE_RELEASE_GO" "node:$(node --version):v$WE_RELEASE_NODE" "npm:$(npm --version):$WE_RELEASE_NPM" \
+  "pnpm:$(pnpm --version):$WE_RELEASE_PNPM" "BuildKit:$BUILDKIT:$WE_RELEASE_BUILDKIT"; do
+  tool=${pin%%:*} rest=${pin#*:}
+  if [ "${rest%%:*}" != "${rest#*:}" ]; then
+    echo "release: $tool ${rest%%:*} differs from the pinned ${rest#*:} in scripts/release-toolchain.env" >&2
+    exit 1
+  fi
+done
 
 REVISION=$(git rev-parse HEAD)
 DIRTY=false
@@ -43,11 +86,11 @@ case "$RUNTIME_IMAGE" in *@sha256:*) ;; *) echo "release: Dockerfile RUNTIME_IMA
 
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/we-release.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT INT TERM
-mkdir -p "$OUT"
-OUT=$(cd "$OUT" && pwd -P)
-case "$OUT/" in "$ROOT"/internal/* | "$ROOT"/web/* | "$ROOT"/sdk/*) echo "release: unsafe output directory $OUT" >&2; exit 1 ;; esac
-find "$OUT" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+for name in $STALE; do
+  rm -f "$OUT/$name"
+done
 echo "release $VERSION from $REVISION (dirty=$DIRTY, SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH) into $OUT"
+echo "build host $(go env GOHOSTOS)/$(go env GOHOSTARCH) (recorded in this log only; the manifest is host-independent)"
 
 # ---- web bundle from an empty dist
 find internal/web/dist -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
@@ -142,15 +185,11 @@ IMAGE=$($TOOL oci-merge --epoch "$SOURCE_DATE_EPOCH" --ref "$VERSION" --out "$OU
 
 # ---- manifest and checksums
 WE_R_VERSION=$VERSION WE_R_PKG_VERSION=$PKG_VERSION WE_R_RUNTIME=$RUNTIME_IMAGE WE_R_LDFLAGS=$LDFLAGS
-WE_R_HOST="$(go env GOHOSTOS)/$(go env GOHOSTARCH)"
-WE_R_GO=$(go env GOVERSION)
-WE_R_NODE=$(node --version)
-WE_R_PNPM=$(pnpm --version)
-WE_R_NPM=$(npm --version)
-WE_R_BUILDX=$(docker buildx version | head -n 1)
+WE_R_GO=$WE_RELEASE_GO WE_R_NODE=$WE_RELEASE_NODE WE_R_PNPM=$WE_RELEASE_PNPM WE_R_NPM=$WE_RELEASE_NPM
+WE_R_BUILDKIT=$WE_RELEASE_BUILDKIT
 WE_R_WEB=$WEB_DIGEST WE_R_PROVIDER=$PROVIDER_SOURCE WE_R_SDK=$SDK_SOURCE
-export WE_R_VERSION WE_R_PKG_VERSION WE_R_RUNTIME WE_R_LDFLAGS WE_R_HOST WE_R_GO WE_R_NODE WE_R_PNPM WE_R_NPM \
-  WE_R_BUILDX WE_R_WEB WE_R_PROVIDER WE_R_SDK
+export WE_R_VERSION WE_R_PKG_VERSION WE_R_RUNTIME WE_R_LDFLAGS WE_R_GO WE_R_NODE WE_R_PNPM WE_R_NPM \
+  WE_R_BUILDKIT WE_R_WEB WE_R_PROVIDER WE_R_SDK
 python3 -I - "$STAGE/inputs.json" "$ARTIFACT_INPUTS" "$IMAGE" <<'EOF'
 import hashlib, json, os, sys
 path, rows, image = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
@@ -164,12 +203,11 @@ image.update(layout=f"wrongendpoint_{e['WE_R_VERSION']}_oci.tar", runtime_image=
 files = ["go.mod", "go.sum", "pnpm-lock.yaml", "Dockerfile", "api/openapi.yaml", "api/llms.txt",
          "sdk/typescript/src/generated/openapi.ts", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
 json.dump({
-    "build_host": e["WE_R_HOST"],
     "image": image,
     "artifact_inputs": artifact_inputs,
     "build_inputs": {
         "go": e["WE_R_GO"], "node": e["WE_R_NODE"], "pnpm": e["WE_R_PNPM"], "npm": e["WE_R_NPM"],
-        "buildx": e["WE_R_BUILDX"], "ldflags": e["WE_R_LDFLAGS"], "cgo_enabled": "0", "goflags": "-trimpath",
+        "buildkit": e["WE_R_BUILDKIT"], "ldflags": e["WE_R_LDFLAGS"], "cgo_enabled": "0", "goflags": "-trimpath",
         "web_dist": e["WE_R_WEB"], "provider_source": e["WE_R_PROVIDER"],
         "files": {n: hashlib.sha256(open(n, "rb").read()).hexdigest() for n in files},
     },

@@ -231,7 +231,13 @@ complete `Dockerfile`, with its Node.js and Go build stages, is built by CI on e
 It empties `internal/web/dist` and rebuilds the web application, regenerates
 `api/openapi.yaml`, `api/llms.txt` and the SDK types and fails if they differ from the
 committed copies. All timestamps come from the commit time, so two builds of one commit with
-the same toolchain have identical digests.
+the same toolchain have identical digests. The toolchain is pinned in
+`scripts/release-toolchain.env` (Go, Node.js, npm, pnpm, buildx and the BuildKit image by
+digest); the script refuses any other version with a named reason, and the manifest records
+the pins rather than host details. The output directory must be `./dist` or lie outside the
+checkout and may hold only files from an earlier release build; the script refuses the
+checkout, its parents, other directories in it and directories with other files, and
+removes only earlier release files.
 
 | Artifact | Content |
 |---|---|
@@ -253,11 +259,12 @@ and target matrix. Only an accepted decision reaches the publication sentinel, w
 publishes nothing. `--verify-only` stops before it.
 
 The tag workflow (`.github/workflows/release.yml`) peels the tag, runs the verifier
-self-test, rebuilds the release, and verifies it against
+self-test, installs the pinned Node.js, buildx and BuildKit, rebuilds the release, and verifies it against
 `decisions/TAG/decision.json` on the `release-readiness` branch with the
 `WE_RELEASE_ALLOWED_SIGNERS` repository variable. Native install jobs re-verify the
 downloaded objects on Linux amd64/arm64, macOS amd64/arm64 and Windows amd64 runners, then
-run the binaries. The publication job re-verifies and reaches the no-op sentinel. No job has
+run the binaries offline: versions, `wrongendpoint-server openapi` compared with
+`api/openapi.yaml`, and a known GitHub signature computed by `wrongendpoint sign`. The publication job re-verifies and reaches the no-op sentinel. No job has
 write permissions, registry credentials or upload steps. The real `READY` or `BLOCKED`
 decision is produced by the qualification step (T38), not by this repository.
 
@@ -265,11 +272,11 @@ decision is produced by the qualification step (T38), not by this repository.
 |---|---|---|
 | Verifier self-test, offline with a labelled test key | `sh scripts/verify-release-readiness.sh --self-test` | 36 cases. Exact `READY` reaches the sentinel. Missing, unsigned, `BLOCKED`, stale revision, wrong version, untrusted, edited, wrong-namespace and expired signatures, a trust root inside the tree or artifact directory, altered or missing archive, SDK, provider and OCI objects, an unlisted object, an altered manifest or `SHA256SUMS`, a rebuild with other digests, and signed releases with defects are denied |
 | Packed SDK in a clean consumer | `go test ./internal/integration -run TestPackedSDKConsumer` | The tarball installs into a project outside the workspace, type-checks with `strict`, and creates an endpoint, captures, lists and reads an event and receives a typed `404` from a live server |
-| Reproducible build, gate and install | `go test ./internal/integration -run TestNativeReleaseInstall` | Two builds of a clean committed snapshot have identical digests for all 9 files. The real verifier accepts the exact `READY` and denies 8 altered, missing, stale, `BLOCKED` and mismatched cases. Matrix below |
+| Reproducible build, gate and install | `go test ./internal/integration -run TestNativeReleaseInstall` | `release.sh` refuses `.`, `..`, `/`, `docs`, a directory with a foreign file and a symlinked `SHA256SUMS` without deleting anything, and refuses a `node` that differs from the pin. Two builds of a clean committed snapshot have identical digests for all 9 files. The real verifier accepts the exact `READY` and denies 8 altered, missing, stale, `BLOCKED` and mismatched cases. Matrix below |
 
 | Target | How it ran in `TestNativeReleaseInstall` |
 |---|---|
-| `darwin/arm64` | Native. Fresh schema migrated by the installed server; separate API and worker processes; API and worker health checks; initial setup; the installed CLI created an endpoint and listed its captured event; the embedded UI and a script asset were served |
+| `darwin/arm64` | Native. Version, offline `openapi` equal to `api/openapi.yaml` and `sign`. Fresh schema migrated by the installed server; separate API and worker processes; API and worker health checks; initial setup; the installed CLI created an endpoint and listed its captured event; the embedded UI and a script asset were served |
 | `darwin/amd64` | Emulated (Rosetta 2): server and CLI versions |
 | `linux/arm64` | Native in a Linux container on the Docker host: archive binaries; image with PostgreSQL, API and worker role containers (read-only, no capabilities), health checks, CLI and embedded UI |
 | `linux/amd64` | Emulated in a Linux container: the same checks as `linux/arm64` |
@@ -289,8 +296,9 @@ Read this section before you depend on the project.
 - **The release workflow.** It runs when a version tag is pushed. No tag was pushed, so
   the gate, the hosted native install jobs (including the only Windows execution) and the
   no-op publication sentinel have not run on GitHub. `scripts/release.sh`, the verifier and
-  both release tests were run locally. Reproducibility was checked on one host; a hosted
-  rebuild must reproduce the qualified digests with its own toolchain and BuildKit.
+  both release tests were run locally. Reproducibility was checked on one macOS arm64 host
+  with the pinned toolchain; a byte-identical rebuild on a hosted Linux runner with the same
+  pins has not been observed.
 - **Accessibility:** automated checks in three browser engines, and end-to-end tests for
   menus, focus return and live regions. A screen-reader test is explicitly out of scope and was not done. An
   automated test cannot replace it.

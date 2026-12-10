@@ -182,6 +182,7 @@ func TestNativeReleaseInstall(t *testing.T) {
 	if err := exec.CommandContext(t.Context(), "docker", "buildx", "version").Run(); err != nil {
 		t.Skip("docker buildx is not available")
 	}
+	t.Run("refuses unsafe output and unpinned toolchain", func(t *testing.T) { releaseRefusals(t, root) })
 	work := t.TempDir()
 	src := snapshotSource(t, root, filepath.Join(work, "src"))
 	run(t, src, nil, "pnpm", "install", "--frozen-lockfile", "--offline")
@@ -242,6 +243,50 @@ func TestNativeReleaseInstall(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// releaseRefusals checks that scripts/release.sh refuses, before building or deleting
+// anything, output directories that are not ./dist or a release-only directory outside the
+// checkout, and a toolchain that differs from scripts/release-toolchain.env.
+func releaseRefusals(t *testing.T, root string) {
+	foreign := t.TempDir()
+	writeFile(t, filepath.Join(foreign, "notes.txt"), "keep me")
+	linked := t.TempDir()
+	if err := os.Symlink(filepath.Join(foreign, "notes.txt"), filepath.Join(linked, "SHA256SUMS")); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(env []string, reason string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "sh", "scripts/release.sh", releaseTestVersion)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), reason) || strings.Contains(string(out), "building ") {
+			t.Fatalf("release.sh with %v: err=%v, want refusal %q\n%s", env, err, reason, out)
+		}
+	}
+	for dir, reason := range map[string]string{
+		".":     "it is the checkout or one of its parents",
+		"..":    "it is the checkout or one of its parents",
+		"/":     "it is the file system root",
+		"docs":  "only " + evalPath(t, root) + "/dist may be used inside the checkout",
+		foreign: "notes.txt is not a release artifact",
+		linked:  "SHA256SUMS is not a release artifact",
+	} {
+		refuse([]string{"WE_RELEASE_DIST=" + dir}, reason)
+	}
+	for _, path := range []string{filepath.Join(root, "go.mod"), filepath.Join(root, "docs", "verification.md"), filepath.Join(foreign, "notes.txt")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("a refused release removed %s", path)
+		}
+	}
+	fake := t.TempDir()
+	writeFile(t, filepath.Join(fake, "node"), "#!/bin/sh\necho v1.0.0\n")
+	if err := os.Chmod(filepath.Join(fake, "node"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refuse([]string{"WE_RELEASE_DIST=" + t.TempDir(), "PATH=" + fake + string(os.PathListSeparator) + os.Getenv("PATH")},
+		"node v1.0.0 differs from the pinned")
 }
 
 type releaseManifest struct {
@@ -433,7 +478,19 @@ func invokeArchive(t *testing.T, platform, dir string) string {
 		check(run(t, dir, nil, filepath.Join(dir, "wrongendpoint-server"), "version"),
 			run(t, dir, nil, filepath.Join(dir, "wrongendpoint"), "--version"))
 		run(t, dir, nil, filepath.Join(dir, "wrongendpoint-server"), "help")
-		return "native execution"
+		committed, err := os.ReadFile("../../api/openapi.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run(t, dir, nil, filepath.Join(dir, "wrongendpoint-server"), "openapi") != string(committed) {
+			t.Fatal("installed server prints a contract that differs from api/openapi.yaml")
+		}
+		signed := run(t, dir, nil, filepath.Join(dir, "wrongendpoint"), "sign", "--provider", "github", "--secret", "release-smoke",
+			"--data", `{"release":"smoke"}`, "-o", "json")
+		if !strings.Contains(signed, "sha256=13a74d71da0b7c4a98b7a3bef22567644c80e698e2317f08bb74d8f9e9a0d3ab") {
+			t.Fatalf("installed CLI computed an unexpected signature:\n%s", signed)
+		}
+		return "native execution (version, help, offline openapi and sign)"
 	case goos == "darwin" && runtime.GOOS == "darwin" && goarch == "amd64" && exec.Command("arch", "-x86_64", "/usr/bin/true").Run() == nil:
 		check(run(t, dir, nil, "arch", "-x86_64", filepath.Join(dir, "wrongendpoint-server"), "version"),
 			run(t, dir, nil, "arch", "-x86_64", filepath.Join(dir, "wrongendpoint"), "--version"))

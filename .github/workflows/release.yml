@@ -76,16 +76,29 @@ jobs:
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Verifier self-test (offline, test trust)
         run: sh scripts/verify-release-readiness.sh --self-test
+      # The exact toolchain the qualification build used; scripts/release.sh refuses others.
+      - name: Read the pinned release toolchain
+        id: pins
+        run: |
+          . scripts/release-toolchain.env
+          {
+            echo "node=$WE_RELEASE_NODE"
+            echo "buildx=$WE_RELEASE_BUILDX"
+            echo "buildkit_image=$WE_RELEASE_BUILDKIT_IMAGE"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22
+          node-version: ${{ steps.pins.outputs.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          version: ${{ steps.pins.outputs.buildx }}
+          driver-opts: image=${{ steps.pins.outputs.buildkit_image }}
       - name: Rebuild the release from the tag
         env:
           WE_RELEASE_DIST: ${{ runner.temp }}/release
@@ -184,7 +197,17 @@ jobs:
           [ "$server_version" = "$GITHUB_REF_NAME" ] || { echo "server reports $server_version" >&2; exit 1; }
           case "$cli_version" in *"$GITHUB_REF_NAME"*) ;; *) echo "CLI reports $cli_version" >&2; exit 1 ;; esac
           "$install/$name/wrongendpoint-server$ext" help >/dev/null
-          echo "native execution: $TARGET server=$server_version cli=$cli_version"
+          # Offline operation: the installed server prints the committed contract, and the
+          # installed CLI computes a known GitHub signature locally.
+          "$install/$name/wrongendpoint-server$ext" openapi | tr -d '\r' > "$RUNNER_TEMP/openapi.yaml"
+          tr -d '\r' < api/openapi.yaml | cmp - "$RUNNER_TEMP/openapi.yaml"
+          signature=$("$install/$name/wrongendpoint$ext" sign --provider github --secret release-smoke \
+            --data '{"release":"smoke"}' -o json | tr -d '\r')
+          case "$signature" in
+            *sha256=13a74d71da0b7c4a98b7a3bef22567644c80e698e2317f08bb74d8f9e9a0d3ab*) ;;
+            *) echo "CLI computed an unexpected signature: $signature" >&2; exit 1 ;;
+          esac
+          echo "native execution: $TARGET server=$server_version cli=$cli_version, openapi and sign checked"
 
   publish:
     name: Publication sentinel (no-op)
