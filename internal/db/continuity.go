@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,13 +56,23 @@ type primaryContinuity struct {
 // incarnations and database-assigned rewind evidence. Protection includes the
 // catalog tuple identities so disabling and re-enabling triggers is observable.
 func PrimaryContinuity(ctx context.Context, q continuityQuery) (installation, witness string, err error) {
-	var c primaryContinuity
+	c, err := readPrimaryContinuity(ctx, q)
+	if err != nil {
+		return "", "", err
+	}
+	return c.identity()
+}
+
+func readPrimaryContinuity(ctx context.Context, q continuityQuery) (c primaryContinuity, err error) {
 	// Reuse the trigger inventory and look up each handler once. The
 	// witness still records the individual trigger and relation identities.
+	// Each checkout runs this query, so resolve the protected relations by
+	// OID rather than hashing every relation in the database.
 	err = q.QueryRow(ctx, `WITH protected AS MATERIALIZED (
 		SELECT t.tgrelid,t.tgname,t.oid,t.xmin,t.tgenabled,t.tgfoid,r.relname
-		FROM pg_trigger t JOIN pg_class r ON r.oid=t.tgrelid JOIN pg_namespace n ON n.oid=r.relnamespace
-		WHERE n.nspname=current_schema() AND t.tgname IN ('installation_continuity_write','installation_continuity_owner')
+		FROM pg_trigger t CROSS JOIN LATERAL (SELECT r.relname FROM pg_class r WHERE r.oid=t.tgrelid
+			AND r.relnamespace=(SELECT oid FROM pg_namespace WHERE nspname=current_schema()) OFFSET 0) r
+		WHERE t.tgname IN ('installation_continuity_write','installation_continuity_owner')
 	), handlers AS MATERIALIZED (
 		SELECT f.oid,f.xmin FROM (SELECT DISTINCT tgfoid FROM protected) t JOIN pg_proc f ON f.oid=t.tgfoid
 	), relations AS (
@@ -80,10 +91,11 @@ func PrimaryContinuity(ctx context.Context, q continuityQuery) (installation, wi
 		FROM execution_primary() p CROSS JOIN pg_database d CROSS JOIN installation_continuity g
 		WHERE d.datname=current_database() AND NOT pg_is_in_recovery()`).
 		Scan(&c.Cluster, &c.Timeline, &c.Database, &c.Schema, &c.Started, &c.Relations, &c.State, &c.Protection)
-	if err != nil {
-		return "", "", err
-	}
 	c.Started = c.Started.UTC()
+	return c, err
+}
+
+func (c primaryContinuity) identity() (installation, witness string, err error) {
 	key := sha256.Sum256([]byte(c.Cluster + "\x00" + c.Database + "\x00" + c.Schema))
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -93,16 +105,71 @@ func PrimaryContinuity(ctx context.Context, q continuityQuery) (installation, wi
 	return hex.EncodeToString(key[:]), hex.EncodeToString(digest[:]), nil
 }
 
+// continuityMemo remembers the observation that matched the expected witness.
+// Every checkout reads the witness inputs; identical inputs produce the same
+// digest, so only a changed observation is encoded and hashed again.
+type continuityMemo struct {
+	matched atomic.Pointer[matchedContinuity]
+}
+
+type matchedContinuity struct {
+	observed primaryContinuity
+	witness  string
+}
+
+func (m *continuityMemo) witness(ctx context.Context, q continuityQuery, want string) (string, error) {
+	c, err := readPrimaryContinuity(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	if last := m.matched.Load(); last != nil && last.witness == want && last.observed == c {
+		return want, nil
+	}
+	_, got, err := c.identity()
+	if err == nil && got == want {
+		m.matched.Store(&matchedContinuity{observed: c, witness: want})
+	}
+	return got, err
+}
+
 // ContinuityLatch applies the locally registered witness to subsequent
 // checkouts from a surviving pool as well as to the next startup.
 type ContinuityLatch struct {
 	local  atomic.Pointer[localContinuity]
 	closed atomic.Bool
+	// fresh is the monotonic deadline until which the last matching
+	// observation of the record path is relied on. Zero requires a new one.
+	fresh   atomic.Int64
+	observe sync.Mutex
+	memo    continuityMemo
 }
 
 type localContinuity struct {
 	witness, path string
 	file          os.FileInfo
+	// stopped is shared by every latch on this record in the process.
+	stopped *atomic.Bool
+}
+
+// recordObservation bounds how long a process relies on its last look at the
+// shared record path. Checks guard every database, outbound and listener
+// socket read and write, so resolving the path each time dominated worker
+// CPU. Stops published in this process apply immediately through the shared
+// flag. Each checkout still verifies the database witness synchronously.
+const recordObservation = 5 * time.Millisecond
+
+var (
+	continuityEpoch = time.Now()
+	processStops    sync.Map // record path -> *atomic.Bool
+)
+
+func monotonicNow() int64 { return int64(time.Since(continuityEpoch)) }
+
+// sameRecord reports whether a later observation shows the verified file
+// unchanged.
+func sameRecord(info, verified os.FileInfo) bool {
+	return os.SameFile(info, verified) && info.ModTime().Equal(verified.ModTime()) &&
+		info.Size() == verified.Size() && info.Mode() == verified.Mode()
 }
 
 func (l *ContinuityLatch) Check() error {
@@ -112,14 +179,38 @@ func (l *ContinuityLatch) Check() error {
 	if l.closed.Load() {
 		return ErrCutoverClosed
 	}
-	if local := l.local.Load(); local != nil {
-		info, err := os.Lstat(local.path)
-		if err != nil || !os.SameFile(info, local.file) || !info.ModTime().Equal(local.file.ModTime()) ||
-			info.Size() != local.file.Size() || info.Mode() != local.file.Mode() {
-			l.closed.Store(true)
-			return ErrCutoverClosed
-		}
+	local := l.local.Load()
+	if local == nil {
+		return nil
 	}
+	if local.stopped.Load() {
+		l.closed.Store(true)
+		return ErrCutoverClosed
+	}
+	// Take the time before looking so the deadline never outlasts the
+	// observation it relies on.
+	now := monotonicNow()
+	if fresh := l.fresh.Load(); fresh != 0 && now < fresh {
+		return nil
+	}
+	// One caller observes the path; the others rely on its result.
+	l.observe.Lock()
+	defer l.observe.Unlock()
+	if l.closed.Load() || local.stopped.Load() {
+		l.closed.Store(true)
+		return ErrCutoverClosed
+	}
+	now = monotonicNow()
+	if fresh := l.fresh.Load(); fresh != 0 && now < fresh {
+		return nil
+	}
+	info, err := os.Lstat(local.path)
+	if err != nil || !sameRecord(info, local.file) {
+		l.closed.Store(true)
+		local.stopped.Store(true)
+		return ErrCutoverClosed
+	}
+	l.fresh.Store(now + int64(recordObservation))
 	return nil
 }
 
@@ -134,7 +225,7 @@ func (l *ContinuityLatch) Verify(ctx context.Context, q continuityQuery) error {
 	if local == nil {
 		return nil
 	}
-	_, got, err := PrimaryContinuity(ctx, q)
+	got, err := l.memo.witness(ctx, q, local.witness)
 	result := verifyPrimaryContinuity(&l.closed, local.witness, got, err)
 	if errors.Is(result, ErrCutoverClosed) {
 		return l.stop()
@@ -151,6 +242,7 @@ func (l *ContinuityLatch) stop() error {
 	if l != nil {
 		l.closed.Store(true)
 		if local := l.local.Load(); local != nil {
+			local.stopped.Store(true)
 			return errors.Join(ErrCutoverClosed, publishContinuityStop(local.path))
 		}
 	}
@@ -202,8 +294,9 @@ func (l *ContinuityLatch) Establish(ctx context.Context, q continuityQuery, dir 
 		return ErrCutoverClosed
 	}
 	path := filepath.Join(dir, id+".primary")
-	local := &localContinuity{witness: fingerprint, path: path}
-	if _, err := os.Lstat(path + ".closed"); !errors.Is(err, os.ErrNotExist) {
+	shared, _ := processStops.LoadOrStore(path, new(atomic.Bool))
+	local := &localContinuity{witness: fingerprint, path: path, stopped: shared.(*atomic.Bool)}
+	if _, err := os.Lstat(path + ".closed"); !errors.Is(err, os.ErrNotExist) || local.stopped.Load() {
 		return ErrCutoverClosed
 	}
 	defer func() {
@@ -212,6 +305,7 @@ func (l *ContinuityLatch) Establish(ctx context.Context, q continuityQuery, dir 
 				result = ErrCutoverClosed
 				return
 			}
+			l.fresh.Store(0)
 			l.local.Store(local)
 			result = l.Check()
 		}

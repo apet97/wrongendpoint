@@ -64,7 +64,8 @@ func (s *Server) configurationPlan(ctx context.Context, ws, env string, input Co
 		return outbound.OriginOf(u.String()), nil
 	}
 	var document configuration.Document
-	var sourceBinding string
+	var sourceBinding, sourceEnv string
+	var sourceVersion int64
 	switch {
 	case input.Document != "" && input.SourceEnvironmentID == "" && input.SourceVersion == 0:
 		if s.cfg.DataCredentials().ContainsOutputCredential(input.Document) {
@@ -85,21 +86,8 @@ func (s *Server) configurationPlan(ctx context.Context, ws, env string, input Co
 			return nil, s.mapStoreErr(err, "configuration version")
 		}
 		document = v.Definition
-		if err := checkConfigurationMocks(ctx, len(document.Mocks) > 0, write); err != nil {
-			return nil, err
-		}
-		if err := s.checkPortableDocument(document); err != nil {
-			return nil, err
-		}
 		if source != env {
-			current, err := s.store.PlanConfiguration(ctx, ws, source, document, write, origin)
-			if err != nil {
-				return nil, s.mapConfigurationErr(err)
-			}
-			if current.Version != v.Version || len(current.Changes) > 0 {
-				return nil, newError(409, "source_drift", "The selected source version no longer describes the source environment.")
-			}
-			sourceBinding = current.Digest
+			sourceEnv, sourceVersion = source, v.Version
 		}
 	default:
 		return nil, errInvalid("document", "Provide one document, a source environment and version, or a rollback version.")
@@ -109,6 +97,16 @@ func (s *Server) configurationPlan(ctx context.Context, ws, env string, input Co
 	}
 	if err := s.checkPortableDocument(document); err != nil {
 		return nil, err
+	}
+	if sourceEnv != "" {
+		current, err := s.store.PlanConfiguration(ctx, ws, sourceEnv, document, write, origin)
+		if err != nil {
+			return nil, s.mapConfigurationErr(err)
+		}
+		if current.Version != sourceVersion || len(current.Changes) > 0 {
+			return nil, newError(409, "source_drift", "The selected source version no longer describes the source environment.")
+		}
+		sourceBinding = current.Digest
 	}
 	p, err := s.store.PlanConfiguration(ctx, ws, env, document, write, origin)
 	if err != nil {

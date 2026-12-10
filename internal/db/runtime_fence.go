@@ -40,6 +40,15 @@ type RuntimeFence struct {
 	primary PrimaryAuthority
 	peer    netip.AddrPort
 	closed  atomic.Bool
+	// verified caches the identity and expiry of the last authenticated
+	// document so unchanged files are not re-read and re-verified per I/O.
+	verified atomic.Pointer[verifiedAuthority]
+	memo     continuityMemo
+}
+
+type verifiedAuthority struct {
+	file    os.FileInfo
+	expires time.Time
 }
 
 func NewRuntimeFence(path string, key ed25519.PublicKey, generation string) (*RuntimeFence, error) {
@@ -47,7 +56,7 @@ func NewRuntimeFence(path string, key ed25519.PublicKey, generation string) (*Ru
 		return nil, errors.New("primary authority requires an absolute path and independent Ed25519 key")
 	}
 	f := &RuntimeFence{path: path, key: key}
-	v, err := f.read()
+	v, _, err := f.read()
 	peer, peerErr := netip.ParseAddrPort(v.Peer)
 	id, idErr := uuid.Parse(v.Generation)
 	if err != nil || peerErr != nil || !peer.IsValid() || peer.Port() == 0 || v.Phase != "active" ||
@@ -59,24 +68,24 @@ func NewRuntimeFence(path string, key ed25519.PublicKey, generation string) (*Ru
 	return f, nil
 }
 
-func (f *RuntimeFence) read() (PrimaryAuthority, error) {
+func (f *RuntimeFence) read() (PrimaryAuthority, os.FileInfo, error) {
 	var v PrimaryAuthority
 	file, err := os.Open(f.path)
 	if err != nil {
-		return v, ErrCutoverClosed
+		return v, nil, ErrCutoverClosed
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
-		return v, ErrCutoverClosed
+		return v, nil, ErrCutoverClosed
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, (16<<10)+1))
 	if err != nil || VerifySignedDocument(raw, f.key, &v) != nil ||
 		!v.ExpiresAt.After(time.Now()) || v.ExpiresAt.After(time.Now().Add(15*time.Minute)) {
-		return v, ErrCutoverClosed
+		return v, nil, ErrCutoverClosed
 	}
 	v.PostmasterStarted = v.PostmasterStarted.UTC()
-	return v, nil
+	return v, info, nil
 }
 
 // Check permanently closes this process when the external fence is withdrawn,
@@ -89,7 +98,15 @@ func (f *RuntimeFence) Check() error {
 	if f.closed.Load() {
 		return ErrCutoverClosed
 	}
-	v, err := f.read()
+	// The path resolves to the same unmodified document, which is still
+	// within the expiry it carried when authenticated.
+	if seen := f.verified.Load(); seen != nil && time.Now().Before(seen.expires) {
+		if info, err := os.Stat(f.path); err == nil && sameRecord(info, seen.file) {
+			return nil
+		}
+	}
+	v, info, err := f.read()
+	expires := v.ExpiresAt
 	v.ExpiresAt = f.primary.ExpiresAt
 	if err != nil || v != f.primary {
 		f.closed.Store(true)
@@ -97,6 +114,7 @@ func (f *RuntimeFence) Check() error {
 	if f.closed.Load() {
 		return ErrCutoverClosed
 	}
+	f.verified.Store(&verifiedAuthority{file: info, expires: expires})
 	return nil
 }
 
@@ -148,6 +166,6 @@ func (f *RuntimeFence) VerifyContinuity(ctx context.Context, q continuityQuery) 
 	if err := f.Check(); err != nil {
 		return err
 	}
-	_, observed, err := PrimaryContinuity(ctx, q)
+	observed, err := f.memo.witness(ctx, q, f.primary.Continuity)
 	return verifyPrimaryContinuity(&f.closed, f.primary.Continuity, observed, err)
 }

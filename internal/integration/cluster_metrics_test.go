@@ -297,8 +297,16 @@ func TestCorrelationAccessWorkflowEffectsAndIncidents(t *testing.T) {
 	_, event := send(t, captureURL, `{"customer":"protected-correlation-canary"}`, nil)
 	f.waitDeliveries("&event_id="+event, "succeeded", 1, 10*time.Second)
 	replay := f.c.Post("/replays", map[string]any{"event_ids": []string{event}}).Want(201).Str("id")
-	for range 3 {
-		mustReceive(t, subscriber)
+	// The route delivery, the workflow publication and the replay arrive
+	// through separate chained pollers. Bound all three together rather
+	// than each one in turn.
+	settled := time.After(30 * time.Second)
+	for i := range 3 {
+		select {
+		case <-subscriber:
+		case <-settled:
+			t.Fatalf("subscriber received %d of 3 requests", i)
+		}
 	}
 	var run string
 	testutil.Eventually(t, 10*time.Second, "capture workflow settles", func() bool {

@@ -207,8 +207,13 @@ approved generation. PostgreSQL stores its verifier. Run restores and direct
 modifications to protected tables with runtime roles, ingress and egress
 fenced, using a separate operator credential. A role that observes a rewind
 or reconnects to a changed postmaster closes the shared record so other roles
-deny sends and close open streams. Keep the serving authority volume with the
-installation across process and container replacement.
+deny sends and close open streams. Roles in the same process observe that stop
+immediately. Other processes sharing the record observe any change to it within
+5 ms on their next database, outbound or listener read or write. Every pool
+checkout also verifies the database witness synchronously, which costs one
+extra round trip and about 0.3 ms of PostgreSQL execution per checkout. Keep
+the serving authority volume with the installation across process and
+container replacement.
 
 ## Upgrade
 

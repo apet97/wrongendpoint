@@ -139,7 +139,8 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 		}
 	}
 	bin := os.Getenv("WE_CONTROL_SERVER")
-	if bin == "" {
+	control := bin != ""
+	if !control {
 		bin = filepath.Join(t.TempDir(), "wrongendpoint-server")
 		build := exec.Command("go", "build", "-o", bin, "../../cmd/wrongendpoint-server")
 		if err := build.Run(); err != nil {
@@ -266,7 +267,7 @@ func runDirectedDrain(t *testing.T, observePools bool) {
 		t.Fatal("cannot observe directed database")
 	}
 	defer pool.Close()
-	env := &testutil.Env{T: t, BaseURL: base, Cfg: &config.Config{SetupToken: token}}
+	env := &testutil.Env{T: t, BaseURL: base, Cfg: &config.Config{SetupToken: token}, ControlServer: control}
 	f := fixture{t: t, c: env.Setup()}
 	ep, url := f.endpoint(nil)
 	// Match the chaos destination inventory. Only /hook receives admitted
