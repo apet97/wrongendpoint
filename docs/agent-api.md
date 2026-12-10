@@ -21,4 +21,21 @@ Route previews, schema validation and schema inference on a capture require `eve
 
 The installation administrator can read `GET /admin/installation-audit` from a user session. Workspace deletion and its installation record commit together. The record retains the workspace ID, actor ID, action, timestamp and request ID for one year. Automatic workspace expiry records an installation action with no user actor.
 
+## MCP parity
+
+The MCP server (`wrongendpoint mcp`) uses these REST operations with the same token and adds agent safeguards; see [MCP tools and resources](mcp.md).
+
+| REST | MCP |
+|---|---|
+| `GET /me/permissions` | `get_permissions`; `get_capabilities` maps it to the 22 product destinations |
+| `GET /events/ID/context` | `get_event_context`, resource `wrongendpoint://events/{id}` |
+| `GET /deliveries/ID/diagnosis` | `diagnose_delivery` |
+| `GET /events?after=ID&wait=30` | `wait_for_event` (at most 60 seconds) |
+| Collection lists such as `GET /workflows`, `GET /monitors`, `GET /http-client/runs` | `list_resources` (fixed allowlist, at most 50 items) |
+| `POST /routes/preview`, `POST /schema/validate`, `POST /schema/infer` | `evaluate_event` (visible fields only; no `original`) |
+| `POST /previews/COLLECTION` | Preview of `create_*`/`update_*` tools, counted by the preview meter |
+| `POST /agent-approvals` | Issued by a different administrator for the `approval_request` that the preview returned |
+
+MCP results are limited to 48 KiB, list `truncated_fields`, fence captured text with a per-reply nonce and withhold credential-like values from generic resource reads. A confirmed MCP write rechecks `GET /me/permissions` first, so a revoked token or narrowed grant sends nothing.
+
 See [CLI commands and exit codes](cli.md), [MCP tools and resources](mcp.md) and [TypeScript SDK examples](../sdk/typescript/README.md).

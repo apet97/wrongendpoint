@@ -494,7 +494,7 @@ func TestMCPServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(tools.Tools); n != 28 {
+	if n := len(tools.Tools); n != 32 {
 		t.Fatalf("the tool surface should stay compact, got %d tools", n)
 	}
 	byName := map[string]*mcp.Tool{}

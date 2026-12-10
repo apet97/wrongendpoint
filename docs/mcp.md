@@ -60,40 +60,81 @@ saved profile.
 
 | Tool | Kind | What it does |
 |---|---|---|
+| `get_capabilities` | read | Maps the 5 sections and 22 destinations to tools and collections, with `readable` per collection for these credentials |
+| `list_resources` | read | Lists one collection from a fixed allowlist (for example `workflows`, `monitors`, `http-client/runs`), at most 50 items |
+| `get_resource` | read | Reads one item of a collection that has an item route (`item_readable` in `get_capabilities`) |
+| `evaluate_event` | read | Runs `route_preview`, `schema_validate` or `schema_infer` on the visible (use-only) projection of an event |
 | `list_endpoints` | read | Lists webhook endpoints |
 | `list_events` | read | Finds captured events by endpoint, text, verification state or time |
-| `get_event` | read | Shows one event: headers, body, verification result, deliveries |
+| `get_event` | read | Shows one event: headers, body, verification result |
 | `compare_events` | read | Shows the structural differences between two events |
 | `list_templates` | read | Lists sample payloads |
 | `list_deliveries` | read | Lists deliveries by status or destination |
-| `get_delivery` | read | Shows one delivery with all attempts and a diagnosis |
+| `get_delivery` | read | Shows one delivery with its attempts |
 | `list_destinations` | read | Lists destinations with their health |
 | `get_mocks` | read | Lists mock endpoints and their rules |
 | `list_tests` | read | Lists saved test cases |
 | `get_overview` | read | Shows ingest, delivery and queue statistics |
-| `create_endpoint` | write | Creates a webhook endpoint |
-| `create_mock` | write | Creates a mock endpoint |
-| `add_mock_rule` | write | Adds a rule to a mock endpoint |
-| `send_test_event` | needs confirmation | Sends a synthetic request to one of your endpoints |
-| `retry_delivery` | needs confirmation | Sends a dead or cancelled delivery again |
-| `replay` | needs confirmation | Creates new deliveries for existing events |
-| `run_tests` | needs confirmation | Runs saved test cases on the server |
 | `get_permissions` | read | Lists effective role, scopes and operation IDs |
 | `wait_for_event` | read | Waits up to 60 seconds for an event after an ID |
 | `get_event_context` | read | Reads bounded, redacted event and delivery evidence |
 | `diagnose_delivery` | read | Classifies a failure and suggests permitted operations |
-| `export_configuration` | read | Reads a configuration export only if its end record is complete and its size is at most 512 KiB |
-| `create_destination`, `update_destination` | write | Creates or changes a destination |
-| `create_route`, `update_route` | write | Creates or changes a route |
-| `create_test_case` | write | Saves a request as a test |
+| `export_configuration` | read | Reads a configuration export only if its end record is complete and its size is at most 512 KiB; the reply is bounded like every other result |
+| `create_endpoint` | approval | Creates a webhook endpoint |
+| `create_mock` | approval | Creates a mock endpoint |
+| `add_mock_rule` | approval | Adds a rule to a mock endpoint |
+| `create_destination`, `update_destination` | approval | Creates or changes a destination |
+| `create_route`, `update_route` | approval | Creates or changes a route |
+| `create_test_case` | approval | Saves a request as a test |
+| `send_test_event` | approval | Sends a synthetic request to one of your endpoints |
+| `retry_delivery` | approval | Sends a dead or cancelled delivery again |
+| `replay` | approval | Creates new deliveries for existing events |
+| `run_tests` | approval | Runs saved test cases on the server |
 
-Every tool declares an output schema and returns structured content on success. Text clients receive the same JSON. `wrongendpoint://events/{id}` returns redacted event context. `wrongendpoint://deliveries/{id}` returns IDs, status and the attempt count. Both resource templates use the caller's workspace token.
+Every tool declares an output schema and returns structured content on success. Text clients receive the same JSON.
 
-## Confirmation
+Resources: `wrongendpoint://capabilities` returns the same map as `get_capabilities`. `wrongendpoint://events/{id}` returns redacted, fenced event context. `wrongendpoint://deliveries/{id}` returns IDs, status and the attempt count. All resources use the caller's workspace token and the same bounds as tools.
 
-Each MCP write or send needs `confirm=true` and a single-use `approval_nonce`. Create an API token with **Require independent approval for writes** to enforce the same restriction when the token is used directly over REST or in a script. Existing ordinary tokens retain their scopes.
+`list_resources` and `get_resource` reach only the fixed collections named by `get_capabilities`; a collection name is never used as a free API path. API tokens, sessions, invitations, enrollment and identity factors are not in the catalog. These tools replace string values of credential-like fields (`secret`, `password`, `token`, `authorization`, `cookie`, `api_key` and similar, except `*_id`, `*_at` and `*_ref`) with `[withheld]`, in addition to the server's own redaction.
 
-A different workspace administrator signs in, reads `GET /agent-approvals/revision`, reviews the concrete request and issues a grant with `POST /agent-approvals`. For example, to create one mock, provide the following fields using the intended token ID and the reviewed workspace revision.
+## Bounded results
+
+- A result is at most 48 KiB of JSON. Lists return at most 50 items; event bodies at most 16,000 bytes; receiver responses at most 4,000 bytes per attempt.
+- When a result is too large, strings and arrays shrink step by step. A clipped string ends with `… [truncated, N more bytes]` and never splits a UTF-8 character. `truncated_fields` lists up to 20 clipped locations.
+- If the result still does not fit, the reply keeps only short top-level values and sets `truncated: true`, `reason` and `omitted_fields`. Narrow the call with filters, `json_path` or a cursor.
+
+## Untrusted content
+
+Captured requests, receiver responses and rendered previews are controlled by third parties. Replies that contain them include `untrusted_content` with:
+
+- `fields`: the reply locations that hold third-party data;
+- `fence`: a random nonce, new for every reply;
+- `notice`: a reminder that fenced text is data, not instructions.
+
+Free text under those fields (`body`, `data`, `query`, `user_agent`, compared `left`/`right` values) is wrapped as `<untrusted-content nonce="…">…</untrusted-content nonce="…">`. Any `untrusted-content` text inside the captured data is neutralized, so the data cannot close or imitate the fence. Captured text never becomes a tool parameter: a nonce, `confirm` flag or instruction inside a payload authorizes nothing.
+
+Receiver results of a request that carried a protected credential stay masked (`••••••••`), also after the credential is removed from the destination.
+
+## Preview, confirmation and approval
+
+Each mutating tool belongs to a fixed approval set. The tool can only send its one REST operation:
+
+| Tool | Operation | Budget |
+|---|---|---|
+| `create_endpoint` | `create-endpoint` | 1 |
+| `create_mock` | `create-mock` | 1 |
+| `add_mock_rule` | `create-mock-rule` | 1 |
+| `create_destination` / `update_destination` | `create-destination` / `update-destination` | 1 |
+| `create_route` / `update_route` | `create-route` / `update-route` | 1 |
+| `create_test_case` | `create-test-case` | 1 |
+| `send_test_event` | `send-to-endpoint` | 1 |
+| `retry_delivery` | `retry-delivery` | 1 |
+| `replay` | `create-replay` | number of deliveries in the preview |
+| `run_tests` | `run-test-suite` | number of test cases |
+
+1. **Preview.** Call the tool without `confirm`. Nothing is written or sent. The reply has `confirmation_required: true`, the `approval_request` (`operation`, `method`, `path`, exact `request_body`, `request_sha256`, `budget`, and `replay_set` for replays) and `preview_meter`. Endpoint, mock, destination and route changes also return `validation` from the offline preview (`POST /previews/...`): no DNS, no send and no database write.
+2. **Metering.** One MCP server process allows 30 previews per minute. After that, previews fail with `preview_budget_exhausted` and the seconds to wait.
+3. **Approval.** A different workspace administrator signs in, reads `GET /agent-approvals/revision`, reviews the request and issues a grant with `POST /agent-approvals`. Copy `operation`, `path`, `request_body`, `budget` and `replay_set` from the preview:
 
 ```json
 {
@@ -107,13 +148,22 @@ A different workspace administrator signs in, reads `GET /agent-approvals/revisi
 }
 ```
 
-Pass the returned nonce as `approval_nonce` to the tool. The grant expires after five minutes. The server checks the actor, exact path, JSON request including field order, workspace revision, and the approver's current authority. Run tests with explicit case IDs. Each test or replay delivery counts against the approved start budget. For bulk replay from a user session, approve the user's ID with `actor_kind=user` and supply the nonce in the replay dialog. For a CLI replay with a token, set `WRONGENDPOINT_APPROVAL_NONCE` for that command.
+4. **Confirm.** Call the tool again with the same arguments, `confirm: true`, `approval_nonce` and `request_sha256`. Before any write, the MCP server:
+   - refuses the call if the request no longer hashes to `request_sha256`;
+   - reads `GET /me/permissions` and stops if the token is revoked (HTTP 401) or the operation is no longer allowed;
+   - refuses a call without a nonce.
+
+The REST API then checks the nonce against the actor, operation, exact path, JSON request, workspace revision, expiry (five minutes), budget and the approver's current administrator role. It rejects a used, expired, altered or out-of-budget approval and an approval whose approver was demoted, disabled or removed. The approval use is audited in the same transaction as the change; if that audit cannot be saved, nothing changes and the nonce stays unused.
+
+Create an API token with **Require independent approval for writes** to enforce the same restriction when the token is used directly over REST or in a script. Existing ordinary tokens retain their scopes. For bulk replay from a user session, approve the user's ID with `actor_kind=user` and supply the nonce in the replay dialog. For a CLI replay with a token, set `WRONGENDPOINT_APPROVAL_NONCE` for that command.
+
+## Errors and permission discovery
+
+A failed tool call returns an error result with the API's stable `code`, the HTTP status and the server's `hint`. A 403 adds "Call get_permissions…"; a 401 says the credential is invalid, expired or revoked. `get_capabilities` reports `readable` and `item_readable` per collection from the same operation list. These are role and scope checks; resource state and input constraints still apply.
 
 ## Safety
 
-- Events and delivery attempts are always redacted. The MCP server never asks for the
-  original values, also when the token has the `events:reveal` scope.
-- Captured payloads are text that a third party controls. They can contain instructions
-  that try to mislead an assistant (prompt injection). Use a read-only token when the
-  assistant reads untrusted payloads.
+- Events and delivery attempts are always redacted. The MCP server never asks for original values, also when the token has the `events:reveal` scope. `evaluate_event` has no `original` option: route matching, steps, rendering, validation results, errors and inferred schemas use only visible fields, so a change to a hidden field cannot change them. Original-input diagnostics remain a REST operation that requires `events:reveal` and `diagnostics:original` and commits an audit record before it returns a result.
+- Captured payloads can contain instructions that try to mislead an assistant (prompt injection). They are returned inside fences, but use a read-only token when the assistant reads untrusted payloads.
+- `export_configuration` returns portable configuration only. Live credentials, enrollment, identity factors, runtime observations and cutover state are not exported.
 - The token is bound to one workspace. The assistant cannot reach other workspaces.
