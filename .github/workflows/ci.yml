@@ -72,7 +72,7 @@ jobs:
         id: select
         if: failure()
         run: node e2e/scripts/safe-results.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: failure() && steps.select.outcome == 'success'
         with:
           name: playwright-report-${{ matrix.browser }}
@@ -114,7 +114,7 @@ jobs:
       - run: bash .github/actions/test-fixture/check-cluster-guard.sh
       - run: make chaos
       - run: python3 bench/safe-summary.py chaos
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: chaos-report
           path: ${{ env.WE_FIXTURE_OUTPUT_DIR }}/summary.json
