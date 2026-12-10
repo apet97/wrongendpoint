@@ -298,6 +298,19 @@ func (s *Server) registerTunnelAgent() {
 			}
 			return out(api.TunnelPoll{Dispatch: d}), nil
 		})
+	type dispatchCheckIn struct {
+		IDIn
+		TunnelCredential
+		Body api.TunnelDispatchCheck
+	}
+	regAtomic(s, http.MethodPost, path+"/dispatch-check", "check-tunnel-dispatch", tag, "Verify an issued transmission immediately before sending", auth.Permission{Capability: "tunnelSession"},
+		func(ctx context.Context, in *dispatchCheckIn) (*struct{}, error) {
+			a, err := s.tunnelAuthority(ctx, in.ID, in.Authorization, in.Body.Generation)
+			if err != nil {
+				return nil, err
+			}
+			return nil, s.featureError(s.store.CheckTunnelDispatch(ctx, a, in.Body), "tunnel dispatch")
+		}, status(http.StatusNoContent))
 	type reportIn struct {
 		TunnelJobPath
 		TunnelCredential

@@ -457,7 +457,7 @@ func (s *Store) GuardPublisherAttempt(ctx context.Context, c *ClaimedDelivery, w
 		WHERE x.workspace_id=$1 AND x.id=$2 AND x.status='running' AND x.lease_owner=$3 AND x.attempt_count=$4
 		AND a.id=$5 AND a.worker_id=$3 AND a.transmission_revision=$6 AND a.status='running'
 		AND a.publisher_write_until>clock_timestamp() AND a.publisher_key_ids @> $7::uuid[]
-        AND x.lease_expires_at>clock_timestamp() AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE h.delivery_id=x.id)
+        AND x.lease_expires_at>clock_timestamp() AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE h.delivery_id=x.id AND h.settled_at IS NULL)
 		FOR SHARE OF x,a`, c.WorkspaceID, c.ID, worker, c.Attempt, c.AttemptID, c.Dest.DispatchVersion, keys).Scan(&reserved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrDestinationBinding

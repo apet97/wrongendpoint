@@ -7,9 +7,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 var Version = "dev"
@@ -24,6 +27,10 @@ type Config struct {
 	Role                      string
 	WorkerHealthSocket        string
 	CutoverGeneration         string
+	ContinuityDirectory       string
+	PrimaryAuthorityFile      string
+	PrimaryAuthorityKey       []byte
+	GitRepositories           map[string][]string
 	KeyringFile               string
 	EffectReceiptKey          []byte
 	DestinationAttestationKey []byte
@@ -50,6 +57,7 @@ type Config struct {
 	ShutdownGrace       time.Duration
 	TrustedProxies      []netip.Prefix
 	MetricsToken        string
+	TelemetryURL        string
 	LogLevel            string
 	LogFormat           string
 	CookieSecure        bool
@@ -75,6 +83,17 @@ func env(key, def string) string {
 		return strings.TrimSpace(v)
 	}
 	return def
+}
+
+func (c *Config) PrimaryContinuityDirectory() string {
+	if c.ContinuityDirectory != "" {
+		return c.ContinuityDirectory
+	}
+	root, err := os.UserHomeDir()
+	if err != nil || root == "" {
+		return ""
+	}
+	return filepath.Join(root, ".cache", "wrongendpoint", "primary-continuity")
 }
 
 func envInt(key string, def int) (int, error) {
@@ -134,11 +153,14 @@ func Load() (*Config, error) {
 		Role:                    env("WE_ROLE", "all"),
 		WorkerHealthSocket:      env("WE_WORKER_HEALTH_SOCKET", ""),
 		CutoverGeneration:       env("WE_CUTOVER_GENERATION", ""),
+		ContinuityDirectory:     env("WE_CONTINUITY_DIRECTORY", ""),
+		PrimaryAuthorityFile:    env("WE_PRIMARY_AUTHORITY_FILE", ""),
 		KeyringFile:             env("WE_ENCRYPTION_KEYRING", ""),
 		Registration:            env("WE_REGISTRATION", "invite"),
 		SetupToken:              env("WE_SETUP_TOKEN", ""),
 		DestinationVerification: env("WE_DESTINATION_VERIFICATION", ""),
 		MetricsToken:            env("WE_METRICS_TOKEN", ""),
+		TelemetryURL:            env("WE_OTEL_TRACES_URL", ""),
 		LogLevel:                env("WE_LOG_LEVEL", "info"),
 		LogFormat:               env("WE_LOG_FORMAT", "json"),
 	}
@@ -165,7 +187,7 @@ func Load() (*Config, error) {
 		base = &url.URL{Scheme: "http", Host: "localhost:8080"}
 	}
 	var err error
-	for name, target := range map[string]*[]byte{"WE_EFFECT_RECEIPT_KEY": &c.EffectReceiptKey, "WE_DESTINATION_ATTESTATION_KEY": &c.DestinationAttestationKey} {
+	for name, target := range map[string]*[]byte{"WE_EFFECT_RECEIPT_KEY": &c.EffectReceiptKey, "WE_PRIMARY_AUTHORITY_KEY": &c.PrimaryAuthorityKey, "WE_DESTINATION_ATTESTATION_KEY": &c.DestinationAttestationKey} {
 		if raw := env(name, ""); raw != "" {
 			key, e := base64.StdEncoding.DecodeString(raw)
 			if e != nil || len(key) != 32 {
@@ -173,6 +195,23 @@ func Load() (*Config, error) {
 			} else {
 				*target = key
 			}
+		}
+	}
+	if (c.PrimaryAuthorityFile == "") != (len(c.PrimaryAuthorityKey) == 0) || (c.PrimaryAuthorityFile != "" && c.CutoverGeneration == "") {
+		fail(errors.New("WE_PRIMARY_AUTHORITY_FILE requires WE_PRIMARY_AUTHORITY_KEY and WE_CUTOVER_GENERATION"))
+	}
+	if approved := env("WE_GIT_REPOSITORIES", ""); approved != "" {
+		c.GitRepositories = map[string][]string{}
+		for binding := range strings.SplitSeq(approved, ",") {
+			ws, remote, ok := strings.Cut(strings.TrimSpace(binding), "=")
+			id, idErr := uuid.Parse(ws)
+			u, urlErr := url.Parse(remote)
+			if !ok || idErr != nil || id == uuid.Nil || id.String() != ws || urlErr != nil || u.Host == "" ||
+				(u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+				fail(errors.New("WE_GIT_REPOSITORIES entries must bind a workspace UUID to an exact HTTP(S) repository URL"))
+				continue
+			}
+			c.GitRepositories[ws] = append(c.GitRepositories[ws], remote)
 		}
 	}
 	c.OIDC, err = loadOIDC()

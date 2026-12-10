@@ -12,7 +12,6 @@ import (
 )
 
 func (e *Engine) executeSequence(ctx context.Context, c *store.ClaimedDelivery, prepared func()) error {
-	start := time.Now()
 	outcome, err := e.sendSequence(ctx, c, prepared)
 	if err != nil {
 		return err
@@ -21,7 +20,6 @@ func (e *Engine) executeSequence(ctx context.Context, c *store.ClaimedDelivery, 
 	if e.CrashBeforeRecord != nil && e.CrashBeforeRecord(c) {
 		return nil
 	}
-	outcome.Duration = time.Since(start)
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	applied, err := e.store.CompleteAttempt(settle, c, e.cfg.WorkerID, outcome)

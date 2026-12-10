@@ -29,6 +29,7 @@ type DBTX interface {
 type Store struct {
 	requireVerified     bool
 	Pool                *pgxpool.Pool
+	CheckAuthority      func() error
 	Box                 *secrets.Box
 	shortSearch         shortPageHints
 	searchVersion       string
@@ -52,6 +53,11 @@ func (s *Store) LoadCaptureBudget(ctx context.Context) error {
 func (s *Store) HasCaptureBudget() bool { return s.captureBudget }
 
 func (s *Store) checkExecution(ctx context.Context, query DBTX) error {
+	if s.CheckAuthority != nil {
+		if err := s.CheckAuthority(); err != nil {
+			return err
+		}
+	}
 	if s.executionGeneration == "" {
 		return nil
 	}

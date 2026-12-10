@@ -323,7 +323,7 @@ Exit codes: 0 success, 1 failure (including failed tests), 2 usage error,
 
 	root.AddCommand(a.permissionsCmd(), a.waitCmd(), a.explainCmd(), a.loginCmd(), a.logoutCmd(), a.whoamiCmd(), a.profilesCmd(),
 		a.endpointsCmd(), a.eventsCmd(), a.sendCmd(), a.signCmd(), a.templatesCmd(), a.listenCmd(),
-		a.destinationsCmd(), a.routesCmd(), a.deliveriesCmd(), a.replayCmd(), a.mocksCmd(), a.testCmd(), a.exportCmd(), a.statusCmd(), a.mcpCmd())
+		a.destinationsCmd(), a.routesCmd(), a.deliveriesCmd(), a.replayCmd(), a.mocksCmd(), a.testCmd(), a.exportCmd(), a.configurationCmd(), a.statusCmd(), a.mcpCmd())
 	return root
 }
 

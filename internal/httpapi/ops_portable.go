@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/apet97/wrongendpoint/internal/configuration"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/pkg/api"
 )
@@ -174,6 +175,8 @@ func (s *Server) exportReviewedPortable(ctx context.Context, ws string, emit fun
 	if err != nil {
 		return err
 	}
+	mocks := make(map[string]configuration.PortableMock)
+	rules := make(map[string][]configuration.PortableMockRule)
 	for _, row := range rows {
 		if !mustPrincipal(ctx).HasScope(portableKinds[row.Kind].scope) {
 			continue
@@ -185,8 +188,46 @@ func (s *Server) exportReviewedPortable(ctx context.Context, ws string, emit fun
 		if err != nil {
 			return err
 		}
-		if review.Fingerprint == row.Fingerprint && !emit(map[string]any{"kind": row.Kind, "data": review.Data}) {
-			break
+		if review.Fingerprint != row.Fingerprint {
+			continue
+		}
+		if !emit(map[string]any{"kind": row.Kind, "data": review.Data}) {
+			return nil
+		}
+		switch row.Kind {
+		case "mock":
+			var producer api.Mock
+			if err := json.Unmarshal(review.Data, &producer); err != nil {
+				return err
+			}
+			mocks[row.ResourceID] = configuration.PortableMock{Name: producer.Name, Description: producer.Description}
+		case "mock_rule":
+			var producer api.MockRule
+			if err := json.Unmarshal(review.Data, &producer); err != nil {
+				return err
+			}
+			if rule, ok := configuration.ProjectMockRule(producer); ok {
+				rules[row.ParentID] = append(rules[row.ParentID], rule)
+			}
+		}
+	}
+	doc := configuration.Document{Version: 1}
+	for id, m := range mocks {
+		count, err := s.store.CountMockRules(ctx, ws, id)
+		if err != nil {
+			return err
+		}
+		m.Rules = rules[id]
+		if count == len(m.Rules) && (configuration.Document{Version: 1, Mocks: []configuration.PortableMock{m}}).Valid() {
+			doc.Mocks = append(doc.Mocks, m)
+		}
+	}
+	if len(doc.Mocks) > 0 && doc.Valid() {
+		doc.Sort()
+		if content, err := json.Marshal(doc); err != nil {
+			return err
+		} else if len(content) <= configuration.MaxDocumentBytes && s.checkPortableDocument(doc) == nil {
+			emit(map[string]any{"kind": "configuration_document", "data": doc})
 		}
 	}
 	return nil

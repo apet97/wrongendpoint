@@ -18,6 +18,7 @@ import (
 )
 
 const performanceLossBarrier = "performance process reached the fixture boundary"
+const performanceLossReady = "performance fixture worker ready"
 
 func TestPerformanceWireBudgetRecoversProcessLossAtDispatchGate(t *testing.T) {
 	for _, accepted := range []bool{false, true} {
@@ -58,9 +59,11 @@ func TestPerformanceWireBudgetRecoversProcessLossAtDispatchGate(t *testing.T) {
 			grantPerformance(f, d, "POST", 2, 1)
 			p := profileFrom(f, performanceInput(d, api.PerformanceStage{Kind: "steady", Rate: 1, Seconds: 1, Concurrency: 1}))
 			key := ids.New()
-			runID := startPerformance(f, p, key)
-			killAutomationChild(t, "TestM08PerformanceLossChild", performanceLossBarrier,
-				"WE_M08_LOSS_DB="+f.env.DBURL, "WE_M08_LOSS_RUN="+runID, "WE_M08_LOSS_PHASE="+name)
+			var runID string
+			// Start the production dispatch window once the worker has opened its pool.
+			killAutomationChildWhenReady(t, "TestM08PerformanceLossChild", performanceLossBarrier, performanceLossReady, func() {
+				runID = startPerformance(f, p, key)
+			}, "WE_M08_LOSS_DB="+f.env.DBURL, "WE_M08_LOSS_PROFILE="+p.ID, "WE_M08_LOSS_PHASE="+name)
 			releaseGate()
 
 			// Advance the dead worker's sample lease without modifying its
@@ -106,15 +109,18 @@ func TestM08PerformanceLossChild(t *testing.T) {
 	}
 	env := testutil.Start(t, testutil.Options{DBURL: raw, HandlerOnly: true, Quiet: true})
 	go env.App.Server.RunPerformance(t.Context())
+	fmt.Println(performanceLossReady)
+	const sample = `SELECT FROM performance_samples p JOIN performance_runs r ON (r.workspace_id,r.id)=(p.workspace_id,p.run_id)
+		WHERE r.profile_id=$1 AND p.ordinal=1`
 	testutil.Eventually(t, 6*time.Second, "worker reached the selected loss boundary", func() bool {
-		query := `SELECT EXISTS (SELECT FROM performance_samples WHERE run_id=$1 AND permits=1 AND dispatches=0)
+		query := `SELECT EXISTS (` + sample + ` AND permits=1 AND dispatches=0)
 			AND EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND objid=990669 AND NOT granted)`
 		if os.Getenv("WE_M08_LOSS_PHASE") == "after-acceptance" {
-			query = `SELECT EXISTS (SELECT FROM performance_samples WHERE run_id=$1 AND dispatches=1)
+			query = `SELECT EXISTS (` + sample + ` AND dispatches=1)
 				AND EXISTS (SELECT FROM fixture_performance_receiver WHERE accepted)`
 		}
 		var hit bool
-		err := env.App.Store.Pool.QueryRow(t.Context(), query, os.Getenv("WE_M08_LOSS_RUN")).Scan(&hit)
+		err := env.App.Store.Pool.QueryRow(t.Context(), query, os.Getenv("WE_M08_LOSS_PROFILE")).Scan(&hit)
 		return err == nil && hit
 	})
 	fmt.Println(performanceLossBarrier)

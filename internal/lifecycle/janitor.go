@@ -31,36 +31,17 @@ func (j *Janitor) Run(ctx context.Context) {
 		j.TestRunRetention = 90 * 24 * time.Hour
 	}
 	log := j.Log.With("component", "janitor")
-	sample := time.NewTicker(15 * time.Second)
-	defer sample.Stop()
 	tick := time.NewTicker(j.Interval)
 	defer tick.Stop()
-	j.sampleQueue(ctx)
 	j.pass(ctx, log)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-sample.C:
-			j.sampleQueue(ctx)
 		case <-tick.C:
 			j.pass(ctx, log)
 		}
 	}
-}
-
-func (j *Janitor) sampleQueue(ctx context.Context) {
-	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	q, err := j.Store.QueueDepth(qctx)
-	if err != nil {
-		return
-	}
-	metrics.QueueDepth.WithLabelValues("pending").Set(float64(q.Pending))
-	metrics.QueueDepth.WithLabelValues("due").Set(float64(q.Due))
-	metrics.QueueDepth.WithLabelValues("running").Set(float64(q.Running))
-	metrics.QueueDepth.WithLabelValues("dead").Set(float64(q.Dead))
-	metrics.QueueOldestDue.Set(q.OldestDueSeconds)
 }
 
 func (j *Janitor) pass(ctx context.Context, log *slog.Logger) {
@@ -78,6 +59,9 @@ func (j *Janitor) Once(ctx context.Context) error {
 	targets, err := j.Store.RetentionTargets(ctx)
 	if err != nil {
 		return err
+	}
+	if err := j.Store.ExpireConfigurationReceipts(ctx, 1000); err != nil {
+		log.Error("prune expired configuration receipts", "error", err)
 	}
 	now := time.Now()
 	var totalEvents int64

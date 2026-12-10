@@ -27,7 +27,7 @@ func TestIndependentFixtureJanitors(t *testing.T) {
 	a, peer, b := connect(uri), connect(uri), connect(NewDatabase(t))
 	// Two search paths can reach the same tables through different current schemas.
 	for _, app := range []*store.Store{a, b} {
-		if _, err := db.Migrate(ctx, app.Pool); err != nil {
+		if _, err := db.Migrate(ctx, app.Pool, BaseConfig(uri).SecretKey); err != nil {
 			t.Fatal(err)
 		}
 	}

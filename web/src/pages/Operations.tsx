@@ -1,3 +1,5 @@
+import { errorMessage } from '../api';
+import { Field } from '../components/ui';
 import { useState } from 'react';
 import { useGet, type Overview } from '../api';
 import { Page } from '../components/Shell';
@@ -112,6 +114,31 @@ function Activity({ title, rows, link, okLabel, failLabel }: { title: string; ro
   );
 }
 
+function Correlation() {
+  const [kind, setKind] = useState<'capture' | 'workflow'>('capture');
+  const [id, setID] = useState('');
+  const [lookup, setLookup] = useState<{ id: string; kind: 'capture' | 'workflow' }>();
+  const valid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id.trim());
+  const query = useGet('/correlation/{id}', { path: { id: lookup?.id ?? '' }, query: { kind: lookup?.kind ?? 'capture' } }, { enabled: !!lookup });
+  return <section className="panel" aria-label="Operation trace">
+    <div className="panel-head"><h2>Operation trace</h2></div>
+    <form className="panel-body col" onSubmit={e => { e.preventDefault(); if (valid) setLookup({ id: id.trim(), kind }); }}>
+      <div className="form-grid">
+        <Field label="Trace source">{field => <select id={field} className="input" value={kind} onChange={e => { setKind(e.target.value as typeof kind); setLookup(undefined); }}>
+          <option value="capture">Capture</option><option value="workflow">Workflow run</option>
+        </select>}</Field>
+        <Field label="Operation ID">{field => <input id={field} className="input" value={id} onChange={e => { setID(e.target.value); setLookup(undefined); }} />}</Field>
+      </div>
+      <div><button type="submit" className="btn" disabled={!valid || (!!lookup && query.isFetching)}>Find related operations</button></div>
+      {lookup && (query.isPending ? <Loading /> : query.isError ? <p role="alert">{errorMessage(query.error)}</p> :
+        query.data?.links?.length ? <>
+          <ul>{query.data.links.map(edge => <li key={`${edge.kind}-${edge.id}-${edge.via_id}`}>{edge.kind} <code>{edge.id}</code> · via <code>{edge.via_id}</code></li>)}</ul>
+          {query.data.truncated && <p>Showing the first 100 related operations.</p>}
+        </> : <p role="status">No related operations found.</p>)}
+    </form>
+  </section>;
+}
+
 export default function Operations() {
   const [window, setWindow] = useState<Window>('24h');
   const q = useGet('/metrics/overview', { query: { window } }, { refetchInterval: 10_000 });
@@ -138,7 +165,7 @@ export default function Operations() {
             <Stat label="Delivery success" value={finished ? percent(d.succeeded, finished) : '-'} foot={`${num(d.succeeded)} of ${num(finished)} attempts`} tone={finished && d.succeeded / finished < 0.9 ? 'amber' : undefined} />
             <Stat label="Retries" value={num(d.retries)} foot={d.lost ? `${num(d.lost)} attempts lost to worker restarts` : 'attempts after the first'} />
             <Stat label="Dead-lettered" value={num(d.dead_lettered)} foot={<Link className="link" to="/app/deliveries?status=dead">{num(d.queue.dead)} in the dead-letter queue</Link>} tone={d.dead_lettered ? 'red' : undefined} />
-            <Stat label="Latency p50 / p90 / p99" value={<small>{ms(d.latency.p50_ms)} / {ms(d.latency.p90_ms)} / {ms(d.latency.p99_ms)}</small>} foot={`slowest ${ms(d.latency.max_ms)} · ${num(d.latency.count)} measured`} />
+            <Stat label="Latency p50 / p90 / p99" value={<small>{d.latency.count ? `${ms(d.latency.p50_ms)} / ${ms(d.latency.p90_ms)} / ${ms(d.latency.p99_ms)}` : '–'}</small>} foot={d.latency.count ? `slowest ${ms(d.latency.max_ms)} · ${num(d.latency.count)} measured` : 'No measured delivery attempts'} />
             <Stat
               label="Queue"
               value={num(d.queue.pending)}
@@ -170,6 +197,7 @@ export default function Operations() {
             <Activity title="Endpoints" rows={d.endpoints} link={(id) => `/app/inbox/${id}`} okLabel="Accepted" failLabel="Rejected" />
             <Activity title="Destinations" rows={d.destinations} link={(id) => `/app/destinations/${id}`} okLabel="Delivered" failLabel="Failed" />
           </div>
+          <Correlation />
           {u && (
             <div className="panel">
               <div className="panel-head">

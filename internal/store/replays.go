@@ -59,7 +59,7 @@ func (s *Store) CreateReplay(ctx context.Context, ws string, r NewReplay, delive
 		var held bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM unnest($2::uuid[],$3::uuid[]) requested(event_id,destination_id)
             JOIN deliveries d ON (d.event_id,d.destination_id)=(requested.event_id,requested.destination_id)
-            LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=d.id WHERE d.workspace_id=$1
+            LEFT JOIN delivery_upgrade_holds h ON h.delivery_id=d.id AND h.settled_at IS NULL WHERE d.workspace_id=$1
 			AND (h.delivery_id IS NOT NULL OR d.status='held'))
 			OR EXISTS(SELECT FROM unnest($2::uuid[],$3::uuid[]) requested(event_id,destination_id)
 			 JOIN sequence_replay_items i USING(event_id,destination_id) WHERE i.workspace_id=$1 AND (i.archived_status='held' OR (i.archived_status='evidence_unavailable' AND i.transmission_id IS NOT NULL)))`, ws, events, destinations).Scan(&held)

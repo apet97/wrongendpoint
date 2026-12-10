@@ -28,6 +28,7 @@ type Config struct {
 	ResponseCapture             int
 	AfterPublicationReservation func(context.Context, *store.ClaimedDelivery)
 	AfterAutomationReservation  func(context.Context, *store.ClaimedDelivery)
+	AfterDeliveryReservation    func(context.Context, *store.ClaimedDelivery)
 }
 
 func (c *Config) defaults() {
@@ -65,6 +66,7 @@ type Engine struct {
 	wg           sync.WaitGroup
 
 	WorkflowConnectors *WorkflowConnectors
+	ObserveAttempt     func(time.Time)
 	OnAttempt          func(workspaceID, deliveryID, status string)
 	CrashBeforeRecord  func(*store.ClaimedDelivery) bool
 }
@@ -431,6 +433,9 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			// have changed. Let the claim/reaper lifecycle handle either.
 			return
 		}
+		if e.cfg.AfterDeliveryReservation != nil {
+			e.cfg.AfterDeliveryReservation(ctx, c)
+		}
 		wire := outbound.Request{
 			Method: req.Method, URL: req.URL, Headers: send, Body: req.Body,
 			Timeout: time.Duration(c.Dest.TimeoutMs) * time.Millisecond, MaxResponseBytes: e.cfg.ResponseCapture, ReturnEnvelope: envelope,
@@ -471,6 +476,7 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			}
 			break
 		}
+		o.Duration, o.DurationMeasured = resp.Duration, true
 		status = resp.Status
 		o.ResponseStatus = &status
 		o.ResponseBody, o.Truncated, o.RemoteAddr = resp.Body, resp.Truncated, resp.RemoteAddr
@@ -487,7 +493,6 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 			o.ErrorKind = "http"
 		}
 	}
-	o.Duration = time.Since(start)
 
 	if e.CrashBeforeRecord != nil && e.CrashBeforeRecord(c) {
 		return
@@ -526,8 +531,13 @@ func (e *Engine) execute(ctx context.Context, c *store.ClaimedDelivery, prepared
 	}
 
 	metrics.DeliveryAttempts.WithLabelValues(o.Status).Inc()
-	metrics.DeliveryDuration.Observe(o.Duration.Seconds())
+	if o.DurationMeasured {
+		metrics.DeliveryDuration.Observe(o.Duration.Seconds())
+	}
 	if applied {
+		if e.ObserveAttempt != nil {
+			e.ObserveAttempt(start)
+		}
 		switch d.NextStatus {
 		case "pending":
 			metrics.DeliveryRetries.Inc()

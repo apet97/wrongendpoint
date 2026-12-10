@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from fixture_pg import check_fixture, psql_env
 
@@ -127,26 +127,15 @@ def run(mode, binary, out):
                 == "1",
             )
 
-        def quote(value):
-            return (
-                "'"
-                + unquote(value or "").replace("\\", "\\\\").replace("'", "\\'")
-                + "'"
-            )
-
-        dsn = (
-            f"host=127.0.0.1,127.0.0.1 port={primary.port},{replica.port} "
-            f"user={quote(primary.username)} password={quote(primary.password)} "
-            f"dbname={quote(primary.path[1:])} sslmode=disable target_session_attrs=read-write connect_timeout=2"
-        )
         setup = secrets.token_urlsafe(18)
         server_env = {
             **os.environ,
-            "WE_DATABASE_URL": dsn,
+            "WE_DATABASE_URL": urls["primary"],
             "WE_LISTEN_ADDR": addr,
             "WE_BASE_URL": base,
             "WE_INGEST_BASE_URL": base,
             "WE_ROLE": "api",
+            "WE_CONTINUITY_DIRECTORY": str(out / "primary-continuity"),
             "WE_SECRET_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
             "WE_SETUP_TOKEN": setup,
             "WE_LOG_LEVEL": "warn",
@@ -219,9 +208,17 @@ def run(mode, binary, out):
             ["docker", "kill", ids["primary"]], check=True, stdout=subprocess.DEVNULL
         )
         sql("replica", "select pg_promote(true, 30)")
-        wait("API did not reconnect after promotion", ready)
-        send(48)
-        recovery = time.monotonic() - start
+        # Probe the surviving API after promotion without granting it authority.
+        refused = 0
+        for n in range(48, 60):
+            try:
+                send(n)
+            except (OSError, urllib.error.URLError):
+                refused += 1
+            time.sleep(0.2)
+        if refused != 12:
+            raise RuntimeError("a surviving API admitted a write after primary loss")
+        observation_seconds = time.monotonic() - start
         rows = sql(
             "replica",
             "select id,convert_from(body,'UTF8')::jsonb->>'n' from events order by id",
@@ -231,7 +228,6 @@ def run(mode, binary, out):
         if (
             len(actual) != len(set(actual))
             or any(acked.get(n) != i for n, i in actual)
-            or 48 in lost
             or any(n < 16 for n in lost)
         ):
             raise RuntimeError(
@@ -242,12 +238,12 @@ def run(mode, binary, out):
             "date_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "postgres": sql("replica", "show server_version"),
             "acknowledged_before_kill": 48,
-            "stored_before_kill_after_promotion": len(actual) - 1,
+            "stored_before_kill_after_promotion": len(actual),
             "acknowledged_lost": len(lost),
             "disconnected_async_burst": 32 if mode == "async" else 0,
             "i1_holds": not lost,
-            "new_acknowledgement_stored": True,
-            "seconds_to_new_write": round(recovery, 3),
+            "old_runtime_probes_refused": refused,
+            "observation_seconds": round(observation_seconds, 3),
             "api_process_starts": 1,
         }
         guard("output")

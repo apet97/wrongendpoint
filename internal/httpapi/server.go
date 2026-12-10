@@ -18,6 +18,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/apet97/wrongendpoint/internal/auth"
@@ -56,6 +57,7 @@ type Server struct {
 	demoLimiter      *netutil.KeyedLimiter
 	apiLimiter       *netutil.KeyedLimiter
 	ready            func(context.Context) error
+	telemetry        *metrics.Telemetry
 }
 
 type OperationInfo struct {
@@ -89,19 +91,20 @@ func (op OperationInfo) allows(p *auth.Principal) bool {
 }
 
 type Deps struct {
-	Config   *config.Config
-	Store    *store.Store
-	Hub      *live.Hub
-	Notifier *live.Notifier
-	Ingest   *ingest.Service
-	Mocks    *mock.Service
-	Outbound *outbound.Client
-	Log      *slog.Logger
-	Static   fs.FS
+	Config    *config.Config
+	Store     *store.Store
+	Hub       *live.Hub
+	Notifier  *live.Notifier
+	Ingest    *ingest.Service
+	Mocks     *mock.Service
+	Outbound  *outbound.Client
+	Log       *slog.Logger
+	Static    fs.FS
+	Telemetry *metrics.Telemetry
 }
 
 func New(d Deps) *Server {
-	s := &Server{
+	s := &Server{telemetry: d.Telemetry,
 		cfg: d.Config, store: d.Store, hub: d.Hub, notifier: d.Notifier, ingest: d.Ingest, mocks: d.Mocks,
 		outbound: d.Outbound, log: d.Log.With("component", "http"), static: d.Static,
 		loginLimiter: netutil.NewKeyedLimiter(0.2, 10, 100_000),
@@ -281,7 +284,6 @@ func schemaNamer(t reflect.Type, hint string) string {
 }
 
 func (s *Server) metricsHandler() http.Handler {
-	h := promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.MetricsToken != "" {
 			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.cfg.MetricsToken)) != 1 {
@@ -292,7 +294,16 @@ func (s *Server) metricsHandler() http.Handler {
 			http.Error(w, "metrics are available from loopback only; set WE_METRICS_TOKEN to scrape remotely", http.StatusForbidden)
 			return
 		}
-		h.ServeHTTP(w, r)
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		snapshot, err := s.store.DeliveryMetrics(ctx)
+		if err != nil {
+			http.Error(w, "cluster metrics unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		cluster := prometheus.NewRegistry()
+		cluster.MustRegister(clusterDeliveryCollector{snapshot})
+		promhttp.HandlerFor(prometheus.Gatherers{metrics.Registry, cluster}, promhttp.HandlerOpts{}).ServeHTTP(w, r)
 	})
 }
 
@@ -301,9 +312,13 @@ type statusWriter struct {
 	status       int
 	sandbox      bool
 	proxyFraming bool
+	fence        func() error
 }
 
 func (w *statusWriter) WriteHeader(code int) {
+	if w.fence != nil && w.fence() != nil {
+		panic(http.ErrAbortHandler)
+	}
 	if w.sandbox {
 		headers := w.Header()
 		trailers, length := headers.Values("Trailer"), headers.Get("Content-Length")
@@ -324,6 +339,11 @@ func (w *statusWriter) WriteHeader(code int) {
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.fence != nil {
+		if err := w.fence(); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
@@ -333,6 +353,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 func (w *statusWriter) Flush() { _ = w.FlushError() }
 
 func (w *statusWriter) FlushError() error {
+	if w.fence != nil && w.fence() != nil {
+		panic(http.ErrAbortHandler)
+	}
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
@@ -364,6 +387,13 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		sw := &statusWriter{ResponseWriter: w, sandbox: true}
+		if s.store != nil && s.store.CheckAuthority != nil {
+			if err := s.store.CheckAuthority(); err != nil {
+				http.Error(sw, "primary authority unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			sw.fence = s.store.CheckAuthority
+		}
 		omitted := 0
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -379,6 +409,7 @@ func (s *Server) outer(routes *RouteMux) http.Handler {
 			if route != nil && route.policy.Action == "api" {
 				level = slog.LevelInfo
 				metrics.HTTPRequests.WithLabelValues(metricMethod(r.Method), fmt.Sprintf("%dxx", sw.status/100)).Inc()
+				s.telemetry.Observe("http.request", start)
 			}
 			// Only the registered pattern is loggable. Even trusted URLs can contain invitations.
 			s.log.Log(r.Context(), level, "request", "route", pattern, "status", sw.status,

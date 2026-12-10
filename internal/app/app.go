@@ -25,7 +25,9 @@ import (
 	"github.com/apet97/wrongendpoint/internal/ingest"
 	"github.com/apet97/wrongendpoint/internal/lifecycle"
 	"github.com/apet97/wrongendpoint/internal/live"
+	"github.com/apet97/wrongendpoint/internal/metrics"
 	"github.com/apet97/wrongendpoint/internal/mock"
+	"github.com/apet97/wrongendpoint/internal/netutil"
 	"github.com/apet97/wrongendpoint/internal/outbound"
 	"github.com/apet97/wrongendpoint/internal/store"
 	"github.com/apet97/wrongendpoint/internal/web"
@@ -56,35 +58,52 @@ func OutboundPolicy(cfg *config.Config) outbound.Policy {
 }
 
 type App struct {
-	Config   *config.Config
-	Log      *slog.Logger
-	Pool     *pgxpool.Pool
-	Store    *store.Store
-	Server   *httpapi.Server
-	Engine   *delivery.Engine
-	Alerts   *delivery.Alerts
-	Notifier *live.Notifier
-	Ingest   *ingest.Service
-	Janitor  *lifecycle.Janitor
-	Outbound *outbound.Client
-	Listener net.Listener
+	Config    *config.Config
+	Log       *slog.Logger
+	Pool      *pgxpool.Pool
+	Fence     *db.RuntimeFence
+	Store     *store.Store
+	Server    *httpapi.Server
+	Engine    *delivery.Engine
+	Alerts    *delivery.Alerts
+	Notifier  *live.Notifier
+	Ingest    *ingest.Service
+	Janitor   *lifecycle.Janitor
+	Outbound  *outbound.Client
+	Listener  net.Listener
+	Telemetry *metrics.Telemetry
+
+	checkAuthority func() error
 }
 
 type Options struct {
-	SkipMigrate bool
-	Engine      delivery.Config
+	SkipMigrate       bool
+	RequireContinuity bool
+	Engine            delivery.Config
 }
 
 func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options) (*App, error) {
-	pool, err := db.Connect(ctx, cfg.DatabaseURL, cfg.DBMaxConns)
+	var fence *db.RuntimeFence
+	if cfg.PrimaryAuthorityFile != "" {
+		var err error
+		fence, err = db.NewRuntimeFence(cfg.PrimaryAuthorityFile, cfg.PrimaryAuthorityKey, cfg.CutoverGeneration)
+		if err != nil {
+			return nil, fmt.Errorf("check primary authority: %w", err)
+		}
+	}
+	var continuity *db.ContinuityLatch
+	if fence == nil && (opts.RequireContinuity || cfg.ContinuityDirectory != "") {
+		continuity = new(db.ContinuityLatch)
+	}
+	pool, err := db.ConnectRuntime(ctx, cfg.DatabaseURL, cfg.DBMaxConns, fence, continuity, cfg.SecretKey)
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Config: cfg, Log: log, Pool: pool}
+	a := &App{Config: cfg, Log: log, Pool: pool, Fence: fence}
 	if !opts.SkipMigrate {
 		current, expected, err := db.SchemaVersion(ctx, pool)
 		if err != nil || current != expected {
-			applied, err := db.Migrate(ctx, pool)
+			applied, err := db.Migrate(ctx, pool, cfg.SecretKey)
 			if err != nil {
 				pool.Close()
 				return nil, fmt.Errorf("migrate: %w", err)
@@ -98,19 +117,45 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		pool.Close()
 		return nil, fmt.Errorf("check execution generation: %w", err)
 	}
+	required, err := db.RequiresPrimaryAuthority(ctx, pool)
+	if err != nil || (required && fence == nil) {
+		pool.Close()
+		return nil, fmt.Errorf("check recovery authority: %w", db.ErrCutoverClosed)
+	}
+	if continuity != nil {
+		if err := continuity.Establish(ctx, pool, cfg.PrimaryContinuityDirectory()); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("check installation continuity: %w", err)
+		}
+		a.checkAuthority = continuity.Check
+	}
+	if fence != nil {
+		a.checkAuthority = fence.Check
+	}
 	box, err := cfg.EncryptionBox()
 	if err != nil {
 		pool.Close()
 		return nil, err
 	}
 	a.Store = store.New(pool, box, cfg)
+	a.Store.CheckAuthority = a.checkAuthority
 	if err := a.Store.LoadCaptureBudget(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("check capture budget: %w", err)
 	}
-	if err := a.Store.CheckEncryptionKeys(ctx); err != nil {
+	checkEncryption := a.Store.CheckEncryptionKeys
+	if required {
+		checkEncryption = a.Store.VerifyRecoveryKeyring
+	}
+	if err := checkEncryption(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("check encryption keyring: %w", err)
+	}
+	if a.checkAuthority != nil {
+		if err := db.CheckServingWriteAuthority(ctx, pool); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("check database serving write authority: %w", err)
+		}
 	}
 	if (cfg.Role == "all" || cfg.Role == "api") && cfg.SetupToken == "" {
 		complete, err := store.SetupComplete(ctx, pool)
@@ -131,7 +176,18 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			log.Info("encrypted credential headers of stored test cases", "test_cases", n)
 		}
 	}
-	a.Outbound = outbound.NewClient(OutboundPolicy(cfg), "WrongEndpoint/"+config.Version+" (+"+cfg.BaseURL.String()+")")
+	policy := OutboundPolicy(cfg)
+	policy.CheckAuthority = a.checkAuthority
+	a.Outbound = outbound.NewClient(policy, "WrongEndpoint/"+config.Version+" (+"+cfg.BaseURL.String()+")")
+
+	if cfg.TelemetryURL != "" {
+		u, err := policy.CheckURL(cfg.TelemetryURL)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.RawPath != "" || u.Path != "/v1/traces" {
+			a.Close()
+			return nil, errors.New("WE_OTEL_TRACES_URL must name a permitted /v1/traces collector")
+		}
+		a.Telemetry = metrics.NewTelemetry(u.String(), cfg.Role, a.Outbound.HTTPClient(3*time.Second))
+	}
 
 	hub := live.NewHub()
 	a.Notifier = live.NewNotifier(pool, a.Store, hub, log)
@@ -144,7 +200,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 			mocks.Invalidate(key)
 		}
 		a.Server = httpapi.New(httpapi.Deps{Config: cfg, Store: a.Store, Hub: hub, Notifier: a.Notifier, Ingest: a.Ingest,
-			Mocks: mocks, Outbound: a.Outbound, Log: log, Static: web.FS()})
+			Mocks: mocks, Outbound: a.Outbound, Log: log, Static: web.FS(), Telemetry: a.Telemetry})
 	}
 	if cfg.Role == "all" || cfg.Role == "worker" {
 		ec := opts.Engine
@@ -180,6 +236,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts Options
 		}
 		a.Alerts = &delivery.Alerts{Store: a.Store, Client: a.Outbound, RequireVerified: cfg.DestinationVerification == "required", Log: log}
 		a.Engine.OnAttempt = a.Notifier.DeliveryChanged
+		a.Engine.ObserveAttempt = func(start time.Time) { a.Telemetry.Observe("delivery.attempt", start) }
 		a.Notifier.OnWake = a.Engine.Wake
 		a.Janitor = &lifecycle.Janitor{Store: a.Store, Log: log, Interval: cfg.JanitorInterval}
 	}
@@ -205,6 +262,10 @@ func (a *App) Run(ctx context.Context) error {
 	errc := make(chan error, 4)
 	bg, cancelBG := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelBG()
+	if a.Telemetry != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); a.Telemetry.Run(ctx) }()
+	}
 
 	wg.Add(1)
 	go func() { defer wg.Done(); a.Notifier.Run(bg) }()
@@ -223,6 +284,9 @@ func (a *App) Run(ctx context.Context) error {
 				wg.Wait()
 				return fmt.Errorf("listen on %s: %w", a.Config.ListenAddr, err)
 			}
+		}
+		if a.checkAuthority != nil {
+			ln = netutil.GuardListener(ln, a.checkAuthority)
 		}
 		srv = &http.Server{
 			Addr:              a.Config.ListenAddr,
@@ -282,6 +346,37 @@ func (a *App) Run(ctx context.Context) error {
 		close(engineDone)
 	}
 
+	if a.checkAuthority != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tick := time.NewTicker(100 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					// Even an idle API with open streams or a paused worker
+					// must observe a rewind without a new application request.
+					probe, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+					conn, err := a.Pool.Acquire(probe)
+					if err == nil {
+						conn.Release()
+					}
+					cancel()
+					if a.checkAuthority() != nil {
+						cancelBG()
+						if srv != nil {
+							_ = srv.Close()
+						}
+						stop()
+						return
+					}
+				}
+			}
+		}()
+	}
 	var runErr error
 	select {
 	case <-ctx.Done():

@@ -235,7 +235,7 @@ func TestMigrations(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = db.Migrate(ctx, pool)
+			results[i], errs[i] = db.Migrate(ctx, pool, testutil.BaseConfig("").SecretKey)
 		}()
 	}
 	wg.Wait()
@@ -249,7 +249,7 @@ func TestMigrations(t *testing.T) {
 	if applied != len(all) {
 		t.Fatalf("migrations applied %d times in total, want %d", applied, len(all))
 	}
-	again, err := db.Migrate(ctx, pool)
+	again, err := db.Migrate(ctx, pool, testutil.BaseConfig("").SecretKey)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second run must be a no-op: %v %v", again, err)
 	}
@@ -260,7 +260,7 @@ func TestMigrations(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO schema_migrations (version, name) VALUES ($1, 'from_the_future')`, len(all)+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Migrate(ctx, pool); err == nil || !strings.Contains(err.Error(), "newer than this binary") {
+	if _, err := db.Migrate(ctx, pool, testutil.BaseConfig("").SecretKey); err == nil || !strings.Contains(err.Error(), "newer than this binary") {
 		t.Fatalf("newer schema must be refused, got %v", err)
 	}
 }

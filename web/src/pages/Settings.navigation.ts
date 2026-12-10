@@ -8,6 +8,7 @@ export const settingsTabs = [
   { id: 'tokens', label: 'API tokens' },
   { id: 'projects', label: 'Projects' },
   { id: 'environments', label: 'Environments', minRole: 'admin' },
+  { id: 'configuration', label: 'Configuration', minRole: 'admin' },
   { id: 'secrets', label: 'Secrets', minRole: 'admin' },
   { id: 'alerts', label: 'Alerts', minRole: 'admin' },
   { id: 'audit', label: 'Audit log', minRole: 'admin' },

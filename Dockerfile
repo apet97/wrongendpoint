@@ -37,6 +37,21 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -ldflags "-s -w -X github.com/apet97/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint-server ./cmd/wrongendpoint-server && \
     go build -ldflags "-s -w -X github.com/apet97/wrongendpoint/internal/config.Version=${VERSION}" -o /out/wrongendpoint ./cmd/wrongendpoint
 
+# ---- optional managed Git runtime
+FROM debian:trixie-slim AS runtime-git
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/wrongendpoint-server /usr/local/bin/wrongendpoint-server
+COPY --from=build /out/wrongendpoint /usr/local/bin/wrongendpoint
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/wrongendpoint/
+COPY --chown=65532:65532 LICENSE /var/lib/wrongendpoint/NOTICE
+USER 65532:65532
+EXPOSE 8080
+ENV WE_LISTEN_ADDR=:8080
+HEALTHCHECK --interval=15s --timeout=4s --start-period=20s --retries=3 CMD ["/usr/local/bin/wrongendpoint-server", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/wrongendpoint-server"]
+CMD ["serve"]
+
 # ---- runtime: no shell, no package manager, non-root user
 FROM ${RUNTIME_IMAGE}
 LABEL org.opencontainers.image.title="WrongEndpoint" \
@@ -45,6 +60,7 @@ LABEL org.opencontainers.image.title="WrongEndpoint" \
 COPY --from=build /out/wrongendpoint-server /usr/local/bin/wrongendpoint-server
 COPY --from=build /out/wrongendpoint /usr/local/bin/wrongendpoint
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/wrongendpoint/
+COPY --chown=65532:65532 LICENSE /var/lib/wrongendpoint/NOTICE
 USER nonroot:nonroot
 EXPOSE 8080
 ENV WE_LISTEN_ADDR=:8080

@@ -52,35 +52,49 @@ func VerifyPassword(encoded, pw string) bool {
 	if !real {
 		encoded = dummyHash
 	}
-	if len(encoded) > 256 {
-		return false
-	}
-	parts := strings.Split(encoded, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
-		return false
-	}
-	var version int
-	var memory, time uint32
-	var threads uint8
-	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
-		return false
-	}
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &time, &threads); err != nil {
-		return false
-	}
-	if memory < 8*uint32(threads) || memory > 1<<20 || time == 0 || time > 10 || threads == 0 || threads > 8 {
-		return false
-	}
-	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil || len(salt) != argonSaltLen {
-		return false
-	}
-	want, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil || len(want) != argonKeyLen {
+	memory, time, threads, salt, want, valid := parsePasswordVerifier(encoded)
+	if !valid {
 		return false
 	}
 	hashSlots <- struct{}{}
 	got := argon2.IDKey([]byte(pw), salt, time, memory, threads, argonKeyLen)
 	<-hashSlots
 	return subtle.ConstantTimeCompare(got, want) == 1 && real
+}
+
+func parsePasswordVerifier(encoded string) (memory, time uint32, threads uint8, salt, want []byte, valid bool) {
+	if len(encoded) > 256 {
+		return 0, 0, 0, nil, nil, false
+	}
+	parts := strings.Split(encoded, "$")
+	if len(parts) != 6 || parts[1] != "argon2id" {
+		return 0, 0, 0, nil, nil, false
+	}
+	var version int
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
+		return 0, 0, 0, nil, nil, false
+	}
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &time, &threads); err != nil {
+		return 0, 0, 0, nil, nil, false
+	}
+	if memory < 8*uint32(threads) || memory > 1<<20 || time == 0 || time > 10 || threads == 0 || threads > 8 {
+		return 0, 0, 0, nil, nil, false
+	}
+	var err error
+	salt, err = base64.RawStdEncoding.DecodeString(parts[4])
+	if err != nil || len(salt) != argonSaltLen {
+		return 0, 0, 0, nil, nil, false
+	}
+	want, err = base64.RawStdEncoding.DecodeString(parts[5])
+	if err != nil || len(want) != argonKeyLen {
+		return 0, 0, 0, nil, nil, false
+	}
+	return memory, time, threads, salt, want, true
+}
+
+// IsRecoveryPasswordVerifier accepts only the current password parameters
+// for a replacement supplied by the signed recovery operator.
+func IsRecoveryPasswordVerifier(encoded string) bool {
+	memory, time, threads, _, _, valid := parsePasswordVerifier(encoded)
+	return valid && memory == argonMemory && time == argonTime && threads == argonThreads
 }

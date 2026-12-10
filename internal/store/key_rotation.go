@@ -398,3 +398,64 @@ func (s *Store) rotateOwner(ctx context.Context, tx pgx.Tx, o ciphertextOwner, k
 	}
 	return len(batch), nil
 }
+
+// VerifyRecoveryKeyring authenticates one retained envelope per owner and key.
+// It runs only in the closed restore process and never returns plaintext.
+func (s *Store) VerifyRecoveryKeyring(ctx context.Context) error {
+	if err := s.CheckEncryptionKeys(ctx); err != nil {
+		return err
+	}
+	if err := s.checkCiphertextInventory(ctx); err != nil {
+		return err
+	}
+	for _, o := range rotationOwners {
+		identity := sqlIdent(o.identity) + "::text"
+		workspace, resource := o.workspace, o.resource
+		if workspace == "" {
+			workspace = "''::text"
+		}
+		if resource == "" {
+			resource = "''::text"
+		}
+		predicate := o.predicate()
+		key := "ciphertext_key_id(" + sqlIdent(o.column) + ")"
+		if o.table == "oidc_logins" {
+			// Old login exchanges depend on an unpersisted state token.
+			// Recovery invalidates every exchange before runtime starts.
+			predicate += " AND " + key + ">0"
+			identity = "encode(" + sqlIdent(o.identity) + ",'hex')"
+		}
+		err := func() error {
+			rows, err := s.DB(ctx).Query(ctx, "SELECT DISTINCT ON ("+key+") "+identity+","+workspace+","+resource+","+
+				sqlIdent(o.column)+" FROM "+sqlIdent(o.table)+" WHERE "+predicate+" ORDER BY "+key+","+sqlIdent(o.identity))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, ws, resourceID string
+				var ciphertext []byte
+				if err := rows.Scan(&id, &ws, &resourceID, &ciphertext); err != nil {
+					return err
+				}
+				box := s.Box
+				if o.workspaceKey {
+					box, err = box.EventWorkspace(ws)
+					if err != nil {
+						return err
+					}
+				}
+				plain, err := box.Open(ciphertext, o.context(ws, id, resourceID))
+				clear(plain)
+				if err != nil {
+					return fmt.Errorf("cannot authenticate a retained envelope in %s.%s", o.table, o.column)
+				}
+			}
+			return rows.Err()
+		}()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -507,6 +507,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/configuration/git": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read portable configuration at a pinned Git commit
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["read-git-configuration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/connector-actions": {
         parameters: {
             query?: never;
@@ -803,6 +823,28 @@ export interface paths {
          * @description Requires workspace role `member` or higher. API tokens need the `contracts:verify` scope.
          */
         post: operations["verify-consumer-contract"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/correlation/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trace related workspace operations
+         * @description Returns identifiers and parent edges for related resources within the current workspace and token scopes.
+         *
+         *     Requires workspace role `viewer` or higher. API tokens need the `workspace:read` scope.
+         */
+        get: operations["get-operation-correlation"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1473,6 +1515,66 @@ export interface paths {
          */
         put: operations["set-client-environment-variables"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environments/{id}/configuration/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply an approved configuration plan atomically
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["apply-configuration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environments/{id}/configuration/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List retained portable configuration versions
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        get: operations["list-configuration-versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/environments/{id}/configuration/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan portable configuration changes offline
+         * @description Requires workspace role `admin` or higher. API tokens need the `workspace:admin` scope.
+         */
+        post: operations["plan-configuration"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4353,6 +4455,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tunnel-agent/{id}/dispatch-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify an issued transmission immediately before sending */
+        post: operations["check-tunnel-dispatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tunnel-agent/{id}/jobs/{job_id}/report": {
         parameters: {
             query?: never;
@@ -5098,6 +5217,22 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        ApplyRequest: {
+            approval: string;
+            digest: string;
+            /** @description A version 1 JSON or YAML document. */
+            document?: string;
+            /**
+             * Format: uuid
+             * @description Promote the currently applied version from this environment.
+             */
+            source_environment_id?: string;
+            /**
+             * Format: int64
+             * @description Version to promote or restore. With no source environment, rolls back this environment.
+             */
+            source_version?: number;
+        };
         ApprovalRequest: {
             /** Format: int64 */
             revision: number;
@@ -5420,6 +5555,51 @@ export interface components {
             code: string;
             state: string;
         };
+        ConfigurationApplied: {
+            changed: boolean;
+            /** Format: int64 */
+            version: number;
+        };
+        ConfigurationChange: {
+            /** @enum {string} */
+            action: "create" | "update" | "remove";
+            kind: string;
+            name: string;
+        };
+        ConfigurationInput: {
+            /** @description A version 1 JSON or YAML document. */
+            document?: string;
+            /**
+             * Format: uuid
+             * @description Promote the currently applied version from this environment.
+             */
+            source_environment_id?: string;
+            /**
+             * Format: int64
+             * @description Version to promote or restore. With no source environment, rolls back this environment.
+             */
+            source_version?: number;
+        };
+        ConfigurationPlanned: {
+            /** @description Short-lived approval binding for this actor, document and exact plan. */
+            approval: string;
+            changes: components["schemas"]["ConfigurationChange"][] | null;
+            desired: components["schemas"]["Document"];
+            digest: string;
+            /** Format: int64 */
+            version: number;
+        };
+        ConfigurationVersion: {
+            /** Format: date-time */
+            created_at: string;
+            definition: components["schemas"]["Document"];
+            /** Format: uuid */
+            source_environment_id?: string;
+            /** Format: int64 */
+            source_version?: number;
+            /** Format: int64 */
+            version: number;
+        };
         ConfirmBody: {
             code: string;
         };
@@ -5580,6 +5760,18 @@ export interface components {
             /** Format: uuid */
             mock_id: string;
             name: string;
+        };
+        CorrelationLink: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "capture" | "workflow" | "delivery" | "connector" | "publication" | "incident" | "replay";
+            /** Format: uuid */
+            via_id: string;
+        };
+        CorrelationResult: {
+            links: components["schemas"]["CorrelationLink"][] | null;
+            truncated: boolean;
         };
         CreateInvitationRequest: {
             email: string;
@@ -5909,6 +6101,13 @@ export interface components {
             path: string;
             right?: unknown;
         };
+        Document: {
+            auth_profiles: components["schemas"]["Profile"][] | null;
+            http_requests: components["schemas"]["Request"][] | null;
+            mocks?: components["schemas"]["PortableMock"][] | null;
+            /** Format: int64 */
+            version: number;
+        };
         EditMappingRequest: {
             definition: components["schemas"]["MappingDefinition"];
             name: string;
@@ -6203,6 +6402,7 @@ export interface components {
              *     oidc_account_unavailable: Ask the operator to review account linking and signup policy.
              *     oidc_unavailable: Ask the operator to check issuer discovery and the configured endpoints.
              *     payload_too_large: Reduce the request size.
+             *     plan_expired: Generate and review a fresh configuration plan.
              *     precondition_failed: Reload the resource and review your changes.
              *     quota_exceeded: Free storage or ask the owner to raise the quota.
              *     rate_limited: Wait for Retry-After before sending another request.
@@ -6210,6 +6410,8 @@ export interface components {
              *     reviewed_replay_required: Create a replay after reviewing the current destination and source projection.
              *     session_expired: Sign in again.
              *     session_required: Use a user session rather than an API token.
+             *     source_drift: Review and reconcile the source environment before promoting it.
+             *     stale_plan: Generate and review a fresh configuration plan.
              *     stale_tunnel_lease: Reconnect the named tunnel using its enrollment credential.
              *     timeout: Retry with backoff after checking the operation status.
              *     transform_failed: Correct the transformation and preview it again.
@@ -6227,7 +6429,7 @@ export interface components {
              *     workspace_required: Set the X-WrongEndpoint-Workspace header.
              * @enum {string}
              */
-            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gateway_capacity" | "gateway_replay_requires_destination" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "incomplete_recording" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "tunnel_lease_expired" | "tunnel_session_active" | "unauthorized" | "unavailable" | "unrepresentable_recording" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
+            code: "active_deliveries" | "already_set_up" | "approval_required" | "audit_unavailable" | "auth_required_for_new_origin" | "bad_request" | "client_closed_request" | "confirmation_required" | "conflict" | "cross_origin_request" | "destination_archived" | "destination_changed" | "destination_not_allowed" | "destination_unusable" | "destination_unverified" | "diagnosis_not_applicable" | "email_taken" | "endpoint_archived" | "endpoint_not_found" | "endpoint_paused" | "error" | "evidence_unavailable" | "execution_capacity" | "forbidden" | "fresh_session_required" | "gateway_capacity" | "gateway_replay_requires_destination" | "gone" | "idempotency_in_progress" | "idempotency_key_reused" | "idempotency_response_unavailable" | "incomplete_recording" | "insufficient_role" | "insufficient_scope" | "internal_error" | "invalid_approval_body" | "invalid_capability" | "invalid_credentials" | "invalid_mfa" | "invalid_oidc" | "invalid_reset_link" | "invalid_token" | "ip_not_allowed" | "last_owner" | "limit_exceeded" | "method_not_allowed" | "mfa_challenge_required" | "mfa_required" | "not_acceptable" | "not_cancellable" | "not_found" | "not_retryable" | "nothing_to_replay" | "oidc_account_unavailable" | "oidc_unavailable" | "payload_too_large" | "plan_expired" | "precondition_failed" | "quota_exceeded" | "rate_limited" | "reveal_not_permitted" | "reviewed_replay_required" | "session_expired" | "session_required" | "source_drift" | "stale_plan" | "stale_tunnel_lease" | "timeout" | "transform_failed" | "transmission_active" | "tunnel_lease_expired" | "tunnel_session_active" | "unauthorized" | "unavailable" | "unrepresentable_recording" | "unsupported_media_type" | "validation_failed" | "verification_budget_exhausted" | "workspace_expired" | "workspace_not_found" | "workspace_required";
             /** @description Explanation of this occurrence. */
             detail?: string;
             /** @description A documentation URL relative to this installation. */
@@ -6517,6 +6719,12 @@ export interface components {
             receiver_dedup?: boolean;
             /** Format: int64 */
             window_seconds?: number;
+        };
+        GitRequest: {
+            commit: string;
+            path: string;
+            ref: string;
+            repository: string;
         };
         HMACPolicy: {
             /**
@@ -7590,6 +7798,22 @@ export interface components {
             /** Format: int64 */
             generation: number;
         };
+        PortableMock: {
+            description?: string;
+            name: string;
+            rules: components["schemas"]["PortableMockRule"][] | null;
+        };
+        PortableMockRule: {
+            body?: string;
+            content_type: string;
+            method: string;
+            name: string;
+            path: string;
+            /** Format: int64 */
+            priority?: number;
+            /** Format: int64 */
+            status: number;
+        };
         PortablePreview: {
             data: unknown;
             fingerprint: string;
@@ -7623,6 +7847,12 @@ export interface components {
             profile_id?: string;
             /** Format: int64 */
             revision?: number;
+        };
+        Profile: {
+            action: string;
+            credential: string;
+            destination: string;
+            name: string;
         };
         ProfileBinding: {
             /** @enum {string} */
@@ -7998,6 +8228,12 @@ export interface components {
             environment_id?: string;
             /** Format: int64 */
             start_delay_seconds?: number;
+        };
+        Request: {
+            auth_profile?: string;
+            destination: string;
+            method: string;
+            name: string;
         };
         RequestPreview: {
             body: components["schemas"]["EventBody"];
@@ -8755,12 +8991,24 @@ export interface components {
             binding: components["schemas"]["TunnelConsent"];
             body: string;
             content_type: string;
+            /** Format: date-time */
+            expires_at: string;
             /** Format: int64 */
             generation: number;
             headers?: components["schemas"]["Header"][] | null;
+            /** Format: uuid */
+            installation_generation: string;
             job_id: string;
             return_envelope?: string;
             return_policy?: components["schemas"]["TunnelReturnPolicy"];
+        };
+        TunnelDispatchCheck: {
+            /** Format: uuid */
+            attempt_id: string;
+            /** Format: int64 */
+            generation: number;
+            /** Format: uuid */
+            installation_generation: string;
         };
         TunnelJob: {
             attempt_id?: string;
@@ -8777,6 +9025,8 @@ export interface components {
             expires_at: string;
             /** Format: int64 */
             generation: number;
+            /** Format: uuid */
+            installation_generation: string;
             token: string;
         };
         TunnelPoll: {
@@ -10253,6 +10503,42 @@ export interface operations {
             };
         };
     };
+    "read-git-configuration": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Document"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-connector-actions": {
         parameters: {
             query?: never;
@@ -10899,6 +11185,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReceiverOperation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-operation-correlation": {
+        parameters: {
+            query?: {
+                kind?: "capture" | "workflow";
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrelationResult"];
                 };
             };
             /** @description Error */
@@ -12475,6 +12795,116 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Environment"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "apply-configuration": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Single-use independent approval for this exact request. Required for agent writes and bulk replay. */
+                "X-WrongEndpoint-Approval"?: string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationApplied"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-configuration-versions": {
+        parameters: {
+            query?: {
+                before?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationVersion"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "plan-configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigurationInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigurationPlanned"];
                 };
             };
             /** @description Error */
@@ -19213,6 +19643,42 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TunnelLease"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "check-tunnel-dispatch": {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string;
+            };
+            path: {
+                /** @description Resource identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TunnelDispatchCheck"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

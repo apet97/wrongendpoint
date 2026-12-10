@@ -132,3 +132,43 @@ func (s *Store) WorkspaceQueue(ctx context.Context, ws string) (*api.QueueStats,
 	q.OldestDueSeconds = oldest
 	return q, err
 }
+
+// DeliveryMetrics snapshots counters and gauges against one PostgreSQL snapshot.
+type DeliveryMetrics struct {
+	Epoch                                                                                         string
+	Succeeded, Failed, Lost, Reaped, Retries, Completed, Dead, Cancelled, LatencyCount, LatencyMS int64
+	Buckets                                                                                       []int64
+	QueueDepth
+	Held int64
+}
+
+func (s *Store) DeliveryMetrics(ctx context.Context) (DeliveryMetrics, error) {
+	var m DeliveryMetrics
+	err := s.Pool.QueryRow(ctx, `WITH epoch AS (
+		SELECT coalesce(generation,bootstrap_generation) AS id FROM execution_cutover
+	), held AS MATERIALIZED (
+		SELECT id FROM deliveries WHERE status='held'
+		UNION SELECT delivery_id FROM delivery_upgrade_holds WHERE settled_at IS NULL
+	), deltas AS MATERIALIZED (
+		SELECT d.* FROM delivery_metric_deltas d JOIN epoch e ON d.epoch=e.id
+	), totals AS (
+		SELECT coalesce(sum(succeeded),0)::bigint AS succeeded, coalesce(sum(failed),0)::bigint AS failed,
+			coalesce(sum(lost),0)::bigint AS lost, coalesce(sum(reaped),0)::bigint AS reaped, coalesce(sum(retries),0)::bigint AS retries,
+			coalesce(sum(completed),0)::bigint AS completed, coalesce(sum(dead),0)::bigint AS dead,
+			coalesce(sum(cancelled),0)::bigint AS cancelled, coalesce(sum(latency_count),0)::bigint AS latency_count,
+			coalesce(sum(latency_ms),0)::bigint AS latency_ms FROM deltas
+	)
+	SELECT epoch.id::text,t.*, ARRAY(SELECT coalesce(sum(d.latency_buckets[i]),0)::bigint
+			FROM generate_series(1,15) i LEFT JOIN deltas d ON true GROUP BY i ORDER BY i),
+		(SELECT count(*) FROM deliveries d WHERE status='pending' AND NOT EXISTS(SELECT FROM held h WHERE h.id=d.id)),
+		(SELECT count(*) FROM deliveries d WHERE status='pending' AND next_attempt_at<=now() AND NOT EXISTS(SELECT FROM held h WHERE h.id=d.id)),
+		(SELECT count(*) FROM deliveries d WHERE status='running' AND NOT EXISTS(SELECT FROM held h WHERE h.id=d.id)),
+		(SELECT count(*) FROM deliveries WHERE status='dead'),
+		coalesce((SELECT extract(epoch FROM now()-min(next_attempt_at)) FROM deliveries
+			WHERE status='pending' AND next_attempt_at<=now() AND NOT EXISTS(SELECT FROM held h WHERE h.id=deliveries.id)),0)::float8,
+		(SELECT count(*) FROM held)
+	FROM epoch CROSS JOIN totals t`).Scan(&m.Epoch, &m.Succeeded, &m.Failed, &m.Lost, &m.Reaped, &m.Retries,
+		&m.Completed, &m.Dead, &m.Cancelled, &m.LatencyCount, &m.LatencyMS, &m.Buckets,
+		&m.Pending, &m.Due, &m.Running, &m.QueueDepth.Dead, &m.OldestDueSeconds, &m.Held)
+	return m, err
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/pkg/api"
 	"github.com/jackc/pgx/v5"
@@ -85,7 +86,7 @@ func (s *Store) CreateProfileEffect(ctx context.Context, start StartIdentity, d 
 func (s *Store) ClaimProfileEffect(ctx context.Context, ws, actor, id string, d *api.Destination, profile string, revision int64, worker string) (*ClaimedDelivery, error) {
 	var claimed *ClaimedDelivery
 	err := s.Atomic(ctx, func(ctx context.Context) error {
-		tx := s.DB(ctx)
+		tx := s.DB(ctx).(pgx.Tx)
 		var allowed bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM deliveries d,execution_cutover c
 			WHERE workspace_id=$1 AND effect_actor=$2 AND id=$3 AND destination_id=$4 AND effect_profile_id=$5
@@ -98,7 +99,7 @@ func (s *Store) ClaimProfileEffect(ctx context.Context, ws, actor, id string, d 
 		if !allowed {
 			return ErrNotFound
 		}
-		claims, err := s.claimForDestination(ctx, d.ID, worker, 1, 10*time.Second, id)
+		claims, err := s.claimForDestination(ctx, tx, d.ID, worker, 1, 10*time.Second, id)
 		if err == nil && len(claims) == 1 {
 			claimed = &claims[0]
 		}
@@ -206,7 +207,7 @@ func settleUpgradeHold(ctx context.Context, tx pgx.Tx, r EffectReceipt, status, 
 	var delivery string
 	err := tx.QueryRow(ctx, `SELECT d.id FROM deliveries d JOIN delivery_upgrade_holds h
         ON (h.workspace_id,h.delivery_id)=(d.workspace_id,d.id)
-        WHERE d.workspace_id=$1 AND d.id=$2 AND d.event_id IS NOT NULL AND h.generation=$3
+        WHERE d.workspace_id=$1 AND d.id=$2 AND d.event_id IS NOT NULL AND h.generation=$3 AND h.settled_at IS NULL
           AND $4=(SELECT id FROM delivery_attempts WHERE workspace_id=$1 AND delivery_id=d.id
             AND (transmission_reserved_at IS NOT NULL OR request_method<>'' OR status='lost')
             ORDER BY attempt DESC LIMIT 1)
@@ -236,9 +237,7 @@ func settleUpgradeHold(ctx context.Context, tx pgx.Tx, r EffectReceipt, status, 
         WHERE id=$1`, delivery, status); err != nil {
 		return nil, err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE delivery_attempts SET status='lost',lease_expires_at=clock_timestamp(),
-        finished_at=coalesce(finished_at,clock_timestamp()),will_retry=FALSE
-        WHERE workspace_id=$1 AND delivery_id=$2 AND status='running'`, r.WorkspaceID, delivery); err != nil {
+	if err = db.CloseUnobservedAttempts(ctx, tx, r.WorkspaceID, delivery); err != nil {
 		return nil, err
 	}
 	// A following capture purge can remove the terminal delivery. Keep the

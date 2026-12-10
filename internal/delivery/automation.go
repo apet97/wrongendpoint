@@ -46,7 +46,6 @@ func (e *Engine) executeAutomation(ctx context.Context, c *store.ClaimedDelivery
 		outcome.RequestMethod, outcome.RequestHeaders = http.MethodPost, display
 	}
 	prepared()
-	outcome.Duration = time.Since(start)
 	if e.CrashBeforeRecord != nil && e.CrashBeforeRecord(c) {
 		return nil
 	}

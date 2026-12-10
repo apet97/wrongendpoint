@@ -7,6 +7,7 @@ import { Link, navigate, useParams } from '../router';
 import { settingsTabs } from './Settings.navigation';
 import { useSession, useWorkspace } from '../session';
 import { AlertsTab } from './Alerts';
+import { ConfigurationSettings } from '../components/ConfigurationSettings';
 import { EnvironmentsTab, SecretsTab } from '../components/EnvironmentSettings';
 
 const SCOPES = ['diagnostics:original', 'events:read', 'events:write', 'events:reveal', 'events:share', 'endpoints:read', 'endpoints:write', 'endpoint-secrets:sign', 'destinations:read', 'destinations:write', 'destinations:verify', 'auth-profiles:use', 'effects:reconcile', 'routes:read', 'routes:write', 'workflows:read', 'workflows:manage', 'workflows:run', 'workflows:approve', 'workflows:trigger-internal', 'deliveries:read', 'deliveries:write', 'receiver-results:reveal', 'replays:write', 'replays:release-original', 'mocks:read', 'mocks:write', 'proxy:read', 'proxy:manage', 'proxy:forward', 'proxy:mutate', 'proxy:mirror', 'proxy:raw', 'tests:read', 'tests:write', 'contracts:read', 'contracts:manage', 'contracts:verify', 'performance:read', 'performance:manage', 'performance:load', 'http-client:read', 'http-client:write', 'http-client:run', 'workspace:read', 'workspace:admin', 'portable:review', 'connectors:read', 'connectors:manage', 'connectors:invoke', 'connectors:http', 'connectors:postgres', 'connectors:kafka', 'connectors:nats', 'connectors:mqtt', 'connectors:amqp', 'connectors:s3', 'connectors:smtp', 'connectors:slack', 'connectors:pumble', 'connectors:teams', 'connectors:discord', 'publishing:read', 'publishing:admin', 'publishing:send', 'tunnels:read', 'tunnels:admin', 'tunnels:execute', 'tunnels:mirror'];
@@ -767,6 +768,7 @@ export default function Settings() {
         {section === 'audit' && admin && <AuditTab />}
         {section === 'alerts' && admin && <AlertsTab />}
         {section === 'environments' && admin && <EnvironmentsTab key={ws.id} />}
+        {section === 'configuration' && admin && !ws.is_demo && <ConfigurationSettings key={ws.id} />}
         {section === 'secrets' && admin && <SecretsTab key={ws.id} />}
         {section === 'account' && <AccountTab />}
       </div>

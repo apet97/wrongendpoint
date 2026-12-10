@@ -44,9 +44,13 @@ services:
       WE_OUTBOUND_ALLOW_CIDRS: ${WE_OUTBOUND_ALLOW_CIDRS:-}
       WE_TRUSTED_PROXIES: ${WE_TRUSTED_PROXIES:-}
       WE_METRICS_TOKEN: ${WE_METRICS_TOKEN:-}
+      WE_CONTINUITY_DIRECTORY: /var/lib/wrongendpoint/primary-continuity
+      WE_OTEL_TRACES_URL: ${WE_OTEL_TRACES_URL:-}
       WE_DEMO: ${WE_DEMO:-false}
     ports:
       - "${WE_PUBLISH:-127.0.0.1:8080}:8080"
+    volumes:
+      - serving-authority:/var/lib/wrongendpoint
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -59,6 +63,7 @@ services:
 
 volumes:
   pgdata:
+  serving-authority:
 
 networks:
   internal:

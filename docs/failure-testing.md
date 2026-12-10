@@ -398,7 +398,9 @@ original primary is stopped and the former standby is running as the writable
 primary. The caller is responsible for teardown of each pair, including after
 partial failure.
 
-The API process starts once. Its pgx connection string lists both hosts and ports with `target_session_attrs=read-write`. The harness checks each acknowledgement against its stored UUID and sequence number. After a forced primary kill it calls `pg_promote()` on the standby and verifies another write, without restarting the API. `synchronous_standby_names='FIRST 1 (we_replica)'` requires one synchronous standby after it begins streaming. Set it only once the standby is ready: a synchronous commit can wait indefinitely without a suitable standby.
+The API connects directly to the assigned primary. The harness compares each acknowledged UUID with its stored sequence number across promotion and probes whether the surviving API admits new writes. The surviving process must refuse every probe. Set `synchronous_standby_names='FIRST 1 (we_replica)'` only after confirming the standby is streaming. A synchronous commit can wait indefinitely without a suitable standby.
+
+The archived measurements below used the earlier automatic database reconnection behavior. They show acknowledged data durability on that setup. Current authorization and recovery use the operator cutover procedure. [Fenced recovery](operations.md#restore-and-live-promotion)
 
 | Mode | Acknowledged before kill | Survived | Lost | Kill to new acknowledged write |
 |---|---:|---:|---:|---:|
@@ -408,6 +410,26 @@ The API process starts once. Its pgx connection string lists both hosts and port
 | [Final asynchronous repeat](../bench/results/failover-final-async.json) | 48 | 16 | 32 | 0.824 s |
 
 The async test deliberately disconnected the WAL receiver after 16 replayed commits, then acknowledged 32 writes on the primary. Loss here is evidence of the durability boundary, not a prediction of typical loss. These runs test one host with two PostgreSQL processes. They do not test automated leader election, split brain or production recovery times.
+
+## Fenced upgrade, restore and promotion drills
+
+Run the recovery tests with `go test -race ./internal/integration -run
+'TestRecoveryStartup|TestQuiescedForwardUpgrade|TestLivePromotionFence|TestSelectiveCutover|TestRollbackFence' -count=1`.
+Enable the historical-binary drill with `WE_M10_DOCKER_FENCE=1`. Supply
+`WE_BASELINE_SERVER`, `WE_BASELINE_LINUX_SERVER`, `WE_FIXTURE_PG_NETWORK`,
+`WE_FIXTURE_FENCE_NETWORK`, `WE_FIXTURE_PRIMARY_INTERNAL_URL` and the allocated
+API port. The fence network must be Docker-internal and bear the fixture owner
+label. Use the preloaded PostgreSQL and Playwright images. The drill detaches a
+running baseline API and paused worker from the routable network, terminates
+their database sessions, and restores a baseline snapshot for the rollback test.
+
+Enable the physical promotion drill with `WE_M10_DOCKER_LIVE=1` on a disposable
+primary/standby allocation. The drill disconnects streaming replication, pauses
+the primary, and promotes the standby with a deliberately missing revocation
+and two missing dispatch intents. The original primary resumes only for fixture
+cleanup. Discard the pair after the drill and allocate a fresh pair before a
+repeat. The API, worker, stream, and independent receiver probes run across
+the cutover.
 
 ## Limits of this evidence
 

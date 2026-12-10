@@ -56,8 +56,11 @@ type Env struct {
 	Cfg     *config.Config
 	BaseURL string
 	DBURL   string
-	stop    context.CancelFunc
-	done    chan struct{}
+	// ControlServer marks an external server built from another revision.
+	// Its responses are not checked against this revision's OpenAPI contract.
+	ControlServer bool
+	stop          context.CancelFunc
+	done          chan struct{}
 }
 
 type Options struct {
@@ -66,6 +69,8 @@ type Options struct {
 	Engine delivery.Config
 	Quiet  bool
 	Log    *slog.Logger
+	// DetachedRuntime shares continuity with a serve subprocess started by the test.
+	DetachedRuntime bool
 	// HandlerOnly serves the API without application background tasks.
 	HandlerOnly bool
 }
@@ -89,6 +94,9 @@ func Start(t testing.TB, o Options) *Env {
 		o.DBURL = NewDatabase(t)
 	}
 	cfg := BaseConfig(o.DBURL)
+	if o.DetachedRuntime {
+		cfg.ContinuityDirectory = t.TempDir()
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -310,16 +318,17 @@ type Client struct {
 	Workspace string
 	Token     string
 	Headers   map[string]string
+	control   bool
 }
 
 func (e *Env) NewClient() *Client {
 	jar, _ := cookiejar.New(nil)
-	return &Client{T: e.T, Base: e.BaseURL, HTTP: &http.Client{Jar: jar, Timeout: 30 * time.Second,
+	return &Client{T: e.T, Base: e.BaseURL, control: e.ControlServer, HTTP: &http.Client{Jar: jar, Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (c *Client) WithToken(token string) *Client {
-	return &Client{T: c.T, Base: c.Base, HTTP: &http.Client{Timeout: 30 * time.Second}, Token: token}
+	return &Client{T: c.T, Base: c.Base, HTTP: &http.Client{Timeout: 30 * time.Second}, Token: token, control: c.control}
 }
 
 type Resp struct {
@@ -373,7 +382,10 @@ func (c *Client) Do(method, path string, body any) *Resp {
 	if i := strings.IndexByte(plain, '?'); i >= 0 {
 		plain = plain[:i]
 	}
-	operation := validateContract(c.T, method, plain, resp.StatusCode, resp.Header.Get("Content-Type"), raw)
+	operation := method + " control server request"
+	if !c.control {
+		operation = validateContract(c.T, method, plain, resp.StatusCode, resp.Header.Get("Content-Type"), raw)
+	}
 	return &Resp{T: c.T, Status: resp.StatusCode, Header: resp.Header, Raw: raw, what: operation}
 }
 

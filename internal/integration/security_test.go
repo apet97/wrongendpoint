@@ -284,7 +284,7 @@ func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	dbURL := testutil.NewDatabase(t)
-	api := testutil.Start(t, testutil.Options{DBURL: dbURL, Config: func(c *testutilConfig) {
+	api := testutil.Start(t, testutil.Options{DBURL: dbURL, DetachedRuntime: true, Config: func(c *testutilConfig) {
 		c.Role, c.DestinationVerification = "api", "required"
 	}})
 	f := &fixture{t: t, env: api, c: api.Setup()}
@@ -314,6 +314,7 @@ func TestWorkerProcessKilledMidDelivery(t *testing.T) {
 	ln.Close()
 	worker := exec.Command(bin, "serve")
 	worker.Env = append(os.Environ(), "WE_ROLE=worker", "WE_DATABASE_URL="+dbURL, "WE_SECRET_KEY=KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+		"WE_CONTINUITY_DIRECTORY="+api.Cfg.ContinuityDirectory,
 		"WE_OUTBOUND_MODE=trusted", "WE_LEASE_MARGIN_SECONDS=1", "WE_WORKER_POLL_INTERVAL_MS=100", "WE_LISTEN_ADDR="+addr, "WE_LOG_LEVEL=warn")
 	if err := worker.Start(); err != nil {
 		t.Fatal(err)

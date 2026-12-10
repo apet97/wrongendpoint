@@ -44,7 +44,7 @@ func testProxyProcessLoss(t *testing.T, settled, observeContract bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newFixture(t, testutil.Options{Config: func(c *testutilConfig) {
+	f := newFixture(t, testutil.Options{DetachedRuntime: true, Config: func(c *testutilConfig) {
 		c.Role, c.DestinationVerification, c.EffectReceiptKey = "api", "required", pub
 	}})
 	accepted := make(chan http.Header, 4)
@@ -86,6 +86,7 @@ func testProxyProcessLoss(t *testing.T, settled, observeContract bool) {
 	proc := exec.CommandContext(t.Context(), bin, "serve", "-listen-fd=3")
 	proc.ExtraFiles = []*os.File{fd}
 	proc.Env = append(os.Environ(), "WE_ROLE=api", "WE_DATABASE_URL="+f.env.DBURL, "WE_LISTEN_ADDR="+listener.Addr().String(),
+		"WE_CONTINUITY_DIRECTORY="+f.env.Cfg.ContinuityDirectory,
 		"WE_BASE_URL="+base, "WE_INGEST_BASE_URL="+base, "WE_OUTBOUND_MODE=trusted", "WE_DESTINATION_VERIFICATION=required",
 		"WE_SECRET_KEY=KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=", "WE_LOG_LEVEL=warn")
 	if err := proc.Start(); err != nil {

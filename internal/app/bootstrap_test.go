@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/apet97/wrongendpoint/internal/db"
 	"github.com/apet97/wrongendpoint/internal/ids"
 	"github.com/apet97/wrongendpoint/internal/testutil"
 	"github.com/apet97/wrongendpoint/internal/testutil/fixture"
@@ -148,9 +150,11 @@ func TestProtectedBootstrap(t *testing.T) {
 	q.Set("application_name", childName)
 	childURL.RawQuery = q.Encode()
 	const authority = "bootstrap.example.invalid"
+	continuityDir := t.TempDir()
 	serve := func(ctx context.Context, role, setup string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, bin, "serve")
 		cmd.Env = []string{"WE_DATABASE_URL=" + childURL.String(), "WE_SECRET_KEY=" + values["WE_SECRET_KEY"],
+			"WE_CONTINUITY_DIRECTORY=" + continuityDir,
 			"WE_BASE_URL=http://" + authority, "WE_REGISTRATION=open", "WE_LISTEN_ADDR=127.0.0.1:0", "WE_ROLE=" + role, "WE_SETUP_TOKEN=" + setup, "WE_LOG_LEVEL=debug"}
 		return cmd
 	}
@@ -324,8 +328,22 @@ func TestProtectedBootstrap(t *testing.T) {
 		}
 		request(base, setupPath, body, 409)
 	})
-	// Emulate a legacy installation that only has ordinary accounts.
-	if _, err := conn.Exec(t.Context(), `UPDATE users SET is_instance_admin=false WHERE email='owner@example.com'`); err != nil {
+	// Emulate an installation that acquired ordinary accounts through its
+	// runtime, without simulating a raw restore of security state.
+	continuity := new(db.ContinuityLatch)
+	servingKey, err := base64.StdEncoding.DecodeString(values["WE_SECRET_KEY"])
+	if err != nil {
+		t.Fatal("invalid fixture serving key")
+	}
+	runtime, err := db.ConnectRuntime(t.Context(), dbURL, 1, nil, continuity, servingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if err := continuity.Establish(t.Context(), runtime, continuityDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.Exec(t.Context(), `UPDATE users SET is_instance_admin=false WHERE email='owner@example.com'`); err != nil {
 		t.Fatal(err)
 	}
 	assertInitRequired("api")

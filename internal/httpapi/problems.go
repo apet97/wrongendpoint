@@ -9,6 +9,9 @@ import (
 )
 
 var problemHints = map[string]string{
+	"source_drift":                        "Review and reconcile the source environment before promoting it.",
+	"stale_plan":                          "Generate and review a fresh configuration plan.",
+	"plan_expired":                        "Generate and review a fresh configuration plan.",
 	"invalid_capability":                  "Supply a current enrollment, tunnel session or subscriber credential.",
 	"tunnel_session_active":               "Use explicit takeover to replace the active session.",
 	"tunnel_lease_expired":                "Reconnect the same tunnel generation.",

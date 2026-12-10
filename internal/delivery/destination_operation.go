@@ -127,9 +127,6 @@ func SendPreparedDestination(ctx context.Context, st *store.Store, client *outbo
 			outcome.Status = "lost"
 		}
 	}
-	if !started.IsZero() {
-		outcome.Duration = observedAt.Sub(started)
-	}
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	complete := func(ctx context.Context) error {
@@ -173,6 +170,7 @@ func receiverOutcome(resp *outbound.Response, err error, protected bool) store.A
 		return o
 	}
 	o.ResponseStatus = &resp.Status
+	o.Duration, o.DurationMeasured = resp.Duration, true
 	switch {
 	case resp.Status == 101 || resp.Status >= 200 && resp.Status < 300:
 		o.Status, o.NextStatus, o.ErrorKind = "succeeded", "succeeded", ""

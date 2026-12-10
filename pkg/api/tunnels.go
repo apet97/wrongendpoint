@@ -39,9 +39,10 @@ type TunnelConnect struct {
 }
 
 type TunnelLease struct {
-	Token      string    `json:"token"`
-	Generation int64     `json:"generation" minimum:"1"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	InstallationGeneration string    `json:"installation_generation" format:"uuid"`
+	Token                  string    `json:"token"`
+	Generation             int64     `json:"generation" minimum:"1"`
+	ExpiresAt              time.Time `json:"expires_at"`
 }
 
 type TunnelJob struct {
@@ -54,16 +55,18 @@ type TunnelJob struct {
 }
 
 type TunnelDispatch struct {
-	ReturnPolicy   *TunnelReturnPolicy `json:"return_policy,omitempty"`
-	JobID          string              `json:"job_id"`
-	AttemptID      string              `json:"attempt_id"`
-	Generation     int64               `json:"generation"`
-	Binding        TunnelConsent       `json:"binding"`
-	ReturnEnvelope string              `json:"return_envelope,omitempty"`
-	ContentType    string              `json:"content_type"`
-	Headers        []Header            `json:"headers,omitempty"`
-	Body           []byte              `json:"body"`
-	Assertions     []Assertion         `json:"assertions,omitempty"`
+	InstallationGeneration string              `json:"installation_generation" format:"uuid"`
+	ExpiresAt              time.Time           `json:"expires_at"`
+	ReturnPolicy           *TunnelReturnPolicy `json:"return_policy,omitempty"`
+	JobID                  string              `json:"job_id"`
+	AttemptID              string              `json:"attempt_id"`
+	Generation             int64               `json:"generation"`
+	Binding                TunnelConsent       `json:"binding"`
+	ReturnEnvelope         string              `json:"return_envelope,omitempty"`
+	ContentType            string              `json:"content_type"`
+	Headers                []Header            `json:"headers,omitempty"`
+	Body                   []byte              `json:"body"`
+	Assertions             []Assertion         `json:"assertions,omitempty"`
 }
 
 type TunnelReturnPolicy struct {
@@ -77,6 +80,12 @@ type TunnelReturnPolicy struct {
 
 type TunnelPoll struct {
 	Dispatch *TunnelDispatch `json:"dispatch,omitempty"`
+}
+
+type TunnelDispatchCheck struct {
+	AttemptID              string `json:"attempt_id" format:"uuid"`
+	Generation             int64  `json:"generation" minimum:"1"`
+	InstallationGeneration string `json:"installation_generation" format:"uuid"`
 }
 
 type TunnelResult struct {

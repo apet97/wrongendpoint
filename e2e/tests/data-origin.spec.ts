@@ -43,7 +43,10 @@ test('data origin credential boundary for an authenticated browser', async ({ pa
   expect(event.query).toBe('field=a&field=b');
   expect(event.headers.filter((h: { name: string }) => h.name.toLowerCase() === 'cookie'))
     .toEqual([{ name: 'Cookie', value: 'trace=browser-marker' }]);
-  const closed = await page.goto(new URL('/internal/return/fixture', target).href);
+  // The capture assertion waits for response headers. Probe the next
+  // navigation in its own tab so it cannot race that document's load.
+  const returnPage = await context.newPage();
+  const closed = await returnPage.goto(new URL('/internal/return/fixture', target).href, { waitUntil: 'commit' });
   expect(closed?.status()).toBe(404);
   expect(closed?.headers()['content-type']).not.toContain('text/html');
   expect((await api.get('/api/v1/auth/me')).status()).toBe(200);

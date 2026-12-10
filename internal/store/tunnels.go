@@ -166,14 +166,15 @@ func (s *Store) ConnectTunnel(ctx context.Context, id, token string, in api.Tunn
 	var previous int64
 	var previousHash string
 	var expiry time.Time
-	err = q.QueryRow(ctx, `SELECT r.generation,r.request_hash,t.expires_at FROM tunnel_connect_receipts r
+	var installation string
+	err = q.QueryRow(ctx, `SELECT r.generation,r.request_hash,t.expires_at,t.execution_generation FROM tunnel_connect_receipts r
 		JOIN named_tunnels t ON (t.workspace_id,t.id)=(r.workspace_id,r.tunnel_id)
-		WHERE r.workspace_id=$1 AND r.tunnel_id=$2 AND r.nonce_hash=$3`, a.WorkspaceID, id, nonceHash).Scan(&previous, &previousHash, &expiry)
+		WHERE r.workspace_id=$1 AND r.tunnel_id=$2 AND r.nonce_hash=$3`, a.WorkspaceID, id, nonceHash).Scan(&previous, &previousHash, &expiry, &installation)
 	if err == nil {
 		if previous != a.Generation || previousHash != requestHash {
 			return nil, api.TunnelLease{}, false, ErrTunnelLease
 		}
-		return a, api.TunnelLease{Token: tunnelSessionToken(token, id, nonceHash, previous), Generation: previous, ExpiresAt: expiry}, false, nil
+		return a, api.TunnelLease{Token: tunnelSessionToken(token, id, nonceHash, previous), Generation: previous, ExpiresAt: expiry, InstallationGeneration: installation}, false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.TunnelLease{}, false, err
@@ -214,7 +215,7 @@ func (s *Store) ConnectTunnel(ctx context.Context, id, token string, in api.Tunn
 		}
 		return nil, api.TunnelLease{}, false, err
 	}
-	lease := api.TunnelLease{Token: tunnelSessionToken(token, id, nonceHash, a.Generation+1)}
+	lease := api.TunnelLease{InstallationGeneration: gen, Token: tunnelSessionToken(token, id, nonceHash, a.Generation+1)}
 	err = q.QueryRow(ctx, `UPDATE named_tunnels SET session_hash=$3,generation=generation+1,
 		expires_at=least(enrollment_expires,clock_timestamp()+make_interval(secs=>$4)),dispatch_until=NULL,
 		consented_bindings=$5,execution_generation=$6 WHERE workspace_id=$1 AND id=$2 RETURNING generation,expires_at`,
@@ -245,6 +246,25 @@ func (s *Store) ActiveTunnel(ctx context.Context, id, token string, generation i
 		return nil, ErrTunnelExpired
 	}
 	return a, err
+}
+
+func (s *Store) CheckTunnelDispatch(ctx context.Context, a *TunnelAuthority, in api.TunnelDispatchCheck) error {
+	var allowed bool
+	err := s.DB(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT FROM delivery_attempts a
+		JOIN deliveries d ON (d.workspace_id,d.id)=(a.workspace_id,a.delivery_id)
+		JOIN tunnel_bindings b ON (b.workspace_id,b.id)=(d.workspace_id,d.tunnel_binding_id)
+		JOIN named_tunnels t ON (t.workspace_id,t.id)=(d.workspace_id,d.tunnel_id)
+		WHERE a.workspace_id=$1 AND t.id=$2 AND a.id=$3 AND t.execution_generation=$4
+		AND a.status='running' AND a.lease_expires_at>clock_timestamp()
+		AND a.worker_id=$5 AND t.dispatch_until>clock_timestamp() AND b.revoked_at IS NULL)`,
+		a.WorkspaceID, a.ID, in.AttemptID, in.InstallationGeneration, a.worker()).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrTunnelLease
+	}
+	return nil
 }
 
 const tunnelJobFields = `d.id,d.tunnel_binding_id AS binding_id,d.status,d.created_at,
@@ -491,7 +511,7 @@ func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority, policy *outb
 		JOIN named_tunnels t ON (t.workspace_id,t.id)=(d.workspace_id,d.tunnel_id)
 		WHERE d.workspace_id=$1 AND d.tunnel_id=$2 AND d.trigger='tunnel' AND d.status='pending'
 		AND d.deadline_at>clock_timestamp() AND d.tunnel_binding_id=ANY(t.consented_bindings)
-		AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE h.delivery_id=d.id)
+		AND NOT EXISTS(SELECT FROM delivery_upgrade_holds h WHERE h.delivery_id=d.id AND h.settled_at IS NULL)
 		ORDER BY d.id LIMIT 1 FOR NO KEY UPDATE OF d SKIP LOCKED`, a.WorkspaceID, a.ID).
 		Scan(&id, &binding, &event, &version, &generation, &actor.Kind, &actor.ID, &actor.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -571,6 +591,7 @@ func (s *Store) PollTunnel(ctx context.Context, a *TunnelAuthority, policy *outb
 		return nil, err
 	}
 	dispatch.JobID, dispatch.AttemptID, dispatch.Generation = id, ids.New(), a.Generation
+	dispatch.InstallationGeneration, dispatch.ExpiresAt = gen, until
 	_, err = q.Exec(ctx, `INSERT INTO delivery_attempts(id,workspace_id,delivery_id,attempt,status,worker_id,lease_expires_at,
 		transmission_reserved_at,transmission_revision,transmission_protected)
 		VALUES ($1,$2,$3,1,'running',$4,$5,clock_timestamp(),$6,true)`, dispatch.AttemptID, a.WorkspaceID, id, a.worker(), until, a.Generation)

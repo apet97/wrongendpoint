@@ -37,6 +37,14 @@ func (c *Client) PollTunnel(ctx context.Context, id string, lease api.TunnelLeas
 	return
 }
 
+func (c *Client) CheckTunnelDispatch(ctx context.Context, id string, lease api.TunnelLease, d api.TunnelDispatch) error {
+	agent := c.withCapability("Tunnel-Session", lease.Token)
+	return agent.Do(ctx, http.MethodPost,
+		"/tunnel-agent/"+id+"/dispatch-check", nil, api.TunnelDispatchCheck{
+			AttemptID: d.AttemptID, Generation: lease.Generation, InstallationGeneration: lease.InstallationGeneration,
+		}, nil)
+}
+
 func (c *Client) ReportTunnel(ctx context.Context, id string, lease api.TunnelLease, job string, result api.TunnelResult) error {
 	agent := c.withCapability("Tunnel-Session", lease.Token)
 	return agent.Do(ctx, http.MethodPost, "/tunnel-agent/"+id+"/jobs/"+job+"/report", nil, result, nil)

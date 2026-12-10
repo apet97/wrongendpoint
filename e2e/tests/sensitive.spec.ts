@@ -22,7 +22,7 @@ test('sensitive fixture artifacts', async () => {
     const log = run.stdout + run.stderr;
     expect(log.includes(canary)).toBe(false);
     expect(log.match(/Synthetic credential rendered/g)?.length).toBe(3);
-    expect(log.match(/Test at line \d+: failed/g)?.length).toBe(3);
+    expect(log.match(/Test at line \d+: failed \(line [1-9]\d*\)/g)?.length).toBe(3);
     const select = () => spawnSync(process.execPath, ['scripts/safe-results.mjs'], { cwd, env, encoding: 'utf8' });
     expect(select().status).toBe(0);
     const summary = path.join(output, 'summary.json');
